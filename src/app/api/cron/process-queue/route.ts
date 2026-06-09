@@ -1,0 +1,36 @@
+export const maxDuration = 300;
+import { NextResponse } from "next/server";
+import { cronOk } from "@/lib/apiauth";
+import { getDueScheduledCampaigns, campaignsWithPending } from "@/lib/store";
+import { fireScheduledCampaign, drainQueue, drainAutoSends } from "@/lib/campaign";
+
+// POST /api/cron/process-queue — run on a schedule (every 5–15 min).
+// 1) fire due scheduled campaigns, 2) drain pending queues, 3) drain auto-sends.
+export async function POST(req: Request) {
+  if (!cronOk(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const startedAt = Date.now();
+  const DEADLINE = 45_000;
+
+  try {
+    let scheduledFired = 0;
+    for (const c of await getDueScheduledCampaigns(25)) {
+      if (Date.now() - startedAt > DEADLINE) break;
+      try { await fireScheduledCampaign(c); scheduledFired++; } catch (e) { console.error("[cron] fire", c.id, e); }
+    }
+
+    let sent = 0, queuesDrained = 0;
+    for (const id of await campaignsWithPending()) {
+      if (Date.now() - startedAt > DEADLINE) break;
+      try { const r = await drainQueue(id); sent += r.sentNow; queuesDrained++; } catch (e) { console.error("[cron] drain", id, e); }
+    }
+
+    let autoSends = { sent: 0, failed: 0 };
+    if (Date.now() - startedAt < DEADLINE) {
+      try { autoSends = await drainAutoSends(); } catch (e) { console.error("[cron] autosends", e); }
+    }
+
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends });
+  } catch (err) {
+    return NextResponse.json({ error: String(err) }, { status: 500 });
+  }
+}
