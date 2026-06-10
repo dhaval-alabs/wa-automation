@@ -466,6 +466,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   const [showAssist, setShowAssist] = useState(false);
   const [assisting, setAssisting] = useState(false);
   const [aiAgents, setAiAgents] = useState<{ id: string; name: string; active: boolean }[]>([]);
+  const [actError, setActError] = useState("");
 
   const load = useCallback(() => {
     fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setAssignInput(d.conversation?.assignedTo ?? ""); }).catch(() => {});
@@ -484,16 +485,22 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
     } finally { setAssisting(false); setShowAssist(false); }
   }
 
-  async function act(payload: Record<string, unknown>) {
-    setBusy(true);
-    try { await fetch(`/api/admin/conversations/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); load(); onChanged(); }
+  async function act(payload: Record<string, unknown>): Promise<boolean> {
+    setBusy(true); setActError("");
+    try {
+      const res = await fetch(`/api/admin/conversations/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setActError(d.error ?? `Failed (HTTP ${res.status})`); return false; }
+      load(); onChanged(); return true;
+    } catch { setActError("Could not reach the server"); return false; }
     finally { setBusy(false); }
   }
   async function sendReply() {
     if (!reply.trim()) return;
     const buttons = btns.map(b => b.trim()).filter(Boolean);
-    await act({ action: "reply", body: reply.trim(), ...(buttons.length ? { buttons } : {}) });
-    setReply(""); setBtns(["", "", ""]); setShowButtons(false);
+    // Keep the draft on failure so the agent can retry without retyping.
+    const ok = await act({ action: "reply", body: reply.trim(), ...(buttons.length ? { buttons } : {}) });
+    if (ok) { setReply(""); setBtns(["", "", ""]); setShowButtons(false); }
   }
 
   return (
@@ -570,6 +577,11 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
         </div>
 
         <div className="px-5 py-3 border-t border-slate-200 space-y-2">
+          {actError && (
+            <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              ⚠ {actError}{/Invalid OAuth|access token|credentials not configured/i.test(actError) ? " — WhatsApp (Meta) credentials are not set yet, so messages can't actually send. See the Home tab checklist." : ""}
+            </p>
+          )}
           {showQuick && quickReplies.length > 0 && (
             <div className="flex gap-1.5 flex-wrap max-h-24 overflow-y-auto">
               {quickReplies.map(q => (
