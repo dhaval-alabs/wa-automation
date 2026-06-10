@@ -57,12 +57,13 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       }
     }
 
-    // ── Existing RAG pipeline (unchanged) ──
-    const result = await generateReply(history);
+    // ── RAG + agent persona + function-calling pipeline ──
+    const result = await generateReply(history, conv.phone);
 
     if (result.escalate || !result.reply) {
       await setConversationStatus(conversationId, "escalated");
-      const handoff = "Thanks for reaching out — I'm connecting you with a team member who'll reply shortly.";
+      // A function handoff supplies its own reply text; otherwise use the default.
+      const handoff = result.reply ?? "Thanks for reaching out — I'm connecting you with a team member who'll reply shortly.";
       const sent = await sendText(conv.phone, handoff);
       if (sent.id) {
         await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot" });

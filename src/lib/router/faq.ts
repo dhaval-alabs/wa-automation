@@ -118,6 +118,10 @@ export function matchFaq(message: string, categoryBoost?: string | null): FaqMat
   if (bestPhr) return bestPhr;
 
   // Tier 3 — weighted keyword/synonym scoring over vocabulary tokens only.
+  // Long multi-clause messages ("I am Ramesh from Mumbai, I want to join…")
+  // are conversations, not FAQ lookups — those belong to the agent/LLM, which
+  // can also run function-calling lead capture on them.
+  if (qTokens.size > 12) return null;
   const effTokens = [...qTokens].filter(t => VOCAB.has(t));
   if (effTokens.length === 0) return null;
   const denom = Math.max(2, effTokens.length) * 3;           // max possible weight

@@ -71,6 +71,20 @@ complexity.
    connected to the WABA in Meta Commerce Manager.
 9. **WhatsApp Flows (native forms)** for structured lead capture — later.
 
+### Phase 4b — AI Hub (DONE 2026-06-10, Xbot-inspired)
+- ✅ **AI Agents**: persona/constraints/product-info editor with ✨ auto-generated
+  structured prompts (PERSONA & ROLE / BEHAVIOR / FLOW / DATA RULES); one
+  active agent shapes the bot's system prompt; per-agent model override.
+- ✅ **AI Functions**: Gemini function-calling lead capture — the model extracts
+  parameters mid-conversation, saves them to contact attributes (feeds
+  broadcast segmentation), optionally POSTs to a webhook, optionally hands
+  off to a human. Verified end-to-end: name/city/course/phone extracted from
+  one natural message and saved.
+- ✅ **AI Prompts**: inbox agent-assist (✨ in ThreadPanel) — tone change,
+  translate, fix grammar, shorten; CRUD with sample chips in AI Hub tab.
+- Fix shipped with it: FAQ router keyword tier now skips messages >12 tokens
+  (long conversational messages belong to the agent/LLM, not FAQ lookup).
+
 ### Phase 5 — growth surface
 10. **Click-to-WhatsApp ads attribution** (referral payload already arrives in
     the webhook — log + report it).

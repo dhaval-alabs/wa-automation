@@ -4,13 +4,14 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck } from "lucide-react";
 
-type Tab = "home" | "broadcast" | "assistant" | "flows" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
+type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
 
 const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: "home", label: "Home", icon: <Home className="w-4 h-4" /> },
   { key: "broadcast", label: "Broadcast", icon: <Send className="w-4 h-4" /> },
   { key: "assistant", label: "AI Assistant", icon: <Bot className="w-4 h-4" /> },
   { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-4 h-4" /> },
+  { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-4 h-4" /> },
   { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-4 h-4" /> },
   { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
   { key: "contacts", label: "Contacts", icon: <Users className="w-4 h-4" /> },
@@ -50,6 +51,7 @@ export default function Admin() {
         {tab === "broadcast" && <BroadcastTab />}
         {tab === "assistant" && <AssistantTab />}
         {tab === "flows" && <FlowsTab />}
+        {tab === "aihub" && <AiHubTab />}
         {tab === "templates" && <TemplatesTab />}
         {tab === "analytics" && <AnalyticsTab />}
         {tab === "contacts" && <ContactsTab />}
@@ -460,12 +462,25 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   const [showQuick, setShowQuick] = useState(false);
   const [labelInput, setLabelInput] = useState("");
   const [assignInput, setAssignInput] = useState("");
+  const [aiPrompts, setAiPrompts] = useState<{ id: string; name: string; active: boolean }[]>([]);
+  const [showAssist, setShowAssist] = useState(false);
+  const [assisting, setAssisting] = useState(false);
 
   const load = useCallback(() => {
     fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setAssignInput(d.conversation?.assignedTo ?? ""); }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setAiPrompts((d.prompts ?? []).filter((p: { active: boolean }) => p.active))).catch(() => {}); }, []);
+
+  async function applyAssist(promptId: string) {
+    if (!reply.trim()) return;
+    setAssisting(true);
+    try {
+      const d = await fetch("/api/admin/ai/transform", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId, text: reply }) }).then(r => r.json());
+      if (d.result) setReply(d.result);
+    } finally { setAssisting(false); setShowAssist(false); }
+  }
 
   async function act(payload: Record<string, unknown>) {
     setBusy(true);
@@ -545,6 +560,14 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
               ))}
             </div>
           )}
+          {showAssist && (
+            <div className="flex gap-1.5 flex-wrap">
+              {aiPrompts.length === 0 && <p className="text-[11px] text-slate-400">No AI prompts yet — add them in the AI Hub tab.</p>}
+              {aiPrompts.map(p => (
+                <button key={p.id} onClick={() => applyAssist(p.id)} disabled={assisting || !reply.trim()} className="px-2 py-1 rounded-full border border-indigo-300 text-[11px] font-bold text-indigo-600 hover:bg-indigo-50 disabled:opacity-40">✨ {p.name}</button>
+              ))}
+            </div>
+          )}
           {showButtons && (
             <div className="grid grid-cols-3 gap-2">
               {btns.map((b, i) => (
@@ -557,6 +580,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
               onChange={e => { setReply(e.target.value); if (e.target.value === "/") setShowQuick(true); }}
               onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }} />
             <button onClick={() => setShowQuick(s => !s)} title="Quick replies (canned responses)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showQuick ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>⚡</button>
+            <button onClick={() => setShowAssist(s => !s)} disabled={assisting} title="AI assist (rewrite draft)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showAssist ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-200 text-slate-500"}`}>{assisting ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨"}</button>
             <button onClick={() => setShowButtons(s => !s)} title="Add quick-reply buttons" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showButtons ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>⊞</button>
             <button onClick={sendReply} disabled={busy || !reply.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}</button>
           </div>
@@ -1246,6 +1270,182 @@ function FlowsTab() {
         ))}
         {flows.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No flows yet — create one above. Example: trigger &quot;hi&quot; → welcome buttons → course info / talk to an agent.</p>}
       </div>
+    </div>
+  );
+}
+
+// ── AI Hub: agent personas, function-calling lead capture, assist prompts ─────
+type AiAgentT = { id?: string; name: string; description: string; persona: string; constraintsText: string; productInfo: string; model: string | null; active: boolean };
+type AiParamT = { name: string; description: string; required: boolean; saveToAttribute: string };
+type AiFunctionT = { id?: string; name: string; description: string; parameters: AiParamT[]; webhookUrl: string | null; escalate: boolean; active: boolean };
+type AiPromptT = { id: string; name: string; prompt: string; active: boolean; sort: number };
+
+const EMPTY_AGENT: AiAgentT = { name: "", description: "", persona: "", constraintsText: "", productInfo: "", model: null, active: false };
+const EMPTY_FN: AiFunctionT = { name: "", description: "", parameters: [{ name: "", description: "", required: true, saveToAttribute: "" }], webhookUrl: null, escalate: false, active: true };
+
+function AiHubTab() {
+  const [agents, setAgents] = useState<AiAgentT[]>([]);
+  const [agent, setAgent] = useState<AiAgentT>(EMPTY_AGENT);
+  const [fns, setFns] = useState<AiFunctionT[]>([]);
+  const [fn, setFn] = useState<AiFunctionT | null>(null);
+  const [prompts, setPrompts] = useState<AiPromptT[]>([]);
+  const [pName, setPName] = useState(""); const [pText, setPText] = useState("");
+  const [busy, setBusy] = useState("");
+
+  const load = useCallback(() => {
+    fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAgents(d.agents ?? [])).catch(() => {});
+    fetch("/api/admin/ai/functions").then(r => r.json()).then(d => setFns(d.functions ?? [])).catch(() => {});
+    fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setPrompts(d.prompts ?? [])).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function generatePersona() {
+    if (!agent.description.trim()) return;
+    setBusy("gen");
+    try {
+      const d = await fetch("/api/admin/ai/agents/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: agent.name, description: agent.description }) }).then(r => r.json());
+      if (d.persona) setAgent(a => ({ ...a, persona: d.persona }));
+      else alert(d.error ?? "Generation failed");
+    } finally { setBusy(""); }
+  }
+  async function saveAgent() {
+    if (!agent.name.trim()) return;
+    setBusy("agent");
+    try { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(agent) }); setAgent(EMPTY_AGENT); load(); }
+    finally { setBusy(""); }
+  }
+  async function saveFn() {
+    if (!fn?.name.trim()) return;
+    setBusy("fn");
+    try { await fetch("/api/admin/ai/functions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fn) }); setFn(null); load(); }
+    finally { setBusy(""); }
+  }
+  async function addPrompt() {
+    if (!pName.trim() || !pText.trim()) return;
+    await fetch("/api/admin/ai/prompts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: pName, prompt: pText }) });
+    setPName(""); setPText(""); load();
+  }
+
+  return (
+    <div className="max-w-3xl space-y-6">
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Sparkles className="w-5 h-5" /> AI Hub</h2>
+        <p className="text-sm text-slate-500">Shape who the AI is, what data it collects mid-conversation, and the rewrite tools your team uses in the inbox.</p>
+      </div>
+
+      {/* Agents */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase">AI Agents — persona &amp; constraints</p>
+        {agents.map(a => (
+          <div key={a.id} className="flex items-center justify-between gap-2 border border-slate-100 rounded-lg px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-brand-dark">{a.name} {a.active && <span className="text-[10px] font-bold text-emerald-600">● ACTIVE</span>}</p>
+              <p className="text-[11px] text-slate-400 truncate">{a.description || "—"}</p>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              {!a.active && <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...a, active: true }) }); load(); }} className="text-[11px] font-bold text-emerald-600 border border-emerald-200 rounded-lg px-2 py-1">Activate</button>}
+              <button onClick={() => setAgent(a)} className="text-[11px] font-bold text-slate-600 border border-slate-200 rounded-lg px-2 py-1">Edit</button>
+              <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: a.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
+            </div>
+          </div>
+        ))}
+        <div className="border-t border-slate-100 pt-3 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <input className={inp} placeholder="Agent name (e.g. Asha)" value={agent.name} onChange={e => setAgent({ ...agent, name: e.target.value })} />
+            <input className={inp} placeholder="Model override (optional)" value={agent.model ?? ""} onChange={e => setAgent({ ...agent, model: e.target.value || null })} />
+          </div>
+          <div className="flex gap-2">
+            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Describe the agent's job (used to auto-generate the persona prompt)…" value={agent.description} onChange={e => setAgent({ ...agent, description: e.target.value })} />
+            <button onClick={generatePersona} disabled={busy === "gen" || !agent.description.trim()} className="self-end px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold disabled:opacity-50">
+              {busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨ Generate prompt"}
+            </button>
+          </div>
+          <textarea className={`${inp} w-full resize-none font-mono text-xs`} rows={7} placeholder="Persona & role prompt (generate above or write your own)…" value={agent.persona} onChange={e => setAgent({ ...agent, persona: e.target.value })} />
+          <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"Constraints — e.g.\nYou must NOT: give predictions, discuss pricing unless asked, sound automated.\nYou SHOULD: keep replies under 30 words."} value={agent.constraintsText} onChange={e => setAgent({ ...agent, constraintsText: e.target.value })} />
+          <textarea className={`${inp} w-full resize-none`} rows={2} placeholder="Product & service information (always available to the agent, on top of the knowledge base)" value={agent.productInfo} onChange={e => setAgent({ ...agent, productInfo: e.target.value })} />
+          <div className="flex items-center gap-3">
+            <button onClick={saveAgent} disabled={busy === "agent" || !agent.name.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50">{agent.id ? "Update agent" : "Create agent"}</button>
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={agent.active} onChange={e => setAgent({ ...agent, active: e.target.checked })} /> set active</label>
+            {agent.id && <button onClick={() => setAgent(EMPTY_AGENT)} className="text-xs text-slate-400 font-bold">cancel edit</button>}
+          </div>
+        </div>
+      </section>
+
+      {/* Functions */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-slate-400 uppercase">AI Functions — structured data capture</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">The AI calls these mid-chat once it has the details: saves to contact attributes, optionally fires a webhook, optionally hands off.</p>
+          </div>
+          <button onClick={() => setFn(EMPTY_FN)} className="px-3 py-1.5 rounded-lg bg-brand-dark text-white text-xs font-bold shrink-0"><Plus className="w-3.5 h-3.5 inline" /> Function</button>
+        </div>
+        {fns.map(f => (
+          <div key={f.id} className="flex items-center justify-between gap-2 border border-slate-100 rounded-lg px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-brand-dark font-mono">{f.name} {!f.active && <span className="text-[10px] text-slate-400">(off)</span>} {f.escalate && <span className="text-[10px] font-bold text-red-500">→ handoff</span>}</p>
+              <p className="text-[11px] text-slate-400 truncate">{f.parameters.map(pm => pm.name).join(", ")}{f.webhookUrl ? " · webhook" : ""}</p>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <button onClick={() => setFn(f)} className="text-[11px] font-bold text-slate-600 border border-slate-200 rounded-lg px-2 py-1">Edit</button>
+              <button onClick={async () => { await fetch("/api/admin/ai/functions", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
+            </div>
+          </div>
+        ))}
+        {fn && (
+          <div className="border-t border-slate-100 pt-3 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <input className={inp} placeholder="function_name (e.g. capture_lead)" value={fn.name} onChange={e => setFn({ ...fn, name: e.target.value })} />
+              <input className={inp} placeholder="Webhook URL (optional)" value={fn.webhookUrl ?? ""} onChange={e => setFn({ ...fn, webhookUrl: e.target.value || null })} />
+            </div>
+            <textarea className={`${inp} w-full resize-none`} rows={2} placeholder="When should the AI call this? (e.g. once the visitor has shared name, phone and their problem and confirmed the summary)" value={fn.description} onChange={e => setFn({ ...fn, description: e.target.value })} />
+            <p className="text-[10px] font-bold text-slate-400 uppercase">Parameters</p>
+            {fn.parameters.map((pm, i) => (
+              <div key={i} className="grid grid-cols-[1fr_1.4fr_1fr_auto_auto] gap-2 items-center">
+                <input className={inp} placeholder="param name" value={pm.name} onChange={e => setFn({ ...fn, parameters: fn.parameters.map((x, j) => j === i ? { ...x, name: e.target.value } : x) })} />
+                <input className={inp} placeholder="description for the AI" value={pm.description} onChange={e => setFn({ ...fn, parameters: fn.parameters.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} />
+                <input className={inp} placeholder="save to attribute" value={pm.saveToAttribute} onChange={e => setFn({ ...fn, parameters: fn.parameters.map((x, j) => j === i ? { ...x, saveToAttribute: e.target.value } : x) })} />
+                <label className="text-[10px] font-bold text-slate-500 flex items-center gap-1"><input type="checkbox" checked={pm.required} onChange={e => setFn({ ...fn, parameters: fn.parameters.map((x, j) => j === i ? { ...x, required: e.target.checked } : x) })} />req</label>
+                <button onClick={() => setFn({ ...fn, parameters: fn.parameters.filter((_, j) => j !== i) })} className="text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
+              </div>
+            ))}
+            <button onClick={() => setFn({ ...fn, parameters: [...fn.parameters, { name: "", description: "", required: false, saveToAttribute: "" }] })} className="text-[11px] font-bold text-brand-dark">+ parameter</button>
+            <div className="flex items-center gap-3">
+              <button onClick={saveFn} disabled={busy === "fn" || !fn.name.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50">{fn.id ? "Update function" : "Create function"}</button>
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={fn.escalate} onChange={e => setFn({ ...fn, escalate: e.target.checked })} /> hand off to human after call</label>
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={fn.active} onChange={e => setFn({ ...fn, active: e.target.checked })} /> active</label>
+              <button onClick={() => setFn(null)} className="text-xs text-slate-400 font-bold">cancel</button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Prompts */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">AI Prompts — inbox assist</p>
+          <p className="text-[11px] text-slate-400 mt-0.5">Rewrite tools your team applies to drafts in the Team Inbox composer (✨ button).</p>
+        </div>
+        <div className="flex gap-1.5 flex-wrap">
+          {[["Friendly tone", "Rewrite the text in a warm, approachable, friendly tone, as if speaking to a friend."], ["Formal tone", "Rewrite the text in a polite, professional, formal tone."], ["Fix spelling & grammar", "Fix all spelling and grammar mistakes in the text without changing its meaning."], ["Translate to Hindi", "Translate the text to conversational Hindi written in Devanagari."], ["Translate to English", "Translate the text to natural English."], ["Shorten", "Rewrite the text to be as short as possible while keeping all key information."]].map(([n, p]) => (
+            <button key={n} onClick={() => { setPName(n); setPText(p); }} className="px-2.5 py-1 rounded-full border border-slate-200 text-[11px] font-bold text-slate-600 hover:border-brand-dark">{n}</button>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <input className={`${inp} w-44`} placeholder="Name" value={pName} onChange={e => setPName(e.target.value)} />
+          <input className={`${inp} flex-1`} placeholder="Instruction (e.g. Rewrite the text in a friendly tone…)" value={pText} onChange={e => setPText(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addPrompt(); }} />
+          <button onClick={addPrompt} disabled={!pName.trim() || !pText.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50"><Plus className="w-4 h-4" /></button>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {prompts.map(p => (
+            <div key={p.id} className="flex items-center justify-between py-2 gap-3">
+              <div className="min-w-0"><span className="text-xs font-bold text-brand-dark">{p.name}</span><p className="text-xs text-slate-500 truncate">{p.prompt}</p></div>
+              <button onClick={async () => { await fetch("/api/admin/ai/prompts", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id }) }); load(); }} className="p-1.5 text-red-400 shrink-0"><Trash2 className="w-4 h-4" /></button>
+            </div>
+          ))}
+          {prompts.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No prompts yet — click a sample above to prefill.</p>}
+        </div>
+      </section>
     </div>
   );
 }
