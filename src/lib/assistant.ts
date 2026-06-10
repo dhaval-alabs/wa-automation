@@ -5,6 +5,7 @@ import {
 import { generateReply } from "./llm";
 import { sendText } from "./whatsapp";
 import { pushWaActivity } from "./leadsquared";
+import { routeMessage, recordRagAnswer } from "./router";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
@@ -39,6 +40,24 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
   try {
     const history = await getConvHistory(conversationId, 20);
+
+    // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
+    const lastUserMsg = [...history].reverse().find(m => m.role === "user")?.body ?? "";
+    let queryEmbedding: number[] | null = null;
+    if (lastUserMsg) {
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg });
+      queryEmbedding = routed.queryEmbedding;
+      if (routed.answer) {
+        const sent = await sendText(conv.phone, routed.answer);
+        if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
+        await appendConvMessage({ conversationId, role: "assistant", body: routed.answer, metaId: sent.id, source: "bot" });
+        await touchOutbound(conversationId, routed.answer);
+        void pushWaActivity({ phone: conv.phone, direction: "outbound", body: routed.answer, via: "bot" });
+        return { outcome: "sent", detail: `router:${routed.source}` };
+      }
+    }
+
+    // ── Existing RAG pipeline (unchanged) ──
     const result = await generateReply(history);
 
     if (result.escalate || !result.reply) {
@@ -58,6 +77,8 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     await appendConvMessage({ conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot" });
     await touchOutbound(conversationId, result.reply);
     void pushWaActivity({ phone: conv.phone, direction: "outbound", body: result.reply, via: "bot" });
+    // Warm the semantic cache so the next similar question skips RAG.
+    if (lastUserMsg) recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding });
     return { outcome: "sent" };
   } catch (err) {
     await reflagReply(conversationId);

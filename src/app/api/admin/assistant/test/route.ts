@@ -1,28 +1,56 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
-import { generateReply } from "@/lib/llm";
+import { generateReply, FALLBACK_REPLY } from "@/lib/llm";
 import { retrieve } from "@/lib/kb";
+import { matchFaq } from "@/lib/router/faq";
+import { cacheLookup, cacheStore } from "@/lib/router/cache";
+import { routerEnabled } from "@/lib/router";
 
 export const dynamic = "force-dynamic";
 
 // POST — dry-run the assistant on a question WITHOUT sending anything on WhatsApp.
-// Runs the full RAG pipeline (embed → retrieve → generate) so the bot can be
-// verified in the portal before going live. Body: { question }
+// Walks the same path as production: FAQ router → semantic cache → RAG fallback.
+// Body: { question, skipRouter? } — skipRouter forces the raw RAG path.
 export async function POST(req: Request) {
-  let body: { question?: string };
+  let body: { question?: string; skipRouter?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const question = body.question?.trim();
   if (!question) return NextResponse.json({ error: "question required" }, { status: 400 });
 
   try {
-    // Surface the retrieval picture alongside the answer for debuggability.
+    let queryEmbedding: number[] | null = null;
+
+    if (routerEnabled() && !body.skipRouter) {
+      const faqHit = matchFaq(question);
+      if (faqHit) {
+        return NextResponse.json({
+          reply: faqHit.faq.detailedAnswer, escalate: false, reason: null, usedChunks: 0,
+          routedBy: "faq", faqId: faqHit.faq.id, faqQuestion: faqHit.faq.question,
+          confidence: Number(faqHit.confidence.toFixed(3)), tier: faqHit.tier, retrieved: [],
+        });
+      }
+      const { hit, embedding } = await cacheLookup(question).catch(() => ({ hit: null, embedding: null }));
+      queryEmbedding = embedding;
+      if (hit) {
+        return NextResponse.json({
+          reply: hit.answer, escalate: false, reason: null, usedChunks: 0,
+          routedBy: "cache", confidence: Number(hit.similarity.toFixed(3)), retrieved: [],
+        });
+      }
+    }
+
+    // RAG fallback — surface the retrieval picture alongside the answer.
     const chunks = await retrieve(question, 6).catch(() => []);
     const result = await generateReply([{ role: "user", body: question }]);
+    if (!result.escalate && result.reply && result.reply.trim() !== FALLBACK_REPLY) {
+      void cacheStore(question, result.reply, queryEmbedding, "rag");
+    }
     return NextResponse.json({
       reply: result.reply,
       escalate: result.escalate,
       reason: result.reason ?? null,
       usedChunks: result.usedChunks,
+      routedBy: "rag",
       retrieved: chunks.map(c => ({ similarity: Number(c.similarity.toFixed(3)), preview: c.content.slice(0, 160) })),
     });
   } catch (err) {

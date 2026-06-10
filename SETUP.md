@@ -97,6 +97,25 @@ but the bot escalates everything.**
 
 ---
 
+## 2b-ii. Knowledge Router — FAQ/cache/memory before RAG
+
+Sits in front of the RAG pipeline and answers most messages without an LLM call:
+
+1. **Conversation memory** — follow-ups ("tell me more") reuse the last FAQ.
+2. **FAQ router** — in-memory index over `src/data/faq.json` (exact → phrasing →
+   weighted keyword match). Serves `detailedAnswer` directly.
+3. **Semantic cache** — `wa_semantic_cache` (pgvector); past RAG answers are
+   reused when a new question is ≥0.92 cosine-similar. Global across users.
+4. **RAG fallback** — unchanged `generateReply()`; its answers warm the cache.
+
+- Toggle: `KNOWLEDGE_ROUTER_ENABLED=false` to always use RAG.
+- Update FAQs: edit `src/data/faq.json` and redeploy (loaded at startup).
+- Observability: `GET /api/admin/router/stats?days=7` → hit rates per layer,
+  latency, estimated tokens saved. Raw events in `wa_router_events`.
+- Migration: `supabase/migrations/0005_router.sql`.
+
+---
+
 ## 2c. LeadSquared CRM — sales team messages leads on WhatsApp
 
 Lets sales agents chat with a lead on WhatsApp **without leaving LeadSquared**,
