@@ -2,11 +2,12 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed } from "lucide-react";
 
-type Tab = "broadcast" | "assistant" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts";
+type Tab = "home" | "broadcast" | "assistant" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts";
 
 const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
+  { key: "home", label: "Home", icon: <Home className="w-4 h-4" /> },
   { key: "broadcast", label: "Broadcast", icon: <Send className="w-4 h-4" /> },
   { key: "assistant", label: "AI Assistant", icon: <Bot className="w-4 h-4" /> },
   { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-4 h-4" /> },
@@ -19,7 +20,7 @@ const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
 
 export default function Admin() {
   const router = useRouter();
-  const [tab, setTab] = useState<Tab>("broadcast");
+  const [tab, setTab] = useState<Tab>("home");
 
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
@@ -43,6 +44,7 @@ export default function Admin() {
         <button onClick={logout} className="m-2 flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-white/60 hover:bg-white/10"><LogOut className="w-4 h-4" /> Sign out</button>
       </aside>
       <main className="flex-1 p-8 overflow-x-hidden">
+        {tab === "home" && <HomeTab goTo={setTab} />}
         {tab === "broadcast" && <BroadcastTab />}
         {tab === "assistant" && <AssistantTab />}
         {tab === "templates" && <TemplatesTab />}
@@ -57,6 +59,102 @@ export default function Admin() {
 }
 
 const inp = "border border-slate-300 rounded-lg px-3 py-2 text-sm";
+
+// ── Home: setup checklist + how the platform works ───────────────────────────
+interface SetupStep { ok: boolean; label: string; detail: string }
+interface SystemStatus {
+  steps: Record<string, SetupStep>;
+  completed: number;
+  totalRequired: number;
+  live: boolean;
+  router: { enabled: boolean; faqEntries: number };
+  counts: { contacts: number; kbDocuments: number; conversations: number; needsAttention: number };
+}
+
+function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const [s, setS] = useState<SystemStatus | null>(null);
+  useEffect(() => { fetch("/api/admin/system/status").then(r => r.json()).then(setS).catch(() => undefined); }, []);
+
+  const stepOrder = ["database", "ai", "knowledge", "whatsapp", "webhook", "crm"];
+  const guide: { icon: React.ReactNode; title: string; text: string; cta: string; tab: Tab }[] = [
+    { icon: <Database className="w-5 h-5" />, title: "1 · Teach the AI", text: "Upload your business docs (PDF, text, website URL) so the assistant can answer customer questions.", cta: "Add knowledge", tab: "assistant" },
+    { icon: <FlaskConical className="w-5 h-5" />, title: "2 · Test it", text: "Ask the assistant questions in the test box — no WhatsApp needed. See whether the answer came from FAQ, cache, or AI.", cta: "Test assistant", tab: "assistant" },
+    { icon: <Users className="w-5 h-5" />, title: "3 · Add contacts", text: "Import a CSV or add contacts with tags and attributes (e.g. city, course) for targeted broadcasts.", cta: "Import contacts", tab: "contacts" },
+    { icon: <Send className="w-5 h-5" />, title: "4 · Broadcast", text: "Pick an approved template, choose an audience (all / tag / attribute), and send. Replies land in the Team Inbox where the AI answers automatically.", cta: "Send a broadcast", tab: "broadcast" },
+  ];
+
+  return (
+    <div className="max-w-4xl space-y-6">
+      <div>
+        <h2 className="text-xl font-bold">Welcome 👋</h2>
+        <p className="text-sm text-slate-500 mt-1">This platform sends WhatsApp broadcasts, and an AI assistant answers replies automatically using your knowledge base. Humans take over anytime from the Team Inbox.</p>
+      </div>
+
+      {/* Setup checklist */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5">
+        <div className="flex items-center justify-between mb-1">
+          <h3 className="font-bold text-sm">Setup checklist</h3>
+          {s && (
+            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${s.live ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>
+              {s.live ? "All systems live" : `${s.completed}/${s.totalRequired} complete`}
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-slate-400 mb-3">Each item turns green when configured — fix instructions are shown inline. Full details in SETUP.md.</p>
+        {!s ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : (
+          <ul className="space-y-2">
+            {stepOrder.map(k => s.steps[k] && (
+              <li key={k} className="flex items-start gap-3">
+                {s.steps[k].ok
+                  ? <CircleCheck className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+                  : <CircleDashed className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />}
+                <div>
+                  <p className="text-sm font-semibold">{s.steps[k].label}</p>
+                  <p className="text-xs text-slate-500">{s.steps[k].detail}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* At a glance */}
+      {s && (
+        <div className="grid grid-cols-4 gap-3">
+          {[
+            { label: "Contacts", value: s.counts.contacts, tab: "contacts" as Tab },
+            { label: "Knowledge docs", value: s.counts.kbDocuments, tab: "assistant" as Tab },
+            { label: "Conversations", value: s.counts.conversations, tab: "assistant" as Tab },
+            { label: "Need attention", value: s.counts.needsAttention, tab: "assistant" as Tab },
+          ].map(c => (
+            <button key={c.label} onClick={() => goTo(c.tab)} className="bg-white border border-slate-200 rounded-2xl p-4 text-left hover:border-emerald-300">
+              <p className={`text-2xl font-extrabold ${c.label === "Need attention" && c.value > 0 ? "text-red-500" : ""}`}>{c.value}</p>
+              <p className="text-xs text-slate-500 font-medium">{c.label}</p>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* How to use */}
+      <section>
+        <h3 className="font-bold text-sm mb-3">How to use this platform</h3>
+        <div className="grid grid-cols-2 gap-3">
+          {guide.map(g => (
+            <div key={g.title} className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col">
+              <div className="flex items-center gap-2 text-emerald-600 mb-1.5">{g.icon}<p className="font-bold text-sm">{g.title}</p></div>
+              <p className="text-xs text-slate-500 flex-1">{g.text}</p>
+              <button onClick={() => goTo(g.tab)} className="mt-3 self-start text-xs font-bold text-emerald-700 flex items-center gap-1 hover:gap-2 transition-all">{g.cta} <ArrowRight className="w-3.5 h-3.5" /></button>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {s?.router.enabled && (
+        <p className="text-xs text-slate-400 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Knowledge Router active — {s.router.faqEntries} FAQs answer instantly before the AI is called.</p>
+      )}
+    </div>
+  );
+}
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 function BroadcastTab() {
