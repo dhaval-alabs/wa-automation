@@ -3,11 +3,13 @@ import { NextResponse, after } from "next/server";
 import crypto from "crypto";
 import {
   updateLogByMessageId, messageLogged, addOptout, optoutSet, upsertContacts,
-  getOrCreateConversation, appendConvMessage, touchInbound,
+  getOrCreateConversation, appendConvMessage, touchInbound, claimWelcome,
 } from "@/lib/store";
 import { sendText } from "@/lib/whatsapp";
 import { respondToConversation } from "@/lib/assistant";
 import { pushWaActivity } from "@/lib/leadsquared";
+import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours } from "@/lib/messaging-settings";
+import { loadMemory, saveMemory } from "@/lib/router/memory";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -66,13 +68,37 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   // Mirror the lead's reply onto their LeadSquared timeline (no-op when LSQ unset).
   after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead" }));
 
-  // Fire the AI reply after the 200 is returned (claimReply guards double-send).
-  if (process.env.LLM_BOT_ENABLED !== "false") {
-    after(async () => {
+  // After the 200 ack: welcome → away notice → AI reply, in that order so the
+  // greeting lands before the answer. claimReply/claimWelcome guard double-sends.
+  after(async () => {
+    try {
+      const [welcome, away] = await Promise.all([getWelcomeSetting(), getAwaySetting()]);
+
+      // First-ever message from this contact → one-time greeting.
+      if (welcome.enabled && !conv.welcomed && await claimWelcome(conv.id)) {
+        const sent = await sendText(from, welcome.text);
+        if (sent.id) await appendConvMessage({ conversationId: conv.id, role: "assistant", body: welcome.text, metaId: sent.id, source: "bot" });
+      }
+
+      // Outside working hours → away notice, at most once per 12h per conversation.
+      if (away.enabled && isOutsideWorkingHours(away)) {
+        const mem = await loadMemory(conv.id).catch(() => ({} as Awaited<ReturnType<typeof loadMemory>>));
+        const lastAway = mem.lastAwayAt ? Date.parse(mem.lastAwayAt) : 0;
+        if (Date.now() - lastAway > 12 * 3600 * 1000) {
+          const sent = await sendText(from, away.text);
+          if (sent.id) {
+            await appendConvMessage({ conversationId: conv.id, role: "assistant", body: away.text, metaId: sent.id, source: "bot" });
+            await saveMemory(conv.id, { ...mem, lastAwayAt: new Date().toISOString() });
+          }
+        }
+      }
+    } catch (e) { console.error("[webhook] welcome/away", conv.id, e); }
+
+    if (process.env.LLM_BOT_ENABLED !== "false") {
       try { await respondToConversation(conv.id); }
       catch (e) { console.error("[webhook] respond", conv.id, e); }
-    });
-  }
+    }
+  });
 }
 
 // POST — inbound messages + delivery/read status updates. Verifies signature.

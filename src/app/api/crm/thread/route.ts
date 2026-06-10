@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getConversationByPhone, getConvHistory, getContactByPhone } from "@/lib/store";
+import { getConversationByPhone, getConvHistory, getContactByPhone, listQuickReplies } from "@/lib/store";
 import { crmAuthorized } from "@/lib/crm";
 import { errorMessage } from "@/lib/errors";
 
@@ -16,14 +16,15 @@ export async function GET(req: Request) {
   if (!phone) return NextResponse.json({ error: "phone required" }, { status: 400 });
 
   try {
+    const quickReplies = await listQuickReplies().catch(() => []);
     const conversation = await getConversationByPhone(phone);
     if (!conversation) {
       const contact = await getContactByPhone(phone);
-      return NextResponse.json({ conversation: null, messages: [], contactName: contact?.name ?? "", window: "closed" });
+      return NextResponse.json({ conversation: null, messages: [], contactName: contact?.name ?? "", window: "closed", quickReplies });
     }
     const messages = await getConvHistory(conversation.id, 200);
     const windowOpen = !!conversation.lastInboundAt && Date.now() - new Date(conversation.lastInboundAt).getTime() < WINDOW_MS;
-    return NextResponse.json({ conversation, messages, window: windowOpen ? "open" : "closed" });
+    return NextResponse.json({ conversation, messages, window: windowOpen ? "open" : "closed", quickReplies });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }

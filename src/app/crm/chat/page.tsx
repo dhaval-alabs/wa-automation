@@ -20,6 +20,7 @@ function ChatPanel() {
 
   const [conv, setConv] = useState<Conv | null>(null);
   const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);
   const [windowOpen, setWindowOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -38,6 +39,7 @@ function ChatPanel() {
       if (!res.ok) { setError(d.error ?? "Failed to load"); return; }
       setConv(d.conversation);
       setMsgs(d.messages ?? []);
+      setQuickReplies(d.quickReplies ?? []);
       setWindowOpen(d.window === "open");
       setError("");
     } catch { if (initial) setError("Failed to reach server"); }
@@ -124,6 +126,13 @@ function ChatPanel() {
       {/* Composer */}
       <div className="shrink-0 border-t border-slate-200 bg-white p-3 space-y-2">
         {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
+        {windowOpen && quickReplies.length > 0 && (
+          <div className="flex gap-1.5 flex-wrap">
+            {quickReplies.map(q => (
+              <button key={q.id} onClick={() => setText(q.body)} title={q.body} className="px-2 py-1 rounded-full border border-slate-300 text-[11px] font-bold text-slate-600 hover:border-emerald-500">/{q.shortcut}</button>
+            ))}
+          </div>
+        )}
         {windowOpen ? (
           <div className="flex gap-2">
             <textarea

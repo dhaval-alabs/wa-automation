@@ -335,6 +335,9 @@ export interface Conversation {
   lastInboundAt: string | null;
   lastOutboundAt: string | null;
   needsReply: boolean;
+  labels: string[];
+  assignedTo: string | null;
+  welcomed: boolean;
   createdAt: string;
 }
 
@@ -358,6 +361,9 @@ function mapConversation(r: Record<string, unknown>): Conversation {
     lastInboundAt: (r.last_inbound_at as string | null) ?? null,
     lastOutboundAt: (r.last_outbound_at as string | null) ?? null,
     needsReply: (r.needs_reply as boolean) ?? false,
+    labels: (r.labels as string[]) ?? [],
+    assignedTo: (r.assigned_to as string | null) ?? null,
+    welcomed: (r.welcomed as boolean) ?? false,
     createdAt: r.created_at as string,
   };
 }
@@ -607,4 +613,95 @@ export async function getAnalytics(): Promise<Analytics> {
     messaging: { sentToday, totals },
     daily: [...byDay.entries()].map(([date, v]) => ({ date, ...v })),
   };
+}
+
+// ── Quick replies (canned responses) ─────────────────────────────────────────
+export interface QuickReply { id: string; shortcut: string; body: string; createdAt: string }
+
+export async function listQuickReplies(): Promise<QuickReply[]> {
+  const { data } = await db().from("wa_quick_replies").select("*").order("shortcut");
+  return (data ?? []).map(r => ({ id: r.id as string, shortcut: r.shortcut as string, body: r.body as string, createdAt: r.created_at as string }));
+}
+
+export async function createQuickReply(shortcut: string, body: string): Promise<void> {
+  const { error } = await db().from("wa_quick_replies").upsert({ shortcut: shortcut.trim().toLowerCase(), body: body.trim() }, { onConflict: "shortcut" });
+  if (error) throw error;
+}
+
+export async function deleteQuickReply(id: string): Promise<void> {
+  const { error } = await db().from("wa_quick_replies").delete().eq("id", id);
+  if (error) throw error;
+}
+
+// ── Settings (welcome message, working hours, away message) ──────────────────
+export async function getSetting<T>(key: string, fallback: T): Promise<T> {
+  const { data } = await db().from("wa_settings").select("value").eq("key", key).maybeSingle();
+  return (data?.value as T) ?? fallback;
+}
+
+export async function setSetting(key: string, value: unknown): Promise<void> {
+  const { error } = await db().from("wa_settings").upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  if (error) throw error;
+}
+
+// ── Conversation labels / assignment / welcome tracking ──────────────────────
+export async function setConvLabels(id: string, labels: string[]): Promise<void> {
+  const clean = [...new Set(labels.map(l => l.trim().toLowerCase()).filter(Boolean))].slice(0, 10);
+  const { error } = await db().from("wa_conversations").update({ labels: clean }).eq("id", id);
+  if (error) throw error;
+}
+
+export async function assignConversation(id: string, assignedTo: string | null): Promise<void> {
+  const { error } = await db().from("wa_conversations").update({ assigned_to: assignedTo?.trim() || null }).eq("id", id);
+  if (error) throw error;
+}
+
+// Atomically claims the welcome send: only the first caller gets true.
+export async function claimWelcome(id: string): Promise<boolean> {
+  const { data } = await db().from("wa_conversations").update({ welcomed: true }).eq("id", id).eq("welcomed", false).select("id");
+  return (data?.length ?? 0) > 0;
+}
+
+// ── Campaign funnel + smart retargeting ──────────────────────────────────────
+export interface CampaignFunnel {
+  total: number;
+  sent: number;        // reached Meta but no delivery receipt yet
+  delivered: number;   // delivered, not read
+  read: number;
+  failed: number;
+  skipped: number;
+}
+
+export type RetargetSegment = "delivered_not_read" | "sent_not_delivered" | "read" | "failed";
+const SEGMENT_STATUS: Record<RetargetSegment, string> = {
+  delivered_not_read: "delivered", sent_not_delivered: "sent", read: "read", failed: "failed",
+};
+
+export async function campaignFunnel(campaignId: string): Promise<CampaignFunnel> {
+  const f: CampaignFunnel = { total: 0, sent: 0, delivered: 0, read: 0, failed: 0, skipped: 0 };
+  // status column progresses sent → delivered → read, so each row counts once.
+  for (const s of ["sent", "delivered", "read", "failed", "skipped"] as const) {
+    const { count } = await db().from("wa_send_log").select("id", { count: "exact", head: true })
+      .eq("campaign_id", campaignId).eq("status", s);
+    f[s] = count ?? 0;
+  }
+  f.total = f.sent + f.delivered + f.read + f.failed + f.skipped;
+  return f;
+}
+
+// Recipients for a behavioral retarget — excludes anyone who has opted out since.
+export async function retargetRecipients(campaignId: string, segment: RetargetSegment): Promise<{ phone: string; fullName: string }[]> {
+  const { data, error } = await db().from("wa_send_log").select("phone, recipient_name")
+    .eq("campaign_id", campaignId).eq("status", SEGMENT_STATUS[segment]).limit(10000);
+  if (error) throw error;
+  const optedOut = await optoutSet();
+  const seen = new Set<string>();
+  const out: { phone: string; fullName: string }[] = [];
+  for (const r of data ?? []) {
+    const phone = (r.phone as string) ?? "";
+    if (seen.has(phone) || optedOut.has(last10(phone))) continue;
+    seen.add(phone);
+    out.push({ phone, fullName: (r.recipient_name as string) ?? "" });
+  }
+  return out;
 }

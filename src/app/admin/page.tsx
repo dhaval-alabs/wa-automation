@@ -2,9 +2,9 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck } from "lucide-react";
 
-type Tab = "home" | "broadcast" | "assistant" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts";
+type Tab = "home" | "broadcast" | "assistant" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
 
 const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: "home", label: "Home", icon: <Home className="w-4 h-4" /> },
@@ -16,6 +16,7 @@ const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: "campaigns", label: "History", icon: <History className="w-4 h-4" /> },
   { key: "automations", label: "Automations", icon: <Zap className="w-4 h-4" /> },
   { key: "optouts", label: "Opt-outs", icon: <Ban className="w-4 h-4" /> },
+  { key: "settings", label: "Settings", icon: <Settings className="w-4 h-4" /> },
 ];
 
 export default function Admin() {
@@ -50,9 +51,10 @@ export default function Admin() {
         {tab === "templates" && <TemplatesTab />}
         {tab === "analytics" && <AnalyticsTab />}
         {tab === "contacts" && <ContactsTab />}
-        {tab === "campaigns" && <CampaignsTab />}
+        {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
         {tab === "automations" && <AutomationsTab />}
         {tab === "optouts" && <OptoutsTab />}
+        {tab === "settings" && <SettingsTab />}
       </main>
     </div>
   );
@@ -172,8 +174,22 @@ function BroadcastTab() {
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retargetNote, setRetargetNote] = useState<string | null>(null);
 
   useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTemplates(d.templates ?? [])).catch(() => {}); }, []);
+
+  // A "Retarget →" click in Campaign history lands here with the segment prefilled.
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("wa_retarget");
+      if (!raw) return;
+      sessionStorage.removeItem("wa_retarget");
+      const { note, recipients } = JSON.parse(raw) as { note: string; recipients: { phone: string; fullName: string }[] };
+      setAudMode("recipients");
+      setRecipientsText(recipients.map(r => `${r.phone}${r.fullName ? "," + r.fullName : ""}`).join("\n"));
+      setRetargetNote(note);
+    } catch { /* malformed payload — start blank */ }
+  }, []);
   useEffect(() => {
     if (audMode === "recipients") { setCount(null); return; }
     fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}&key=${encodeURIComponent(attrKey)}&value=${encodeURIComponent(attrValue)}`).then(r => r.json()).then(d => setCount(d.count ?? null)).catch(() => setCount(null));
@@ -217,6 +233,13 @@ function BroadcastTab() {
   return (
     <div className="max-w-2xl space-y-5">
       <h2 className="text-xl font-extrabold text-brand-dark">Broadcast</h2>
+
+      {retargetNote && (
+        <div className="bg-sky-50 border border-sky-200 rounded-xl px-4 py-3 text-sm text-sky-800 flex items-center justify-between">
+          <span><b>{retargetNote}</b> — recipients prefilled below. Pick a template and send.</span>
+          <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setAudMode("all"); }} className="text-sky-500 font-bold">×</button>
+        </div>
+      )}
 
       <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">Who</p>
@@ -278,7 +301,7 @@ function ImageUpload({ onUploaded }: { onUploaded: (url: string) => void }) {
 
 // ── AI Assistant ───────────────────────────────────────────────────────────────
 type KbDoc = { id: string; title: string; sourceType: "pdf" | "docx" | "text" | "url"; status: "processing" | "ready" | "failed"; chunkCount: number; error?: string | null; createdAt: string };
-type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; needsReply?: boolean };
+type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null };
 
 const PIPELINE: { icon: React.ReactNode; title: string; desc: string }[] = [
   { icon: <MessageSquare className="w-5 h-5" />, title: "Inbound", desc: "Customer sends a WhatsApp message" },
@@ -303,6 +326,7 @@ function AssistantTab() {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [backendReady, setBackendReady] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
+  const [inboxFilter, setInboxFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
 
   const load = useCallback(() => {
     fetch("/api/admin/kb").then(r => { if (!r.ok) throw new Error(); return r.json(); })
@@ -379,13 +403,31 @@ function AssistantTab() {
 
       {/* Conversations / Team Inbox */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">Team inbox</p>
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <p className="text-xs font-bold text-slate-400 uppercase">Team inbox</p>
+          <div className="flex gap-1.5">
+            {([["all", "All"], ["needs_reply", "Needs reply"], ["escalated", "Escalated"], ["bot_off", "Human-handled"]] as const).map(([k, label]) => (
+              <button key={k} onClick={() => setInboxFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${inboxFilter === k ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>{label}</button>
+            ))}
+          </div>
+        </div>
         <div className="divide-y divide-slate-100">
-          {convos.map(c => (
+          {convos.filter(c =>
+            inboxFilter === "all" ? true
+            : inboxFilter === "needs_reply" ? !!c.needsReply
+            : inboxFilter === "escalated" ? c.status === "escalated"
+            : !c.botEnabled
+          ).map(c => (
             <button key={c.id} onClick={() => setSelected(c.id)} className="w-full flex items-center justify-between py-2.5 text-left hover:bg-slate-50 -mx-2 px-2 rounded-lg">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-brand-dark">{c.name || c.phone} <span className="font-mono text-[11px] text-slate-400">{c.name ? c.phone : ""}</span></p>
                 <p className="text-[11px] text-slate-500 truncate max-w-md">{c.lastMessage ?? "—"}</p>
+                {((c.labels?.length ?? 0) > 0 || c.assignedTo) && (
+                  <p className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                    {c.assignedTo && <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-600"><UserCheck className="w-3 h-3" />{c.assignedTo}</span>}
+                    {c.labels?.map(l => <span key={l} className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500">{l}</span>)}
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-3 shrink-0">
                 {c.needsReply && <span className="w-2 h-2 rounded-full bg-brand-green" title="awaiting reply" />}
@@ -412,11 +454,16 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   const [busy, setBusy] = useState(false);
   const [showButtons, setShowButtons] = useState(false);
   const [btns, setBtns] = useState<string[]>(["", "", ""]);
+  const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);
+  const [showQuick, setShowQuick] = useState(false);
+  const [labelInput, setLabelInput] = useState("");
+  const [assignInput, setAssignInput] = useState("");
 
   const load = useCallback(() => {
-    fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); }).catch(() => {});
+    fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setAssignInput(d.conversation?.assignedTo ?? ""); }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
 
   async function act(payload: Record<string, unknown>) {
     setBusy(true);
@@ -450,6 +497,34 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
           </div>
         )}
 
+        {conv && (
+          <div className="px-5 py-2.5 border-b border-slate-100 space-y-2 text-xs">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Tag className="w-3.5 h-3.5 text-slate-400" />
+              {(conv.labels ?? []).map(l => (
+                <span key={l} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">
+                  {l}
+                  <button disabled={busy} onClick={() => act({ action: "labels", labels: (conv.labels ?? []).filter(x => x !== l) })} className="text-slate-400 hover:text-red-500">×</button>
+                </span>
+              ))}
+              <input
+                className="border border-slate-200 rounded-full px-2 py-0.5 text-[11px] w-24 focus:outline-none focus:border-brand-dark"
+                placeholder="+ label" value={labelInput} onChange={e => setLabelInput(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && labelInput.trim()) { act({ action: "labels", labels: [...(conv.labels ?? []), labelInput.trim()] }); setLabelInput(""); } }}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-slate-400" />
+              <input
+                className="border border-slate-200 rounded-full px-2 py-0.5 text-[11px] w-44 focus:outline-none focus:border-brand-dark"
+                placeholder="assign to (name/email)" value={assignInput} onChange={e => setAssignInput(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") act({ action: "assign", assignedTo: assignInput.trim() || null }); }}
+              />
+              {conv.assignedTo && <button disabled={busy} onClick={() => { act({ action: "assign", assignedTo: null }); setAssignInput(""); }} className="text-slate-400 hover:text-red-500 font-bold">unassign</button>}
+            </div>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2 bg-slate-50">
           {messages.map(m => (
             <div key={m.id} className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-white border border-slate-200 self-start" : "bg-brand-green/20 ml-auto"}`}>
@@ -461,6 +536,13 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
         </div>
 
         <div className="px-5 py-3 border-t border-slate-200 space-y-2">
+          {showQuick && quickReplies.length > 0 && (
+            <div className="flex gap-1.5 flex-wrap max-h-24 overflow-y-auto">
+              {quickReplies.map(q => (
+                <button key={q.id} onClick={() => { setReply(q.body); setShowQuick(false); }} title={q.body} className="px-2 py-1 rounded-full border border-slate-200 text-[11px] font-bold text-slate-600 hover:border-brand-dark">/{q.shortcut}</button>
+              ))}
+            </div>
+          )}
           {showButtons && (
             <div className="grid grid-cols-3 gap-2">
               {btns.map((b, i) => (
@@ -469,7 +551,10 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
             </div>
           )}
           <div className="flex items-end gap-2">
-            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type a manual reply…" value={reply} onChange={e => setReply(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }} />
+            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type a manual reply… (type / for quick replies)" value={reply}
+              onChange={e => { setReply(e.target.value); if (e.target.value === "/") setShowQuick(true); }}
+              onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }} />
+            <button onClick={() => setShowQuick(s => !s)} title="Quick replies (canned responses)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showQuick ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>⚡</button>
             <button onClick={() => setShowButtons(s => !s)} title="Add quick-reply buttons" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showButtons ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>⊞</button>
             <button onClick={sendReply} disabled={busy || !reply.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}</button>
           </div>
@@ -808,18 +893,81 @@ function ContactsTab() {
   );
 }
 
-// ── Campaign history ──────────────────────────────────────────────────────────
-function CampaignsTab() {
+// ── Campaign history + funnel + smart retargeting ─────────────────────────────
+type Funnel = { total: number; sent: number; delivered: number; read: number; failed: number; skipped: number };
+
+function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [campaigns, setCampaigns] = useState<{ id: string; templateName: string; status: string; totalRecipients: number; sentCount: number; failedCount: number; createdAt: string }[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const [funnels, setFunnels] = useState<Record<string, Funnel>>({});
+  const [retargeting, setRetargeting] = useState(false);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCampaigns(d.campaigns ?? [])).catch(() => {}); }, []);
+
+  function toggle(id: string) {
+    const next = open === id ? null : id;
+    setOpen(next);
+    if (next && !funnels[next]) {
+      fetch(`/api/admin/campaigns/${next}/funnel`).then(r => r.json()).then(d => { if (d.funnel) setFunnels(f => ({ ...f, [next]: d.funnel })); }).catch(() => {});
+    }
+  }
+
+  // Pull the segment's recipients and jump to Broadcast prefilled (AiSensy-style retargeting).
+  async function retarget(campaignId: string, segment: string, label: string) {
+    setRetargeting(true);
+    try {
+      const d = await fetch(`/api/admin/campaigns/${campaignId}/funnel?segment=${segment}`).then(r => r.json());
+      const recipients: { phone: string; fullName: string }[] = d.recipients ?? [];
+      if (!recipients.length) { alert(`No recipients in "${label}".`); return; }
+      sessionStorage.setItem("wa_retarget", JSON.stringify({ note: `Retarget: ${label} (${recipients.length} recipients)`, recipients }));
+      goTo("broadcast");
+    } finally { setRetargeting(false); }
+  }
+
+  const FUNNEL_ROWS: { key: keyof Funnel; label: string; color: string; segment?: string; segLabel?: string }[] = [
+    { key: "read", label: "Read", color: "bg-emerald-500", segment: "read", segLabel: "read but not replied" },
+    { key: "delivered", label: "Delivered, not read", color: "bg-sky-400", segment: "delivered_not_read", segLabel: "delivered but not read" },
+    { key: "sent", label: "Sent, no receipt", color: "bg-slate-300", segment: "sent_not_delivered", segLabel: "sent but not delivered" },
+    { key: "failed", label: "Failed", color: "bg-red-400", segment: "failed", segLabel: "failed" },
+    { key: "skipped", label: "Skipped (opt-out/cap)", color: "bg-amber-300" },
+  ];
+
   return (
     <div className="max-w-3xl space-y-4">
-      <h2 className="text-xl font-extrabold text-brand-dark">Campaign history</h2>
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark">Campaign history</h2>
+        <p className="text-sm text-slate-500">Click a campaign to see its delivery funnel and re-broadcast to a behavioral segment.</p>
+      </div>
       <div className="space-y-2">
         {campaigns.map(c => (
-          <div key={c.id} className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between">
-            <div><p className="font-mono text-sm font-semibold text-brand-dark">{c.templateName}</p><p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()}</p></div>
-            <div className="text-right text-xs text-slate-600"><span className="px-2 py-0.5 rounded-full bg-slate-100 font-semibold">{c.status}</span><p className="mt-1">{c.sentCount}/{c.totalRecipients} sent{c.failedCount ? ` · ${c.failedCount} failed` : ""}</p></div>
+          <div key={c.id} className="bg-white rounded-xl border border-slate-200">
+            <button onClick={() => toggle(c.id)} className="w-full p-4 flex items-center justify-between text-left">
+              <div><p className="font-mono text-sm font-semibold text-brand-dark">{c.templateName}</p><p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()}</p></div>
+              <div className="text-right text-xs text-slate-600"><span className="px-2 py-0.5 rounded-full bg-slate-100 font-semibold">{c.status}</span><p className="mt-1">{c.sentCount}/{c.totalRecipients} sent{c.failedCount ? ` · ${c.failedCount} failed` : ""}</p></div>
+            </button>
+            {open === c.id && (
+              <div className="px-4 pb-4 border-t border-slate-100 pt-3 space-y-2">
+                {!funnels[c.id] ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : funnels[c.id].total === 0 ? (
+                  <p className="text-xs text-slate-400">No delivery data logged for this campaign.</p>
+                ) : FUNNEL_ROWS.map(row => {
+                  const f = funnels[c.id];
+                  const n = f[row.key];
+                  const pct = f.total ? Math.round((n / f.total) * 100) : 0;
+                  return (
+                    <div key={row.key} className="flex items-center gap-2 text-xs">
+                      <span className="w-32 shrink-0 text-slate-500 font-medium">{row.label}</span>
+                      <div className="flex-1 bg-slate-100 rounded-full h-4 overflow-hidden"><div className={`${row.color} h-full rounded-full`} style={{ width: `${pct}%` }} /></div>
+                      <span className="w-14 text-right font-bold text-slate-600">{n} · {pct}%</span>
+                      {row.segment && n > 0 && (
+                        <button disabled={retargeting} onClick={() => retarget(c.id, row.segment!, row.segLabel!)}
+                          className="shrink-0 px-2 py-0.5 rounded-full border border-brand-dark text-brand-dark font-bold hover:bg-brand-dark hover:text-white">
+                          Retarget →
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         ))}
         {campaigns.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No campaigns yet.</p>}
@@ -907,6 +1055,126 @@ function OptoutsTab() {
         {list.map(o => <div key={o.phone} className="flex items-center justify-between px-4 py-2.5 text-sm"><span className="font-mono">{o.phone}</span><button onClick={() => remove(o.phone)} className="text-xs text-red-500 hover:underline">Remove</button></div>)}
         {list.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No opt-outs.</p>}
       </div>
+    </div>
+  );
+}
+
+// ── Settings: welcome + away messages, quick replies ──────────────────────────
+type WelcomeS = { enabled: boolean; text: string };
+type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
+
+function SettingsTab() {
+  const [welcome, setWelcome] = useState<WelcomeS | null>(null);
+  const [away, setAway] = useState<AwayS | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);
+  const [qrShortcut, setQrShortcut] = useState("");
+  const [qrBody, setQrBody] = useState("");
+
+  const loadQr = useCallback(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
+  useEffect(() => {
+    fetch("/api/admin/settings").then(r => r.json()).then(d => { setWelcome(d.welcome); setAway(d.away); }).catch(() => {});
+    loadQr();
+  }, [loadQr]);
+
+  async function save() {
+    if (!welcome || !away) return;
+    setSaving(true);
+    try {
+      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ welcome, away }) });
+      setSavedAt(Date.now());
+    } finally { setSaving(false); }
+  }
+
+  async function addQr() {
+    if (!qrShortcut.trim() || !qrBody.trim()) return;
+    await fetch("/api/admin/quick-replies", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shortcut: qrShortcut, body: qrBody }) });
+    setQrShortcut(""); setQrBody(""); loadQr();
+  }
+
+  return (
+    <div className="max-w-2xl space-y-5">
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark">Settings</h2>
+        <p className="text-sm text-slate-500">Automatic messages and canned responses for the team inbox.</p>
+      </div>
+
+      {/* Welcome message */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-slate-400 uppercase">Welcome message</p>
+            <p className="text-xs text-slate-500 mt-0.5">Sent once, the first time a contact ever messages you (before the AI answers).</p>
+          </div>
+          {welcome && (
+            <button onClick={() => setWelcome({ ...welcome, enabled: !welcome.enabled })}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${welcome.enabled ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+              {welcome.enabled ? "ON" : "OFF"}
+            </button>
+          )}
+        </div>
+        {welcome ? (
+          <textarea className={`${inp} w-full resize-none`} rows={3} value={welcome.text} onChange={e => setWelcome({ ...welcome, text: e.target.value })} />
+        ) : <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
+      </section>
+
+      {/* Away message */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-slate-400 uppercase">Away message (outside working hours)</p>
+            <p className="text-xs text-slate-500 mt-0.5">Sent at most once per 12h per conversation. The AI keeps answering either way.</p>
+          </div>
+          {away && (
+            <button onClick={() => setAway({ ...away, enabled: !away.enabled })}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${away.enabled ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+              {away.enabled ? "ON" : "OFF"}
+            </button>
+          )}
+        </div>
+        {away ? (
+          <>
+            <textarea className={`${inp} w-full resize-none`} rows={3} value={away.text} onChange={e => setAway({ ...away, text: e.target.value })} />
+            <div className="flex items-center gap-2 text-sm text-slate-600">
+              <span>Working hours:</span>
+              <input type="number" min={0} max={23} className={`${inp} w-20`} value={away.startHour} onChange={e => setAway({ ...away, startHour: parseInt(e.target.value) || 0 })} />
+              <span>to</span>
+              <input type="number" min={0} max={24} className={`${inp} w-20`} value={away.endHour} onChange={e => setAway({ ...away, endHour: parseInt(e.target.value) || 0 })} />
+              <span className="text-xs text-slate-400">(IST, 24h format)</span>
+            </div>
+          </>
+        ) : <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
+      </section>
+
+      <button onClick={save} disabled={saving || !welcome || !away} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-60">
+        {saving ? <Loader2 className="w-4 h-4 animate-spin inline" /> : savedAt && Date.now() - savedAt < 3000 ? "Saved ✓" : "Save messages"}
+      </button>
+
+      {/* Quick replies */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">Quick replies (canned responses)</p>
+          <p className="text-xs text-slate-500 mt-0.5">Available in the Team Inbox composer (⚡ or type /) and the CRM chat panel.</p>
+        </div>
+        <div className="flex gap-2">
+          <input className={`${inp} w-32`} placeholder="shortcut" value={qrShortcut} onChange={e => setQrShortcut(e.target.value)} />
+          <input className={`${inp} flex-1`} placeholder="Reply text…" value={qrBody} onChange={e => setQrBody(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addQr(); }} />
+          <button onClick={addQr} disabled={!qrShortcut.trim() || !qrBody.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50"><Plus className="w-4 h-4" /></button>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {quickReplies.map(q => (
+            <div key={q.id} className="flex items-center justify-between py-2 gap-3">
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-brand-dark">/{q.shortcut}</span>
+                <p className="text-xs text-slate-500 truncate">{q.body}</p>
+              </div>
+              <button onClick={() => fetch("/api/admin/quick-replies", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: q.id }) }).then(loadQr)} className="p-1.5 text-red-400 hover:text-red-600 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+            </div>
+          ))}
+          {quickReplies.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No quick replies yet — add shortcuts like "fees", "location", "demo".</p>}
+        </div>
+      </section>
     </div>
   );
 }

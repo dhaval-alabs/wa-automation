@@ -43,21 +43,20 @@ complexity.
    `/api/admin/system/status` probes every integration and shows
    green/amber steps with fix instructions + a 4-step "how to use" guide.
 
-### Phase 2 — inbox parity (small, high value)
-2. **Quick replies (canned responses)**: saved snippets table + picker in
-   ThreadPanel and /crm/chat. ~½ day.
-3. **Welcome + away messages**: settings (working hours, greeting text);
-   webhook sends greeting on first-ever inbound, away message outside hours
-   (both bypass the AI). ~½ day.
-4. **Conversation labels + agent assignment**: `labels text[]`, `assigned_to`
-   on wa_conversations, filter chips in inbox. ~1 day. (Full RBAC later.)
+### Phase 2 — inbox parity (DONE 2026-06-10)
+2. ✅ **Quick replies**: wa_quick_replies + Settings tab CRUD; ⚡ picker in
+   ThreadPanel (or type /) and chips in /crm/chat.
+3. ✅ **Welcome + away messages**: Settings tab toggles; webhook sends greeting
+   on first-ever inbound (atomic claimWelcome), away notice outside working
+   hours (once/12h per conversation). AI keeps answering either way.
+4. ✅ **Conversation labels + agent assignment**: chips + assign in ThreadPanel,
+   shown in inbox list with filters (All / Needs reply / Escalated / Human-handled).
 
-### Phase 3 — campaign intelligence (AiSensy's core)
-5. **Campaign funnel view**: we already log sent/delivered/read per recipient
-   in wa_send_log — render the funnel per campaign in History. ~½ day.
-6. **Smart retargeting**: "Re-send to delivered-but-not-read" button on a
-   campaign → builds recipient list from wa_send_log statuses → new campaign
-   prefilled. ~1 day. Biggest marketing win available.
+### Phase 3 — campaign intelligence (DONE 2026-06-10)
+5. ✅ **Campaign funnel view**: click a campaign in History → Read / Delivered /
+   Sent / Failed / Skipped bars from wa_send_log.
+6. ✅ **Smart retargeting**: "Retarget →" on any funnel segment prefills the
+   Broadcast tab with that segment's recipients (opt-outs excluded).
 7. **Scheduled + recurring campaigns**: scheduling exists; add recurrence rule.
 
 ### Phase 4 — automation builder (large)

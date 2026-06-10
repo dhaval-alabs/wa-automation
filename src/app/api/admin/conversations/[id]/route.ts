@@ -2,7 +2,7 @@ export const maxDuration = 30;
 import { NextResponse } from "next/server";
 import {
   getConversation, getConvHistory, appendConvMessage, touchOutbound,
-  setConversationStatus, setBotEnabled, type ConvStatus,
+  setConversationStatus, setBotEnabled, setConvLabels, assignConversation, type ConvStatus,
 } from "@/lib/store";
 import { sendText, sendButtons } from "@/lib/whatsapp";
 import { pushWaActivity } from "@/lib/leadsquared";
@@ -29,7 +29,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 //   { action: "bot", enabled }           → toggle the per-conversation bot
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean };
+  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const conv = await getConversation(id);
@@ -56,6 +56,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
     if (body.action === "bot" && typeof body.enabled === "boolean") {
       await setBotEnabled(id, body.enabled);
+      return NextResponse.json({ success: true });
+    }
+    if (body.action === "labels" && Array.isArray(body.labels)) {
+      await setConvLabels(id, body.labels);
+      return NextResponse.json({ success: true });
+    }
+    if (body.action === "assign") {
+      await assignConversation(id, body.assignedTo ?? null);
       return NextResponse.json({ success: true });
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });

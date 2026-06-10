@@ -10,6 +10,7 @@ export interface ConvMemory {
   lastFaqId?: number;
   lastCategory?: string;
   lastIntent?: string;
+  lastAwayAt?: string;   // last time the away-message was sent (webhook dedup)
   updatedAt?: string;
 }
 
