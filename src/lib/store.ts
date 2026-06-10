@@ -99,10 +99,37 @@ export async function upsertContacts(
   return { inserted, skipped: rows.length - inserted };
 }
 
-export async function listContacts(opts: { tag?: string | null; search?: string | null; limit?: number; offset?: number } = {}): Promise<{ data: Contact[]; total: number }> {
+export interface ContactAttrFilter { key: string; op: "is" | "is_not" | "contains"; value: string }
+
+export async function listContacts(opts: {
+  tag?: string | null; search?: string | null; limit?: number; offset?: number;
+  createdFrom?: string | null; createdTo?: string | null;
+  seenFrom?: string | null; seenTo?: string | null;     // last inbound message window
+  attrs?: ContactAttrFilter[];
+} = {}): Promise<{ data: Contact[]; total: number }> {
   let q = db().from("contacts").select("*", { count: "exact" }).order("created_at", { ascending: false });
   if (opts.tag) q = q.contains("tags", [opts.tag]);
   if (opts.search) q = q.or(`name.ilike.%${opts.search}%,phone.ilike.%${opts.search}%`);
+  if (opts.createdFrom) q = q.gte("created_at", opts.createdFrom);
+  if (opts.createdTo) q = q.lte("created_at", opts.createdTo);
+  for (const a of opts.attrs ?? []) {
+    const key = a.key.trim();
+    if (!key) continue;
+    if (a.op === "is") q = q.contains("attributes", { [key]: a.value });
+    else if (a.op === "is_not") q = q.not("attributes", "cs", JSON.stringify({ [key]: a.value }));
+    else q = q.ilike(`attributes->>${key}`, `%${a.value}%`);
+  }
+  // "Last seen" lives on conversations (last inbound message), so resolve the
+  // matching phones first and narrow contacts to them.
+  if (opts.seenFrom || opts.seenTo) {
+    let cq = db().from("wa_conversations").select("phone").not("last_inbound_at", "is", null);
+    if (opts.seenFrom) cq = cq.gte("last_inbound_at", opts.seenFrom);
+    if (opts.seenTo) cq = cq.lte("last_inbound_at", opts.seenTo);
+    const { data: convs } = await cq.limit(1000);
+    const phones = [...new Set((convs ?? []).map(c => digits(c.phone as string)))];
+    if (phones.length === 0) return { data: [], total: 0 };
+    q = q.in("phone", phones);
+  }
   const limit = Math.min(500, opts.limit ?? 100);
   q = q.range(opts.offset ?? 0, (opts.offset ?? 0) + limit - 1);
   const { data, error, count } = await q;

@@ -1298,6 +1298,89 @@ function AnalyticsTab() {
 // ── Contacts ─────────────────────────────────────────────────────────────────
 type ContactRow = { id: string; phone: string; name: string; email: string | null; tags: string[]; status: string; source: string | null; createdAt: string };
 
+// ── Advanced filters (AiSensy-style) ──
+type AttrFilter = { key: string; op: "is" | "is_not" | "contains"; value: string };
+type AdvFilters = { seenFrom: string; seenTo: string; createdFrom: string; createdTo: string; attrs: AttrFilter[] };
+const EMPTY_ADV: AdvFilters = { seenFrom: "", seenTo: "", createdFrom: "", createdTo: "", attrs: [] };
+const advActive = (a: AdvFilters) => !!(a.seenFrom || a.seenTo || a.createdFrom || a.createdTo || a.attrs.some(x => x.key.trim()));
+
+// ── CSV upload + auto column mapping ──
+type ImportRow = { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> };
+
+// Minimal CSV parser — handles quoted fields and CRLF.
+function parseCsvText(text: string): string[][] {
+  const rows: string[][] = [];
+  let cur = "", row: string[] = [], inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQ) {
+      if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
+      else cur += ch;
+    } else if (ch === '"') inQ = true;
+    else if (ch === ",") { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur); cur = "";
+      if (row.some(c => c.trim() !== "")) rows.push(row);
+      row = [];
+    } else cur += ch;
+  }
+  row.push(cur);
+  if (row.some(c => c.trim() !== "")) rows.push(row);
+  return rows;
+}
+
+const CSV_COL: Record<string, string[]> = {
+  phone: ["phone", "mobile", "mobile number", "mobile_no", "whatsapp", "whatsapp number", "number", "contact", "contact number", "phone number", "msisdn"],
+  name: ["name", "full name", "fullname", "first name", "contact name", "customer name", "lead name"],
+  email: ["email", "e-mail", "email id", "email address"],
+  tags: ["tags", "tag", "labels", "label", "groups", "segment"],
+};
+const looksLikePhone = (s: string) => /^\+?\d[\d\s()-]{7,}$/.test(s.trim());
+
+// Auto-detects the header row and maps columns: known headers → fields, every
+// other headed column → a contact attribute. Headerless files fall back to
+// positional phone,name,tags.
+function mapCsvRows(cells: string[][]): { rows: ImportRow[]; mapping: string[] } {
+  if (!cells.length) return { rows: [], mapping: [] };
+  const head = cells[0].map(c => c.trim().toLowerCase());
+  const find = (names: string[]) => head.findIndex(h => names.includes(h));
+  let pi = find(CSV_COL.phone);
+  let ni = find(CSV_COL.name);
+  const ei = find(CSV_COL.email);
+  let ti = find(CSV_COL.tags);
+  const hasHeader = pi >= 0 || ni >= 0 || ei >= 0 || ti >= 0 || !looksLikePhone(cells[0][0] ?? "");
+  if (pi < 0) pi = 0;
+  if (!hasHeader) { if (ni < 0) ni = 1; if (ti < 0) ti = 2; }
+
+  const attrCols: { idx: number; key: string }[] = [];
+  if (hasHeader) {
+    cells[0].forEach((h, idx) => {
+      if (idx !== pi && idx !== ni && idx !== ei && idx !== ti && h.trim()) attrCols.push({ idx, key: h.trim() });
+    });
+  }
+  const dataRows = hasHeader ? cells.slice(1) : cells;
+  const rows: ImportRow[] = dataRows.map(r => {
+    const attributes: Record<string, string> = {};
+    for (const a of attrCols) { const v = (r[a.idx] ?? "").trim(); if (v) attributes[a.key] = v; }
+    return {
+      phone: (r[pi] ?? "").trim(),
+      name: ni >= 0 ? (r[ni] ?? "").trim() : "",
+      email: ei >= 0 ? ((r[ei] ?? "").trim() || undefined) : undefined,
+      tags: ti >= 0 ? (r[ti] ?? "").split(/[;|]/).map(t => t.trim()).filter(Boolean) : [],
+      ...(Object.keys(attributes).length ? { attributes } : {}),
+    };
+  }).filter(r => looksLikePhone(r.phone));
+  const mapping = [
+    `phone ← ${hasHeader ? `"${cells[0][pi]?.trim() || "column 1"}"` : "column 1"}`,
+    ni >= 0 ? `name ← ${hasHeader ? `"${cells[0][ni]?.trim()}"` : "column 2"}` : null,
+    ei >= 0 ? `email ← "${cells[0][ei]?.trim()}"` : null,
+    ti >= 0 ? `tags ← ${hasHeader ? `"${cells[0][ti]?.trim()}"` : "column 3"}` : null,
+    ...attrCols.map(a => `attribute "${a.key}"`),
+  ].filter(Boolean) as string[];
+  return { rows, mapping };
+}
+
 function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [contacts, setContacts] = useState<ContactRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -1313,7 +1396,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [addPhone, setAddPhone] = useState("");
   const [addName, setAddName] = useState("");
   const [addTags, setAddTags] = useState("");
-  const [csv, setCsv] = useState("");
+  const [csvPreview, setCsvPreview] = useState<{ fileName: string; rows: ImportRow[]; mapping: string[]; skipped: number } | null>(null);
+  const [adv, setAdv] = useState<AdvFilters>(EMPTY_ADV);          // draft (being edited)
+  const [applied, setApplied] = useState<AdvFilters>(EMPTY_ADV);  // active (drives the query)
   const [importing, setImporting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [quota, setQuota] = useState<{ sentToday: number } | null>(null);
@@ -1323,10 +1408,16 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const load = useCallback(() => {
     const params = new URLSearchParams({ search, offset: String(offset), limit: String(perPage) });
     if (tagFilter.trim()) params.set("tag", tagFilter.trim());
+    if (applied.createdFrom) params.set("createdFrom", applied.createdFrom);
+    if (applied.createdTo) params.set("createdTo", applied.createdTo);
+    if (applied.seenFrom) params.set("seenFrom", applied.seenFrom);
+    if (applied.seenTo) params.set("seenTo", applied.seenTo);
+    const attrs = applied.attrs.filter(a => a.key.trim());
+    if (attrs.length) params.set("attrs", JSON.stringify(attrs));
     fetch(`/api/admin/contacts?${params}`).then(r => r.json()).then(d => { setContacts(d.contacts ?? []); setTotal(d.total ?? 0); }).catch(() => {});
-  }, [search, tagFilter, offset, perPage]);
+  }, [search, tagFilter, offset, perPage, applied]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, perPage]);
+  useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, perPage, applied]);
   useEffect(() => {
     fetch("/api/admin/analytics").then(r => r.json()).then(d => { if (d?.messaging) setQuota({ sentToday: d.messaging.sentToday ?? 0 }); }).catch(() => {});
   }, []);
@@ -1357,13 +1448,13 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     a.download = "contacts.csv"; a.click(); URL.revokeObjectURL(a.href);
   }
 
-  async function importRows(rows: { phone: string; name?: string; tags?: string[] }[]) {
+  async function importRows(rows: ImportRow[]) {
     setImporting(true); setMsg(null);
     try {
       const res = await fetch("/api/admin/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contacts: rows }) });
       const d = await res.json();
       setMsg(res.ok ? `Imported ${d.inserted}, skipped ${d.skipped} (duplicates/invalid).` : (d.error || "Import failed"));
-      if (res.ok) { setCsv(""); setAddPhone(""); setAddName(""); setAddTags(""); load(); }
+      if (res.ok) { setCsvPreview(null); setAddPhone(""); setAddName(""); setAddTags(""); load(); }
       return res.ok;
     } finally { setImporting(false); }
   }
@@ -1374,15 +1465,28 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (ok) setShowAdd(false);
   }
 
-  function importCsv() {
-    // CSV columns: phone,name,tags (tags separated by ;)
-    const rows = csv.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
-      const [phone, name, tags] = line.split(",");
-      return { phone: (phone ?? "").trim(), name: (name ?? "").trim(), tags: (tags ?? "").split(";").map(t => t.trim()).filter(Boolean) };
-    }).filter(r => r.phone);
-    if (rows.length === 0) { setMsg("No valid rows (need phone in first column)."); return; }
-    importRows(rows);
+  // CSV file picked — parse, auto-map columns, show the preview for confirmation.
+  async function onCsvFile(f: File) {
+    setMsg(null);
+    try {
+      const cells = parseCsvText(await f.text());
+      const { rows, mapping } = mapCsvRows(cells);
+      const dataCount = Math.max(0, cells.length - (rows.length === cells.length ? 0 : 1));
+      if (!rows.length) { setMsg("No rows with a valid phone number found in this file."); setCsvPreview(null); return; }
+      setCsvPreview({ fileName: f.name, rows, mapping, skipped: Math.max(0, dataCount - rows.length) });
+    } catch { setMsg("Could not read that file — make sure it's a CSV."); }
   }
+
+  // Quick-range helpers for the filter chips.
+  const isoDaysAgo = (n: number) => new Date(Date.now() - n * 86400000).toISOString();
+  const isoStartOf = (unit: "day" | "week" | "month") => {
+    const d = new Date(); d.setHours(0, 0, 0, 0);
+    if (unit === "week") d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    if (unit === "month") d.setDate(1);
+    return d.toISOString();
+  };
+  const setAdvField = (patch: Partial<AdvFilters>) => setAdv(a => ({ ...a, ...patch }));
+  const setAttr = (i: number, patch: Partial<AttrFilter>) => setAdv(a => ({ ...a, attrs: a.attrs.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
 
   const page = Math.floor(offset / perPage) + 1;
   const lastPage = Math.max(1, Math.ceil(total / perPage));
@@ -1400,8 +1504,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       <div className="flex items-center gap-2 flex-wrap">
         <input className={`${inp} w-64`} placeholder="Search name or mobile number" value={search} onChange={e => setSearch(e.target.value)} />
-        <button onClick={() => setShowFilter(v => !v)} className={`${toolbarBtn} ${showFilter || tagFilter || statusFilter !== "all" ? "border-brand-dark text-brand-dark" : ""}`}>
-          <Filter className="w-4 h-4" /> Filter
+        <button onClick={() => setShowFilter(v => !v)} className={`${toolbarBtn} ${showFilter || tagFilter || statusFilter !== "all" || advActive(applied) ? "border-brand-dark text-brand-dark" : ""}`}>
+          <Filter className="w-4 h-4" /> Filter{advActive(applied) ? " ·" : ""}
         </button>
         <div className="flex-1" />
         <button onClick={broadcastSelected} disabled={selected.size === 0}
@@ -1413,25 +1517,83 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         <button onClick={exportCsv} className={toolbarBtn} title="Export selected (or current view) as CSV"><Download className="w-4 h-4" /> Export</button>
       </div>
 
-      {showFilter && (
-        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-end gap-3 flex-wrap">
-          <div>
-            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tag</p>
-            <input className={inp} placeholder="e.g. leads" value={tagFilter} onChange={e => setTagFilter(e.target.value)} />
+      {showFilter && (() => {
+        const chip = "px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-500 hover:bg-slate-50";
+        const dateVal = (s: string) => (s ? s.slice(0, 10) : "");
+        const endOfDay = (d: string) => (d ? `${d}T23:59:59` : "");
+        return (
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
+                Last Seen
+                {(adv.seenFrom || adv.seenTo) && <button onClick={() => setAdvField({ seenFrom: "", seenTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button className={chip} onClick={() => setAdvField({ seenFrom: isoDaysAgo(1), seenTo: "" })}>In 24hr</button>
+                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("week"), seenTo: "" })}>This Week</button>
+                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("month"), seenTo: "" })}>This Month</button>
+                <input type="date" className={inp} value={dateVal(adv.seenFrom)} onChange={e => setAdvField({ seenFrom: e.target.value })} />
+                <input type="date" className={inp} value={dateVal(adv.seenTo)} onChange={e => setAdvField({ seenTo: endOfDay(e.target.value) })} />
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
+                Created At
+                {(adv.createdFrom || adv.createdTo) && <button onClick={() => setAdvField({ createdFrom: "", createdTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("day"), createdTo: "" })}>Today</button>
+                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("week"), createdTo: "" })}>This Week</button>
+                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("month"), createdTo: "" })}>This Month</button>
+                <input type="date" className={inp} value={dateVal(adv.createdFrom)} onChange={e => setAdvField({ createdFrom: e.target.value })} />
+                <input type="date" className={inp} value={dateVal(adv.createdTo)} onChange={e => setAdvField({ createdTo: endOfDay(e.target.value) })} />
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5">Attributes</p>
+              <div className="space-y-2">
+                {adv.attrs.map((a, i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <input className={`${inp} w-44`} placeholder="attribute, e.g. course" value={a.key} onChange={e => setAttr(i, { key: e.target.value })} />
+                    <select className={`${inp} w-28`} value={a.op} onChange={e => setAttr(i, { op: e.target.value as AttrFilter["op"] })}>
+                      <option value="is">is</option>
+                      <option value="is_not">is not</option>
+                      <option value="contains">contains</option>
+                    </select>
+                    <input className={`${inp} flex-1 max-w-xs`} placeholder="value, e.g. Data Analytics" value={a.value} onChange={e => setAttr(i, { value: e.target.value })} />
+                    {i < adv.attrs.length - 1 && <span className="text-xs text-slate-400 font-semibold">and</span>}
+                    <button onClick={() => setAdv(x => ({ ...x, attrs: x.attrs.filter((_, j) => j !== i) }))} className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
+                  </div>
+                ))}
+                <button onClick={() => setAdv(x => ({ ...x, attrs: [...x.attrs, { key: "", op: "is", value: "" }] }))} className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline">
+                  <Plus className="w-3.5 h-3.5" /> Add condition
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-end gap-3 flex-wrap pt-1 border-t border-slate-100">
+              <div className="pt-3">
+                <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tag</p>
+                <input className={inp} placeholder="e.g. leads" value={tagFilter} onChange={e => setTagFilter(e.target.value)} />
+              </div>
+              <div className="pt-3">
+                <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Status</p>
+                <select className={inp} value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
+                  <option value="all">All</option>
+                  <option value="active">Active</option>
+                  <option value="optedout">Opted out</option>
+                </select>
+              </div>
+              <div className="flex-1" />
+              <button onClick={() => setApplied(adv)} className="px-5 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold">Apply</button>
+              <button onClick={() => { setAdv(EMPTY_ADV); setApplied(EMPTY_ADV); setTagFilter(""); setStatusFilter("all"); }}
+                className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-red-500">Clear All</button>
+            </div>
           </div>
-          <div>
-            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Status</p>
-            <select className={inp} value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
-              <option value="all">All</option>
-              <option value="active">Active</option>
-              <option value="optedout">Opted out</option>
-            </select>
-          </div>
-          {(tagFilter || statusFilter !== "all") && (
-            <button onClick={() => { setTagFilter(""); setStatusFilter("all"); }} className="text-xs font-semibold text-slate-400 hover:text-red-500 pb-2.5">Clear filters</button>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {showAdd && (
         <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-end gap-2 flex-wrap">
@@ -1445,13 +1607,49 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       )}
 
       {showImport && (
-        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
-          <p className="text-[11px] font-bold text-slate-400 uppercase">Bulk import — CSV: phone, name, tags (tags separated by ;)</p>
-          <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha, webinar-june;hot\n919812345678, Ravi, webinar-june"} value={csv} onChange={e => setCsv(e.target.value)} />
-          <button onClick={importCsv} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-            {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Import
-          </button>
-          <p className="text-[11px] text-slate-400">Duplicates (by phone) are skipped.</p>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+          <p className="text-[11px] font-bold text-slate-400 uppercase">Bulk import — upload a CSV, columns are mapped automatically</p>
+          {!csvPreview ? (
+            <>
+              <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-xl py-8 cursor-pointer hover:border-brand-dark/50 hover:bg-slate-50"
+                onDragOver={e => e.preventDefault()}
+                onDrop={e => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) onCsvFile(f); }}>
+                <UploadCloud className="w-8 h-8 text-slate-300" />
+                <span className="text-sm font-semibold text-slate-500">Drop your CSV here or click to browse</span>
+                <span className="text-[11px] text-slate-400">We auto-detect phone, name, email & tags columns — every other column becomes a contact attribute</span>
+                <input type="file" accept=".csv,text/csv" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) onCsvFile(f); e.target.value = ""; }} />
+              </label>
+              <p className="text-[11px] text-slate-400">Duplicates (by phone) are skipped. Tags inside a cell can be separated by <code className="bg-slate-100 px-1 rounded">;</code></p>
+            </>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-bold text-brand-dark">{csvPreview.fileName} — {csvPreview.rows.length.toLocaleString()} contacts ready{csvPreview.skipped > 0 ? `, ${csvPreview.skipped} rows skipped (no valid phone)` : ""}</p>
+                <button onClick={() => setCsvPreview(null)} className="p-1.5 text-slate-400 hover:text-red-500"><X className="w-4 h-4" /></button>
+              </div>
+              <div className="flex gap-1.5 flex-wrap">
+                {csvPreview.mapping.map(m => <span key={m} className="px-2 py-0.5 rounded-full bg-brand-green/10 text-brand-dark text-[11px] font-semibold">{m}</span>)}
+              </div>
+              <div className="border border-slate-100 rounded-lg overflow-hidden">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-400 text-left"><tr><th className="px-3 py-1.5">Phone</th><th className="px-3 py-1.5">Name</th><th className="px-3 py-1.5">Tags</th><th className="px-3 py-1.5">Attributes</th></tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {csvPreview.rows.slice(0, 3).map((r, i) => (
+                      <tr key={i}>
+                        <td className="px-3 py-1.5 font-mono">{r.phone}</td>
+                        <td className="px-3 py-1.5">{r.name || "—"}</td>
+                        <td className="px-3 py-1.5">{r.tags?.join(", ") || "—"}</td>
+                        <td className="px-3 py-1.5 text-slate-400">{r.attributes ? Object.entries(r.attributes).map(([k, v]) => `${k}: ${v}`).join(" · ") : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <button onClick={() => importRows(csvPreview.rows)} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+                {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Import {csvPreview.rows.length.toLocaleString()} contacts
+              </button>
+            </div>
+          )}
         </div>
       )}
 
