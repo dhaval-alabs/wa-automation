@@ -10,6 +10,7 @@ export interface Contact {
   name: string;
   email: string | null;
   tags: string[];
+  attributes: Record<string, string>;
   status: "active" | "optedout";
   source: string | null;
   createdAt: string;
@@ -22,7 +23,7 @@ export interface Campaign {
   languageCode: string;
   variables: string[];
   headerImageUrl: string | null;
-  audience: { mode: "all" | "tag" | "recipients"; tag?: string } | null;
+  audience: { mode: "all" | "tag" | "recipients" | "attribute"; tag?: string; key?: string; value?: string } | null;
   status: CampaignStatus;
   totalRecipients: number;
   sentCount: number;
@@ -73,6 +74,7 @@ function mapContact(r: Record<string, unknown>): Contact {
     name: (r.name as string) ?? "",
     email: (r.email as string | null) ?? null,
     tags: (r.tags as string[]) ?? [],
+    attributes: (r.attributes as Record<string, string>) ?? {},
     status: r.status as Contact["status"],
     source: (r.source as string | null) ?? null,
     createdAt: r.created_at as string,
@@ -81,11 +83,11 @@ function mapContact(r: Record<string, unknown>): Contact {
 
 // ── Contacts ──────────────────────────────────────────────────────────────────
 export async function upsertContacts(
-  rows: { phone: string; name?: string; email?: string; tags?: string[] }[],
+  rows: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[],
   source = "import",
 ): Promise<{ inserted: number; skipped: number }> {
   const clean = rows
-    .map(r => ({ phone: digits(r.phone), name: (r.name ?? "").trim(), email: r.email?.trim() || null, tags: r.tags ?? [], status: "active", source }))
+    .map(r => ({ phone: digits(r.phone), name: (r.name ?? "").trim(), email: r.email?.trim() || null, tags: r.tags ?? [], attributes: r.attributes ?? {}, status: "active", source }))
     .filter(r => r.phone.length >= 10);
   if (clean.length === 0) return { inserted: 0, skipped: rows.length };
   const { data, error } = await db()
@@ -109,12 +111,20 @@ export async function listContacts(opts: { tag?: string | null; search?: string 
 }
 
 // Recipients for a broadcast audience (active contacts only).
-export async function recipientsForAudience(audience: { mode: "all" | "tag"; tag?: string }): Promise<{ phone: string; fullName: string }[]> {
+export async function recipientsForAudience(audience: { mode: "all" | "tag" | "attribute"; tag?: string; key?: string; value?: string }): Promise<{ phone: string; fullName: string }[]> {
   let q = db().from("contacts").select("phone, name").eq("status", "active");
   if (audience.mode === "tag" && audience.tag) q = q.contains("tags", [audience.tag]);
+  if (audience.mode === "attribute" && audience.key) q = q.contains("attributes", { [audience.key]: audience.value ?? "" });
   const { data, error } = await q.limit(50000);
   if (error) throw error;
   return (data ?? []).map(r => ({ phone: r.phone as string, fullName: (r.name as string) ?? "" }));
+}
+
+// Merge attributes into an existing contact (does not overwrite unrelated keys).
+export async function setContactAttributes(phone: string, attributes: Record<string, string>): Promise<void> {
+  const c = await getContactByPhone(phone);
+  if (!c) return;
+  await db().from("contacts").update({ attributes: { ...c.attributes, ...attributes } }).eq("id", c.id);
 }
 
 export async function getContactByPhone(phone: string): Promise<Contact | null> {
@@ -309,4 +319,285 @@ export async function getDueScheduledSends(limit = 150): Promise<{ id: string; c
 
 export async function markScheduled(id: string, status: "sent" | "skipped" | "failed", error?: string): Promise<void> {
   await db().from("wa_scheduled_sends").update({ status, error: error ?? null, processed_at: new Date().toISOString() }).eq("id", id);
+}
+
+// ── Conversations (two-way / AI assistant) ────────────────────────────────────
+export type ConvStatus = "active" | "paused" | "escalated";
+
+export interface Conversation {
+  id: string;
+  phone: string;
+  contactId: string | null;
+  name: string;
+  status: ConvStatus;
+  botEnabled: boolean;
+  lastMessage: string | null;
+  lastInboundAt: string | null;
+  lastOutboundAt: string | null;
+  needsReply: boolean;
+  createdAt: string;
+}
+
+export interface ConvMessage {
+  id: string;
+  role: "user" | "assistant";
+  body: string;
+  source: "inbound" | "bot" | "agent";
+  createdAt: string;
+}
+
+function mapConversation(r: Record<string, unknown>): Conversation {
+  return {
+    id: r.id as string,
+    phone: r.phone as string,
+    contactId: (r.contact_id as string | null) ?? null,
+    name: (r.name as string) ?? "",
+    status: (r.status as ConvStatus) ?? "active",
+    botEnabled: (r.bot_enabled as boolean) ?? true,
+    lastMessage: (r.last_message as string | null) ?? null,
+    lastInboundAt: (r.last_inbound_at as string | null) ?? null,
+    lastOutboundAt: (r.last_outbound_at as string | null) ?? null,
+    needsReply: (r.needs_reply as boolean) ?? false,
+    createdAt: r.created_at as string,
+  };
+}
+
+// Find-or-create by phone. Keeps the latest name if provided.
+export async function getOrCreateConversation(phone: string, name?: string): Promise<Conversation> {
+  const p = digits(phone);
+  const existing = await db().from("wa_conversations").select("*").eq("phone", p).maybeSingle();
+  if (existing.data) {
+    if (name && name.trim() && !(existing.data as Record<string, unknown>).name) {
+      await db().from("wa_conversations").update({ name: name.trim() }).eq("phone", p);
+    }
+    return mapConversation(existing.data as Record<string, unknown>);
+  }
+  const contact = await getContactByPhone(p);
+  const { data, error } = await db().from("wa_conversations").insert({
+    phone: p, name: (name ?? contact?.name ?? "").trim(), contact_id: contact?.id ?? null,
+  }).select().single();
+  if (error) {
+    // Race: another inbound created it first — re-read.
+    const retry = await db().from("wa_conversations").select("*").eq("phone", p).single();
+    return mapConversation(retry.data as Record<string, unknown>);
+  }
+  return mapConversation(data as Record<string, unknown>);
+}
+
+export async function getConversation(id: string): Promise<Conversation | null> {
+  const { data } = await db().from("wa_conversations").select("*").eq("id", id).maybeSingle();
+  return data ? mapConversation(data as Record<string, unknown>) : null;
+}
+
+export async function listConversations(opts: { status?: ConvStatus | null; limit?: number } = {}): Promise<Conversation[]> {
+  let q = db().from("wa_conversations").select("*").order("last_inbound_at", { ascending: false, nullsFirst: false }).limit(Math.min(200, opts.limit ?? 100));
+  if (opts.status) q = q.eq("status", opts.status);
+  const { data } = await q;
+  return (data ?? []).map(r => mapConversation(r as Record<string, unknown>));
+}
+
+export async function appendConvMessage(p: { conversationId: string; role: "user" | "assistant"; body: string; metaId?: string | null; source: "inbound" | "bot" | "agent" }): Promise<void> {
+  const { error } = await db().from("wa_conv_messages").insert({
+    conversation_id: p.conversationId, role: p.role, body: p.body,
+    meta_message_id: p.metaId ?? null, source: p.source,
+  });
+  // Duplicate meta_message_id (webhook retry) is expected — swallow unique violations.
+  if (error && error.code !== "23505") throw error;
+}
+
+export async function getConvHistory(conversationId: string, limit = 20): Promise<ConvMessage[]> {
+  const { data } = await db().from("wa_conv_messages")
+    .select("id, role, body, source, created_at")
+    .eq("conversation_id", conversationId)
+    .order("created_at", { ascending: false }).limit(limit);
+  const rows = (data ?? []).reverse();
+  return rows.map(r => ({ id: r.id as string, role: r.role as "user" | "assistant", body: r.body as string, source: (r.source as ConvMessage["source"]) ?? "bot", createdAt: r.created_at as string }));
+}
+
+// Already-logged check (idempotency before doing LLM work on a retried webhook).
+export async function messageLogged(metaId: string): Promise<boolean> {
+  const { count } = await db().from("wa_conv_messages").select("*", { count: "exact", head: true }).eq("meta_message_id", metaId);
+  return (count ?? 0) > 0;
+}
+
+export async function setConversationStatus(id: string, status: ConvStatus): Promise<void> {
+  await db().from("wa_conversations").update({ status }).eq("id", id);
+}
+
+export async function setBotEnabled(id: string, enabled: boolean): Promise<void> {
+  await db().from("wa_conversations").update({ bot_enabled: enabled }).eq("id", id);
+}
+
+export async function touchInbound(id: string, lastMessage: string): Promise<void> {
+  await db().from("wa_conversations").update({
+    last_inbound_at: new Date().toISOString(), last_message: lastMessage.slice(0, 280), needs_reply: true,
+  }).eq("id", id);
+}
+
+export async function touchOutbound(id: string, lastMessage: string): Promise<void> {
+  await db().from("wa_conversations").update({
+    last_outbound_at: new Date().toISOString(), last_message: lastMessage.slice(0, 280), needs_reply: false,
+  }).eq("id", id);
+}
+
+// Atomically claim a conversation for replying: flips needs_reply true→false and
+// returns true only to the caller that won. Prevents the worker + cron sweep from
+// both replying to the same inbound message.
+export async function claimReply(id: string): Promise<boolean> {
+  const { data } = await db().from("wa_conversations")
+    .update({ needs_reply: false }).eq("id", id).eq("needs_reply", true).select("id");
+  return (data?.length ?? 0) > 0;
+}
+
+// Re-flag a conversation for reply (e.g. when a claimed reply attempt failed).
+export async function reflagReply(id: string): Promise<void> {
+  await db().from("wa_conversations").update({ needs_reply: true }).eq("id", id);
+}
+
+// Conversations with an unanswered inbound (cron fallback for dropped reply jobs).
+export async function conversationsNeedingReply(limit = 20): Promise<Conversation[]> {
+  const { data } = await db().from("wa_conversations").select("*")
+    .eq("needs_reply", true).eq("status", "active").eq("bot_enabled", true)
+    .order("last_inbound_at", { ascending: true }).limit(limit);
+  return (data ?? []).map(r => mapConversation(r as Record<string, unknown>));
+}
+
+// ── Knowledge base (RAG) ──────────────────────────────────────────────────────
+export type KbStatus = "processing" | "ready" | "failed";
+export type KbSourceType = "pdf" | "docx" | "text" | "url";
+
+export interface KbDocument {
+  id: string;
+  title: string;
+  sourceType: KbSourceType;
+  sourceRef: string | null;
+  status: KbStatus;
+  error: string | null;
+  chunkCount: number;
+  createdAt: string;
+}
+
+function mapDocument(r: Record<string, unknown>): KbDocument {
+  return {
+    id: r.id as string,
+    title: r.title as string,
+    sourceType: r.source_type as KbSourceType,
+    sourceRef: (r.source_ref as string | null) ?? null,
+    status: r.status as KbStatus,
+    error: (r.error as string | null) ?? null,
+    chunkCount: (r.chunk_count as number) ?? 0,
+    createdAt: r.created_at as string,
+  };
+}
+
+export async function createDocument(p: { title: string; sourceType: KbSourceType; sourceRef?: string | null }): Promise<KbDocument> {
+  const { data, error } = await db().from("kb_documents").insert({
+    title: p.title, source_type: p.sourceType, source_ref: p.sourceRef ?? null, status: "processing",
+  }).select().single();
+  if (error) throw error;
+  return mapDocument(data as Record<string, unknown>);
+}
+
+export async function setDocStatus(id: string, status: KbStatus, extra: { chunkCount?: number; error?: string | null } = {}): Promise<void> {
+  const row: Record<string, unknown> = { status };
+  if (extra.chunkCount !== undefined) row.chunk_count = extra.chunkCount;
+  if (extra.error !== undefined) row.error = extra.error;
+  await db().from("kb_documents").update(row).eq("id", id);
+}
+
+export async function listDocuments(): Promise<KbDocument[]> {
+  const { data } = await db().from("kb_documents").select("*").order("created_at", { ascending: false }).limit(200);
+  return (data ?? []).map(r => mapDocument(r as Record<string, unknown>));
+}
+
+export async function deleteDocument(id: string): Promise<void> {
+  await db().from("kb_documents").delete().eq("id", id);   // chunks cascade
+}
+
+// Replace a document's chunks (delete-then-insert) so re-ingest doesn't duplicate.
+export async function replaceChunks(documentId: string, chunks: { content: string; embedding: number[] }[]): Promise<number> {
+  await db().from("kb_chunks").delete().eq("document_id", documentId);
+  if (chunks.length === 0) return 0;
+  const rows = chunks.map((c, i) => ({ document_id: documentId, chunk_index: i, content: c.content, embedding: c.embedding }));
+  // Insert in batches to stay under request-size limits.
+  for (let i = 0; i < rows.length; i += 100) {
+    const { error } = await db().from("kb_chunks").insert(rows.slice(i, i + 100));
+    if (error) throw error;
+  }
+  return rows.length;
+}
+
+export async function matchChunks(queryEmbedding: number[], k = 6): Promise<{ content: string; documentId: string; similarity: number }[]> {
+  const { data, error } = await db().rpc("match_kb_chunks", { query_embedding: queryEmbedding, match_count: k });
+  if (error) throw error;
+  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, similarity: r.similarity as number }));
+}
+
+// ── Analytics ─────────────────────────────────────────────────────────────────
+export interface Analytics {
+  contacts: { active: number; optedOut: number };
+  campaigns: { total: number; automations: number };
+  conversations: { total: number; active: number; escalated: number; needsReply: number };
+  kb: { documents: number; ready: number };
+  messaging: { sentToday: number; totals: { sent: number; delivered: number; read: number; failed: number } };
+  daily: { date: string; sent: number; delivered: number; read: number; failed: number }[];
+}
+
+async function countWhere(table: string, filters: Record<string, unknown> = {}): Promise<number> {
+  let q = db().from(table).select("*", { count: "exact", head: true });
+  for (const [col, val] of Object.entries(filters)) q = q.eq(col, val);
+  const { count } = await q;
+  return count ?? 0;
+}
+
+export async function getAnalytics(): Promise<Analytics> {
+  const since = new Date(); since.setDate(since.getDate() - 13); since.setHours(0, 0, 0, 0);
+  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+
+  const [active, optedOut, campaignsTotal, automations, convTotal, convActive, convEscalated, convNeedsReply, kbTotal, kbReady] = await Promise.all([
+    countWhere("contacts", { status: "active" }),
+    countWhere("wa_optouts"),
+    countWhere("wa_campaigns", { auto_send_enabled: false }),
+    countWhere("wa_campaigns", { auto_send_enabled: true }),
+    countWhere("wa_conversations"),
+    countWhere("wa_conversations", { status: "active" }),
+    countWhere("wa_conversations", { status: "escalated" }),
+    countWhere("wa_conversations", { needs_reply: true }),
+    countWhere("kb_documents"),
+    countWhere("kb_documents", { status: "ready" }),
+  ]);
+
+  // Last 14 days of send-log rows, aggregated per day in JS (internal-tool scale).
+  const { data: logRows } = await db().from("wa_send_log")
+    .select("status, sent_at").gte("sent_at", since.toISOString())
+    .order("sent_at", { ascending: false }).limit(20000);
+
+  const byDay = new Map<string, { sent: number; delivered: number; read: number; failed: number }>();
+  for (let i = 0; i < 14; i++) {
+    const d = new Date(since); d.setDate(since.getDate() + i);
+    byDay.set(d.toISOString().slice(0, 10), { sent: 0, delivered: 0, read: 0, failed: 0 });
+  }
+  const totals = { sent: 0, delivered: 0, read: 0, failed: 0 };
+  let sentToday = 0;
+  for (const r of logRows ?? []) {
+    const day = (r.sent_at as string).slice(0, 10);
+    const bucket = byDay.get(day);
+    const s = r.status as string;
+    // read implies delivered implies sent
+    const inc = (k: "sent" | "delivered" | "read" | "failed") => { if (bucket) bucket[k]++; totals[k]++; };
+    if (s === "read") { inc("sent"); inc("delivered"); inc("read"); }
+    else if (s === "delivered") { inc("sent"); inc("delivered"); }
+    else if (s === "sent") inc("sent");
+    else if (s === "failed") inc("failed");
+    if (s !== "failed" && s !== "skipped" && new Date(r.sent_at as string) >= todayStart) sentToday++;
+  }
+
+  return {
+    contacts: { active, optedOut },
+    campaigns: { total: campaignsTotal, automations },
+    conversations: { total: convTotal, active: convActive, escalated: convEscalated, needsReply: convNeedsReply },
+    kb: { documents: kbTotal, ready: kbReady },
+    messaging: { sentToday, totals },
+    daily: [...byDay.entries()].map(([date, v]) => ({ date, ...v })),
+  };
 }

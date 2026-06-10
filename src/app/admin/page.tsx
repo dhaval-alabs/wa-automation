@@ -2,12 +2,15 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical } from "lucide-react";
 
-type Tab = "broadcast" | "contacts" | "campaigns" | "automations" | "optouts";
+type Tab = "broadcast" | "assistant" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts";
 
 const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: "broadcast", label: "Broadcast", icon: <Send className="w-4 h-4" /> },
+  { key: "assistant", label: "AI Assistant", icon: <Bot className="w-4 h-4" /> },
+  { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-4 h-4" /> },
+  { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
   { key: "contacts", label: "Contacts", icon: <Users className="w-4 h-4" /> },
   { key: "campaigns", label: "History", icon: <History className="w-4 h-4" /> },
   { key: "automations", label: "Automations", icon: <Zap className="w-4 h-4" /> },
@@ -41,6 +44,9 @@ export default function Admin() {
       </aside>
       <main className="flex-1 p-8 overflow-x-hidden">
         {tab === "broadcast" && <BroadcastTab />}
+        {tab === "assistant" && <AssistantTab />}
+        {tab === "templates" && <TemplatesTab />}
+        {tab === "analytics" && <AnalyticsTab />}
         {tab === "contacts" && <ContactsTab />}
         {tab === "campaigns" && <CampaignsTab />}
         {tab === "automations" && <AutomationsTab />}
@@ -54,8 +60,10 @@ const inp = "border border-slate-300 rounded-lg px-3 py-2 text-sm";
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 function BroadcastTab() {
-  const [audMode, setAudMode] = useState<"all" | "tag" | "recipients">("all");
+  const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "recipients">("all");
   const [tag, setTag] = useState("");
+  const [attrKey, setAttrKey] = useState("");
+  const [attrValue, setAttrValue] = useState("");
   const [recipientsText, setRecipientsText] = useState("");
   const [templateName, setTemplateName] = useState("");
   const [languageCode, setLanguageCode] = useState("en_US");
@@ -70,8 +78,8 @@ function BroadcastTab() {
   useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTemplates(d.templates ?? [])).catch(() => {}); }, []);
   useEffect(() => {
     if (audMode === "recipients") { setCount(null); return; }
-    fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}`).then(r => r.json()).then(d => setCount(d.count ?? null)).catch(() => setCount(null));
-  }, [audMode, tag]);
+    fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}&key=${encodeURIComponent(attrKey)}&value=${encodeURIComponent(attrValue)}`).then(r => r.json()).then(d => setCount(d.count ?? null)).catch(() => setCount(null));
+  }, [audMode, tag, attrKey, attrValue]);
 
   function parseRecipients() {
     return recipientsText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
@@ -93,7 +101,12 @@ function BroadcastTab() {
         headerImageUrl: headerImageUrl.trim() || null,
       };
       if (audMode === "recipients") body.recipients = parseRecipients();
-      else body.audience = { mode: audMode, tag: audMode === "tag" ? tag.trim() : undefined };
+      else body.audience = {
+        mode: audMode,
+        tag: audMode === "tag" ? tag.trim() : undefined,
+        key: audMode === "attribute" ? attrKey.trim() : undefined,
+        value: audMode === "attribute" ? attrValue.trim() : undefined,
+      };
       const res = await fetch("/api/admin/broadcast", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json();
       if (!res.ok || !d.success) setError(d.error || "Failed"); else setResult(d.message);
@@ -109,14 +122,20 @@ function BroadcastTab() {
 
       <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">Who</p>
-        <div className="flex gap-2">
-          {(["all", "tag", "recipients"] as const).map(m => (
+        <div className="flex gap-2 flex-wrap">
+          {(["all", "tag", "attribute", "recipients"] as const).map(m => (
             <button key={m} onClick={() => setAudMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${audMode === m ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-600"}`}>
-              {m === "all" ? "All contacts" : m === "tag" ? "By tag" : "Paste list"}
+              {m === "all" ? "All contacts" : m === "tag" ? "By tag" : m === "attribute" ? "By attribute" : "Paste list"}
             </button>
           ))}
         </div>
         {audMode === "tag" && <input className={`${inp} w-full`} placeholder="tag (e.g. webinar-june)" value={tag} onChange={e => setTag(e.target.value)} />}
+        {audMode === "attribute" && (
+          <div className="grid grid-cols-2 gap-2">
+            <input className={inp} placeholder="attribute key (e.g. city)" value={attrKey} onChange={e => setAttrKey(e.target.value)} />
+            <input className={inp} placeholder="value (e.g. Mumbai)" value={attrValue} onChange={e => setAttrValue(e.target.value)} />
+          </div>
+        )}
         {audMode === "recipients"
           ? <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha\n919812345678, Ravi"} value={recipientsText} onChange={e => setRecipientsText(e.target.value)} />
           : <p className="text-sm text-slate-600">{recipientCount === null ? "—" : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> active contacts will receive this.</>}</p>}
@@ -156,6 +175,476 @@ function ImageUpload({ onUploaded }: { onUploaded: (url: string) => void }) {
         try { const fd = new FormData(); fd.append("file", f); const r = await fetch("/api/upload", { method: "POST", body: fd }); const d = await r.json(); if (d.url) onUploaded(d.url); } finally { setBusy(false); e.currentTarget.value = ""; }
       }} />
     </label>
+  );
+}
+
+// ── AI Assistant ───────────────────────────────────────────────────────────────
+type KbDoc = { id: string; title: string; sourceType: "pdf" | "docx" | "text" | "url"; status: "processing" | "ready" | "failed"; chunkCount: number; error?: string | null; createdAt: string };
+type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; needsReply?: boolean };
+
+const PIPELINE: { icon: React.ReactNode; title: string; desc: string }[] = [
+  { icon: <MessageSquare className="w-5 h-5" />, title: "Inbound", desc: "Customer sends a WhatsApp message" },
+  { icon: <Database className="w-5 h-5" />, title: "Retrieve", desc: "Search business docs (pgvector) for relevant context" },
+  { icon: <Sparkles className="w-5 h-5" />, title: "Draft", desc: "Gemini drafts a reply grounded in that context" },
+  { icon: <ShieldCheck className="w-5 h-5" />, title: "Guardrails", desc: "Opt-out, grounding & escalation checks" },
+  { icon: <Send className="w-5 h-5" />, title: "Reply", desc: "Delivered on WhatsApp (within 24h window)" },
+];
+
+function statusBadge(s: string) {
+  const map: Record<string, string> = {
+    ready: "bg-brand-green/15 text-brand-dark", active: "bg-brand-green/15 text-brand-dark",
+    processing: "bg-amber-100 text-amber-700", paused: "bg-slate-100 text-slate-600",
+    failed: "bg-red-100 text-red-700", escalated: "bg-red-100 text-red-700",
+  };
+  return `px-2 py-0.5 rounded-full text-[11px] font-semibold ${map[s] ?? "bg-slate-100 text-slate-600"}`;
+}
+
+function AssistantTab() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [docs, setDocs] = useState<KbDoc[]>([]);
+  const [convos, setConvos] = useState<Conversation[]>([]);
+  const [backendReady, setBackendReady] = useState(true);
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    fetch("/api/admin/kb").then(r => { if (!r.ok) throw new Error(); return r.json(); })
+      .then(d => { setDocs(d.documents ?? []); setEnabled(d.botEnabled ?? null); setBackendReady(true); })
+      .catch(() => setBackendReady(false));
+    fetch("/api/admin/conversations").then(r => r.ok ? r.json() : { conversations: [] })
+      .then(d => setConvos(d.conversations ?? [])).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  return (
+    <div className="max-w-4xl space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI Assistant</h2>
+          <p className="text-sm text-slate-500">Gemini auto-replies to inbound WhatsApp messages, grounded in your business documents.</p>
+        </div>
+        <span className={statusBadge(enabled ? "active" : enabled === false ? "paused" : "processing")}>
+          {enabled === null ? "status unknown" : enabled ? "● live" : "○ paused"}
+        </span>
+      </div>
+
+      {!backendReady && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">
+          <b>Backend not wired yet.</b> This view shows the planned flow. The knowledge base and conversations populate once the assistant backend (migrations + Gemini + webhook) is built — see <code className="bg-amber-100 px-1 rounded">AUTOMATION-PLAN.md</code>.
+        </div>
+      )}
+
+      {/* Pipeline */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5">
+        <p className="text-xs font-bold text-slate-400 uppercase mb-4">How a reply is produced</p>
+        <div className="flex items-stretch gap-1 overflow-x-auto">
+          {PIPELINE.map((s, i) => (
+            <div key={s.title} className="flex items-stretch gap-1 shrink-0">
+              <div className="w-36 shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col gap-1.5">
+                <div className="flex items-center gap-2 text-brand-dark font-bold text-sm">{s.icon}{s.title}</div>
+                <p className="text-[11px] leading-snug text-slate-500">{s.desc}</p>
+              </div>
+              {i < PIPELINE.length - 1 && <div className="flex items-center text-slate-300"><ArrowRight className="w-4 h-4" /></div>}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Test the assistant (no WhatsApp send) */}
+      <TestAssistantBox />
+
+      {/* Knowledge base */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-slate-400 uppercase">Knowledge base</p>
+          <span className="text-xs text-slate-400">{docs.length} document{docs.length === 1 ? "" : "s"}</span>
+        </div>
+        <KbAddForm onAdded={load} disabled={!backendReady} />
+        <div className="divide-y divide-slate-100 border-t border-slate-100 pt-1">
+          {docs.map(d => (
+            <div key={d.id} className="flex items-center justify-between py-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {d.sourceType === "url" ? <Globe className="w-4 h-4 text-slate-400 shrink-0" /> : <FileText className="w-4 h-4 text-slate-400 shrink-0" />}
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-brand-dark truncate">{d.title}</p>
+                  <p className="text-[11px] text-slate-400">{d.sourceType.toUpperCase()} · {d.chunkCount} chunks{d.error ? ` · ${d.error}` : ""}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <span className={statusBadge(d.status)}>{d.status}</span>
+                <button onClick={() => fetch("/api/admin/kb", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: d.id }) }).then(load).catch(() => {})} className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+              </div>
+            </div>
+          ))}
+          {docs.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No documents yet — add PDFs, text, or a URL above to ground the assistant.</p>}
+        </div>
+      </section>
+
+      {/* Conversations / Team Inbox */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase">Team inbox</p>
+        <div className="divide-y divide-slate-100">
+          {convos.map(c => (
+            <button key={c.id} onClick={() => setSelected(c.id)} className="w-full flex items-center justify-between py-2.5 text-left hover:bg-slate-50 -mx-2 px-2 rounded-lg">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-brand-dark">{c.name || c.phone} <span className="font-mono text-[11px] text-slate-400">{c.name ? c.phone : ""}</span></p>
+                <p className="text-[11px] text-slate-500 truncate max-w-md">{c.lastMessage ?? "—"}</p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {c.needsReply && <span className="w-2 h-2 rounded-full bg-brand-green" title="awaiting reply" />}
+                <span className={statusBadge(c.status)}>{c.status}</span>
+                <span className={`text-[11px] font-semibold ${c.botEnabled ? "text-brand-dark" : "text-slate-400"}`}>{c.botEnabled ? "bot on" : "bot off"}</span>
+              </div>
+            </button>
+          ))}
+          {convos.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No conversations yet. Inbound WhatsApp messages will appear here as the assistant replies.</p>}
+        </div>
+      </section>
+
+      {selected && <ThreadPanel id={selected} onClose={() => setSelected(null)} onChanged={load} />}
+    </div>
+  );
+}
+
+type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string };
+
+function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+  const [conv, setConv] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<ThreadMessage[]>([]);
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [showButtons, setShowButtons] = useState(false);
+  const [btns, setBtns] = useState<string[]>(["", "", ""]);
+
+  const load = useCallback(() => {
+    fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); }).catch(() => {});
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
+
+  async function act(payload: Record<string, unknown>) {
+    setBusy(true);
+    try { await fetch(`/api/admin/conversations/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); load(); onChanged(); }
+    finally { setBusy(false); }
+  }
+  async function sendReply() {
+    if (!reply.trim()) return;
+    const buttons = btns.map(b => b.trim()).filter(Boolean);
+    await act({ action: "reply", body: reply.trim(), ...(buttons.length ? { buttons } : {}) });
+    setReply(""); setBtns(["", "", ""]); setShowButtons(false);
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={onClose}>
+      <div className="w-full max-w-md bg-white h-full flex flex-col shadow-xl" onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="min-w-0">
+            <p className="font-bold text-brand-dark truncate">{conv?.name || conv?.phone || "Conversation"}</p>
+            {conv && <p className="font-mono text-[11px] text-slate-400">{conv.phone}</p>}
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 text-sm">Close</button>
+        </div>
+
+        {conv && (
+          <div className="px-5 py-3 border-b border-slate-100 flex items-center gap-2 flex-wrap text-xs">
+            <span className={statusBadge(conv.status)}>{conv.status}</span>
+            <button disabled={busy} onClick={() => act({ action: "bot", enabled: !conv.botEnabled })} className="px-2 py-1 rounded-lg border border-slate-200 font-semibold text-slate-600">{conv.botEnabled ? "Turn bot off" : "Turn bot on"}</button>
+            {conv.status !== "escalated" && <button disabled={busy} onClick={() => act({ action: "status", status: "escalated" })} className="px-2 py-1 rounded-lg border border-red-200 text-red-600 font-semibold">Escalate</button>}
+            {conv.status !== "active" && <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} className="px-2 py-1 rounded-lg border border-slate-200 text-slate-600 font-semibold">Mark active</button>}
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2 bg-slate-50">
+          {messages.map(m => (
+            <div key={m.id} className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-white border border-slate-200 self-start" : "bg-brand-green/20 ml-auto"}`}>
+              <p className="whitespace-pre-wrap break-words">{m.body}</p>
+              <p className="text-[10px] text-slate-400 mt-1">{m.source}{m.role === "assistant" && m.source === "bot" ? " · AI" : ""} · {new Date(m.createdAt).toLocaleTimeString()}</p>
+            </div>
+          ))}
+          {messages.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No messages.</p>}
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-200 space-y-2">
+          {showButtons && (
+            <div className="grid grid-cols-3 gap-2">
+              {btns.map((b, i) => (
+                <input key={i} className={`${inp} text-xs`} maxLength={20} placeholder={`Button ${i + 1}`} value={b} onChange={e => setBtns(prev => prev.map((v, j) => (j === i ? e.target.value : v)))} />
+              ))}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type a manual reply…" value={reply} onChange={e => setReply(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }} />
+            <button onClick={() => setShowButtons(s => !s)} title="Add quick-reply buttons" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showButtons ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>⊞</button>
+            <button onClick={sendReply} disabled={busy || !reply.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function KbAddForm({ onAdded, disabled }: { onAdded: () => void; disabled: boolean }) {
+  const [mode, setMode] = useState<"file" | "text" | "url">("file");
+  const [title, setTitle] = useState("");
+  const [text, setText] = useState("");
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  async function submit(file?: File) {
+    setBusy(true); setMsg(null);
+    try {
+      let res: Response;
+      if (mode === "file" && file) {
+        const fd = new FormData(); fd.append("file", file); fd.append("title", title || file.name);
+        res = await fetch("/api/admin/kb", { method: "POST", body: fd });
+      } else {
+        const body = mode === "url" ? { sourceType: "url", title: title || url, sourceRef: url } : { sourceType: "text", title: title || "Pasted text", content: text };
+        res = await fetch("/api/admin/kb", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      }
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({} as { error?: string }));
+        setMsg(d.error ? `Failed: ${d.error}` : "Failed to add.");
+        return;
+      }
+      setTitle(""); setText(""); setUrl(""); onAdded();
+    } catch { setMsg("Connection error."); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        {(["file", "text", "url"] as const).map(m => (
+          <button key={m} onClick={() => setMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${mode === m ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-600"}`}>
+            {m === "file" ? "PDF / Word" : m === "text" ? "Text" : "URL"}
+          </button>
+        ))}
+      </div>
+      <input className={`${inp} w-full`} placeholder="Title (optional)" value={title} onChange={e => setTitle(e.target.value)} />
+      {mode === "text" && <textarea className={`${inp} w-full`} rows={3} placeholder="Paste business content (FAQ, policies, product info)…" value={text} onChange={e => setText(e.target.value)} />}
+      {mode === "url" && <input className={`${inp} w-full`} placeholder="https://yourbusiness.com/faq" value={url} onChange={e => setUrl(e.target.value)} />}
+      <div className="flex items-center gap-3">
+        {mode === "file"
+          ? <label className={`flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold cursor-pointer ${busy || disabled ? "opacity-60 pointer-events-none" : ""}`}>
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Upload & ingest
+              <input type="file" accept=".pdf,.doc,.docx,.txt,.md" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) submit(f); e.currentTarget.value = ""; }} />
+            </label>
+          : <button onClick={() => submit()} disabled={busy || disabled} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Add & ingest</button>}
+        {msg && <span className="text-xs text-slate-500">{msg}</span>}
+      </div>
+    </div>
+  );
+}
+
+// ── Test the assistant (dry run, no WhatsApp send) ───────────────────────────
+type TestResult = { reply: string | null; escalate: boolean; reason: string | null; usedChunks: number; retrieved: { similarity: number; preview: string }[]; error?: string };
+
+function TestAssistantBox() {
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<TestResult | null>(null);
+
+  async function run() {
+    if (!q.trim()) return;
+    setBusy(true); setResult(null);
+    try {
+      const res = await fetch("/api/admin/assistant/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q.trim() }) });
+      setResult(await res.json());
+    } catch { setResult({ reply: null, escalate: true, reason: "connection error", usedChunks: 0, retrieved: [], error: "Connection error" }); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1.5"><FlaskConical className="w-3.5 h-3.5" /> Test the assistant (no message is sent)</p>
+      <div className="flex gap-2">
+        <input className={`${inp} flex-1`} placeholder="Ask like a customer would… e.g. What are your pricing plans?" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === "Enter") run(); }} />
+        <button onClick={run} disabled={busy || !q.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />} Test
+        </button>
+      </div>
+      {result && (
+        <div className="space-y-2">
+          {result.error
+            ? <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">{result.error}</div>
+            : result.escalate
+              ? <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800"><b>Would escalate to a human.</b>{result.reason ? ` Reason: ${result.reason}` : ""}</div>
+              : <div className="bg-brand-green/10 border border-brand-green/40 rounded-lg px-4 py-3 text-sm whitespace-pre-wrap">{result.reply}</div>}
+          {result.retrieved?.length > 0 && (
+            <details className="text-xs text-slate-500">
+              <summary className="cursor-pointer font-semibold">Retrieved context ({result.usedChunks} used)</summary>
+              <div className="mt-1.5 space-y-1">
+                {result.retrieved.map((r, i) => (
+                  <p key={i} className="bg-slate-50 rounded px-2 py-1.5"><b>{r.similarity}</b> — {r.preview}…</p>
+                ))}
+              </div>
+            </details>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ── Templates ─────────────────────────────────────────────────────────────────
+type WaTemplateRow = { name: string; status: string; language: string; category: string };
+
+function TemplatesTab() {
+  const [templates, setTemplates] = useState<WaTemplateRow[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [language, setLanguage] = useState("en_US");
+  const [category, setCategory] = useState<"MARKETING" | "UTILITY">("MARKETING");
+  const [bodyText, setBodyText] = useState("");
+  const [footerText, setFooterText] = useState("");
+  const [examples, setExamples] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    fetch("/api/admin/templates").then(r => r.json()).then(d => { setTemplates(d.templates ?? []); setNotice(d.notice ?? null); }).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function create() {
+    setMsg(null);
+    if (!name.trim() || !bodyText.trim()) { setMsg("Name and body are required."); return; }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/templates", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), language, category, bodyText, footerText: footerText.trim() || undefined, exampleValues: examples.split(/\r?\n/).map(v => v.trim()).filter(Boolean) }),
+      });
+      const d = await res.json();
+      if (!res.ok) setMsg(d.error || "Failed to submit");
+      else { setMsg(`Submitted — status ${d.status}. Approval usually takes minutes to hours.`); setName(""); setBodyText(""); setFooterText(""); setExamples(""); load(); }
+    } finally { setBusy(false); }
+  }
+
+  async function remove(n: string) {
+    if (!confirm(`Delete template "${n}" (all languages)? This can't be undone.`)) return;
+    await fetch("/api/admin/templates", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n }) });
+    load();
+  }
+
+  const tplBadge = (s: string) =>
+    s === "APPROVED" ? "bg-brand-green/15 text-brand-dark" : s === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700";
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark">Templates</h2>
+        <p className="text-sm text-slate-500">Create and submit message templates to Meta for approval. Only APPROVED templates can be broadcast.</p>
+      </div>
+
+      {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
+
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase">New template</p>
+        <div className="grid grid-cols-[1fr_7rem_8rem] gap-2">
+          <input className={inp} placeholder="name (lowercase_underscores)" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
+          <input className={inp} placeholder="en_US" value={language} onChange={e => setLanguage(e.target.value)} />
+          <select className={inp} value={category} onChange={e => setCategory(e.target.value as "MARKETING" | "UTILITY")}>
+            <option value="MARKETING">Marketing</option>
+            <option value="UTILITY">Utility</option>
+          </select>
+        </div>
+        <textarea className={`${inp} w-full`} rows={4} placeholder={"Body — use {{1}}, {{2}} for variables.\nHi {{1}}, our masterclass starts {{2}}!"} value={bodyText} onChange={e => setBodyText(e.target.value)} />
+        <input className={`${inp} w-full`} placeholder="Footer (optional, 60 chars)" value={footerText} onChange={e => setFooterText(e.target.value)} />
+        {/\{\{\d+\}\}/.test(bodyText) && (
+          <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Example values, one per line (required by Meta when using variables)\nAsha\ntomorrow 7 PM"} value={examples} onChange={e => setExamples(e.target.value)} />
+        )}
+        <div className="flex items-center gap-3">
+          <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Submit for approval
+          </button>
+          {msg && <span className="text-xs text-slate-500">{msg}</span>}
+        </div>
+      </section>
+
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="px-4 py-2 font-semibold">Name</th><th className="px-4 py-2 font-semibold">Category</th><th className="px-4 py-2 font-semibold">Language</th><th className="px-4 py-2 font-semibold">Status</th><th className="px-4 py-2" /></tr></thead>
+          <tbody className="divide-y divide-slate-100">
+            {templates.map(t => (
+              <tr key={`${t.name}-${t.language}`}>
+                <td className="px-4 py-2 font-mono text-xs">{t.name}</td>
+                <td className="px-4 py-2 text-xs text-slate-500">{t.category}</td>
+                <td className="px-4 py-2 text-xs text-slate-500">{t.language}</td>
+                <td className="px-4 py-2"><span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${tplBadge(t.status)}`}>{t.status}</span></td>
+                <td className="px-4 py-2 text-right"><button onClick={() => remove(t.name)} className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button></td>
+              </tr>
+            ))}
+            {templates.length === 0 && <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-400 text-sm">No templates yet — create one above.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ── Analytics ─────────────────────────────────────────────────────────────────
+type AnalyticsData = {
+  contacts: { active: number; optedOut: number };
+  campaigns: { total: number; automations: number };
+  conversations: { total: number; active: number; escalated: number; needsReply: number };
+  kb: { documents: number; ready: number };
+  messaging: { sentToday: number; totals: { sent: number; delivered: number; read: number; failed: number } };
+  daily: { date: string; sent: number; delivered: number; read: number; failed: number }[];
+};
+
+function AnalyticsTab() {
+  const [data, setData] = useState<AnalyticsData | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    fetch("/api/admin/analytics").then(r => r.json()).then(d => { setData(d.analytics ?? null); setNotice(d.notice ?? null); }).catch(() => {});
+  }, []);
+
+  const pct = (n: number, d: number) => (d > 0 ? `${Math.round((n / d) * 100)}%` : "—");
+  const maxDay = Math.max(1, ...(data?.daily ?? []).map(d => d.sent));
+
+  const cards: { label: string; value: string; sub?: string }[] = data ? [
+    { label: "Active contacts", value: data.contacts.active.toLocaleString(), sub: `${data.contacts.optedOut} opted out` },
+    { label: "Sent today", value: data.messaging.sentToday.toLocaleString(), sub: `cap ${process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900"}` },
+    { label: "Delivery rate", value: pct(data.messaging.totals.delivered, data.messaging.totals.sent), sub: `${data.messaging.totals.delivered.toLocaleString()} delivered (14d)` },
+    { label: "Read rate", value: pct(data.messaging.totals.read, data.messaging.totals.sent), sub: `${data.messaging.totals.read.toLocaleString()} read (14d)` },
+    { label: "Campaigns", value: data.campaigns.total.toLocaleString(), sub: `${data.campaigns.automations} automations` },
+    { label: "Conversations", value: data.conversations.total.toLocaleString(), sub: `${data.conversations.escalated} escalated · ${data.conversations.needsReply} awaiting` },
+    { label: "Failed (14d)", value: data.messaging.totals.failed.toLocaleString() },
+    { label: "KB documents", value: data.kb.documents.toLocaleString(), sub: `${data.kb.ready} ready` },
+  ] : [];
+
+  return (
+    <div className="max-w-4xl space-y-5">
+      <h2 className="text-xl font-extrabold text-brand-dark">Analytics</h2>
+      {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
+      {data && (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {cards.map(c => (
+              <div key={c.label} className="bg-white rounded-xl border border-slate-200 p-4">
+                <p className="text-[11px] font-bold text-slate-400 uppercase">{c.label}</p>
+                <p className="text-2xl font-extrabold text-brand-dark mt-1">{c.value}</p>
+                {c.sub && <p className="text-[11px] text-slate-400 mt-0.5">{c.sub}</p>}
+              </div>
+            ))}
+          </div>
+
+          <section className="bg-white rounded-xl border border-slate-200 p-5">
+            <p className="text-xs font-bold text-slate-400 uppercase mb-4">Messages sent — last 14 days</p>
+            <div className="flex items-end gap-1.5 h-36">
+              {data.daily.map(d => (
+                <div key={d.date} className="flex-1 flex flex-col items-center gap-1 group" title={`${d.date}: ${d.sent} sent, ${d.delivered} delivered, ${d.read} read, ${d.failed} failed`}>
+                  <span className="text-[9px] text-slate-400 opacity-0 group-hover:opacity-100">{d.sent}</span>
+                  <div className="w-full bg-brand-green/70 rounded-t" style={{ height: `${Math.max(2, (d.sent / maxDay) * 110)}px` }} />
+                  <span className="text-[9px] text-slate-400">{d.date.slice(5)}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+      {!data && !notice && <p className="text-center text-slate-400 text-sm py-8">Loading…</p>}
+    </div>
   );
 }
 

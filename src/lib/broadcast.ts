@@ -6,7 +6,7 @@ export type BroadcastMode = "campaign" | "audience" | "recipients";
 export interface BroadcastInput {
   mode: BroadcastMode;
   campaignId?: string;
-  audience?: { mode: "all" | "tag"; tag?: string };
+  audience?: { mode: "all" | "tag" | "attribute"; tag?: string; key?: string; value?: string };
   recipients?: { phone?: string; name?: string }[];
   name?: string;
   templateName?: string;
@@ -43,7 +43,7 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
     assert(campaign, "Campaign not found.");
     const aud = campaign!.audience;
     assert(aud && aud.mode !== "recipients", "Campaign has no audience filter to recompute.");
-    const recipients = await recipientsForAudience({ mode: aud!.mode as "all" | "tag", tag: aud!.tag });
+    const recipients = await recipientsForAudience({ mode: aud!.mode as "all" | "tag" | "attribute", tag: aud!.tag, key: aud!.key, value: aud!.value });
     const r = await startSend(campaign!, recipients);
     return { success: true, campaignId: campaign!.id, status: r.status, totalRecipients: recipients.length, sent: r.sentNow, queuedRemaining: r.queuedRemaining, message: r.message };
   }
@@ -57,9 +57,10 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
 
   if (input.mode === "audience") {
     const a = input.audience;
-    assert(a && (a.mode === "all" || a.mode === "tag"), "audience.mode must be 'all' or 'tag'.");
-    audience = { mode: a!.mode, ...(a!.tag ? { tag: a!.tag } : {}) };
-    recipients = await recipientsForAudience({ mode: a!.mode, tag: a!.tag });
+    assert(a && (a.mode === "all" || a.mode === "tag" || a.mode === "attribute"), "audience.mode must be 'all', 'tag', or 'attribute'.");
+    assert(a!.mode !== "attribute" || a!.key?.trim(), "audience.key is required for mode 'attribute'.");
+    audience = { mode: a!.mode, ...(a!.tag ? { tag: a!.tag } : {}), ...(a!.key ? { key: a!.key, value: a!.value ?? "" } : {}) };
+    recipients = await recipientsForAudience({ mode: a!.mode, tag: a!.tag, key: a!.key, value: a!.value });
   } else {
     assert(Array.isArray(input.recipients) && input.recipients.length > 0, "recipients must be a non-empty array.");
     assert(!input.scheduledFor, "scheduledFor is not supported with explicit recipients — use mode 'audience'.");

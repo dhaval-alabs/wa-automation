@@ -92,6 +92,169 @@ export async function sendCampaign(params: {
   return { sentCount, failedCount, skippedCount, errors };
 }
 
+// Sends a free-form text message. Only valid within the 24h customer-service
+// window (i.e. in reply to a recent inbound message). Returns the Meta message id.
+export async function sendText(phone: string, body: string): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds();
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  if (!body.trim()) return { error: "Empty message body" };
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: (phone || "").replace(/\D/g, ""),
+        type: "text",
+        text: { body: body.slice(0, 4096), preview_url: true },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Sends a media message (image/video/document/audio) by public URL. Free-form,
+// so 24h-window rules apply just like sendText.
+export async function sendMedia(phone: string, kind: "image" | "video" | "document" | "audio", url: string, caption?: string): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds();
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  const media: Record<string, unknown> = { link: url };
+  if (caption && (kind === "image" || kind === "video" || kind === "document")) media.caption = caption;
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", to: (phone || "").replace(/\D/g, ""), type: kind, [kind]: media }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Sends an interactive quick-reply button message (max 3 buttons, titles ≤20 chars).
+// Free-form → 24h-window rules apply.
+export async function sendButtons(phone: string, body: string, buttons: { id: string; title: string }[]): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds();
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  const btns = buttons.filter(b => b.title.trim()).slice(0, 3);
+  if (!body.trim() || btns.length === 0) return { error: "Body and at least one button required" };
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: (phone || "").replace(/\D/g, ""),
+        type: "interactive",
+        interactive: {
+          type: "button",
+          body: { text: body.slice(0, 1024) },
+          action: { buttons: btns.map(b => ({ type: "reply", reply: { id: b.id.slice(0, 256), title: b.title.slice(0, 20) } })) },
+        },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Sends an interactive list message (≤10 rows across all sections).
+export async function sendList(phone: string, body: string, buttonText: string, sections: { title: string; rows: { id: string; title: string; description?: string }[] }[]): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds();
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: (phone || "").replace(/\D/g, ""),
+        type: "interactive",
+        interactive: {
+          type: "list",
+          body: { text: body.slice(0, 1024) },
+          action: {
+            button: buttonText.slice(0, 20),
+            sections: sections.map(s => ({
+              title: s.title.slice(0, 24),
+              rows: s.rows.map(r => ({ id: r.id.slice(0, 200), title: r.title.slice(0, 24), ...(r.description ? { description: r.description.slice(0, 72) } : {}) })),
+            })),
+          },
+        },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// ── Template management ───────────────────────────────────────────────────────
+
+export interface CreateTemplateInput {
+  name: string;                 // lowercase letters, digits, underscores
+  language: string;             // e.g. en_US
+  category: "MARKETING" | "UTILITY" | "AUTHENTICATION";
+  bodyText: string;             // may contain {{1}}, {{2}}, …
+  footerText?: string;
+  exampleValues?: string[];     // required by Meta when bodyText has variables
+}
+
+// Submits a new template to Meta for approval. Status starts as PENDING.
+export async function createTemplate(input: CreateTemplateInput): Promise<{ id?: string; status?: string; error?: string }> {
+  const { token, wabaId } = getCreds();
+  if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
+  if (!/^[a-z0-9_]{1,512}$/.test(input.name)) return { error: "Template name must be lowercase letters, digits, underscores" };
+  const hasVars = /\{\{\d+\}\}/.test(input.bodyText);
+  const components: Record<string, unknown>[] = [{
+    type: "BODY",
+    text: input.bodyText,
+    ...(hasVars && input.exampleValues?.length ? { example: { body_text: [input.exampleValues] } } : {}),
+  }];
+  if (input.footerText?.trim()) components.push({ type: "FOOTER", text: input.footerText.trim().slice(0, 60) });
+  try {
+    const res = await fetch(`${GRAPH}/${wabaId}/message_templates`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: input.name, language: input.language, category: input.category, components }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return { id: data.id as string, status: (data.status as string) ?? "PENDING" };
+    return { error: data?.error?.error_user_msg || data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Deletes a template by name (removes all language versions of that name).
+export async function deleteTemplate(name: string): Promise<{ success: boolean; error?: string }> {
+  const { token, wabaId } = getCreds();
+  if (!token || !wabaId) return { success: false, error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
+  try {
+    const res = await fetch(`${GRAPH}/${wabaId}/message_templates?name=${encodeURIComponent(name)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.success !== false) return { success: true };
+    return { success: false, error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export interface WaTemplate { name: string; status: string; language: string; category: string; components: { type: string; format?: string; text?: string }[] }
 
 export async function fetchTemplates(): Promise<WaTemplate[]> {

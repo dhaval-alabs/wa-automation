@@ -5,14 +5,16 @@ import { recipientsForAudience } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
-// GET ?mode=all|tag&tag=… → recipient count preview.
+// GET ?mode=all|tag|attribute&tag=…&key=…&value=… → recipient count preview.
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const mode = url.searchParams.get("mode");
   const tag = url.searchParams.get("tag");
-  if (mode !== "all" && mode !== "tag") return NextResponse.json({ count: 0 });
+  const key = url.searchParams.get("key");
+  const value = url.searchParams.get("value");
+  if (mode !== "all" && mode !== "tag" && mode !== "attribute") return NextResponse.json({ count: 0 });
   try {
-    const r = await recipientsForAudience({ mode, tag: tag ?? undefined });
+    const r = await recipientsForAudience({ mode, tag: tag ?? undefined, key: key ?? undefined, value: value ?? undefined });
     return NextResponse.json({ count: r.length });
   } catch {
     return NextResponse.json({ count: 0 });

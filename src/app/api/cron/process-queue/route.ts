@@ -1,8 +1,9 @@
 export const maxDuration = 300;
 import { NextResponse } from "next/server";
 import { cronOk } from "@/lib/apiauth";
-import { getDueScheduledCampaigns, campaignsWithPending } from "@/lib/store";
+import { getDueScheduledCampaigns, campaignsWithPending, conversationsNeedingReply } from "@/lib/store";
 import { fireScheduledCampaign, drainQueue, drainAutoSends } from "@/lib/campaign";
+import { respondToConversation } from "@/lib/assistant";
 
 // POST /api/cron/process-queue — run on a schedule (every 5–15 min).
 // 1) fire due scheduled campaigns, 2) drain pending queues, 3) drain auto-sends.
@@ -29,7 +30,17 @@ export async function POST(req: Request) {
       try { autoSends = await drainAutoSends(); } catch (e) { console.error("[cron] autosends", e); }
     }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends });
+    // Fallback: AI replies whose fire-and-forget job was dropped.
+    let aiReplies = 0;
+    if (process.env.LLM_BOT_ENABLED !== "false") {
+      for (const c of await conversationsNeedingReply(20)) {
+        if (Date.now() - startedAt > DEADLINE) break;
+        try { const r = await respondToConversation(c.id); if (r.outcome === "sent" || r.outcome === "escalated") aiReplies++; }
+        catch (e) { console.error("[cron] aiReply", c.id, e); }
+      }
+    }
+
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, aiReplies });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

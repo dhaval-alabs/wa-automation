@@ -1,6 +1,15 @@
-import { NextResponse } from "next/server";
+export const maxDuration = 60;
+import { NextResponse, after } from "next/server";
 import crypto from "crypto";
-import { updateLogByMessageId } from "@/lib/store";
+import {
+  updateLogByMessageId, messageLogged, addOptout, optoutSet, upsertContacts,
+  getOrCreateConversation, appendConvMessage, touchInbound,
+} from "@/lib/store";
+import { sendText } from "@/lib/whatsapp";
+import { respondToConversation } from "@/lib/assistant";
+
+const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
+const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
 // GET — Meta webhook verification handshake.
 export async function GET(req: Request) {
@@ -14,7 +23,55 @@ export async function GET(req: Request) {
   return new NextResponse("Forbidden", { status: 403 });
 }
 
-// POST — delivery/read status updates. Verifies the X-Hub-Signature-256.
+// Extracts readable text from a Meta inbound message object.
+function messageText(m: Record<string, unknown>): string {
+  const type = m.type as string;
+  if (type === "text") return ((m.text as Record<string, unknown>)?.body as string) ?? "";
+  if (type === "button") return ((m.button as Record<string, unknown>)?.text as string) ?? "";
+  if (type === "interactive") {
+    const it = m.interactive as Record<string, unknown>;
+    const br = (it?.button_reply ?? it?.list_reply) as Record<string, unknown> | undefined;
+    return (br?.title as string) ?? "";
+  }
+  return `[${type} message]`;
+}
+
+// Handles one inbound message: dedup, opt-out, persist, trigger AI reply.
+async function handleInbound(value: Record<string, unknown>, m: Record<string, unknown>) {
+  const id = m.id as string;
+  const from = (m.from as string) || "";
+  if (!id || !from) return;
+  if (await messageLogged(id)) return;                       // webhook retry — already handled
+
+  const text = messageText(m).trim();
+  const contacts = (value.contacts as Record<string, unknown>[]) ?? [];
+  const profileName = ((contacts[0]?.profile as Record<string, unknown>)?.name as string) ?? "";
+
+  // Opt-out keyword — suppress, confirm, and stop. Never invoke the bot.
+  if (OPTOUT_RE.test(text)) {
+    await addOptout(from, "inbound STOP");
+    await sendText(from, "You've been unsubscribed and won't receive further messages. Reply START to opt back in.");
+    return;
+  }
+  // Already opted out — ignore inbound entirely.
+  if ((await optoutSet()).has(last10(from))) return;
+
+  // Ensure the sender is a contact, then attach to a conversation.
+  await upsertContacts([{ phone: from, name: profileName }], "inbound").catch(() => undefined);
+  const conv = await getOrCreateConversation(from, profileName);
+  await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound" });
+  await touchInbound(conv.id, text);
+
+  // Fire the AI reply after the 200 is returned (claimReply guards double-send).
+  if (process.env.LLM_BOT_ENABLED !== "false") {
+    after(async () => {
+      try { await respondToConversation(conv.id); }
+      catch (e) { console.error("[webhook] respond", conv.id, e); }
+    });
+  }
+}
+
+// POST — inbound messages + delivery/read status updates. Verifies signature.
 export async function POST(req: Request) {
   const raw = await req.text();
   const sig = req.headers.get("x-hub-signature-256") ?? "";
@@ -31,11 +88,20 @@ export async function POST(req: Request) {
     const body = JSON.parse(raw);
     for (const entry of body.entry ?? []) {
       for (const change of entry.changes ?? []) {
-        for (const status of change.value?.statuses ?? []) {
+        const value = (change.value ?? {}) as Record<string, unknown>;
+
+        // Delivery/read status updates.
+        for (const status of (value.statuses as Record<string, unknown>[]) ?? []) {
           const id = status.id as string;
           const at = status.timestamp ? new Date(Number(status.timestamp) * 1000).toISOString() : new Date().toISOString();
           if (status.status === "delivered") await updateLogByMessageId(id, "delivered", at);
           else if (status.status === "read") await updateLogByMessageId(id, "read", at);
+        }
+
+        // Inbound messages.
+        for (const m of (value.messages as Record<string, unknown>[]) ?? []) {
+          try { await handleInbound(value, m); }
+          catch (e) { console.error("[webhook] inbound", e); }
         }
       }
     }
