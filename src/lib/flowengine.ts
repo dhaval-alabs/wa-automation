@@ -152,8 +152,11 @@ function nextNode(g: FlowGraph, from: string, handle?: string): FlowNode | undef
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 // Sends nodes starting at `node` until the flow waits for input or ends.
+// `menuNodeId`: the interactive node this run branched from — when the branch
+// dead-ends (no outgoing edge, no explicit End node), the session returns
+// there so the user can still pick the other menu options.
 // Returns true if the conversation is now (or was) inside the flow.
-async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, phone: string, send: FlowSender, isReal: boolean): Promise<boolean> {
+async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, phone: string, send: FlowSender, isReal: boolean, menuNodeId?: string | null): Promise<boolean> {
   const g = flow.graph;
   let steps = 0;
   let cur = node;
@@ -225,7 +228,10 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         return true;
     }
   }
-  await endSession(convKey);
+  // Dead end (branch with no continuation) — go back to the menu we came from
+  // so the remaining options keep working; only an End node closes the flow.
+  if (menuNodeId) await saveSession(convKey, flow.id, menuNodeId, {});
+  else await endSession(convKey);
   return true;
 }
 
@@ -276,7 +282,8 @@ export async function handleFlowMessage(
 
     const optionId = matchOption(waiting, text);
     if (optionId) {
-      const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id, optionId), convKey, phone, send, isReal);
+      // Branch runs carry the menu node along — dead-ended branches return to it.
+      const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id, optionId), convKey, phone, send, isReal, waiting.id);
       if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
       return consumed;
     }
