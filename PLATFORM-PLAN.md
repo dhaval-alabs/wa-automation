@@ -59,11 +59,17 @@ complexity.
    Broadcast tab with that segment's recipients (opt-outs excluded).
 7. **Scheduled + recurring campaigns**: scheduling exists; add recurrence rule.
 
-### Phase 4 — automation builder (large)
-8. **Keyword auto-replies** (precursor to flows): "if message matches X → send
-   template/text Y" rules table — covers most flow-builder use cases cheaply.
-9. **Flow builder** (drag-drop, Interakt-style) only if keyword rules prove
-   insufficient. Consider WhatsApp Flows (native forms) for lead capture.
+### Phase 4 — automation builder (DONE 2026-06-10)
+8. ✅ **Drag-drop chatbot flow builder** (Chatbot Flows tab → full-screen
+   React Flow canvas at /admin/flows/[id]): keyword triggers; node types
+   message / buttons / list / media / ask-question (saves to contact
+   attribute) / condition (attribute branch) / catalog product / human
+   handoff / end. Built-in simulator (dry-run, no WhatsApp needed).
+   Engine runs before the AI in the webhook; off-script replies fall through
+   to the RAG assistant — smarter than AiSensy/Interakt dead-end fallbacks.
+   Catalog senders (sendProduct/sendProductList) ready — needs a catalog
+   connected to the WABA in Meta Commerce Manager.
+9. **WhatsApp Flows (native forms)** for structured lead capture — later.
 
 ### Phase 5 — growth surface
 10. **Click-to-WhatsApp ads attribution** (referral payload already arrives in

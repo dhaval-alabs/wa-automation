@@ -12,6 +12,7 @@
     "@google/genai": "^2.8.0",
     "@supabase/supabase-js": "^2.48.1",
     "@types/pdf-parse": "^1.1.5",
+    "@xyflow/react": "^12.11.0",
     "cheerio": "^1.2.0",
     "jose": "^5.9.6",
     "lucide-react": "^0.469.0",

@@ -4,12 +4,13 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck } from "lucide-react";
 
-type Tab = "home" | "broadcast" | "assistant" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
+type Tab = "home" | "broadcast" | "assistant" | "flows" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
 
 const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: "home", label: "Home", icon: <Home className="w-4 h-4" /> },
   { key: "broadcast", label: "Broadcast", icon: <Send className="w-4 h-4" /> },
   { key: "assistant", label: "AI Assistant", icon: <Bot className="w-4 h-4" /> },
+  { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-4 h-4" /> },
   { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-4 h-4" /> },
   { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
   { key: "contacts", label: "Contacts", icon: <Users className="w-4 h-4" /> },
@@ -48,6 +49,7 @@ export default function Admin() {
         {tab === "home" && <HomeTab goTo={setTab} />}
         {tab === "broadcast" && <BroadcastTab />}
         {tab === "assistant" && <AssistantTab />}
+        {tab === "flows" && <FlowsTab />}
         {tab === "templates" && <TemplatesTab />}
         {tab === "analytics" && <AnalyticsTab />}
         {tab === "contacts" && <ContactsTab />}
@@ -1175,6 +1177,75 @@ function SettingsTab() {
           {quickReplies.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No quick replies yet — add shortcuts like "fees", "location", "demo".</p>}
         </div>
       </section>
+    </div>
+  );
+}
+
+// ── Chatbot Flows: list + create (editor opens at /admin/flows/[id]) ──────────
+type FlowSummary = { id: string; name: string; active: boolean; triggerKeywords: string[]; updatedAt: string; graph: { nodes: unknown[] } };
+
+function FlowsTab() {
+  const router = useRouter();
+  const [flows, setFlows] = useState<FlowSummary[]>([]);
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  const load = useCallback(() => { fetch("/api/admin/flows").then(r => r.json()).then(d => setFlows(d.flows ?? [])).catch(() => {}); }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function create() {
+    if (!name.trim()) return;
+    setCreating(true);
+    try {
+      const d = await fetch("/api/admin/flows", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim() }) }).then(r => r.json());
+      if (d.flow?.id) router.push(`/admin/flows/${d.flow.id}`);
+    } finally { setCreating(false); }
+  }
+
+  async function toggle(f: FlowSummary) {
+    await fetch(`/api/admin/flows/${f.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ active: !f.active }) });
+    load();
+  }
+
+  async function remove(id: string) {
+    if (!confirm("Delete this flow?")) return;
+    await fetch(`/api/admin/flows/${id}`, { method: "DELETE" });
+    load();
+  }
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark">Chatbot Flows</h2>
+        <p className="text-sm text-slate-500">Drag-and-drop conversation flows triggered by keywords (e.g. &quot;hi&quot;, &quot;menu&quot;). Anything a flow can&apos;t handle falls through to the AI assistant — never a dead-end.</p>
+      </div>
+
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase">New flow</p>
+        <div className="flex gap-2">
+          <input className={inp + " flex-1"} placeholder="Flow name (e.g. Course enquiry menu)" value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === "Enter") create(); }} />
+          <button onClick={create} disabled={creating || !name.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50">
+            {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : "Create & open builder"}
+          </button>
+        </div>
+      </section>
+
+      <div className="space-y-2">
+        {flows.map(f => (
+          <div key={f.id} className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+            <button onClick={() => router.push(`/admin/flows/${f.id}`)} className="text-left min-w-0 flex-1">
+              <p className="text-sm font-bold text-brand-dark">{f.name}</p>
+              <p className="text-[11px] text-slate-400 truncate">
+                {f.triggerKeywords.length ? `triggers: ${f.triggerKeywords.join(", ")}` : "no trigger keywords yet"} · {(f.graph?.nodes?.length ?? 1) - 1} steps
+              </p>
+            </button>
+            <button onClick={() => toggle(f)} className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${f.active ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{f.active ? "● Active" : "○ Inactive"}</button>
+            <button onClick={() => router.push(`/admin/flows/${f.id}`)} className="px-3 py-1 rounded-lg border border-slate-200 text-[11px] font-bold text-slate-600 shrink-0">Edit</button>
+            <button onClick={() => remove(f.id)} className="p-1.5 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-4 h-4" /></button>
+          </div>
+        ))}
+        {flows.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No flows yet — create one above. Example: trigger &quot;hi&quot; → welcome buttons → course info / talk to an agent.</p>}
+      </div>
     </div>
   );
 }

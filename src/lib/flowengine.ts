@@ -1,0 +1,295 @@
+// Chatbot flow engine — executes drag-and-drop flows built in /admin (Flows tab).
+//
+// Runs BEFORE the Knowledge Router/AI in the webhook: if a flow handles the
+// message, the AI stays silent; if not (no trigger, no option match), the
+// message falls through to the RAG assistant — a smarter fallback than the
+// "I didn't understand" dead-ends in AiSensy/Interakt.
+//
+// Graph model (stored as jsonb on wa_flows.graph):
+//   nodes: [{ id, type, position:{x,y}, data:{...} }]
+//   edges: [{ id, source, sourceHandle?, target }]
+// Node types: start | message | buttons | list | media | ask | condition |
+//             product | handoff | end
+
+import { db } from "./supabase";
+import {
+  sendText, sendButtons, sendList, sendMedia, sendProduct,
+} from "./whatsapp";
+import {
+  appendConvMessage, touchOutbound, setConversationStatus, setBotEnabled,
+  setContactAttributes, getContactByPhone, claimReply,
+} from "./store";
+
+export interface FlowNode {
+  id: string;
+  type: string;
+  position: { x: number; y: number };
+  data: Record<string, unknown>;
+}
+export interface FlowEdge { id: string; source: string; sourceHandle?: string | null; target: string }
+export interface FlowGraph { nodes: FlowNode[]; edges: FlowEdge[] }
+export interface Flow {
+  id: string; name: string; active: boolean; triggerKeywords: string[];
+  graph: FlowGraph; createdAt: string; updatedAt: string;
+}
+
+const SESSION_TTL_MS = 24 * 3600 * 1000;
+const MAX_STEPS = 25;                       // loop guard per inbound message
+const norm = (s: string) => (s || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+
+// ── CRUD ──────────────────────────────────────────────────────────────────────
+function mapFlow(r: Record<string, unknown>): Flow {
+  return {
+    id: r.id as string, name: r.name as string, active: (r.active as boolean) ?? false,
+    triggerKeywords: (r.trigger_keywords as string[]) ?? [],
+    graph: (r.graph as FlowGraph) ?? { nodes: [], edges: [] },
+    createdAt: r.created_at as string, updatedAt: r.updated_at as string,
+  };
+}
+
+export async function listFlows(): Promise<Flow[]> {
+  const { data } = await db().from("wa_flows").select("*").order("created_at", { ascending: false });
+  return (data ?? []).map(r => mapFlow(r as Record<string, unknown>));
+}
+
+export async function getFlow(id: string): Promise<Flow | null> {
+  const { data } = await db().from("wa_flows").select("*").eq("id", id).maybeSingle();
+  return data ? mapFlow(data as Record<string, unknown>) : null;
+}
+
+export async function createFlow(name: string): Promise<Flow> {
+  const starter: FlowGraph = {
+    nodes: [{ id: "start", type: "start", position: { x: 60, y: 200 }, data: {} }],
+    edges: [],
+  };
+  const { data, error } = await db().from("wa_flows").insert({ name, graph: starter }).select().single();
+  if (error) throw error;
+  return mapFlow(data as Record<string, unknown>);
+}
+
+export async function updateFlow(id: string, p: Partial<{ name: string; active: boolean; triggerKeywords: string[]; graph: FlowGraph }>): Promise<void> {
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (p.name !== undefined) patch.name = p.name;
+  if (p.active !== undefined) patch.active = p.active;
+  if (p.triggerKeywords !== undefined) patch.trigger_keywords = p.triggerKeywords.map(k => norm(k)).filter(Boolean);
+  if (p.graph !== undefined) patch.graph = p.graph;
+  const { error } = await db().from("wa_flows").update(patch).eq("id", id);
+  if (error) throw error;
+}
+
+export async function deleteFlow(id: string): Promise<void> {
+  const { error } = await db().from("wa_flows").delete().eq("id", id);
+  if (error) throw error;
+}
+
+// ── Sessions ──────────────────────────────────────────────────────────────────
+interface Session { conversationId: string; flowId: string; currentNode: string; state: Record<string, unknown> }
+
+async function getSession(convKey: string): Promise<Session | null> {
+  const { data } = await db().from("wa_flow_sessions").select("*").eq("conversation_id", convKey).maybeSingle();
+  if (!data) return null;
+  if (Date.now() - new Date(data.updated_at as string).getTime() > SESSION_TTL_MS) {
+    await endSession(convKey);
+    return null;
+  }
+  return { conversationId: convKey, flowId: data.flow_id as string, currentNode: data.current_node as string, state: (data.state as Record<string, unknown>) ?? {} };
+}
+
+async function saveSession(convKey: string, flowId: string, nodeId: string, state: Record<string, unknown>): Promise<void> {
+  await db().from("wa_flow_sessions").upsert(
+    { conversation_id: convKey, flow_id: flowId, current_node: nodeId, state, updated_at: new Date().toISOString() },
+    { onConflict: "conversation_id" },
+  );
+}
+
+export async function endSession(convKey: string): Promise<void> {
+  await db().from("wa_flow_sessions").delete().eq("conversation_id", convKey);
+}
+
+// ── Sender abstraction: real WhatsApp vs dry-run simulator ───────────────────
+export interface FlowSender {
+  text(body: string): Promise<{ id?: string; error?: string }>;
+  buttons(body: string, buttons: { id: string; title: string }[]): Promise<{ id?: string; error?: string }>;
+  list(body: string, buttonText: string, sections: { title: string; rows: { id: string; title: string; description?: string }[] }[]): Promise<{ id?: string; error?: string }>;
+  media(kind: "image" | "video" | "document", url: string, caption?: string): Promise<{ id?: string; error?: string }>;
+  product(body: string, catalogId: string, productId: string): Promise<{ id?: string; error?: string }>;
+}
+
+function realSender(conversationId: string, phone: string): FlowSender {
+  const log = async (body: string, metaId?: string) => {
+    if (!metaId) return;
+    await appendConvMessage({ conversationId, role: "assistant", body, metaId, source: "bot" }).catch(() => undefined);
+    await touchOutbound(conversationId, body).catch(() => undefined);
+  };
+  return {
+    async text(body) { const r = await sendText(phone, body); await log(body, r.id); return r; },
+    async buttons(body, buttons) { const r = await sendButtons(phone, body, buttons); await log(`${body}\n[buttons: ${buttons.map(b => b.title).join(" | ")}]`, r.id); return r; },
+    async list(body, buttonText, sections) { const r = await sendList(phone, body, buttonText, sections); await log(`${body}\n[list: ${sections.flatMap(s => s.rows.map(x => x.title)).join(" | ")}]`, r.id); return r; },
+    async media(kind, url, caption) { const r = await sendMedia(phone, kind, url, caption); await log(`[${kind}] ${caption ?? url}`, r.id); return r; },
+    async product(body, catalogId, productId) { const r = await sendProduct(phone, body, catalogId, productId); await log(`[product ${productId}] ${body}`, r.id); return r; },
+  };
+}
+
+export interface SimOutput { kind: string; body: string; options?: string[] }
+export function drySender(out: SimOutput[]): FlowSender {
+  const ok = async () => ({ id: `sim_${out.length}` });
+  return {
+    async text(body) { out.push({ kind: "text", body }); return ok(); },
+    async buttons(body, buttons) { out.push({ kind: "buttons", body, options: buttons.map(b => b.title) }); return ok(); },
+    async list(body, _bt, sections) { out.push({ kind: "list", body, options: sections.flatMap(s => s.rows.map(r => r.title)) }); return ok(); },
+    async media(kind, url, caption) { out.push({ kind, body: caption ?? url }); return ok(); },
+    async product(body, _c, productId) { out.push({ kind: "product", body: `${body} (product: ${productId})` }); return ok(); },
+  };
+}
+
+// ── Engine ────────────────────────────────────────────────────────────────────
+function nodeById(g: FlowGraph, id: string): FlowNode | undefined { return g.nodes.find(n => n.id === id); }
+function nextNode(g: FlowGraph, from: string, handle?: string): FlowNode | undefined {
+  const e = g.edges.find(x => x.source === from && (handle === undefined || (x.sourceHandle ?? "next") === handle || x.sourceHandle == null));
+  return e ? nodeById(g, e.target) : undefined;
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+// Sends nodes starting at `node` until the flow waits for input or ends.
+// Returns true if the conversation is now (or was) inside the flow.
+async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, phone: string, send: FlowSender, isReal: boolean): Promise<boolean> {
+  const g = flow.graph;
+  let steps = 0;
+  let cur = node;
+  while (cur && steps++ < MAX_STEPS) {
+    const d = cur.data ?? {};
+    switch (cur.type) {
+      case "start":
+        cur = nextNode(g, cur.id); continue;
+      case "message": {
+        await send.text(str(d.text) || "…");
+        cur = nextNode(g, cur.id); continue;
+      }
+      case "media": {
+        const kind = (str(d.kind) || "image") as "image" | "video" | "document";
+        if (str(d.url)) await send.media(kind, str(d.url), str(d.caption) || undefined);
+        cur = nextNode(g, cur.id); continue;
+      }
+      case "product": {
+        if (str(d.catalogId) && str(d.productId)) await send.product(str(d.text) || "Check this out:", str(d.catalogId), str(d.productId));
+        cur = nextNode(g, cur.id); continue;
+      }
+      case "buttons": {
+        const buttons = ((d.buttons as { id: string; title: string }[]) ?? []).filter(b => b.title?.trim()).slice(0, 3);
+        if (buttons.length === 0) { cur = nextNode(g, cur.id); continue; }
+        await send.buttons(str(d.text) || "Choose an option:", buttons);
+        await saveSession(convKey, flow.id, cur.id, {});
+        return true;
+      }
+      case "list": {
+        const sections = ((d.sections as { title: string; rows: { id: string; title: string; description?: string }[] }[]) ?? []);
+        const rows = sections.flatMap(s => s.rows ?? []);
+        if (rows.length === 0) { cur = nextNode(g, cur.id); continue; }
+        await send.list(str(d.text) || "Pick one:", str(d.buttonText) || "Options", sections);
+        await saveSession(convKey, flow.id, cur.id, {});
+        return true;
+      }
+      case "ask": {
+        await send.text(str(d.question) || "Please type your answer:");
+        await saveSession(convKey, flow.id, cur.id, {});
+        return true;
+      }
+      case "condition": {
+        let match = false;
+        if (isReal && str(d.attribute)) {
+          const contact = await getContactByPhone(phone).catch(() => null);
+          const val = norm(String(contact?.attributes?.[str(d.attribute)] ?? ""));
+          const want = norm(str(d.value));
+          match = str(d.op) === "contains" ? (want !== "" && val.includes(want)) : val === want;
+        }
+        cur = nextNode(g, cur.id, match ? "yes" : "no"); continue;
+      }
+      case "handoff": {
+        if (str(d.text)) await send.text(str(d.text));
+        if (isReal) {
+          await setConversationStatus(convKey, "escalated").catch(() => undefined);
+          await setBotEnabled(convKey, false).catch(() => undefined);
+        }
+        await endSession(convKey);
+        return true;
+      }
+      case "end":
+      default:
+        await endSession(convKey);
+        return true;
+    }
+  }
+  await endSession(convKey);
+  return true;
+}
+
+// Match an inbound reply against the interactive node the session is waiting on.
+function matchOption(node: FlowNode, text: string): string | null {
+  const t = norm(text);
+  if (!t) return null;
+  if (node.type === "buttons") {
+    for (const b of ((node.data.buttons as { id: string; title: string }[]) ?? [])) {
+      if (norm(b.title) === t || norm(b.id) === t) return b.id;
+    }
+  }
+  if (node.type === "list") {
+    const sections = (node.data.sections as { rows: { id: string; title: string }[] }[]) ?? [];
+    for (const r of sections.flatMap(s => s.rows ?? [])) {
+      if (norm(r.title) === t || norm(r.id) === t) return r.id;
+    }
+  }
+  return null;
+}
+
+// Main entry — called from the webhook for every inbound message (and from the
+// simulator). Returns true when the flow consumed the message.
+export async function handleFlowMessage(
+  convKey: string,
+  phone: string,
+  text: string,
+  opts: { sender?: FlowSender; onlyFlowId?: string; allowInactive?: boolean } = {},
+): Promise<boolean> {
+  const send = opts.sender ?? realSender(convKey, phone);
+  const isReal = !opts.sender;
+
+  // 1. Continue an in-progress session.
+  const session = await getSession(convKey);
+  if (session) {
+    const flow = await getFlow(session.flowId);
+    if (!flow) { await endSession(convKey); return false; }
+    const waiting = nodeById(flow.graph, session.currentNode);
+    if (!waiting) { await endSession(convKey); return false; }
+
+    if (waiting.type === "ask") {
+      const attr = str(waiting.data.attribute);
+      if (isReal && attr) await setContactAttributes(phone, { [attr]: text.slice(0, 200) }).catch(() => undefined);
+      const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id), convKey, phone, send, isReal);
+      if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
+      return consumed;
+    }
+
+    const optionId = matchOption(waiting, text);
+    if (optionId) {
+      const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id, optionId), convKey, phone, send, isReal);
+      if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
+      return consumed;
+    }
+    // Off-script reply — leave the session waiting and let the AI answer.
+    return false;
+  }
+
+  // 2. No session — does this message trigger a flow?
+  const flows = opts.onlyFlowId
+    ? [await getFlow(opts.onlyFlowId)].filter((f): f is Flow => !!f && (opts.allowInactive || f.active))
+    : (await listFlows()).filter(f => f.active);
+  const t = norm(text);
+  for (const flow of flows) {
+    if (!flow.triggerKeywords.some(k => k === t)) continue;
+    const start = flow.graph.nodes.find(n => n.type === "start");
+    const consumed = await runFrom(flow, start ? nextNode(flow.graph, start.id) : undefined, convKey, phone, send, isReal);
+    if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
+    return consumed;
+  }
+  return false;
+}

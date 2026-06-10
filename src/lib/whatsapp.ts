@@ -117,6 +117,47 @@ export async function sendText(phone: string, body: string): Promise<{ id?: stri
   }
 }
 
+// Sends a single product card from the WABA's connected catalog (Meta Commerce
+// Manager). Free-form, 24h-window rules apply.
+export async function sendProduct(phone: string, body: string, catalogId: string, productRetailerId: string): Promise<{ id?: string; error?: string }> {
+  return sendInteractive(phone, {
+    type: "product",
+    body: { text: body.slice(0, 1024) },
+    action: { catalog_id: catalogId, product_retailer_id: productRetailerId },
+  });
+}
+
+// Sends a multi-product list (≤30 products across ≤10 sections) from the catalog.
+export async function sendProductList(phone: string, header: string, body: string, catalogId: string, sections: { title: string; productRetailerIds: string[] }[]): Promise<{ id?: string; error?: string }> {
+  return sendInteractive(phone, {
+    type: "product_list",
+    header: { type: "text", text: header.slice(0, 60) },
+    body: { text: body.slice(0, 1024) },
+    action: {
+      catalog_id: catalogId,
+      sections: sections.slice(0, 10).map(s => ({ title: s.title.slice(0, 24), product_items: s.productRetailerIds.slice(0, 30).map(id => ({ product_retailer_id: id })) })),
+    },
+  });
+}
+
+// Shared sender for interactive payloads (product/product_list).
+async function sendInteractive(phone: string, interactive: Record<string, unknown>): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds();
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", to: (phone || "").replace(/\D/g, ""), type: "interactive", interactive }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // Sends one approved template to one recipient — the only message type allowed
 // outside the 24h customer-service window. bodyParams fill {{1}}..{{n}} in order.
 export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = []): Promise<{ id?: string; error?: string }> {

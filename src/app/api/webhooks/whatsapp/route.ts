@@ -10,6 +10,7 @@ import { respondToConversation } from "@/lib/assistant";
 import { pushWaActivity } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
+import { handleFlowMessage } from "@/lib/flowengine";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -94,7 +95,13 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
       }
     } catch (e) { console.error("[webhook] welcome/away", conv.id, e); }
 
-    if (process.env.LLM_BOT_ENABLED !== "false") {
+    // Chatbot flows take precedence: keyword triggers and in-progress sessions.
+    // Off-script messages fall through to the AI (smarter than a dead-end).
+    let flowHandled = false;
+    try { flowHandled = await handleFlowMessage(conv.id, from, text); }
+    catch (e) { console.error("[webhook] flow", conv.id, e); }
+
+    if (!flowHandled && process.env.LLM_BOT_ENABLED !== "false") {
       try { await respondToConversation(conv.id); }
       catch (e) { console.error("[webhook] respond", conv.id, e); }
     }
