@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight } from "lucide-react";
 
 type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
 
@@ -54,7 +54,7 @@ export default function Admin() {
         {tab === "aihub" && <AiHubTab />}
         {tab === "templates" && <TemplatesTab />}
         {tab === "analytics" && <AnalyticsTab />}
-        {tab === "contacts" && <ContactsTab />}
+        {tab === "contacts" && <ContactsTab goTo={setTab} />}
         {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
         {tab === "automations" && <AutomationsTab />}
         {tab === "optouts" && <OptoutsTab />}
@@ -724,10 +724,15 @@ function TestAssistantBox() {
 }
 
 // ── Templates ─────────────────────────────────────────────────────────────────
+type WaTplComponent = {
+  type: string; format?: string; text?: string;
+  buttons?: { type: string; text?: string; url?: string; phone_number?: string; example?: unknown }[];
+  cards?: { components?: WaTplComponent[] }[];
+};
 type WaTemplateRow = {
   id?: string; name: string; status: string; language: string; category: string;
   rejected_reason?: string | null;
-  components?: { type: string; format?: string }[];
+  components?: WaTplComponent[];
 };
 
 type TplBtnType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
@@ -879,6 +884,55 @@ function TemplatesTab() {
   const [cards, setCards] = useState<TplCard[]>([newTplCard(), newTplCard()]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [query, setQuery] = useState("");
+  const [statusTab, setStatusTab] = useState<"ALL" | "PENDING" | "APPROVED" | "ACTION">("ALL");
+  const [favs, setFavs] = useState<string[]>([]);
+
+  useEffect(() => { try { setFavs(JSON.parse(localStorage.getItem("wa_tpl_favs") || "[]")); } catch { /* fresh */ } }, []);
+  const toggleFav = (n: string) => setFavs(f => {
+    const next = f.includes(n) ? f.filter(x => x !== n) : [...f, n];
+    localStorage.setItem("wa_tpl_favs", JSON.stringify(next));
+    return next;
+  });
+
+  // Prefill the builder from an existing template (media samples must be re-uploaded).
+  function copyTemplate(t: WaTemplateRow) {
+    const comps = t.components ?? [];
+    const fromMetaButtons = (bs: NonNullable<WaTplComponent["buttons"]>): TplButton[] => bs.map(b => ({
+      ...newTplButton(b.type as TplBtnType), text: b.text ?? "", url: b.url ?? "", phoneNumber: b.phone_number ?? "",
+      example: typeof b.example === "string" ? b.example : Array.isArray(b.example) ? String(b.example[0] ?? "") : "",
+    }));
+    setName(`${t.name}_copy`); setLanguage(t.language);
+    setCategory(t.category === "UTILITY" ? "UTILITY" : "MARKETING");
+    const body = comps.find(c => c.type === "BODY");
+    setBodyText(body?.text ?? "");
+    setFooterText(comps.find(c => c.type === "FOOTER")?.text ?? "");
+    setExamples("");
+    const carousel = comps.find(c => c.type === "CAROUSEL");
+    if (carousel?.cards?.length) {
+      setMode("carousel");
+      setCards(carousel.cards.map(card => {
+        const cc = card.components ?? [];
+        return { ...newTplCard(),
+          headerFormat: (cc.find(x => x.type === "HEADER")?.format === "VIDEO" ? "VIDEO" : "IMAGE") as "IMAGE" | "VIDEO",
+          bodyText: cc.find(x => x.type === "BODY")?.text ?? "",
+          buttons: fromMetaButtons(cc.find(x => x.type === "BUTTONS")?.buttons ?? []),
+        };
+      }));
+    } else {
+      setMode("standard");
+      const h = comps.find(c => c.type === "HEADER");
+      setHeaderType((h?.format as TplHeaderType) ?? "NONE");
+      setHeaderText(h?.format === "TEXT" ? h.text ?? "" : "");
+      setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl("");
+      setButtons(fromMetaButtons(comps.find(c => c.type === "BUTTONS")?.buttons ?? []));
+      setCards([newTplCard(), newTplCard()]);
+    }
+    setMsg(`Copied "${t.name}" — media samples need a fresh upload before submitting.`);
+    setShowBuilder(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -965,10 +1019,7 @@ function TemplatesTab() {
     load();
   }
 
-  const tplBadge = (s: string) =>
-    s === "APPROVED" ? "bg-brand-green/15 text-brand-dark"
-    : s === "REJECTED" || s === "DISABLED" ? "bg-red-100 text-red-700"
-    : "bg-amber-100 text-amber-700";
+  const ACTIONABLE = ["REJECTED", "PAUSED", "DISABLED", "IN_APPEAL"];
 
   const tplType = (t: WaTemplateRow) => {
     const comps = t.components ?? [];
@@ -978,19 +1029,37 @@ function TemplatesTab() {
     return "Text";
   };
 
+  const visibleTemplates = templates
+    .filter(t => statusTab === "ALL" ? true : statusTab === "ACTION" ? ACTIONABLE.includes(t.status) : t.status === statusTab)
+    .filter(t => {
+      const q = query.trim().toLowerCase();
+      return !q || t.name.includes(q) || t.status.toLowerCase().includes(q) || t.category.toLowerCase().includes(q) || tplType(t).toLowerCase().includes(q);
+    })
+    .sort((a, b) => Number(favs.includes(b.name)) - Number(favs.includes(a.name)));
+
   const segBtn = (active: boolean) =>
     `px-3 py-1.5 rounded-lg text-xs font-bold ${active ? "bg-brand-dark text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"}`;
 
   return (
     <div className="max-w-5xl space-y-5">
-      <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Templates</h2>
-        <p className="text-sm text-slate-500">Build templates per Meta&apos;s guidelines — text, media headers, buttons, or carousels — submit for approval, and track status here. Only APPROVED templates can be broadcast.</p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-extrabold text-brand-dark">Template Messages</h2>
+          <p className="text-sm text-slate-500">Build templates per Meta&apos;s guidelines — text, media headers, buttons, or carousels. Only APPROVED templates can be broadcast.</p>
+        </div>
+        <div className="flex gap-2 shrink-0">
+          <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-dark/5">
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync Status
+          </button>
+          <button onClick={() => setShowBuilder(v => !v)} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2">
+            {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {showBuilder ? "Close" : "New"}
+          </button>
+        </div>
       </div>
 
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
 
-      <div className="grid lg:grid-cols-[1fr_310px] gap-5 items-start">
+      {showBuilder && <div className="grid lg:grid-cols-[1fr_310px] gap-5 items-start">
         <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
           <div className="flex items-center justify-between">
             <p className="text-xs font-bold text-slate-400 uppercase">New template</p>
@@ -1098,34 +1167,50 @@ function TemplatesTab() {
           headerPreviewUrl={headerPreviewUrl} headerFileName={headerFileName}
           bodyText={bodyText} footerText={footerText} examples={exampleList} buttons={buttons} cards={cards}
         />
-      </div>
+      </div>}
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-100">
-          <p className="text-xs font-bold text-slate-400 uppercase">Submitted templates</p>
-          <button onClick={load} disabled={refreshing} className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-600 flex items-center gap-1.5 disabled:opacity-60">
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh status
-          </button>
+        <div className="px-4 pt-4 space-y-3">
+          <input className={`${inp} w-full max-w-sm`} placeholder="Search templates (status, name etc.)" value={query} onChange={e => setQuery(e.target.value)} />
+          <div className="flex gap-6 text-sm font-semibold border-b border-slate-100">
+            {([["ALL", "All"], ["PENDING", "Pending"], ["APPROVED", "Approved"], ["ACTION", "Action Required"]] as const).map(([k, label]) => {
+              const count = k === "ALL" ? templates.length
+                : k === "ACTION" ? templates.filter(t => ACTIONABLE.includes(t.status)).length
+                : templates.filter(t => t.status === k).length;
+              return (
+                <button key={k} onClick={() => setStatusTab(k)}
+                  className={`pb-2 -mb-px border-b-2 flex items-center gap-1.5 ${statusTab === k ? "border-brand-dark text-brand-dark" : "border-transparent text-slate-400 hover:text-slate-600"}`}>
+                  {label}<span className="text-[10px] bg-slate-100 rounded-full px-1.5 py-0.5 font-bold">{count}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="px-4 py-2 font-semibold">Name</th><th className="px-4 py-2 font-semibold">Type</th><th className="px-4 py-2 font-semibold">Category</th><th className="px-4 py-2 font-semibold">Language</th><th className="px-4 py-2 font-semibold">Status</th><th className="px-4 py-2" /></tr></thead>
-          <tbody className="divide-y divide-slate-100">
-            {templates.map(t => (
-              <tr key={`${t.name}-${t.language}`}>
-                <td className="px-4 py-2">
-                  <p className="font-mono text-xs">{t.name}</p>
-                  {t.status === "REJECTED" && t.rejected_reason && <p className="text-[11px] text-red-500 mt-0.5">Rejected: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}</p>}
-                </td>
-                <td className="px-4 py-2 text-xs text-slate-500">{tplType(t)}</td>
-                <td className="px-4 py-2 text-xs text-slate-500">{t.category}</td>
-                <td className="px-4 py-2 text-xs text-slate-500">{t.language}</td>
-                <td className="px-4 py-2"><span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${tplBadge(t.status)}`}>{t.status}</span></td>
-                <td className="px-4 py-2 text-right"><button onClick={() => remove(t.name)} className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button></td>
-              </tr>
-            ))}
-            {templates.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400 text-sm">No templates yet — create one above.</td></tr>}
-          </tbody>
-        </table>
+        <div className="divide-y divide-slate-100">
+          {visibleTemplates.map(t => (
+            <div key={`${t.name}-${t.language}`} className="px-4 py-3 flex items-center gap-4 hover:bg-slate-50">
+              <div className="w-52 min-w-0 shrink-0">
+                <p className="font-mono text-xs font-semibold text-brand-dark truncate">{t.name}</p>
+                {t.status === "REJECTED" && t.rejected_reason && <p className="text-[11px] text-red-500 truncate">Rejected: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}</p>}
+              </div>
+              <span className="w-24 shrink-0 text-[11px] font-bold text-slate-400 uppercase">{t.category}</span>
+              <span className={`w-24 shrink-0 text-[11px] font-bold ${t.status === "APPROVED" ? "text-emerald-600" : ACTIONABLE.includes(t.status) ? "text-red-500" : "text-amber-500"}`}>{t.status}</span>
+              <span className="w-20 shrink-0 text-[11px] font-bold text-slate-500 uppercase">{tplType(t)}</span>
+              <span className="w-16 shrink-0 text-[11px] text-slate-400">{t.language}</span>
+              <div className="flex-1" />
+              <button onClick={() => toggleFav(t.name)} title="Favourite" className={`p-1.5 rounded-lg hover:bg-slate-100 ${favs.includes(t.name) ? "text-amber-400" : "text-slate-300 hover:text-slate-500"}`}>
+                <Star className="w-4 h-4" fill={favs.includes(t.name) ? "currentColor" : "none"} />
+              </button>
+              <button onClick={() => copyTemplate(t)} title="Duplicate into builder" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
+              <button onClick={() => remove(t.name)} title="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+            </div>
+          ))}
+          {visibleTemplates.length === 0 && (
+            <p className="px-4 py-8 text-center text-slate-400 text-sm">
+              {templates.length === 0 ? "No templates yet — hit + New to build your first one." : "Nothing matches this filter."}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1198,62 +1283,213 @@ function AnalyticsTab() {
 }
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
-function ContactsTab() {
-  const [contacts, setContacts] = useState<{ id: string; phone: string; name: string; tags: string[]; status: string }[]>([]);
+type ContactRow = { id: string; phone: string; name: string; email: string | null; tags: string[]; status: string; source: string | null; createdAt: string };
+
+function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const [contacts, setContacts] = useState<ContactRow[]>([]);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "optedout">("all");
+  const [showFilter, setShowFilter] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [perPage, setPerPage] = useState(25);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [showAdd, setShowAdd] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [addPhone, setAddPhone] = useState("");
+  const [addName, setAddName] = useState("");
+  const [addTags, setAddTags] = useState("");
   const [csv, setCsv] = useState("");
   const [importing, setImporting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [quota, setQuota] = useState<{ sentToday: number } | null>(null);
+
+  const dailyLimit = parseInt(process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900", 10);
 
   const load = useCallback(() => {
-    fetch(`/api/admin/contacts?search=${encodeURIComponent(search)}`).then(r => r.json()).then(d => { setContacts(d.contacts ?? []); setTotal(d.total ?? 0); }).catch(() => {});
-  }, [search]);
+    const params = new URLSearchParams({ search, offset: String(offset), limit: String(perPage) });
+    if (tagFilter.trim()) params.set("tag", tagFilter.trim());
+    fetch(`/api/admin/contacts?${params}`).then(r => r.json()).then(d => { setContacts(d.contacts ?? []); setTotal(d.total ?? 0); }).catch(() => {});
+  }, [search, tagFilter, offset, perPage]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, perPage]);
+  useEffect(() => {
+    fetch("/api/admin/analytics").then(r => r.json()).then(d => { if (d?.messaging) setQuota({ sentToday: d.messaging.sentToday ?? 0 }); }).catch(() => {});
+  }, []);
 
-  async function importCsv() {
+  const visible = statusFilter === "all" ? contacts : contacts.filter(c => c.status === statusFilter);
+  const allChecked = visible.length > 0 && visible.every(c => selected.has(c.id));
+
+  const toggleAll = () => setSelected(s => {
+    const next = new Set(s);
+    if (allChecked) visible.forEach(c => next.delete(c.id)); else visible.forEach(c => next.add(c.id));
+    return next;
+  });
+  const toggleOne = (id: string) => setSelected(s => { const next = new Set(s); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+
+  function broadcastSelected() {
+    const recipients = contacts.filter(c => selected.has(c.id) && c.status === "active").map(c => ({ phone: c.phone, fullName: c.name }));
+    if (!recipients.length) { setMsg("Select at least one active contact."); return; }
+    sessionStorage.setItem("wa_retarget", JSON.stringify({ note: `Selected contacts (${recipients.length})`, recipients }));
+    goTo("broadcast");
+  }
+
+  function exportCsv() {
+    const rows = selected.size ? contacts.filter(c => selected.has(c.id)) : visible;
+    const body = ["phone,name,email,tags,status,source", ...rows.map(c =>
+      [c.phone, `"${(c.name || "").replaceAll('"', '""')}"`, c.email ?? "", `"${c.tags.join(";")}"`, c.status, c.source ?? ""].join(","))].join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([body], { type: "text/csv" }));
+    a.download = "contacts.csv"; a.click(); URL.revokeObjectURL(a.href);
+  }
+
+  async function importRows(rows: { phone: string; name?: string; tags?: string[] }[]) {
+    setImporting(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contacts: rows }) });
+      const d = await res.json();
+      setMsg(res.ok ? `Imported ${d.inserted}, skipped ${d.skipped} (duplicates/invalid).` : (d.error || "Import failed"));
+      if (res.ok) { setCsv(""); setAddPhone(""); setAddName(""); setAddTags(""); load(); }
+      return res.ok;
+    } finally { setImporting(false); }
+  }
+
+  async function addContact() {
+    if (!addPhone.trim()) { setMsg("Phone is required."); return; }
+    const ok = await importRows([{ phone: addPhone.trim(), name: addName.trim(), tags: addTags.split(/[;,]/).map(t => t.trim()).filter(Boolean) }]);
+    if (ok) setShowAdd(false);
+  }
+
+  function importCsv() {
     // CSV columns: phone,name,tags (tags separated by ;)
     const rows = csv.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
       const [phone, name, tags] = line.split(",");
       return { phone: (phone ?? "").trim(), name: (name ?? "").trim(), tags: (tags ?? "").split(";").map(t => t.trim()).filter(Boolean) };
     }).filter(r => r.phone);
     if (rows.length === 0) { setMsg("No valid rows (need phone in first column)."); return; }
-    setImporting(true); setMsg(null);
-    try {
-      const res = await fetch("/api/admin/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contacts: rows }) });
-      const d = await res.json();
-      setMsg(res.ok ? `Imported ${d.inserted}, skipped ${d.skipped} (duplicates/invalid).` : (d.error || "Import failed"));
-      setCsv(""); load();
-    } finally { setImporting(false); }
+    importRows(rows);
   }
 
+  const page = Math.floor(offset / perPage) + 1;
+  const lastPage = Math.max(1, Math.ceil(total / perPage));
+  const toolbarBtn = "px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50 flex items-center gap-1.5";
+
   return (
-    <div className="max-w-3xl space-y-5">
-      <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-400">({total.toLocaleString()})</span></h2>
-
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">Import (CSV: phone, name, tags)</p>
-        <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha, webinar-june;hot\n919812345678, Ravi, webinar-june"} value={csv} onChange={e => setCsv(e.target.value)} />
-        <div className="flex items-center gap-3">
-          <button onClick={importCsv} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-            {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Import
-          </button>
-          {msg && <span className="text-xs text-slate-500">{msg}</span>}
+    <div className="max-w-5xl space-y-4">
+      <div className="flex items-center justify-between gap-4 flex-wrap">
+        <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-400">({total.toLocaleString()})</span></h2>
+        <div className="flex items-center gap-4 text-xs text-slate-500">
+          <span>Daily quota <span className="ml-1 px-2 py-0.5 rounded-full bg-brand-green/15 text-brand-dark font-bold">{dailyLimit.toLocaleString()}/24h</span></span>
+          {quota && <span>Remaining today <b className="text-brand-dark">{Math.max(0, dailyLimit - quota.sentToday).toLocaleString()}</b></span>}
         </div>
-        <p className="text-[11px] text-slate-400">Tags use <code className="bg-slate-100 px-1 rounded">;</code> as separator. Duplicates (by phone) are skipped.</p>
-      </section>
+      </div>
 
-      <input className={`${inp} w-full`} placeholder="Search name or phone…" value={search} onChange={e => setSearch(e.target.value)} />
+      <div className="flex items-center gap-2 flex-wrap">
+        <input className={`${inp} w-64`} placeholder="Search name or mobile number" value={search} onChange={e => setSearch(e.target.value)} />
+        <button onClick={() => setShowFilter(v => !v)} className={`${toolbarBtn} ${showFilter || tagFilter || statusFilter !== "all" ? "border-brand-dark text-brand-dark" : ""}`}>
+          <Filter className="w-4 h-4" /> Filter
+        </button>
+        <div className="flex-1" />
+        <button onClick={broadcastSelected} disabled={selected.size === 0}
+          className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-40">
+          <Send className="w-4 h-4" /> BROADCAST{selected.size > 0 ? ` (${selected.size})` : ""}
+        </button>
+        <button onClick={() => { setShowAdd(v => !v); setShowImport(false); }} className={toolbarBtn}><Plus className="w-4 h-4" /> Add Contact</button>
+        <button onClick={() => { setShowImport(v => !v); setShowAdd(false); }} className={toolbarBtn}><UploadCloud className="w-4 h-4" /> Import</button>
+        <button onClick={exportCsv} className={toolbarBtn} title="Export selected (or current view) as CSV"><Download className="w-4 h-4" /> Export</button>
+      </div>
+
+      {showFilter && (
+        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-end gap-3 flex-wrap">
+          <div>
+            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tag</p>
+            <input className={inp} placeholder="e.g. leads" value={tagFilter} onChange={e => setTagFilter(e.target.value)} />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Status</p>
+            <select className={inp} value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
+              <option value="all">All</option>
+              <option value="active">Active</option>
+              <option value="optedout">Opted out</option>
+            </select>
+          </div>
+          {(tagFilter || statusFilter !== "all") && (
+            <button onClick={() => { setTagFilter(""); setStatusFilter("all"); }} className="text-xs font-semibold text-slate-400 hover:text-red-500 pb-2.5">Clear filters</button>
+          )}
+        </div>
+      )}
+
+      {showAdd && (
+        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-end gap-2 flex-wrap">
+          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Mobile *</p><input className={inp} placeholder="919876543210" value={addPhone} onChange={e => setAddPhone(e.target.value)} /></div>
+          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Name</p><input className={inp} placeholder="Asha Verma" value={addName} onChange={e => setAddName(e.target.value)} /></div>
+          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tags</p><input className={inp} placeholder="leads; webinar-june" value={addTags} onChange={e => setAddTags(e.target.value)} /></div>
+          <button onClick={addContact} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+            {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save
+          </button>
+        </div>
+      )}
+
+      {showImport && (
+        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+          <p className="text-[11px] font-bold text-slate-400 uppercase">Bulk import — CSV: phone, name, tags (tags separated by ;)</p>
+          <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha, webinar-june;hot\n919812345678, Ravi, webinar-june"} value={csv} onChange={e => setCsv(e.target.value)} />
+          <button onClick={importCsv} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+            {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Import
+          </button>
+          <p className="text-[11px] text-slate-400">Duplicates (by phone) are skipped.</p>
+        </div>
+      )}
+
+      {msg && <p className="text-xs text-slate-500">{msg}</p>}
+
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="px-4 py-2 font-semibold">Phone</th><th className="px-4 py-2 font-semibold">Name</th><th className="px-4 py-2 font-semibold">Tags</th><th className="px-4 py-2 font-semibold">Status</th></tr></thead>
+          <thead className="bg-slate-50 text-slate-500 text-left">
+            <tr>
+              <th className="pl-4 pr-2 py-2.5 w-8"><input type="checkbox" checked={allChecked} onChange={toggleAll} className="accent-brand-dark" /></th>
+              <th className="px-3 py-2.5 font-semibold">Name</th>
+              <th className="px-3 py-2.5 font-semibold">Mobile Number</th>
+              <th className="px-3 py-2.5 font-semibold">Tags</th>
+              <th className="px-3 py-2.5 font-semibold">Source</th>
+              <th className="px-3 py-2.5 font-semibold">Status</th>
+              <th className="px-3 py-2.5 font-semibold">Added</th>
+            </tr>
+          </thead>
           <tbody className="divide-y divide-slate-100">
-            {contacts.map(c => (
-              <tr key={c.id}><td className="px-4 py-2 font-mono text-xs">{c.phone}</td><td className="px-4 py-2">{c.name}</td><td className="px-4 py-2 text-xs text-slate-500">{c.tags.join(", ")}</td><td className="px-4 py-2 text-xs">{c.status}</td></tr>
+            {visible.map(c => (
+              <tr key={c.id} className={`hover:bg-slate-50 ${selected.has(c.id) ? "bg-brand-green/5" : ""}`}>
+                <td className="pl-4 pr-2 py-2.5"><input type="checkbox" checked={selected.has(c.id)} onChange={() => toggleOne(c.id)} className="accent-brand-dark" /></td>
+                <td className="px-3 py-2.5 font-semibold text-brand-dark">{c.name || "—"}</td>
+                <td className="px-3 py-2.5 font-mono text-xs">{c.phone}</td>
+                <td className="px-3 py-2.5">
+                  <div className="flex gap-1 flex-wrap">
+                    {c.tags.slice(0, 3).map(t => <span key={t} className="px-2 py-0.5 rounded-full bg-pink-100 text-pink-700 text-[11px] font-semibold">{t}</span>)}
+                    {c.tags.length > 3 && <span className="text-[11px] text-slate-400">+{c.tags.length - 3}</span>}
+                  </div>
+                </td>
+                <td className="px-3 py-2.5 text-xs text-slate-500 uppercase">{c.source ?? "—"}</td>
+                <td className="px-3 py-2.5">
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${c.status === "active" ? "bg-brand-green/15 text-brand-dark" : "bg-red-100 text-red-600"}`}>{c.status === "active" ? "Active" : "Opted out"}</span>
+                </td>
+                <td className="px-3 py-2.5 text-xs text-slate-400">{new Date(c.createdAt).toLocaleDateString()}</td>
+              </tr>
             ))}
-            {contacts.length === 0 && <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-400 text-sm">No contacts yet — import a list above.</td></tr>}
+            {visible.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400 text-sm">{contacts.length === 0 ? "No contacts yet — Add Contact or Import a list." : "Nothing matches this filter."}</td></tr>}
           </tbody>
         </table>
+        <div className="flex items-center justify-between px-4 py-2.5 border-t border-slate-100 text-xs text-slate-500">
+          <span>{total === 0 ? "0" : `${offset + 1}–${Math.min(offset + perPage, total)}`} of {total.toLocaleString()}</span>
+          <div className="flex items-center gap-3">
+            <select className="border border-slate-300 rounded-lg px-2 py-1 text-xs" value={perPage} onChange={e => setPerPage(Number(e.target.value))}>
+              {[25, 50, 100].map(n => <option key={n} value={n}>{n} per page</option>)}
+            </select>
+            <button onClick={() => setOffset(o => Math.max(0, o - perPage))} disabled={page <= 1} className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronLeft className="w-4 h-4" /></button>
+            <span className="font-semibold">{page}/{lastPage}</span>
+            <button onClick={() => setOffset(o => o + perPage)} disabled={page >= lastPage} className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronRight className="w-4 h-4" /></button>
+          </div>
+        </div>
       </div>
     </div>
   );

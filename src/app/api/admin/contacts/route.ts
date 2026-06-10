@@ -9,8 +9,9 @@ export async function GET(req: Request) {
   const tag = url.searchParams.get("tag");
   const search = url.searchParams.get("search");
   const offset = parseInt(url.searchParams.get("offset") ?? "0", 10) || 0;
+  const limit = Math.min(500, parseInt(url.searchParams.get("limit") ?? "25", 10) || 25);
   try {
-    const { data, total } = await listContacts({ tag, search, offset, limit: 100 });
+    const { data, total } = await listContacts({ tag, search, offset, limit });
     return NextResponse.json({ contacts: data, total });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
