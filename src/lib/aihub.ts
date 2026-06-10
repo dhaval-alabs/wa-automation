@@ -5,13 +5,14 @@
 // optionally POST it to a webhook, and optionally escalate to a human.
 
 import { db } from "./supabase";
-import { setContactAttributes } from "./store";
+import { setContactAttributes, getSetting, setSetting } from "./store";
+import { embedTexts } from "./kb";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 export interface AiAgent {
   id: string; name: string; description: string; persona: string;
   constraintsText: string; productInfo: string; model: string | null;
-  active: boolean; updatedAt: string;
+  active: boolean; routingKeywords: string; hasEmbedding: boolean; updatedAt: string;
 }
 export interface AiFunctionParam { name: string; description: string; required: boolean; saveToAttribute: string }
 export interface AiFunction {
@@ -24,7 +25,10 @@ const mapAgent = (r: Record<string, unknown>): AiAgent => ({
   id: r.id as string, name: r.name as string, description: (r.description as string) ?? "",
   persona: (r.persona as string) ?? "", constraintsText: (r.constraints_text as string) ?? "",
   productInfo: (r.product_info as string) ?? "", model: (r.model as string | null) ?? null,
-  active: (r.active as boolean) ?? false, updatedAt: r.updated_at as string,
+  active: (r.active as boolean) ?? false,
+  routingKeywords: (r.routing_keywords as string) ?? "",
+  hasEmbedding: Array.isArray(r.embedding),
+  updatedAt: r.updated_at as string,
 });
 const mapFn = (r: Record<string, unknown>): AiFunction => ({
   id: r.id as string, name: r.name as string, description: (r.description as string) ?? "",
@@ -59,10 +63,21 @@ export async function resolveAgent(agentId?: string | null): Promise<AiAgent | n
 }
 
 export async function saveAgent(p: Partial<AiAgent> & { name: string }): Promise<AiAgent> {
+  // Routing embedding from what the agent handles. Best-effort: a failed embed
+  // (rate limit) saves the agent anyway; it just won't auto-route until re-saved.
+  let embedding: number[] | null = null;
+  const routingText = `${p.name}. ${p.description ?? ""}. ${p.routingKeywords ?? ""}`.trim();
+  if (routingText.length > p.name.length + 3) {
+    try { [embedding] = await embedTexts([routingText], "RETRIEVAL_QUERY"); }
+    catch (e) { console.error("[aihub] agent embed failed:", e); }
+  }
   const row = {
     name: p.name, description: p.description ?? "", persona: p.persona ?? "",
     constraints_text: p.constraintsText ?? "", product_info: p.productInfo ?? "",
-    model: p.model || null, active: p.active ?? false, updated_at: new Date().toISOString(),
+    model: p.model || null, active: p.active ?? false,
+    routing_keywords: p.routingKeywords ?? "",
+    ...(embedding ? { embedding } : {}),
+    updated_at: new Date().toISOString(),
   };
   if (p.active) await db().from("wa_ai_agents").update({ active: false }).neq("id", p.id ?? "00000000-0000-0000-0000-000000000000");
   const q = p.id
@@ -71,6 +86,42 @@ export async function saveAgent(p: Partial<AiAgent> & { name: string }): Promise
   const { data, error } = await q;
   if (error) throw error;
   return mapAgent(data as Record<string, unknown>);
+}
+
+// ── Auto-routing: pick the best-fit agent for a query embedding ──────────────
+const ROUTE_MIN_SIMILARITY = 0.35;   // below this nothing matches well — keep current
+const ROUTE_SWITCH_MARGIN = 0.04;    // hysteresis: switch only on a clearly better fit
+
+export async function isAutoRouteEnabled(): Promise<boolean> {
+  return (await getSetting<{ auto?: boolean }>("agent_routing", {})).auto === true;
+}
+export async function setAutoRoute(auto: boolean): Promise<void> {
+  await setSetting("agent_routing", { auto });
+}
+
+function cosine(a: number[], b: number[]): number {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
+}
+
+// Returns the agent the conversation should use for this query, or null to
+// keep the current behavior. Sticky: switching needs a clear margin over the
+// conversation's current agent so chat doesn't ping-pong between personas.
+export async function pickAgentForQuery(queryEmbedding: number[], currentAgentId: string | null): Promise<{ agentId: string; name: string; score: number } | null> {
+  const { data } = await db().from("wa_ai_agents").select("id, name, embedding").not("embedding", "is", null);
+  const scored = (data ?? [])
+    .map(r => ({ agentId: r.id as string, name: r.name as string, score: cosine(queryEmbedding, r.embedding as number[]) }))
+    .sort((a, b) => b.score - a.score);
+  if (scored.length < 2) return null;                       // routing needs alternatives
+
+  const best = scored[0];
+  if (best.score < ROUTE_MIN_SIMILARITY) return null;       // off-topic for everyone
+  if (!currentAgentId) return best;
+  if (best.agentId === currentAgentId) return best;
+  const current = scored.find(s => s.agentId === currentAgentId);
+  if (current && best.score - current.score < ROUTE_SWITCH_MARGIN) return null; // not clearly better
+  return best;
 }
 
 export async function deleteAgent(id: string): Promise<void> {

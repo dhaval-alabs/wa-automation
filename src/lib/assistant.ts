@@ -6,6 +6,9 @@ import { generateReply } from "./llm";
 import { sendText } from "./whatsapp";
 import { pushWaActivity } from "./leadsquared";
 import { routeMessage, recordRagAnswer } from "./router";
+import { isAutoRouteEnabled, pickAgentForQuery } from "./aihub";
+import { embedQuery } from "./kb";
+import { setConversationAgent } from "./store";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
@@ -57,10 +60,27 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       }
     }
 
+    // ── Auto agent routing (optional): match this query against each agent's
+    // routing embedding and switch the conversation to the best fit. Reuses
+    // the embedding the semantic-cache layer already computed when available.
+    let agentId = conv.agentId;
+    try {
+      if (await isAutoRouteEnabled()) {
+        const emb = queryEmbedding ?? (lastUserMsg ? await embedQuery(lastUserMsg) : null);
+        if (emb) {
+          const pick = await pickAgentForQuery(emb, agentId);
+          if (pick && pick.agentId !== agentId) {
+            await setConversationAgent(conversationId, pick.agentId);
+            agentId = pick.agentId;
+            console.log(JSON.stringify({ tag: "agent_route", conversationId, to: pick.name, score: Number(pick.score.toFixed(3)) }));
+          }
+        }
+      }
+    } catch (e) { console.error("[assistant] auto-route:", e); }
+
     // ── RAG + agent persona + function-calling pipeline ──
-    // The conversation's pinned agent (flow node / inbox pick) wins over the
-    // globally active one.
-    const result = await generateReply(history, conv.phone, conv.agentId);
+    // Resolution: auto-routed/pinned agent → globally active agent.
+    const result = await generateReply(history, conv.phone, agentId);
 
     if (result.escalate || !result.reply) {
       await setConversationStatus(conversationId, "escalated");

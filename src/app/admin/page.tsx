@@ -1292,12 +1292,12 @@ function FlowsTab() {
 }
 
 // ── AI Hub: agent personas, function-calling lead capture, assist prompts ─────
-type AiAgentT = { id?: string; name: string; description: string; persona: string; constraintsText: string; productInfo: string; model: string | null; active: boolean };
+type AiAgentT = { id?: string; name: string; description: string; persona: string; constraintsText: string; productInfo: string; model: string | null; active: boolean; routingKeywords?: string };
 type AiParamT = { name: string; description: string; required: boolean; saveToAttribute: string };
 type AiFunctionT = { id?: string; name: string; description: string; parameters: AiParamT[]; webhookUrl: string | null; escalate: boolean; active: boolean };
 type AiPromptT = { id: string; name: string; prompt: string; active: boolean; sort: number };
 
-const EMPTY_AGENT: AiAgentT = { name: "", description: "", persona: "", constraintsText: "", productInfo: "", model: null, active: false };
+const EMPTY_AGENT: AiAgentT = { name: "", description: "", persona: "", constraintsText: "", productInfo: "", model: null, active: false, routingKeywords: "" };
 const EMPTY_FN: AiFunctionT = { name: "", description: "", parameters: [{ name: "", description: "", required: true, saveToAttribute: "" }], webhookUrl: null, escalate: false, active: true };
 
 function AiHubTab() {
@@ -1307,12 +1307,14 @@ function AiHubTab() {
   const [fn, setFn] = useState<AiFunctionT | null>(null);
   const [prompts, setPrompts] = useState<AiPromptT[]>([]);
   const [pName, setPName] = useState(""); const [pText, setPText] = useState("");
+  const [autoRoute, setAutoRoute] = useState<boolean | null>(null);
   const [busy, setBusy] = useState("");
 
   const load = useCallback(() => {
     fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAgents(d.agents ?? [])).catch(() => {});
     fetch("/api/admin/ai/functions").then(r => r.json()).then(d => setFns(d.functions ?? [])).catch(() => {});
     fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setPrompts(d.prompts ?? [])).catch(() => {});
+    fetch("/api/admin/ai/routing").then(r => r.json()).then(d => setAutoRoute(d.auto === true)).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -1352,7 +1354,14 @@ function AiHubTab() {
 
       {/* Agents */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">AI Agents — persona &amp; constraints</p>
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-slate-400 uppercase">AI Agents — persona &amp; constraints</p>
+          <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto: !autoRoute }) }).then(r => r.json()); setAutoRoute(d.auto === true); }}
+            title="When ON, each message is matched against every agent's routing keywords and the conversation switches to the best fit."
+            className={`px-3 py-1.5 rounded-full text-xs font-bold ${autoRoute ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500"}`}>
+            {autoRoute === null ? "…" : autoRoute ? "⚡ Auto-routing ON" : "Auto-routing OFF"}
+          </button>
+        </div>
         {agents.map(a => (
           <div key={a.id} className="flex items-center justify-between gap-2 border border-slate-100 rounded-lg px-3 py-2">
             <div className="min-w-0">
@@ -1377,6 +1386,7 @@ function AiHubTab() {
               {busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨ Generate prompt"}
             </button>
           </div>
+          <input className={`${inp} w-full`} placeholder="Routing keywords — what queries belong to this agent (e.g. courses, fees, admission, syllabus, demo class)" value={agent.routingKeywords ?? ""} onChange={e => setAgent({ ...agent, routingKeywords: e.target.value })} />
           <textarea className={`${inp} w-full resize-none font-mono text-xs`} rows={7} placeholder="Persona & role prompt (generate above or write your own)…" value={agent.persona} onChange={e => setAgent({ ...agent, persona: e.target.value })} />
           <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"Constraints — e.g.\nYou must NOT: give predictions, discuss pricing unless asked, sound automated.\nYou SHOULD: keep replies under 30 words."} value={agent.constraintsText} onChange={e => setAgent({ ...agent, constraintsText: e.target.value })} />
           <textarea className={`${inp} w-full resize-none`} rows={2} placeholder="Product & service information (always available to the agent, on top of the knowledge base)" value={agent.productInfo} onChange={e => setAgent({ ...agent, productInfo: e.target.value })} />
