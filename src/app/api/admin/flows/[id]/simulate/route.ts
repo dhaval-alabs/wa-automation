@@ -1,12 +1,21 @@
+export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { handleFlowMessage, endSession, drySender, type SimOutput } from "@/lib/flowengine";
+import { matchFaq } from "@/lib/router/faq";
+import { cacheLookup } from "@/lib/router/cache";
+import { routerEnabled } from "@/lib/router";
+import { generateReply } from "@/lib/llm";
+import { resolveAgent } from "@/lib/aihub";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
 
 // POST — dry-run one inbound message against this flow (works while inactive).
-// Body: { message, reset? }. Sessions are keyed sim:<flowId> so the simulator
-// never touches real conversations or sends anything to WhatsApp.
+// Mirrors production end-to-end: if the flow doesn't consume the message, the
+// same fallback chain answers it (FAQ → semantic cache → AI agent + RAG), so
+// the simulator shows exactly what the customer would receive.
+// Body: { message, reset? }. Sessions are keyed sim:<flowId> — nothing is sent
+// to WhatsApp and no real conversations are touched.
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   let body: { message?: string; reset?: boolean };
@@ -24,7 +33,29 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       onlyFlowId: id,
       allowInactive: true,
     });
-    return NextResponse.json({ outputs, handled, note: handled ? null : "Flow did not consume this message — in production the AI assistant would answer it." });
+    if (handled) return NextResponse.json({ outputs, handled, note: null });
+
+    // Flow didn't consume it — answer like production would.
+    try {
+      if (routerEnabled()) {
+        const faqHit = matchFaq(message);
+        if (faqHit) {
+          return NextResponse.json({ outputs: [{ kind: "ai", body: faqHit.faq.detailedAnswer }], handled: false, note: "Answered by the FAQ router (no AI call)" });
+        }
+        const { hit } = await cacheLookup(message).catch(() => ({ hit: null }));
+        if (hit) {
+          return NextResponse.json({ outputs: [{ kind: "ai", body: hit.answer }], handled: false, note: "Answered from the semantic cache" });
+        }
+      }
+      const agent = await resolveAgent(null).catch(() => null);
+      const result = await generateReply([{ role: "user", body: message }]);
+      if (result.reply) {
+        return NextResponse.json({ outputs: [{ kind: "ai", body: result.reply }], handled: false, note: `Answered by the AI assistant${agent ? ` (${agent.name})` : ""}` });
+      }
+      return NextResponse.json({ outputs: [{ kind: "ai", body: "(escalated to a human — no confident answer)" }], handled: false, note: `AI escalated: ${result.reason ?? ""}` });
+    } catch (e) {
+      return NextResponse.json({ outputs: [], handled: false, note: `Flow did not consume this message; AI preview unavailable (${errorMessage(e)})` });
+    }
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }

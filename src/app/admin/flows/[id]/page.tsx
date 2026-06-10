@@ -259,8 +259,13 @@ function Editor({ flowId }: { flowId: string }) {
     const d = await fetch(`/api/admin/flows/${flowId}/simulate`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: msg }),
     }).then(r => r.json()).catch(() => ({ outputs: [], note: "simulator error" }));
-    const entries = (d.outputs ?? []).map((o: { kind: string; body: string; options?: string[] }) => ({ who: "flow" as const, text: o.body, options: o.options }));
-    if (entries.length === 0) entries.push({ who: "flow" as const, text: d.note ?? "(no output)" });
+    const entries = (d.outputs ?? []).map((o: { kind: string; body: string; options?: string[] }) => ({
+      who: "flow" as const,
+      text: o.kind === "ai" ? `🤖 ${o.body}` : o.body,
+      options: o.options,
+    }));
+    if (d.note) entries.push({ who: "flow" as const, text: `· ${d.note}`, options: undefined });
+    if (entries.length === 0) entries.push({ who: "flow" as const, text: "(no output)" });
     setSimLog(l => [...l, ...entries]);
   }
 
