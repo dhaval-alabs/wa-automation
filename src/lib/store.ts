@@ -338,6 +338,7 @@ export interface Conversation {
   labels: string[];
   assignedTo: string | null;
   welcomed: boolean;
+  agentId: string | null;
   createdAt: string;
 }
 
@@ -364,6 +365,7 @@ function mapConversation(r: Record<string, unknown>): Conversation {
     labels: (r.labels as string[]) ?? [],
     assignedTo: (r.assigned_to as string | null) ?? null,
     welcomed: (r.welcomed as boolean) ?? false,
+    agentId: (r.agent_id as string | null) ?? null,
     createdAt: r.created_at as string,
   };
 }
@@ -653,6 +655,12 @@ export async function setConvLabels(id: string, labels: string[]): Promise<void>
 
 export async function assignConversation(id: string, assignedTo: string | null): Promise<void> {
   const { error } = await db().from("wa_conversations").update({ assigned_to: assignedTo?.trim() || null }).eq("id", id);
+  if (error) throw error;
+}
+
+// Pin a conversation to a specific AI agent (null → globally active agent).
+export async function setConversationAgent(id: string, agentId: string | null): Promise<void> {
+  const { error } = await db().from("wa_conversations").update({ agent_id: agentId }).eq("id", id);
   if (error) throw error;
 }
 

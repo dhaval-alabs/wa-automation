@@ -58,7 +58,9 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     }
 
     // ── RAG + agent persona + function-calling pipeline ──
-    const result = await generateReply(history, conv.phone);
+    // The conversation's pinned agent (flow node / inbox pick) wins over the
+    // globally active one.
+    const result = await generateReply(history, conv.phone, conv.agentId);
 
     if (result.escalate || !result.reply) {
       await setConversationStatus(conversationId, "escalated");

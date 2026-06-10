@@ -1,6 +1,6 @@
 import { GoogleGenAI, type Content } from "@google/genai";
 import { retrieve } from "./kb";
-import { getActiveAgent, listFunctions, toGeminiTools, executeAiFunction } from "./aihub";
+import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction } from "./aihub";
 
 const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash";
 
@@ -56,13 +56,14 @@ export interface ReplyResult {
 
 // Generates a grounded reply from conversation history. `history` must end with
 // the user's latest message. `phone` enables function-calling attribute capture.
-export async function generateReply(history: { role: "user" | "assistant"; body: string }[], phone?: string): Promise<ReplyResult> {
+// `agentId` pins a specific agent (conversation routing); null → active agent.
+export async function generateReply(history: { role: "user" | "assistant"; body: string }[], phone?: string, agentId?: string | null): Promise<ReplyResult> {
   const lastUser = [...history].reverse().find(m => m.role === "user");
   if (!lastUser) return { reply: null, escalate: true, reason: "no user message", usedChunks: 0 };
 
   // Agent persona + function tools (both optional — defaults preserve old behavior).
   const [agent, functions] = await Promise.all([
-    getActiveAgent().catch(() => null),
+    resolveAgent(agentId).catch(() => null),
     listFunctions(true).catch(() => [] as Awaited<ReturnType<typeof listFunctions>>),
   ]);
   const tools = toGeminiTools(functions);

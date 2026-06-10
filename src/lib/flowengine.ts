@@ -17,7 +17,7 @@ import {
 } from "./whatsapp";
 import {
   appendConvMessage, touchOutbound, setConversationStatus, setBotEnabled,
-  setContactAttributes, getContactByPhone, claimReply,
+  setContactAttributes, getContactByPhone, claimReply, setConversationAgent,
 } from "./store";
 
 export interface FlowNode {
@@ -194,6 +194,11 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         await send.text(str(d.question) || "Please type your answer:");
         await saveSession(convKey, flow.id, cur.id, {});
         return true;
+      }
+      case "agent": {
+        // Pin this conversation to a specific AI Hub agent for all future AI replies.
+        if (isReal && str(d.agentId)) await setConversationAgent(convKey, str(d.agentId)).catch(() => undefined);
+        cur = nextNode(g, cur.id); continue;
       }
       case "condition": {
         let match = false;

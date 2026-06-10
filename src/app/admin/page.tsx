@@ -305,7 +305,7 @@ function ImageUpload({ onUploaded }: { onUploaded: (url: string) => void }) {
 
 // ── AI Assistant ───────────────────────────────────────────────────────────────
 type KbDoc = { id: string; title: string; sourceType: "pdf" | "docx" | "text" | "url"; status: "processing" | "ready" | "failed"; chunkCount: number; error?: string | null; createdAt: string };
-type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null };
+type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null };
 
 const PIPELINE: { icon: React.ReactNode; title: string; desc: string }[] = [
   { icon: <MessageSquare className="w-5 h-5" />, title: "Inbound", desc: "Customer sends a WhatsApp message" },
@@ -465,6 +465,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   const [aiPrompts, setAiPrompts] = useState<{ id: string; name: string; active: boolean }[]>([]);
   const [showAssist, setShowAssist] = useState(false);
   const [assisting, setAssisting] = useState(false);
+  const [aiAgents, setAiAgents] = useState<{ id: string; name: string; active: boolean }[]>([]);
 
   const load = useCallback(() => {
     fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setAssignInput(d.conversation?.assignedTo ?? ""); }).catch(() => {});
@@ -472,6 +473,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   useEffect(() => { load(); }, [load]);
   useEffect(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setAiPrompts((d.prompts ?? []).filter((p: { active: boolean }) => p.active))).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAiAgents(d.agents ?? [])).catch(() => {}); }, []);
 
   async function applyAssist(promptId: string) {
     if (!reply.trim()) return;
@@ -530,7 +532,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
                 onKeyDown={e => { if (e.key === "Enter" && labelInput.trim()) { act({ action: "labels", labels: [...(conv.labels ?? []), labelInput.trim()] }); setLabelInput(""); } }}
               />
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <UserCheck className="w-3.5 h-3.5 text-slate-400" />
               <input
                 className="border border-slate-200 rounded-full px-2 py-0.5 text-[11px] w-44 focus:outline-none focus:border-brand-dark"
@@ -538,6 +540,21 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
                 onKeyDown={e => { if (e.key === "Enter") act({ action: "assign", assignedTo: assignInput.trim() || null }); }}
               />
               {conv.assignedTo && <button disabled={busy} onClick={() => { act({ action: "assign", assignedTo: null }); setAssignInput(""); }} className="text-slate-400 hover:text-red-500 font-bold">unassign</button>}
+              {aiAgents.length > 0 && (
+                <span className="flex items-center gap-1 ml-auto">
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                  <select
+                    disabled={busy}
+                    className="border border-slate-200 rounded-full px-2 py-0.5 text-[11px] focus:outline-none focus:border-indigo-500"
+                    value={conv.agentId ?? ""}
+                    onChange={e => act({ action: "agent", agentId: e.target.value || null })}
+                    title="AI agent answering this conversation"
+                  >
+                    <option value="">AI: default{(() => { const a = aiAgents.find(x => x.active); return a ? ` (${a.name})` : ""; })()}</option>
+                    {aiAgents.map(a => <option key={a.id} value={a.id}>AI: {a.name}</option>)}
+                  </select>
+                </span>
+              )}
             </div>
           </div>
         )}

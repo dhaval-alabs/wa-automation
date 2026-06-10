@@ -44,6 +44,20 @@ export async function getActiveAgent(): Promise<AiAgent | null> {
   return data ? mapAgent(data as Record<string, unknown>) : null;
 }
 
+export async function getAgentById(id: string): Promise<AiAgent | null> {
+  const { data } = await db().from("wa_ai_agents").select("*").eq("id", id).maybeSingle();
+  return data ? mapAgent(data as Record<string, unknown>) : null;
+}
+
+// Routing: the conversation's pinned agent wins; otherwise the active agent.
+export async function resolveAgent(agentId?: string | null): Promise<AiAgent | null> {
+  if (agentId) {
+    const pinned = await getAgentById(agentId).catch(() => null);
+    if (pinned) return pinned;
+  }
+  return getActiveAgent();
+}
+
 export async function saveAgent(p: Partial<AiAgent> & { name: string }): Promise<AiAgent> {
   const row = {
     name: p.name, description: p.description ?? "", persona: p.persona ?? "",

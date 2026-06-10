@@ -138,6 +138,31 @@ function ProductNode({ id, data }: NodeProps) {
     </Shell>
   );
 }
+// Module-level agent list, fetched once and shared by all AgentNode instances.
+let AGENT_CACHE: { id: string; name: string }[] | null = null;
+async function loadAgents(): Promise<{ id: string; name: string }[]> {
+  if (!AGENT_CACHE) {
+    AGENT_CACHE = await fetch("/api/admin/ai/agents").then(r => r.json()).then(d => (d.agents ?? []).map((a: { id: string; name: string }) => ({ id: a.id, name: a.name }))).catch(() => []);
+  }
+  return AGENT_CACHE ?? [];
+}
+
+function AgentNode({ id, data }: NodeProps) {
+  const set = useSet(id);
+  const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => { loadAgents().then(setAgents); }, []);
+  return (
+    <Shell title="Set AI agent" color="#4f46e5">
+      <select className={inp} value={(data.agentId as string) ?? ""} onChange={e => set({ agentId: e.target.value })}>
+        <option value="">— pick an agent —</option>
+        {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+      </select>
+      <p className="text-[10px] text-slate-400">All future AI replies in this chat use this persona (manage in AI Hub).</p>
+      <Handle type="source" position={Position.Right} className="!bg-emerald-500" />
+    </Shell>
+  );
+}
+
 function HandoffNode({ id, data }: NodeProps) {
   const set = useSet(id);
   return (
@@ -154,7 +179,7 @@ function EndNode() {
 const nodeTypes = {
   start: StartNode, message: MessageNode, buttons: ButtonsNode, list: ListNode,
   media: MediaNode, ask: AskNode, condition: ConditionNode, product: ProductNode,
-  handoff: HandoffNode, end: EndNode,
+  agent: AgentNode, handoff: HandoffNode, end: EndNode,
 };
 
 const PALETTE: { type: string; label: string; color: string }[] = [
@@ -165,6 +190,7 @@ const PALETTE: { type: string; label: string; color: string }[] = [
   { type: "ask", label: "Ask question", color: "#0891b2" },
   { type: "condition", label: "Condition", color: "#64748b" },
   { type: "product", label: "Catalog product", color: "#db2777" },
+  { type: "agent", label: "Set AI agent", color: "#4f46e5" },
   { type: "handoff", label: "Human handoff", color: "#dc2626" },
   { type: "end", label: "End flow", color: "#334155" },
 ];
