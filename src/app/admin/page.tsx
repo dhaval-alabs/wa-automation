@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd } from "lucide-react";
 
 type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
 
@@ -724,37 +724,238 @@ function TestAssistantBox() {
 }
 
 // ── Templates ─────────────────────────────────────────────────────────────────
-type WaTemplateRow = { name: string; status: string; language: string; category: string };
+type WaTemplateRow = {
+  id?: string; name: string; status: string; language: string; category: string;
+  rejected_reason?: string | null;
+  components?: { type: string; format?: string }[];
+};
+
+type TplBtnType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
+type TplButton = { type: TplBtnType; text: string; url: string; phoneNumber: string; example: string };
+type TplCard = { headerFormat: "IMAGE" | "VIDEO"; headerHandle: string; fileName: string; previewUrl: string; bodyText: string; buttons: TplButton[]; uploading: boolean };
+type TplHeaderType = "NONE" | "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT";
+
+const newTplButton = (type: TplBtnType = "QUICK_REPLY"): TplButton =>
+  ({ type, text: type === "URL" ? "Visit website" : type === "PHONE_NUMBER" ? "Call us" : "", url: "", phoneNumber: "", example: "" });
+const newTplCard = (): TplCard =>
+  ({ headerFormat: "IMAGE", headerHandle: "", fileName: "", previewUrl: "", bodyText: "", buttons: [newTplButton("QUICK_REPLY")], uploading: false });
+
+function serializeTplButtons(btns: TplButton[]) {
+  return btns.map(b =>
+    b.type === "QUICK_REPLY" ? { type: b.type, text: b.text }
+    : b.type === "URL" ? { type: b.type, text: b.text, url: b.url }
+    : b.type === "PHONE_NUMBER" ? { type: b.type, text: b.text, phoneNumber: b.phoneNumber }
+    : { type: b.type, example: b.example });
+}
+
+// Sample media goes to Meta's resumable upload API → header_handle for the submission.
+async function uploadTplSample(file: File): Promise<{ handle?: string; error?: string }> {
+  const fd = new FormData(); fd.append("file", file);
+  try {
+    const res = await fetch("/api/admin/templates/media", { method: "POST", body: fd });
+    const d = await res.json().catch(() => ({}));
+    return res.ok ? { handle: d.handle } : { error: d.error || `HTTP ${res.status}` };
+  } catch { return { error: "Could not reach the server" }; }
+}
+
+const fillTplVars = (text: string, ex: string[]) =>
+  text.replace(/\{\{(\d+)\}\}/g, (_m, n) => ex[Number(n) - 1]?.trim() || `{{${n}}}`);
+
+function SamplePicker({ accept, fileName, uploading, previewUrl, hint, onFile }: {
+  accept: string; fileName: string; uploading: boolean; previewUrl: string; hint: string; onFile: (f: File) => void;
+}) {
+  return (
+    <label className="flex items-center gap-3 border border-dashed border-slate-300 rounded-lg px-3 py-2 cursor-pointer hover:border-brand-dark/50 bg-slate-50">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {previewUrl ? <img src={previewUrl} alt="" className="w-10 h-10 rounded object-cover" /> : <UploadCloud className="w-5 h-5 text-slate-400 shrink-0" />}
+      <span className="text-xs text-slate-500 flex-1 truncate">
+        {uploading ? "Uploading sample to Meta…" : fileName ? `✓ ${fileName} — sample uploaded` : hint}
+      </span>
+      {uploading && <Loader2 className="w-4 h-4 animate-spin text-slate-400 shrink-0" />}
+      <input type="file" accept={accept} className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ""; }} />
+    </label>
+  );
+}
+
+function TplButtonEditor({ btns, max, onChange }: { btns: TplButton[]; max: number; onChange: (b: TplButton[]) => void }) {
+  const set = (i: number, patch: Partial<TplButton>) => onChange(btns.map((b, j) => (j === i ? { ...b, ...patch } : b)));
+  return (
+    <div className="space-y-2">
+      {btns.map((b, i) => (
+        <div key={i} className="flex gap-2 items-center">
+          <select className={`${inp} w-32 shrink-0`} value={b.type} onChange={e => set(i, { ...newTplButton(e.target.value as TplBtnType) })}>
+            <option value="QUICK_REPLY">Quick reply</option>
+            <option value="URL">URL</option>
+            <option value="PHONE_NUMBER">Phone</option>
+            <option value="COPY_CODE">Copy code</option>
+          </select>
+          {b.type === "COPY_CODE"
+            ? <input className={`${inp} flex-1`} placeholder="Example code, e.g. SAVE20" maxLength={15} value={b.example} onChange={e => set(i, { example: e.target.value })} />
+            : <input className={`${inp} w-40 shrink-0`} placeholder="Button text" maxLength={25} value={b.text} onChange={e => set(i, { text: e.target.value })} />}
+          {b.type === "URL" && <input className={`${inp} flex-1`} placeholder="https://example.com" value={b.url} onChange={e => set(i, { url: e.target.value })} />}
+          {b.type === "PHONE_NUMBER" && <input className={`${inp} flex-1`} placeholder="+919876543210" value={b.phoneNumber} onChange={e => set(i, { phoneNumber: e.target.value })} />}
+          <button onClick={() => onChange(btns.filter((_, j) => j !== i))} className="p-1.5 text-slate-400 hover:text-red-600 shrink-0"><X className="w-4 h-4" /></button>
+        </div>
+      ))}
+      {btns.length < max && (
+        <button onClick={() => onChange([...btns, newTplButton()])} className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline">
+          <Plus className="w-3.5 h-3.5" /> Add button
+        </button>
+      )}
+    </div>
+  );
+}
+
+// WhatsApp-style live preview of the template being built.
+function TplPreview({ mode, headerType, headerText, headerExample, headerPreviewUrl, headerFileName, bodyText, footerText, examples, buttons, cards }: {
+  mode: "standard" | "carousel"; headerType: TplHeaderType; headerText: string; headerExample: string;
+  headerPreviewUrl: string; headerFileName: string; bodyText: string; footerText: string; examples: string[];
+  buttons: TplButton[]; cards: TplCard[];
+}) {
+  const btnRow = (b: TplButton, i: number) => (
+    <div key={i} className="border-t border-slate-100 py-1.5 text-center text-[12px] font-semibold text-sky-600 flex items-center justify-center gap-1">
+      {b.type === "URL" && <Link2 className="w-3 h-3" />}{b.type === "PHONE_NUMBER" && <Phone className="w-3 h-3" />}{b.type === "COPY_CODE" && <Copy className="w-3 h-3" />}
+      {b.type === "COPY_CODE" ? "Copy code" : b.text || "Button"}
+    </div>
+  );
+  const mediaBox = (format: string, url: string, name: string) => (
+    <div className="bg-slate-200 h-28 flex items-center justify-center overflow-hidden">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {format === "IMAGE" && url ? <img src={url} alt="" className="w-full h-full object-cover" /> :
+        <span className="text-slate-400 flex flex-col items-center gap-1 text-[10px]">
+          {format === "VIDEO" ? <Video className="w-6 h-6" /> : format === "DOCUMENT" ? <FileText className="w-6 h-6" /> : <ImageIcon className="w-6 h-6" />}
+          {name || format.toLowerCase()}
+        </span>}
+    </div>
+  );
+  return (
+    <div className="bg-[#e5ddd5] rounded-xl p-4 sticky top-4">
+      <p className="text-[10px] font-bold text-slate-600 uppercase mb-2">Live preview</p>
+      <div className="bg-white rounded-lg shadow-sm overflow-hidden max-w-[270px]">
+        {mode === "standard" && headerType !== "NONE" && (
+          headerType === "TEXT"
+            ? <p className="px-3 pt-2 text-[13px] font-bold text-slate-800">{fillTplVars(headerText || "Header", [headerExample])}</p>
+            : mediaBox(headerType, headerPreviewUrl, headerFileName)
+        )}
+        <p className="px-3 py-2 text-[13px] text-slate-800 whitespace-pre-wrap">{fillTplVars(bodyText, examples) || "Your message body appears here…"}</p>
+        {footerText.trim() && <p className="px-3 pb-1.5 text-[11px] text-slate-400">{footerText}</p>}
+        <p className="px-3 pb-1.5 text-right text-[10px] text-slate-300">10:30</p>
+        {mode === "standard" && buttons.map(btnRow)}
+      </div>
+      {mode === "carousel" && (
+        <div className="flex gap-2 mt-2 overflow-x-auto pb-1">
+          {cards.map((c, i) => (
+            <div key={i} className="bg-white rounded-lg shadow-sm overflow-hidden w-[170px] shrink-0">
+              {mediaBox(c.headerFormat, c.previewUrl, c.fileName)}
+              <p className="px-2 py-1.5 text-[11px] text-slate-800 min-h-[2rem]">{c.bodyText || `Card ${i + 1} text…`}</p>
+              {c.buttons.map(btnRow)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function TemplatesTab() {
   const [templates, setTemplates] = useState<WaTemplateRow[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [mode, setMode] = useState<"standard" | "carousel">("standard");
   const [name, setName] = useState("");
   const [language, setLanguage] = useState("en_US");
   const [category, setCategory] = useState<"MARKETING" | "UTILITY">("MARKETING");
+  const [headerType, setHeaderType] = useState<TplHeaderType>("NONE");
+  const [headerText, setHeaderText] = useState("");
+  const [headerExample, setHeaderExample] = useState("");
+  const [headerHandle, setHeaderHandle] = useState("");
+  const [headerFileName, setHeaderFileName] = useState("");
+  const [headerPreviewUrl, setHeaderPreviewUrl] = useState("");
+  const [headerUploading, setHeaderUploading] = useState(false);
   const [bodyText, setBodyText] = useState("");
   const [footerText, setFooterText] = useState("");
   const [examples, setExamples] = useState("");
+  const [buttons, setButtons] = useState<TplButton[]>([]);
+  const [cards, setCards] = useState<TplCard[]>([newTplCard(), newTplCard()]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    fetch("/api/admin/templates").then(r => r.json()).then(d => { setTemplates(d.templates ?? []); setNotice(d.notice ?? null); }).catch(() => {});
+  const load = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const d = await fetch("/api/admin/templates").then(r => r.json());
+      setTemplates(d.templates ?? []); setNotice(d.notice ?? null);
+    } catch { /* keep last list */ }
+    setRefreshing(false);
   }, []);
   useEffect(() => { load(); }, [load]);
+
+  async function pickHeaderFile(f: File) {
+    setHeaderUploading(true); setMsg(null);
+    const preview = headerType === "IMAGE" ? URL.createObjectURL(f) : "";
+    const r = await uploadTplSample(f);
+    setHeaderUploading(false);
+    if (r.error || !r.handle) { setMsg(r.error ?? "Upload failed"); return; }
+    setHeaderHandle(r.handle); setHeaderFileName(f.name); setHeaderPreviewUrl(preview);
+  }
+
+  async function pickCardFile(i: number, f: File) {
+    setMsg(null);
+    setCards(cs => cs.map((c, j) => (j === i ? { ...c, uploading: true } : c)));
+    const preview = cards[i].headerFormat === "IMAGE" ? URL.createObjectURL(f) : "";
+    const r = await uploadTplSample(f);
+    setCards(cs => cs.map((c, j) => (j === i
+      ? { ...c, uploading: false, ...(r.handle ? { headerHandle: r.handle, fileName: f.name, previewUrl: preview } : {}) }
+      : c)));
+    if (r.error) setMsg(r.error);
+  }
+
+  const setCard = (i: number, patch: Partial<TplCard>) => setCards(cs => cs.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  const exampleList = examples.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
 
   async function create() {
     setMsg(null);
     if (!name.trim() || !bodyText.trim()) { setMsg("Name and body are required."); return; }
+    const bodyVarCount = Math.max(0, ...[...bodyText.matchAll(/\{\{(\d+)\}\}/g)].map(m => Number(m[1])));
+    if (bodyVarCount > 0 && exampleList.length < bodyVarCount) { setMsg(`Body uses {{${bodyVarCount}}} — provide ${bodyVarCount} example value(s), one per line.`); return; }
+    const payload: Record<string, unknown> = {
+      name: name.trim(), language: language.trim() || "en_US", category,
+      bodyText, footerText: footerText.trim() || undefined, exampleValues: exampleList,
+    };
+    if (mode === "carousel") {
+      if (cards.length < 2) { setMsg("A carousel needs at least 2 cards."); return; }
+      for (const [i, c] of cards.entries()) {
+        if (!c.headerHandle) { setMsg(`Card ${i + 1}: upload its ${c.headerFormat.toLowerCase()} first.`); return; }
+        if (!c.bodyText.trim()) { setMsg(`Card ${i + 1}: body text is required.`); return; }
+        if (c.buttons.some(b => b.type !== "COPY_CODE" && !b.text.trim())) { setMsg(`Card ${i + 1}: every button needs text.`); return; }
+      }
+      payload.carouselCards = cards.map(c => ({ headerFormat: c.headerFormat, headerHandle: c.headerHandle, bodyText: c.bodyText, buttons: serializeTplButtons(c.buttons) }));
+    } else {
+      payload.headerType = headerType;
+      if (headerType === "TEXT") {
+        if (!headerText.trim()) { setMsg("Header text is required for a text header."); return; }
+        payload.headerText = headerText; payload.headerExample = headerExample;
+      }
+      if (headerType === "IMAGE" || headerType === "VIDEO" || headerType === "DOCUMENT") {
+        if (!headerHandle) { setMsg(`Upload a sample ${headerType.toLowerCase()} for the header first.`); return; }
+        payload.headerHandle = headerHandle;
+      }
+      if (buttons.some(b => b.type !== "COPY_CODE" && !b.text.trim())) { setMsg("Every button needs text."); return; }
+      if (buttons.some(b => b.type === "URL" && !b.url.trim())) { setMsg("URL buttons need a link."); return; }
+      if (buttons.length) payload.buttons = serializeTplButtons(buttons);
+    }
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/templates", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), language, category, bodyText, footerText: footerText.trim() || undefined, exampleValues: examples.split(/\r?\n/).map(v => v.trim()).filter(Boolean) }),
-      });
+      const res = await fetch("/api/admin/templates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Failed to submit");
-      else { setMsg(`Submitted — status ${d.status}. Approval usually takes minutes to hours.`); setName(""); setBodyText(""); setFooterText(""); setExamples(""); load(); }
+      else {
+        setMsg(`Submitted — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Refresh to check.`);
+        setName(""); setBodyText(""); setFooterText(""); setExamples(""); setButtons([]);
+        setHeaderType("NONE"); setHeaderText(""); setHeaderExample(""); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl("");
+        setCards([newTplCard(), newTplCard()]);
+        load();
+      }
     } finally { setBusy(false); }
   }
 
@@ -765,54 +966,164 @@ function TemplatesTab() {
   }
 
   const tplBadge = (s: string) =>
-    s === "APPROVED" ? "bg-brand-green/15 text-brand-dark" : s === "REJECTED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700";
+    s === "APPROVED" ? "bg-brand-green/15 text-brand-dark"
+    : s === "REJECTED" || s === "DISABLED" ? "bg-red-100 text-red-700"
+    : "bg-amber-100 text-amber-700";
+
+  const tplType = (t: WaTemplateRow) => {
+    const comps = t.components ?? [];
+    if (comps.some(c => c.type === "CAROUSEL")) return "Carousel";
+    const h = comps.find(c => c.type === "HEADER");
+    if (h?.format && h.format !== "TEXT") return h.format.charAt(0) + h.format.slice(1).toLowerCase();
+    return "Text";
+  };
+
+  const segBtn = (active: boolean) =>
+    `px-3 py-1.5 rounded-lg text-xs font-bold ${active ? "bg-brand-dark text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"}`;
 
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="max-w-5xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Templates</h2>
-        <p className="text-sm text-slate-500">Create and submit message templates to Meta for approval. Only APPROVED templates can be broadcast.</p>
+        <p className="text-sm text-slate-500">Build templates per Meta&apos;s guidelines — text, media headers, buttons, or carousels — submit for approval, and track status here. Only APPROVED templates can be broadcast.</p>
       </div>
 
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
 
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">New template</p>
-        <div className="grid grid-cols-[1fr_7rem_8rem] gap-2">
-          <input className={inp} placeholder="name (lowercase_underscores)" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
-          <input className={inp} placeholder="en_US" value={language} onChange={e => setLanguage(e.target.value)} />
-          <select className={inp} value={category} onChange={e => setCategory(e.target.value as "MARKETING" | "UTILITY")}>
-            <option value="MARKETING">Marketing</option>
-            <option value="UTILITY">Utility</option>
-          </select>
-        </div>
-        <textarea className={`${inp} w-full`} rows={4} placeholder={"Body — use {{1}}, {{2}} for variables.\nHi {{1}}, our masterclass starts {{2}}!"} value={bodyText} onChange={e => setBodyText(e.target.value)} />
-        <input className={`${inp} w-full`} placeholder="Footer (optional, 60 chars)" value={footerText} onChange={e => setFooterText(e.target.value)} />
-        {/\{\{\d+\}\}/.test(bodyText) && (
-          <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Example values, one per line (required by Meta when using variables)\nAsha\ntomorrow 7 PM"} value={examples} onChange={e => setExamples(e.target.value)} />
-        )}
-        <div className="flex items-center gap-3">
-          <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Submit for approval
-          </button>
-          {msg && <span className="text-xs text-slate-500">{msg}</span>}
-        </div>
-      </section>
+      <div className="grid lg:grid-cols-[1fr_310px] gap-5 items-start">
+        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-400 uppercase">New template</p>
+            <div className="flex gap-1.5">
+              <button className={segBtn(mode === "standard")} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />Standard</button>
+              <button className={segBtn(mode === "carousel")} onClick={() => setMode("carousel")}><GalleryHorizontalEnd className="w-3.5 h-3.5 inline mr-1" />Carousel</button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-[1fr_7rem_8rem] gap-2">
+            <input className={inp} placeholder="name (lowercase_underscores)" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
+            <input className={inp} placeholder="en_US" value={language} onChange={e => setLanguage(e.target.value)} />
+            <select className={inp} value={category} onChange={e => setCategory(e.target.value as "MARKETING" | "UTILITY")}>
+              <option value="MARKETING">Marketing</option>
+              <option value="UTILITY">Utility</option>
+            </select>
+          </div>
+
+          {mode === "standard" && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-400 uppercase">Header</p>
+              <div className="flex gap-1.5 flex-wrap">
+                {(["NONE", "TEXT", "IMAGE", "VIDEO", "DOCUMENT"] as TplHeaderType[]).map(h => (
+                  <button key={h} className={segBtn(headerType === h)} onClick={() => { setHeaderType(h); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl(""); }}>
+                    {h === "NONE" ? "None" : h === "TEXT" ? "Text" : h === "IMAGE" ? <><ImageIcon className="w-3.5 h-3.5 inline mr-1" />Image</> : h === "VIDEO" ? <><Video className="w-3.5 h-3.5 inline mr-1" />Video</> : <><FileText className="w-3.5 h-3.5 inline mr-1" />Document</>}
+                  </button>
+                ))}
+              </div>
+              {headerType === "TEXT" && (
+                <div className="grid grid-cols-2 gap-2">
+                  <input className={inp} placeholder="Header text (60 chars, may use {{1}})" maxLength={60} value={headerText} onChange={e => setHeaderText(e.target.value)} />
+                  {/\{\{1\}\}/.test(headerText) && <input className={inp} placeholder="Example for {{1}}" value={headerExample} onChange={e => setHeaderExample(e.target.value)} />}
+                </div>
+              )}
+              {(headerType === "IMAGE" || headerType === "VIDEO" || headerType === "DOCUMENT") && (
+                <SamplePicker
+                  accept={headerType === "IMAGE" ? "image/jpeg,image/png" : headerType === "VIDEO" ? "video/mp4" : "application/pdf"}
+                  fileName={headerFileName} uploading={headerUploading} previewUrl={headerPreviewUrl}
+                  hint={`Upload a sample ${headerType.toLowerCase()} (${headerType === "IMAGE" ? "JPEG/PNG" : headerType === "VIDEO" ? "MP4" : "PDF"}) — reviewers see this; the actual media is chosen when you broadcast`}
+                  onFile={pickHeaderFile}
+                />
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <p className="text-xs font-bold text-slate-400 uppercase">{mode === "carousel" ? "Message bubble (shown above the cards)" : "Body"}</p>
+            <textarea className={`${inp} w-full`} rows={4} maxLength={1024} placeholder={"Body — use {{1}}, {{2}} for variables.\nHi {{1}}, our masterclass starts {{2}}!"} value={bodyText} onChange={e => setBodyText(e.target.value)} />
+            {/\{\{\d+\}\}/.test(bodyText) && (
+              <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Example values, one per line (required by Meta when using variables)\nAsha\ntomorrow 7 PM"} value={examples} onChange={e => setExamples(e.target.value)} />
+            )}
+            {mode === "standard" && <input className={`${inp} w-full`} placeholder="Footer (optional, 60 chars)" maxLength={60} value={footerText} onChange={e => setFooterText(e.target.value)} />}
+          </div>
+
+          {mode === "standard" && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-400 uppercase">Buttons <span className="font-normal normal-case">(up to 10 — max 2 URL, 1 phone)</span></p>
+              <TplButtonEditor btns={buttons} max={10} onChange={setButtons} />
+            </div>
+          )}
+
+          {mode === "carousel" && (
+            <div className="space-y-3">
+              <p className="text-xs font-bold text-slate-400 uppercase">Cards ({cards.length}/10) <span className="font-normal normal-case">— Meta requires every card to have the same structure</span></p>
+              {cards.map((c, i) => (
+                <div key={i} className="border border-slate-200 rounded-lg p-3 space-y-2 bg-slate-50/60">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold text-slate-500">Card {i + 1}</p>
+                    <div className="flex items-center gap-2">
+                      <select className={`${inp} text-xs py-1`} value={c.headerFormat} onChange={e => setCard(i, { headerFormat: e.target.value as "IMAGE" | "VIDEO", headerHandle: "", fileName: "", previewUrl: "" })}>
+                        <option value="IMAGE">Image</option>
+                        <option value="VIDEO">Video</option>
+                      </select>
+                      {cards.length > 2 && <button onClick={() => setCards(cs => cs.filter((_, j) => j !== i))} className="p-1 text-slate-400 hover:text-red-600"><X className="w-4 h-4" /></button>}
+                    </div>
+                  </div>
+                  <SamplePicker
+                    accept={c.headerFormat === "IMAGE" ? "image/jpeg,image/png" : "video/mp4"}
+                    fileName={c.fileName} uploading={c.uploading} previewUrl={c.previewUrl}
+                    hint={`Upload card ${c.headerFormat.toLowerCase()} (${c.headerFormat === "IMAGE" ? "JPEG/PNG" : "MP4"})`}
+                    onFile={f => pickCardFile(i, f)}
+                  />
+                  <input className={`${inp} w-full`} placeholder="Card text (160 chars)" maxLength={160} value={c.bodyText} onChange={e => setCard(i, { bodyText: e.target.value })} />
+                  <TplButtonEditor btns={c.buttons} max={2} onChange={b => setCard(i, { buttons: b })} />
+                </div>
+              ))}
+              {cards.length < 10 && (
+                <button onClick={() => setCards(cs => [...cs, newTplCard()])} className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline">
+                  <Plus className="w-3.5 h-3.5" /> Add card
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center gap-3 pt-1">
+            <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Submit to Meta for approval
+            </button>
+            {msg && <span className="text-xs text-slate-500">{msg}</span>}
+          </div>
+        </section>
+
+        <TplPreview
+          mode={mode} headerType={headerType} headerText={headerText} headerExample={headerExample}
+          headerPreviewUrl={headerPreviewUrl} headerFileName={headerFileName}
+          bodyText={bodyText} footerText={footerText} examples={exampleList} buttons={buttons} cards={cards}
+        />
+      </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-100">
+          <p className="text-xs font-bold text-slate-400 uppercase">Submitted templates</p>
+          <button onClick={load} disabled={refreshing} className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-600 flex items-center gap-1.5 disabled:opacity-60">
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh status
+          </button>
+        </div>
         <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="px-4 py-2 font-semibold">Name</th><th className="px-4 py-2 font-semibold">Category</th><th className="px-4 py-2 font-semibold">Language</th><th className="px-4 py-2 font-semibold">Status</th><th className="px-4 py-2" /></tr></thead>
+          <thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="px-4 py-2 font-semibold">Name</th><th className="px-4 py-2 font-semibold">Type</th><th className="px-4 py-2 font-semibold">Category</th><th className="px-4 py-2 font-semibold">Language</th><th className="px-4 py-2 font-semibold">Status</th><th className="px-4 py-2" /></tr></thead>
           <tbody className="divide-y divide-slate-100">
             {templates.map(t => (
               <tr key={`${t.name}-${t.language}`}>
-                <td className="px-4 py-2 font-mono text-xs">{t.name}</td>
+                <td className="px-4 py-2">
+                  <p className="font-mono text-xs">{t.name}</p>
+                  {t.status === "REJECTED" && t.rejected_reason && <p className="text-[11px] text-red-500 mt-0.5">Rejected: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}</p>}
+                </td>
+                <td className="px-4 py-2 text-xs text-slate-500">{tplType(t)}</td>
                 <td className="px-4 py-2 text-xs text-slate-500">{t.category}</td>
                 <td className="px-4 py-2 text-xs text-slate-500">{t.language}</td>
                 <td className="px-4 py-2"><span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${tplBadge(t.status)}`}>{t.status}</span></td>
                 <td className="px-4 py-2 text-right"><button onClick={() => remove(t.name)} className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button></td>
               </tr>
             ))}
-            {templates.length === 0 && <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-400 text-sm">No templates yet — create one above.</td></tr>}
+            {templates.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400 text-sm">No templates yet — create one above.</td></tr>}
           </tbody>
         </table>
       </div>

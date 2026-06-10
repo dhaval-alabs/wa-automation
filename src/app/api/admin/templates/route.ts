@@ -15,7 +15,9 @@ export async function GET() {
 }
 
 // POST — create + submit a template to Meta for approval.
-// Body: { name, language, category, bodyText, footerText?, exampleValues? }
+// Body: { name, language, category, bodyText, footerText?, exampleValues?,
+//         headerType?, headerText?, headerExample?, headerHandle?,   ← media headers
+//         buttons?, carouselCards? }                                  ← CTAs / carousel
 export async function POST(req: Request) {
   let body: CreateTemplateInput;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -24,9 +26,15 @@ export async function POST(req: Request) {
     name: body.name.trim().toLowerCase(),
     language: body.language?.trim() || "en_US",
     category: body.category ?? "MARKETING",
+    headerType: body.headerType ?? "NONE",
+    headerText: body.headerText,
+    headerExample: body.headerExample,
+    headerHandle: body.headerHandle,
     bodyText: body.bodyText,
     footerText: body.footerText,
     exampleValues: body.exampleValues,
+    buttons: body.buttons,
+    carouselCards: body.carouselCards,
   });
   if (r.error) return NextResponse.json({ error: r.error }, { status: 502 });
   return NextResponse.json({ success: true, id: r.id, status: r.status });

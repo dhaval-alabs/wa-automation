@@ -271,13 +271,129 @@ export async function sendList(phone: string, body: string, buttonText: string, 
 
 // ── Template management ───────────────────────────────────────────────────────
 
+// Sample media for template submissions must go through Meta's *resumable
+// upload* API (scoped to the App, not the WABA) — the returned `h:…` handle is
+// what message_templates accepts as the header example. A plain URL won't do.
+export async function uploadSampleMedia(file: { bytes: ArrayBuffer; mime: string }): Promise<{ handle?: string; error?: string }> {
+  const { token } = getCreds();
+  const appId = process.env.META_WA_APP_ID;
+  if (!token) return { error: "Missing META_WA_ACCESS_TOKEN" };
+  if (!appId) return { error: "Missing META_WA_APP_ID — the Meta App ID is required to upload template sample media" };
+  try {
+    const start = await fetch(`${GRAPH}/${appId}/uploads?file_length=${file.bytes.byteLength}&file_type=${encodeURIComponent(file.mime)}`, {
+      method: "POST",
+      headers: { Authorization: `OAuth ${token}` },
+    });
+    const session = await start.json().catch(() => ({}));
+    if (!start.ok || !session?.id) return { error: session?.error?.message || `Upload session failed (HTTP ${start.status})` };
+    const up = await fetch(`${GRAPH}/${session.id}`, {
+      method: "POST",
+      headers: { Authorization: `OAuth ${token}`, file_offset: "0" },
+      body: file.bytes,
+    });
+    const data = await up.json().catch(() => ({}));
+    if (!up.ok || !data?.h) return { error: data?.error?.message || `Upload failed (HTTP ${up.status})` };
+    return { handle: data.h as string };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export type TemplateButton =
+  | { type: "QUICK_REPLY"; text: string }
+  | { type: "URL"; text: string; url: string }
+  | { type: "PHONE_NUMBER"; text: string; phoneNumber: string }
+  | { type: "COPY_CODE"; example: string };
+
+export interface CarouselCardInput {
+  headerFormat: "IMAGE" | "VIDEO";
+  headerHandle: string;         // from uploadSampleMedia
+  bodyText: string;
+  buttons: TemplateButton[];    // Meta requires 1–2 per card, same set on every card
+}
+
+export type HeaderType = "NONE" | "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT";
+
 export interface CreateTemplateInput {
   name: string;                 // lowercase letters, digits, underscores
   language: string;             // e.g. en_US
   category: "MARKETING" | "UTILITY" | "AUTHENTICATION";
+  headerType?: HeaderType;
+  headerText?: string;          // TEXT header — may contain one {{1}}
+  headerExample?: string;       // sample value when headerText has {{1}}
+  headerHandle?: string;        // IMAGE/VIDEO/DOCUMENT header — from uploadSampleMedia
   bodyText: string;             // may contain {{1}}, {{2}}, …
   footerText?: string;
   exampleValues?: string[];     // required by Meta when bodyText has variables
+  buttons?: TemplateButton[];   // up to 10; max 2 URL, 1 phone
+  carouselCards?: CarouselCardInput[]; // 2–10 cards → CAROUSEL template
+}
+
+function buttonPayload(b: TemplateButton): Record<string, unknown> {
+  switch (b.type) {
+    case "QUICK_REPLY": return { type: "QUICK_REPLY", text: b.text.slice(0, 25) };
+    case "URL": return { type: "URL", text: b.text.slice(0, 25), url: b.url };
+    case "PHONE_NUMBER": return { type: "PHONE_NUMBER", text: b.text.slice(0, 25), phone_number: b.phoneNumber };
+    case "COPY_CODE": return { type: "COPY_CODE", example: b.example.slice(0, 15) };
+  }
+}
+
+// Assembles the components array exactly as Meta's message_templates endpoint
+// expects: HEADER → BODY → FOOTER → BUTTONS, or BODY + CAROUSEL for carousels.
+function buildTemplateComponents(input: CreateTemplateInput): { components?: Record<string, unknown>[]; error?: string } {
+  const components: Record<string, unknown>[] = [];
+
+  if (input.carouselCards?.length) {
+    if (input.carouselCards.length < 2 || input.carouselCards.length > 10) return { error: "Carousel needs 2–10 cards" };
+    const hasVars = /\{\{\d+\}\}/.test(input.bodyText);
+    components.push({
+      type: "BODY", text: input.bodyText,
+      ...(hasVars && input.exampleValues?.length ? { example: { body_text: [input.exampleValues] } } : {}),
+    });
+    const cards = [];
+    for (const card of input.carouselCards) {
+      if (!card.headerHandle) return { error: "Every carousel card needs an uploaded image/video" };
+      if (!card.bodyText.trim()) return { error: "Every carousel card needs body text" };
+      if (!card.buttons.length || card.buttons.length > 2) return { error: "Every carousel card needs 1–2 buttons" };
+      cards.push({
+        components: [
+          { type: "HEADER", format: card.headerFormat, example: { header_handle: [card.headerHandle] } },
+          { type: "BODY", text: card.bodyText.slice(0, 160) },
+          { type: "BUTTONS", buttons: card.buttons.map(buttonPayload) },
+        ],
+      });
+    }
+    components.push({ type: "CAROUSEL", cards });
+    return { components };
+  }
+
+  const headerType = input.headerType ?? "NONE";
+  if (headerType === "TEXT") {
+    if (!input.headerText?.trim()) return { error: "Header text is required for a text header" };
+    const headerHasVar = /\{\{1\}\}/.test(input.headerText);
+    components.push({
+      type: "HEADER", format: "TEXT", text: input.headerText.trim().slice(0, 60),
+      ...(headerHasVar ? { example: { header_text: [input.headerExample || "example"] } } : {}),
+    });
+  } else if (headerType === "IMAGE" || headerType === "VIDEO" || headerType === "DOCUMENT") {
+    if (!input.headerHandle) return { error: `Upload a sample ${headerType.toLowerCase()} for the header first` };
+    components.push({ type: "HEADER", format: headerType, example: { header_handle: [input.headerHandle] } });
+  }
+
+  const hasVars = /\{\{\d+\}\}/.test(input.bodyText);
+  components.push({
+    type: "BODY", text: input.bodyText,
+    ...(hasVars && input.exampleValues?.length ? { example: { body_text: [input.exampleValues] } } : {}),
+  });
+  if (input.footerText?.trim()) components.push({ type: "FOOTER", text: input.footerText.trim().slice(0, 60) });
+
+  if (input.buttons?.length) {
+    if (input.buttons.length > 10) return { error: "At most 10 buttons" };
+    if (input.buttons.filter(b => b.type === "URL").length > 2) return { error: "At most 2 URL buttons" };
+    if (input.buttons.filter(b => b.type === "PHONE_NUMBER").length > 1) return { error: "At most 1 phone button" };
+    components.push({ type: "BUTTONS", buttons: input.buttons.map(buttonPayload) });
+  }
+  return { components };
 }
 
 // Submits a new template to Meta for approval. Status starts as PENDING.
@@ -285,13 +401,9 @@ export async function createTemplate(input: CreateTemplateInput): Promise<{ id?:
   const { token, wabaId } = getCreds();
   if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   if (!/^[a-z0-9_]{1,512}$/.test(input.name)) return { error: "Template name must be lowercase letters, digits, underscores" };
-  const hasVars = /\{\{\d+\}\}/.test(input.bodyText);
-  const components: Record<string, unknown>[] = [{
-    type: "BODY",
-    text: input.bodyText,
-    ...(hasVars && input.exampleValues?.length ? { example: { body_text: [input.exampleValues] } } : {}),
-  }];
-  if (input.footerText?.trim()) components.push({ type: "FOOTER", text: input.footerText.trim().slice(0, 60) });
+  const built = buildTemplateComponents(input);
+  if (built.error || !built.components) return { error: built.error ?? "Invalid template" };
+  const components = built.components;
   try {
     const res = await fetch(`${GRAPH}/${wabaId}/message_templates`, {
       method: "POST",
@@ -323,13 +435,22 @@ export async function deleteTemplate(name: string): Promise<{ success: boolean; 
   }
 }
 
-export interface WaTemplate { name: string; status: string; language: string; category: string; components: { type: string; format?: string; text?: string }[] }
+export interface WaTemplate {
+  id?: string;
+  name: string;
+  status: string;               // APPROVED | PENDING | REJECTED | PAUSED | DISABLED | IN_APPEAL
+  language: string;
+  category: string;
+  rejected_reason?: string | null;
+  components: { type: string; format?: string; text?: string; buttons?: { type: string; text?: string }[]; cards?: unknown[] }[];
+}
 
 export async function fetchTemplates(): Promise<WaTemplate[]> {
   const { token, wabaId } = getCreds();
   if (!token || !wabaId) throw new Error("Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID");
-  const res = await fetch(`${GRAPH}/${wabaId}/message_templates?fields=name,status,language,category,components&limit=200`, {
+  const res = await fetch(`${GRAPH}/${wabaId}/message_templates?fields=id,name,status,language,category,components,rejected_reason&limit=200`, {
     headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
