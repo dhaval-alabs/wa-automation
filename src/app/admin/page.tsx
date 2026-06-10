@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle } from "lucide-react";
 
 type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
 
@@ -881,6 +881,7 @@ function TemplatesTab() {
   const [footerText, setFooterText] = useState("");
   const [examples, setExamples] = useState("");
   const [buttons, setButtons] = useState<TplButton[]>([]);
+  const [clickTracking, setClickTracking] = useState(false);
   const [cards, setCards] = useState<TplCard[]>([newTplCard(), newTplCard()]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -997,6 +998,7 @@ function TemplatesTab() {
       if (buttons.some(b => b.type !== "COPY_CODE" && !b.text.trim())) { setMsg("Every button needs text."); return; }
       if (buttons.some(b => b.type === "URL" && !b.url.trim())) { setMsg("URL buttons need a link."); return; }
       if (buttons.length) payload.buttons = serializeTplButtons(buttons);
+      if (clickTracking && buttons.some(b => b.type === "URL")) payload.clickTracking = true;
     }
     setBusy(true);
     try {
@@ -1005,7 +1007,7 @@ function TemplatesTab() {
       if (!res.ok) setMsg(d.error || "Failed to submit");
       else {
         setMsg(`Submitted — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Refresh to check.`);
-        setName(""); setBodyText(""); setFooterText(""); setExamples(""); setButtons([]);
+        setName(""); setBodyText(""); setFooterText(""); setExamples(""); setButtons([]); setClickTracking(false);
         setHeaderType("NONE"); setHeaderText(""); setHeaderExample(""); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl("");
         setCards([newTplCard(), newTplCard()]);
         load();
@@ -1118,6 +1120,17 @@ function TemplatesTab() {
             <div className="space-y-2">
               <p className="text-xs font-bold text-slate-400 uppercase">Buttons <span className="font-normal normal-case">(up to 10 — max 2 URL, 1 phone)</span></p>
               <TplButtonEditor btns={buttons} max={10} onChange={setButtons} />
+              {buttons.some(b => b.type === "URL") && (
+                <div className="flex items-start gap-3 bg-violet-50 border border-violet-200 rounded-lg px-3 py-2.5">
+                  <label className="flex items-center gap-2 shrink-0 cursor-pointer pt-0.5">
+                    <input type="checkbox" checked={clickTracking} onChange={e => setClickTracking(e.target.checked)} className="accent-violet-600" />
+                    <span className="text-xs font-bold text-violet-700 flex items-center gap-1"><MousePointerClick className="w-3.5 h-3.5" />Enable Click Tracking</span>
+                  </label>
+                  <p className="text-[11px] text-violet-500">
+                    To track clicks we send users a link of the format {(process.env.NEXT_PUBLIC_SITE_URL || "https://your-domain").replace(/\/$/, "")}/r/xxxx which redirects to your URL on click. Click stats show on the campaign dashboard.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -1495,22 +1508,78 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   );
 }
 
-// ── Campaign history + funnel + smart retargeting ─────────────────────────────
+// ── Campaign history + detail dashboard (funnel, clicks, replies) ─────────────
 type Funnel = { total: number; sent: number; delivered: number; read: number; failed: number; skipped: number };
+type DayPoint = { date: string; sent: number; delivered: number; read: number; clicked: number };
+type CampaignStats = {
+  funnel: Funnel; clicked: number; replied: number; perDay: DayPoint[];
+  info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; ctaUrl: string | null; clickTracking: boolean };
+};
+
+function Donut({ pct, label }: { pct: number; label: string }) {
+  const r = 42, c = 2 * Math.PI * r;
+  return (
+    <div className="relative w-32 h-32">
+      <svg viewBox="0 0 110 110" className="w-32 h-32 -rotate-90">
+        <circle cx="55" cy="55" r={r} fill="none" stroke="#e2e8f0" strokeWidth="14" />
+        <circle cx="55" cy="55" r={r} fill="none" stroke="#8b5cf6" strokeWidth="14" strokeLinecap="round"
+          strokeDasharray={`${(Math.min(100, Math.max(0, pct)) / 100) * c} ${c}`} />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="text-lg font-extrabold text-brand-dark">{Math.round(pct)}%</span>
+        <span className="text-[10px] text-slate-400 font-semibold">{label}</span>
+      </div>
+    </div>
+  );
+}
+
+// Per-day area chart (pure SVG — clicked area + read line, AiSensy-style).
+function PerDayChart({ days }: { days: DayPoint[] }) {
+  if (days.length === 0) return <p className="text-sm text-slate-400 py-10 text-center">No daily activity logged yet.</p>;
+  const W = 600, H = 190, PX = 36, PB = 26, PT = 12;
+  const maxY = Math.max(1, ...days.map(d => Math.max(d.clicked, d.read, d.delivered)));
+  const x = (i: number) => PX + (days.length === 1 ? (W - PX - 8) / 2 : (i * (W - PX - 8)) / (days.length - 1));
+  const y = (v: number) => PT + (H - PB - PT) * (1 - v / maxY);
+  const path = (key: keyof DayPoint) => days.map((d, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(d[key] as number).toFixed(1)}`).join(" ");
+  const area = `${path("clicked")} L${x(days.length - 1).toFixed(1)},${H - PB} L${x(0).toFixed(1)},${H - PB} Z`;
+  const gridY = [0.25, 0.5, 0.75, 1];
+  const labelEvery = Math.max(1, Math.ceil(days.length / 8));
+  return (
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full">
+        {gridY.map(g => (
+          <g key={g}>
+            <line x1={PX} x2={W - 8} y1={y(maxY * g)} y2={y(maxY * g)} stroke="#e2e8f0" strokeDasharray="3 3" />
+            <text x={PX - 5} y={y(maxY * g) + 3} textAnchor="end" fontSize="9" fill="#94a3b8">{Math.round(maxY * g)}</text>
+          </g>
+        ))}
+        <path d={area} fill="#8b5cf6" opacity="0.25" />
+        <path d={path("clicked")} fill="none" stroke="#8b5cf6" strokeWidth="2" />
+        <path d={path("read")} fill="none" stroke="#38bdf8" strokeWidth="1.5" strokeDasharray="4 3" />
+        {days.map((d, i) => i % labelEvery === 0 ? (
+          <text key={d.date} x={x(i)} y={H - 8} textAnchor="middle" fontSize="9" fill="#94a3b8">
+            {new Date(d.date).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+          </text>
+        ) : null)}
+      </svg>
+      <div className="flex justify-center gap-5 text-[11px] text-slate-500 mt-1">
+        <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-violet-500 inline-block" /> clicked</span>
+        <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-sky-400 inline-block" /> read</span>
+      </div>
+    </div>
+  );
+}
 
 function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [campaigns, setCampaigns] = useState<{ id: string; templateName: string; status: string; totalRecipients: number; sentCount: number; failedCount: number; createdAt: string }[]>([]);
-  const [open, setOpen] = useState<string | null>(null);
-  const [funnels, setFunnels] = useState<Record<string, Funnel>>({});
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [stats, setStats] = useState<CampaignStats | null>(null);
   const [retargeting, setRetargeting] = useState(false);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCampaigns(d.campaigns ?? [])).catch(() => {}); }, []);
 
-  function toggle(id: string) {
-    const next = open === id ? null : id;
-    setOpen(next);
-    if (next && !funnels[next]) {
-      fetch(`/api/admin/campaigns/${next}/funnel`).then(r => r.json()).then(d => { if (d.funnel) setFunnels(f => ({ ...f, [next]: d.funnel })); }).catch(() => {});
-    }
+  function openDetail(id: string) {
+    setDetailId(id); setStats(null);
+    fetch(`/api/admin/campaigns/${id}/funnel`).then(r => r.json()).then(d => { if (d.funnel) setStats(d as CampaignStats); }).catch(() => {});
   }
 
   // Pull the segment's recipients and jump to Broadcast prefilled (AiSensy-style retargeting).
@@ -1525,52 +1594,101 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
     } finally { setRetargeting(false); }
   }
 
-  const FUNNEL_ROWS: { key: keyof Funnel; label: string; color: string; segment?: string; segLabel?: string }[] = [
-    { key: "read", label: "Read", color: "bg-emerald-500", segment: "read", segLabel: "read but not replied" },
-    { key: "delivered", label: "Delivered, not read", color: "bg-sky-400", segment: "delivered_not_read", segLabel: "delivered but not read" },
-    { key: "sent", label: "Sent, no receipt", color: "bg-slate-300", segment: "sent_not_delivered", segLabel: "sent but not delivered" },
-    { key: "failed", label: "Failed", color: "bg-red-400", segment: "failed", segLabel: "failed" },
-    { key: "skipped", label: "Skipped (opt-out/cap)", color: "bg-amber-300" },
-  ];
+  // ── Detail view ──
+  if (detailId) {
+    const f = stats?.funnel;
+    const total = f?.total ?? 0;
+    const cumSent = f ? f.sent + f.delivered + f.read : 0;       // status column is exclusive → cumulative for display
+    const cumDelivered = f ? f.delivered + f.read : 0;
+    const pct = (n: number) => (total ? Math.round((n / total) * 100) : 0);
+    const tiles: { label: string; n: number; pct: number; icon: React.ReactNode; hot?: boolean }[] = f ? [
+      { label: "Overview", n: total, pct: 100, icon: <BarChart3 className="w-3.5 h-3.5" /> },
+      { label: "Sent", n: cumSent, pct: pct(cumSent), icon: <Check className="w-3.5 h-3.5" /> },
+      { label: "Delivered", n: cumDelivered, pct: pct(cumDelivered), icon: <CircleCheck className="w-3.5 h-3.5" /> },
+      { label: "Read", n: f.read, pct: pct(f.read), icon: <MessageSquare className="w-3.5 h-3.5" /> },
+      { label: "Clicked", n: stats!.clicked, pct: pct(stats!.clicked), icon: <MousePointerClick className="w-3.5 h-3.5" />, hot: true },
+      { label: "Replied", n: stats!.replied, pct: pct(stats!.replied), icon: <Reply className="w-3.5 h-3.5" /> },
+      { label: "Failed", n: f.failed, pct: pct(f.failed), icon: <AlertTriangle className="w-3.5 h-3.5" /> },
+    ] : [];
+    const SEGMENTS: { label: string; segment: string; n: number }[] = f ? [
+      { label: "Read, not replied", segment: "read", n: f.read },
+      { label: "Delivered, not read", segment: "delivered_not_read", n: f.delivered },
+      { label: "Sent, no receipt", segment: "sent_not_delivered", n: f.sent },
+      { label: "Failed", segment: "failed", n: f.failed },
+    ] : [];
+    return (
+      <div className="max-w-4xl space-y-5">
+        <div className="flex items-center gap-3">
+          <button onClick={() => setDetailId(null)} className="p-2 rounded-lg hover:bg-slate-100"><ArrowLeft className="w-5 h-5 text-slate-500" /></button>
+          <h2 className="text-xl font-extrabold text-brand-dark uppercase tracking-wide">{stats?.info.name ?? "Campaign"}</h2>
+        </div>
 
+        {!stats ? <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-slate-300" /></div> : (
+          <>
+            <div className="bg-white rounded-xl border border-slate-200 px-2 py-3 flex flex-wrap">
+              {tiles.map(t => (
+                <div key={t.label} className={`px-4 py-1.5 text-center border-b-2 ${t.hot ? "border-violet-500 bg-violet-50 rounded-t-lg" : "border-transparent"}`}>
+                  <p className="text-sm font-extrabold text-brand-dark">{t.pct}% <span className="font-normal text-slate-400 text-xs">({t.n.toLocaleString()})</span></p>
+                  <p className={`text-[11px] font-semibold flex items-center justify-center gap-1 ${t.hot ? "text-violet-600" : "text-slate-400"}`}>{t.icon}{t.label}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid md:grid-cols-[1fr_200px] gap-5">
+              <div className="bg-white rounded-xl border border-slate-200 p-5 grid grid-cols-2 gap-x-6 gap-y-4">
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Campaign name</p><p className="text-sm font-semibold text-brand-dark font-mono">{stats.info.templateName}</p></div>
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Sent on</p><p className="text-sm font-semibold text-brand-dark">{new Date(stats.info.sentOn).toLocaleString()}</p></div>
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">CTA (URL)</p><p className="text-sm font-semibold text-brand-dark truncate">{stats.info.ctaUrl ?? "—"}</p></div>
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Recipients</p><p className="text-sm font-semibold text-brand-dark">{stats.info.totalRecipients.toLocaleString()} · {stats.info.status}</p></div>
+                {!stats.info.clickTracking && <p className="col-span-2 text-[11px] text-slate-400">Click data appears for templates submitted with click tracking enabled.</p>}
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-center">
+                <Donut pct={total ? (stats.clicked / total) * 100 : 0} label="clicked" />
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-5">
+              <p className="text-sm font-extrabold text-brand-dark mb-3">Audience (per day)</p>
+              <PerDayChart days={stats.perDay} />
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
+              <p className="text-sm font-extrabold text-brand-dark">Smart retargeting</p>
+              {SEGMENTS.map(s => (
+                <div key={s.segment} className="flex items-center gap-3 text-xs">
+                  <span className="w-40 shrink-0 text-slate-500 font-medium">{s.label}</span>
+                  <span className="w-12 font-bold text-slate-600">{s.n}</span>
+                  {s.n > 0 && (
+                    <button disabled={retargeting} onClick={() => retarget(detailId, s.segment, s.label.toLowerCase())}
+                      className="px-2 py-0.5 rounded-full border border-brand-dark text-brand-dark font-bold hover:bg-brand-dark hover:text-white">
+                      Retarget →
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // ── List view ──
   return (
     <div className="max-w-3xl space-y-4">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Campaign history</h2>
-        <p className="text-sm text-slate-500">Click a campaign to see its delivery funnel and re-broadcast to a behavioral segment.</p>
+        <p className="text-sm text-slate-500">Click a campaign for its full dashboard — delivery funnel, clicks, replies, and behavioral retargeting.</p>
       </div>
       <div className="space-y-2">
         {campaigns.map(c => (
-          <div key={c.id} className="bg-white rounded-xl border border-slate-200">
-            <button onClick={() => toggle(c.id)} className="w-full p-4 flex items-center justify-between text-left">
-              <div><p className="font-mono text-sm font-semibold text-brand-dark">{c.templateName}</p><p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()}</p></div>
-              <div className="text-right text-xs text-slate-600"><span className="px-2 py-0.5 rounded-full bg-slate-100 font-semibold">{c.status}</span><p className="mt-1">{c.sentCount}/{c.totalRecipients} sent{c.failedCount ? ` · ${c.failedCount} failed` : ""}</p></div>
-            </button>
-            {open === c.id && (
-              <div className="px-4 pb-4 border-t border-slate-100 pt-3 space-y-2">
-                {!funnels[c.id] ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : funnels[c.id].total === 0 ? (
-                  <p className="text-xs text-slate-400">No delivery data logged for this campaign.</p>
-                ) : FUNNEL_ROWS.map(row => {
-                  const f = funnels[c.id];
-                  const n = f[row.key];
-                  const pct = f.total ? Math.round((n / f.total) * 100) : 0;
-                  return (
-                    <div key={row.key} className="flex items-center gap-2 text-xs">
-                      <span className="w-32 shrink-0 text-slate-500 font-medium">{row.label}</span>
-                      <div className="flex-1 bg-slate-100 rounded-full h-4 overflow-hidden"><div className={`${row.color} h-full rounded-full`} style={{ width: `${pct}%` }} /></div>
-                      <span className="w-14 text-right font-bold text-slate-600">{n} · {pct}%</span>
-                      {row.segment && n > 0 && (
-                        <button disabled={retargeting} onClick={() => retarget(c.id, row.segment!, row.segLabel!)}
-                          className="shrink-0 px-2 py-0.5 rounded-full border border-brand-dark text-brand-dark font-bold hover:bg-brand-dark hover:text-white">
-                          Retarget →
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <button key={c.id} onClick={() => openDetail(c.id)} className="w-full bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between text-left hover:border-brand-dark/40">
+            <div><p className="font-mono text-sm font-semibold text-brand-dark">{c.templateName}</p><p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()}</p></div>
+            <div className="text-right text-xs text-slate-600 flex items-center gap-3">
+              <div><span className="px-2 py-0.5 rounded-full bg-slate-100 font-semibold">{c.status}</span><p className="mt-1">{c.sentCount}/{c.totalRecipients} sent{c.failedCount ? ` · ${c.failedCount} failed` : ""}</p></div>
+              <ChevronRight className="w-4 h-4 text-slate-300" />
+            </div>
+          </button>
         ))}
         {campaigns.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No campaigns yet.</p>}
       </div>

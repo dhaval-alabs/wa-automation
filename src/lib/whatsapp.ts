@@ -1,4 +1,5 @@
 import { insertLog, optoutSet } from "./store";
+import { getTrackedUrls, mintLinks } from "./links";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 const MSG_DELAY_MS = 100;   // ~10 msg/s
@@ -38,6 +39,10 @@ export async function sendCampaign(params: {
   let sentCount = 0, failedCount = 0, skippedCount = 0, consecutiveErrors = 0;
   const log: Parameters<typeof insertLog>[0] = [];
 
+  // Click tracking: templates submitted with "Enable click tracking" have their
+  // URL buttons pointing at {SITE}/r/{{1}} — each recipient gets a unique code.
+  const trackedUrls = await getTrackedUrls(params.templateName).catch(() => []);
+
   for (let i = 0; i < params.recipients.length; i++) {
     const r = params.recipients[i];
     const digitsPhone = (r.phone || "").replace(/\D/g, "");
@@ -52,6 +57,16 @@ export async function sendCampaign(params: {
     const components: unknown[] = [];
     if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
     if (vars.length) components.push({ type: "body", parameters: vars.map(t => ({ type: "text", text: t })) });
+    if (trackedUrls.length) {
+      // The template's URL button is dynamic ({SITE}/r/{{1}}), so Meta requires a
+      // parameter either way — fall back to "0" (redirects to the site home) if
+      // minting fails so the send still goes through.
+      const codes = await mintLinks({ campaignId: params.campaignId, phone: digitsPhone, tracked: trackedUrls })
+        .catch(() => trackedUrls.map(t => ({ index: t.index, code: "0" })));
+      for (const c of codes) {
+        components.push({ type: "button", sub_type: "url", index: String(c.index), parameters: [{ type: "text", text: c.code }] });
+      }
+    }
 
     try {
       const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
@@ -301,7 +316,7 @@ export async function uploadSampleMedia(file: { bytes: ArrayBuffer; mime: string
 
 export type TemplateButton =
   | { type: "QUICK_REPLY"; text: string }
-  | { type: "URL"; text: string; url: string }
+  | { type: "URL"; text: string; url: string; example?: string }   // example required when url has a {{1}} suffix
   | { type: "PHONE_NUMBER"; text: string; phoneNumber: string }
   | { type: "COPY_CODE"; example: string };
 
@@ -332,7 +347,10 @@ export interface CreateTemplateInput {
 function buttonPayload(b: TemplateButton): Record<string, unknown> {
   switch (b.type) {
     case "QUICK_REPLY": return { type: "QUICK_REPLY", text: b.text.slice(0, 25) };
-    case "URL": return { type: "URL", text: b.text.slice(0, 25), url: b.url };
+    case "URL": return {
+      type: "URL", text: b.text.slice(0, 25), url: b.url,
+      ...(/\{\{1\}\}/.test(b.url) && b.example ? { example: [b.example] } : {}),
+    };
     case "PHONE_NUMBER": return { type: "PHONE_NUMBER", text: b.text.slice(0, 25), phone_number: b.phoneNumber };
     case "COPY_CODE": return { type: "COPY_CODE", example: b.example.slice(0, 15) };
   }
