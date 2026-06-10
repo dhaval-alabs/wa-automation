@@ -134,6 +134,10 @@ LSQ_ACCESS_KEY=<from LSQ My Profile → Settings → API and Webhooks>
 LSQ_SECRET_KEY=<same page>
 LSQ_API_HOST=https://api-in21.leadsquared.com    # your region's API host
 LSQ_ACTIVITY_CODE=<event code>                   # see below
+
+# ⚠ LSQ access keys often contain a `$` (e.g. u$rf…). In .env.local it MUST be
+# escaped as `u\$rf…` or Next.js env expansion silently truncates it to "u".
+# In the Vercel env UI, paste the raw value WITHOUT the backslash (no expansion there).
 ```
 
 ### LeadSquared side
