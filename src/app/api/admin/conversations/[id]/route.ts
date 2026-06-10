@@ -5,6 +5,7 @@ import {
   setConversationStatus, setBotEnabled, type ConvStatus,
 } from "@/lib/store";
 import { sendText, sendButtons } from "@/lib/whatsapp";
+import { pushWaActivity } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -46,6 +47,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const logged = buttons.length > 0 ? `${text}\n[buttons: ${buttons.join(" | ")}]` : text;
       await appendConvMessage({ conversationId: id, role: "assistant", body: logged, metaId: sent.id, source: "agent" });
       await touchOutbound(id, logged);
+      void pushWaActivity({ phone: conv.phone, direction: "outbound", body: logged, via: "agent" });
       return NextResponse.json({ success: true, messageId: sent.id });
     }
     if (body.action === "status" && body.status) {

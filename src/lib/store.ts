@@ -384,6 +384,13 @@ export async function getOrCreateConversation(phone: string, name?: string): Pro
   return mapConversation(data as Record<string, unknown>);
 }
 
+// Read-only lookup by phone — used by the CRM panel, which must not create
+// empty conversations just because an agent opened the tab.
+export async function getConversationByPhone(phone: string): Promise<Conversation | null> {
+  const { data } = await db().from("wa_conversations").select("*").eq("phone", digits(phone)).maybeSingle();
+  return data ? mapConversation(data as Record<string, unknown>) : null;
+}
+
 export async function getConversation(id: string): Promise<Conversation | null> {
   const { data } = await db().from("wa_conversations").select("*").eq("id", id).maybeSingle();
   return data ? mapConversation(data as Record<string, unknown>) : null;

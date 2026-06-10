@@ -97,6 +97,63 @@ but the bot escalates everything.**
 
 ---
 
+## 2c. LeadSquared CRM — sales team messages leads on WhatsApp
+
+Lets sales agents chat with a lead on WhatsApp **without leaving LeadSquared**,
+and mirrors every WhatsApp message (lead / AI bot / agent) onto the lead's
+LeadSquared activity timeline.
+
+### App side (this repo)
+
+Set in `.env.local` / Vercel:
+
+```
+CRM_API_KEY=<random 32+ chars>     # server-to-server: LSQ automations → POST /api/crm/send
+CRM_PANEL_TOKEN=<random 32+ chars> # gates the embeddable /crm/chat panel
+# Optional — timeline sync back into LeadSquared:
+LSQ_ACCESS_KEY=<from LSQ My Profile → Settings → API and Webhooks>
+LSQ_SECRET_KEY=<same page>
+LSQ_API_HOST=https://api-in21.leadsquared.com    # your region's API host
+LSQ_ACTIVITY_CODE=<event code>                   # see below
+```
+
+### LeadSquared side
+
+1. **Chat panel (recommended)** — LeadSquared → Settings → Customization →
+   **Lead Details → Custom Tab / Connector**, add an iframe/URL tab:
+   ```
+   https://<your-app>/crm/chat?phone=@{Lead:Phone,}&name=@{Lead:FirstName,}&agent=@{Owner:EmailAddress,}&token=<CRM_PANEL_TOKEN>
+   ```
+   Sales opens a lead → "WhatsApp" tab → sees the full thread and replies inline.
+   Inside the lead's 24h window it sends free text; outside it, the panel asks
+   for an approved template name (Meta policy).
+
+2. **Automation / one-click send (optional)** — in any LSQ Automation add a
+   **Webhook** action:
+   - URL: `https://<your-app>/api/crm/send`
+   - Method: POST, Content-Type: JSON, Header: `Authorization: Bearer <CRM_API_KEY>`
+   - Body:
+     ```json
+     { "phone": "@{Lead:Phone,}", "name": "@{Lead:FirstName,}",
+       "templateName": "your_approved_template", "templateParams": ["@{Lead:FirstName,}"],
+       "agent": "automation" }
+     ```
+
+3. **Timeline sync (optional)** — LSQ → Settings → Customization →
+   **Custom Activities & Scores** → create a custom activity named
+   `WhatsApp Message`; copy its **event code** into `LSQ_ACTIVITY_CODE`.
+   Every inbound/outbound WhatsApp message then appears on the lead's
+   Activity History automatically.
+
+### Behavior notes
+
+- A CRM/agent send **pauses the AI bot** for that conversation (human took
+  over). Re-enable it from the admin Team Inbox, or pass `"pauseBot": false`.
+- Opted-out leads are refused with HTTP 422.
+- All CRM messages appear in the admin Team Inbox thread, tagged with the agent.
+
+---
+
 ## 3. Already configured (test values are OK)
 
 These were set in `.env.local` for testing — keep or harden for production:

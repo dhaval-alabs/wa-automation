@@ -117,6 +117,33 @@ export async function sendText(phone: string, body: string): Promise<{ id?: stri
   }
 }
 
+// Sends one approved template to one recipient — the only message type allowed
+// outside the 24h customer-service window. bodyParams fill {{1}}..{{n}} in order.
+export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = []): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds();
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  const components = bodyParams.length
+    ? [{ type: "body", parameters: bodyParams.map(t => ({ type: "text", text: t })) }]
+    : [];
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: (phone || "").replace(/\D/g, ""),
+        type: "template",
+        template: { name: templateName, language: { code: languageCode }, ...(components.length ? { components } : {}) },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // Sends a media message (image/video/document/audio) by public URL. Free-form,
 // so 24h-window rules apply just like sendText.
 export async function sendMedia(phone: string, kind: "image" | "video" | "document" | "audio", url: string, caption?: string): Promise<{ id?: string; error?: string }> {

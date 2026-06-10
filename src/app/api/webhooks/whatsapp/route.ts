@@ -7,6 +7,7 @@ import {
 } from "@/lib/store";
 import { sendText } from "@/lib/whatsapp";
 import { respondToConversation } from "@/lib/assistant";
+import { pushWaActivity } from "@/lib/leadsquared";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -61,6 +62,9 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   const conv = await getOrCreateConversation(from, profileName);
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound" });
   await touchInbound(conv.id, text);
+
+  // Mirror the lead's reply onto their LeadSquared timeline (no-op when LSQ unset).
+  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead" }));
 
   // Fire the AI reply after the 200 is returned (claimReply guards double-send).
   if (process.env.LLM_BOT_ENABLED !== "false") {

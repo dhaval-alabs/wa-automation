@@ -4,6 +4,7 @@ import {
 } from "./store";
 import { generateReply } from "./llm";
 import { sendText } from "./whatsapp";
+import { pushWaActivity } from "./leadsquared";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
@@ -47,6 +48,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       if (sent.id) {
         await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot" });
         await touchOutbound(conversationId, handoff);
+        void pushWaActivity({ phone: conv.phone, direction: "outbound", body: handoff, via: "bot" });
       }
       return { outcome: "escalated", detail: result.reason };
     }
@@ -55,6 +57,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
     await appendConvMessage({ conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot" });
     await touchOutbound(conversationId, result.reply);
+    void pushWaActivity({ phone: conv.phone, direction: "outbound", body: result.reply, via: "bot" });
     return { outcome: "sent" };
   } catch (err) {
     await reflagReply(conversationId);
