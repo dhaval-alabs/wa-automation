@@ -1,6 +1,6 @@
 import { GoogleGenAI, type Content } from "@google/genai";
 import { retrieve } from "./kb";
-import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction } from "./aihub";
+import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEnabled } from "./aihub";
 
 const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash";
 
@@ -131,6 +131,39 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
     console.error("[llm] generate failed:", err);
     // API failure → surface a safe fallback rather than nothing.
     return { reply: FALLBACK_REPLY, escalate: false, reason: "generation error (fallback)", usedChunks: relevant.length };
+  }
+}
+
+// Rewrites a factual FAQ/cache answer in the agent's persona voice, matching
+// the customer's language and the agent's style rules. Facts are preserved;
+// any failure (rate limit, etc.) falls back to the raw answer — never blocks.
+export async function applyPersonaTone(answer: string, userMessage: string, agentId?: string | null): Promise<string> {
+  try {
+    if (!(await isToneEnabled())) return answer;
+    const agent = await resolveAgent(agentId ?? null);
+    if (!agent?.persona?.trim()) return answer;
+
+    const res = await genai().models.generateContent({
+      model: agent.model?.trim() || CHAT_MODEL,
+      contents: [{ role: "user", parts: [{ text: `CUSTOMER MESSAGE:\n${userMessage}\n\nFACTUAL ANSWER:\n${answer}` }] }],
+      config: {
+        systemInstruction: [
+          agent.persona.trim(),
+          agent.constraintsText?.trim() ? `--- Constraints ---\n${agent.constraintsText.trim()}` : "",
+          "--- Task ---",
+          "Rewrite the FACTUAL ANSWER as your WhatsApp reply to the customer's message, fully in your persona and style.",
+          "Match the customer's language (Hindi / Hinglish / English).",
+          "Keep every fact, number, name, and contact detail exactly — add NOTHING new, remove nothing essential.",
+          "Output ONLY the reply text.",
+        ].filter(Boolean).join("\n\n"),
+        maxOutputTokens: 512,
+      },
+    });
+    const text = (res.text ?? "").trim();
+    return text || answer;
+  } catch (err) {
+    console.error("[llm] persona tone failed (serving raw answer):", err);
+    return answer;
   }
 }
 

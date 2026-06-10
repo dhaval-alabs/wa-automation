@@ -99,6 +99,14 @@ export async function setAutoRoute(auto: boolean): Promise<void> {
   await setSetting("agent_routing", { auto });
 }
 
+// Persona tone for FAQ/cache answers — ON by default (raw FAQ text reads robotic).
+export async function isToneEnabled(): Promise<boolean> {
+  return (await getSetting<{ enabled?: boolean }>("faq_tone", {})).enabled !== false;
+}
+export async function setToneEnabled(enabled: boolean): Promise<void> {
+  await setSetting("faq_tone", { enabled });
+}
+
 function cosine(a: number[], b: number[]): number {
   let dot = 0, na = 0, nb = 0;
   for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }

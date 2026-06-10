@@ -1,6 +1,6 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
-import { generateReply, FALLBACK_REPLY } from "@/lib/llm";
+import { generateReply, FALLBACK_REPLY, applyPersonaTone } from "@/lib/llm";
 import { retrieve } from "@/lib/kb";
 import { matchFaq } from "@/lib/router/faq";
 import { cacheLookup, cacheStore } from "@/lib/router/cache";
@@ -25,7 +25,7 @@ export async function POST(req: Request) {
       const faqHit = matchFaq(question);
       if (faqHit) {
         return NextResponse.json({
-          reply: faqHit.faq.detailedAnswer, escalate: false, reason: null, usedChunks: 0,
+          reply: await applyPersonaTone(faqHit.faq.detailedAnswer, question), escalate: false, reason: null, usedChunks: 0,
           routedBy: "faq", faqId: faqHit.faq.id, faqQuestion: faqHit.faq.question,
           confidence: Number(faqHit.confidence.toFixed(3)), tier: faqHit.tier, retrieved: [],
         });
@@ -34,7 +34,7 @@ export async function POST(req: Request) {
       queryEmbedding = embedding;
       if (hit) {
         return NextResponse.json({
-          reply: hit.answer, escalate: false, reason: null, usedChunks: 0,
+          reply: await applyPersonaTone(hit.answer, question), escalate: false, reason: null, usedChunks: 0,
           routedBy: "cache", confidence: Number(hit.similarity.toFixed(3)), retrieved: [],
         });
       }

@@ -7,7 +7,7 @@
 // generateReply() as before and should call recordRagAnswer() with the result
 // so the semantic cache warms up over time.
 
-import { FALLBACK_REPLY } from "@/lib/llm";
+import { FALLBACK_REPLY, applyPersonaTone } from "@/lib/llm";
 import { matchFaq } from "./faq";
 import { cacheLookup, cacheStore } from "./cache";
 import { loadMemory, saveMemory, resolveFollowUp, type ConvMemory } from "./memory";
@@ -25,10 +25,14 @@ export function routerEnabled(): boolean {
   return process.env.KNOWLEDGE_ROUTER_ENABLED !== "false";
 }
 
-export async function routeMessage(p: { conversationId: string; phone: string; message: string }): Promise<RouteResult> {
+export async function routeMessage(p: { conversationId: string; phone: string; message: string; agentId?: string | null }): Promise<RouteResult> {
   const t0 = Date.now();
   const miss: RouteResult = { answer: null, source: null, queryEmbedding: null };
   if (!routerEnabled()) return miss;
+
+  // FAQ/cache answers are rewritten in the agent's persona voice before sending
+  // (cheap one-shot call, falls back to the raw answer on any failure).
+  const toned = (answer: string) => applyPersonaTone(answer, p.message, p.agentId ?? null);
 
   let mem: ConvMemory = {};
   try { mem = await loadMemory(p.conversationId); } catch { /* memory is best-effort */ }
@@ -37,7 +41,7 @@ export async function routeMessage(p: { conversationId: string; phone: string; m
   const followUp = resolveFollowUp(p.message, mem);
   if (followUp) {
     logRouterEvent({ event: "MEMORY_HIT", phone: p.phone, question: p.message, ref: `faq:${followUp.id}`, latencyMs: Date.now() - t0 });
-    return { answer: followUp.detailedAnswer, source: "memory", faqId: followUp.id, confidence: 1, queryEmbedding: null };
+    return { answer: await toned(followUp.detailedAnswer), source: "memory", faqId: followUp.id, confidence: 1, queryEmbedding: null };
   }
   logRouterEvent({ event: "MEMORY_MISS", phone: p.phone, question: p.message, latencyMs: Date.now() - t0 });
 
@@ -46,7 +50,7 @@ export async function routeMessage(p: { conversationId: string; phone: string; m
   if (faqHit) {
     logRouterEvent({ event: "FAQ_MATCH", phone: p.phone, question: p.message, ref: `faq:${faqHit.faq.id}:${faqHit.tier}`, score: faqHit.confidence, latencyMs: Date.now() - t0 });
     void saveMemory(p.conversationId, { lastFaqId: faqHit.faq.id, lastCategory: faqHit.faq.category, lastIntent: faqHit.faq.intentKeywords?.[0] });
-    return { answer: faqHit.faq.detailedAnswer, source: "faq", faqId: faqHit.faq.id, confidence: faqHit.confidence, queryEmbedding: null };
+    return { answer: await toned(faqHit.faq.detailedAnswer), source: "faq", faqId: faqHit.faq.id, confidence: faqHit.confidence, queryEmbedding: null };
   }
   logRouterEvent({ event: "FAQ_MISS", phone: p.phone, question: p.message, latencyMs: Date.now() - t0 });
 
@@ -55,7 +59,7 @@ export async function routeMessage(p: { conversationId: string; phone: string; m
     const { hit, embedding } = await cacheLookup(p.message);
     if (hit) {
       logRouterEvent({ event: "CACHE_HIT", phone: p.phone, question: p.message, ref: `cache:${hit.id}${hit.exact ? ":exact" : ""}`, score: hit.similarity, latencyMs: Date.now() - t0 });
-      return { answer: hit.answer, source: "cache", confidence: hit.similarity, queryEmbedding: embedding };
+      return { answer: await toned(hit.answer), source: "cache", confidence: hit.similarity, queryEmbedding: embedding };
     }
     logRouterEvent({ event: "CACHE_MISS", phone: p.phone, question: p.message, latencyMs: Date.now() - t0 });
     return { ...miss, queryEmbedding: embedding };

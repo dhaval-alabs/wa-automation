@@ -4,7 +4,7 @@ import { handleFlowMessage, endSession, drySender, type SimOutput } from "@/lib/
 import { matchFaq } from "@/lib/router/faq";
 import { cacheLookup } from "@/lib/router/cache";
 import { routerEnabled } from "@/lib/router";
-import { generateReply } from "@/lib/llm";
+import { generateReply, applyPersonaTone } from "@/lib/llm";
 import { resolveAgent } from "@/lib/aihub";
 import { errorMessage } from "@/lib/errors";
 
@@ -40,11 +40,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       if (routerEnabled()) {
         const faqHit = matchFaq(message);
         if (faqHit) {
-          return NextResponse.json({ outputs: [{ kind: "ai", body: faqHit.faq.detailedAnswer }], handled: false, note: "Answered by the FAQ router (no AI call)" });
+          return NextResponse.json({ outputs: [{ kind: "ai", body: await applyPersonaTone(faqHit.faq.detailedAnswer, message) }], handled: false, note: "Answered by the FAQ router (persona-toned)" });
         }
         const { hit } = await cacheLookup(message).catch(() => ({ hit: null }));
         if (hit) {
-          return NextResponse.json({ outputs: [{ kind: "ai", body: hit.answer }], handled: false, note: "Answered from the semantic cache" });
+          return NextResponse.json({ outputs: [{ kind: "ai", body: await applyPersonaTone(hit.answer, message) }], handled: false, note: "Answered from the semantic cache (persona-toned)" });
         }
       }
       const agent = await resolveAgent(null).catch(() => null);

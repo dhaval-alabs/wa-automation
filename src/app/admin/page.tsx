@@ -1308,13 +1308,14 @@ function AiHubTab() {
   const [prompts, setPrompts] = useState<AiPromptT[]>([]);
   const [pName, setPName] = useState(""); const [pText, setPText] = useState("");
   const [autoRoute, setAutoRoute] = useState<boolean | null>(null);
+  const [tone, setTone] = useState<boolean | null>(null);
   const [busy, setBusy] = useState("");
 
   const load = useCallback(() => {
     fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAgents(d.agents ?? [])).catch(() => {});
     fetch("/api/admin/ai/functions").then(r => r.json()).then(d => setFns(d.functions ?? [])).catch(() => {});
     fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setPrompts(d.prompts ?? [])).catch(() => {});
-    fetch("/api/admin/ai/routing").then(r => r.json()).then(d => setAutoRoute(d.auto === true)).catch(() => {});
+    fetch("/api/admin/ai/routing").then(r => r.json()).then(d => { setAutoRoute(d.auto === true); setTone(d.tone !== false); }).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -1356,11 +1357,18 @@ function AiHubTab() {
       <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
         <div className="flex items-center justify-between">
           <p className="text-xs font-bold text-slate-400 uppercase">AI Agents — persona &amp; constraints</p>
-          <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto: !autoRoute }) }).then(r => r.json()); setAutoRoute(d.auto === true); }}
-            title="When ON, each message is matched against every agent's routing keywords and the conversation switches to the best fit."
-            className={`px-3 py-1.5 rounded-full text-xs font-bold ${autoRoute ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500"}`}>
-            {autoRoute === null ? "…" : autoRoute ? "⚡ Auto-routing ON" : "Auto-routing OFF"}
-          </button>
+          <div className="flex gap-2">
+            <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tone: !tone }) }).then(r => r.json()); setTone(d.tone !== false); }}
+              title="When ON, FAQ and cached answers are rewritten in the active agent's voice (language-matched) before sending."
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${tone ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+              {tone === null ? "…" : tone ? "🎭 Persona tone ON" : "Persona tone OFF"}
+            </button>
+            <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto: !autoRoute }) }).then(r => r.json()); setAutoRoute(d.auto === true); }}
+              title="When ON, each message is matched against every agent's routing keywords and the conversation switches to the best fit."
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${autoRoute ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500"}`}>
+              {autoRoute === null ? "…" : autoRoute ? "⚡ Auto-routing ON" : "Auto-routing OFF"}
+            </button>
+          </div>
         </div>
         {agents.map(a => (
           <div key={a.id} className="flex items-center justify-between gap-2 border border-slate-100 rounded-lg px-3 py-2">

@@ -48,7 +48,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     const lastUserMsg = [...history].reverse().find(m => m.role === "user")?.body ?? "";
     let queryEmbedding: number[] | null = null;
     if (lastUserMsg) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg });
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId: conv.agentId });
       queryEmbedding = routed.queryEmbedding;
       if (routed.answer) {
         const sent = await sendText(conv.phone, routed.answer);
