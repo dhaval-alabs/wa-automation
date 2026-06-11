@@ -1,0 +1,193 @@
+// WhatsApp Forms (Meta "WhatsApp Flows") — native multi-field forms that open
+// inside WhatsApp. Built from a simple field spec in the portal, uploaded as
+// Flow JSON to the WABA, published (no template-style review — publishing
+// makes them live), and sent as interactive `flow` messages. Submissions
+// arrive on the webhook as interactive.nfm_reply and are saved to contact
+// attributes.
+
+import { getCreds } from "./whatsapp";
+
+const GRAPH = "https://graph.facebook.com/v22.0";
+
+export interface WaFormField {
+  type: "text" | "email" | "phone" | "number" | "textarea" | "dropdown" | "radio" | "checkbox" | "date" | "optin";
+  label: string;
+  required: boolean;
+  options?: string[];           // dropdown / radio / checkbox
+}
+
+export interface WaForm {
+  id: string;
+  name: string;
+  status: string;               // DRAFT | PUBLISHED | DEPRECATED | BLOCKED | THROTTLED
+  categories: string[];
+  validationErrors: string[];
+  previewUrl: string | null;
+}
+
+// ── Flow JSON generator (single terminal screen, Form + complete action) ──────
+export function buildFlowJson(title: string, fields: WaFormField[]): Record<string, unknown> {
+  const children: Record<string, unknown>[] = [];
+  const payload: Record<string, string> = {};
+  const used = new Set<string>();
+  const slug = (label: string, i: number) => {
+    let s = label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 30) || `field_${i + 1}`;
+    while (used.has(s)) s = `${s}_${i + 1}`;
+    used.add(s);
+    return s;
+  };
+  for (const [i, f] of fields.entries()) {
+    if (!f.label.trim()) continue;
+    const name = slug(f.label, i);
+    payload[name] = `\${form.${name}}`;
+    const opts = (f.options ?? []).filter(o => o.trim()).slice(0, 20)
+      .map((o, j) => ({ id: `${j}_${o.trim().slice(0, 20).replace(/[^a-zA-Z0-9]+/g, "_")}`, title: o.trim().slice(0, 30) }));
+    switch (f.type) {
+      case "textarea": children.push({ type: "TextArea", name, label: f.label.slice(0, 20), required: f.required }); break;
+      case "dropdown": children.push({ type: "Dropdown", name, label: f.label.slice(0, 20), required: f.required, "data-source": opts }); break;
+      case "radio": children.push({ type: "RadioButtonsGroup", name, label: f.label.slice(0, 30), required: f.required, "data-source": opts }); break;
+      case "checkbox": children.push({ type: "CheckboxGroup", name, label: f.label.slice(0, 30), required: f.required, "data-source": opts }); break;
+      case "date": children.push({ type: "DatePicker", name, label: f.label.slice(0, 20), required: f.required }); break;
+      case "optin": children.push({ type: "OptIn", name, label: f.label.slice(0, 120), required: f.required }); break;
+      default: children.push({
+        type: "TextInput", name, label: f.label.slice(0, 20), required: f.required,
+        "input-type": f.type === "email" ? "email" : f.type === "phone" ? "phone" : f.type === "number" ? "number" : "text",
+      });
+    }
+  }
+  children.push({ type: "Footer", label: "Submit", "on-click-action": { name: "complete", payload } });
+  return {
+    version: "7.0",
+    screens: [{
+      id: "FORM_SCREEN",
+      title: title.trim().slice(0, 30) || "Form",
+      terminal: true,
+      layout: { type: "SingleColumnLayout", children: [{ type: "Form", name: "form", children }] },
+    }],
+  };
+}
+
+// ── WABA Flows API ────────────────────────────────────────────────────────────
+
+type MetaErr = { error?: { message?: string; error_user_msg?: string } };
+const errMsg = (d: MetaErr, status: number) => d?.error?.error_user_msg || d?.error?.message || `HTTP ${status}`;
+
+async function uploadFlowJson(token: string, flowId: string, flowJson: Record<string, unknown>): Promise<{ errors: string[]; error?: string }> {
+  const fd = new FormData();
+  fd.append("file", new Blob([JSON.stringify(flowJson)], { type: "application/json" }), "flow.json");
+  fd.append("name", "flow.json");
+  fd.append("asset_type", "FLOW_JSON");
+  const res = await fetch(`${GRAPH}/${flowId}/assets`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return { errors: [], error: errMsg(data, res.status) };
+  const errors = ((data.validation_errors as { message?: string; error_user_msg?: string }[]) ?? [])
+    .map(e => e.error_user_msg || e.message || "validation error");
+  return { errors };
+}
+
+// Create a draft form (Flow asset) on the WABA. Returns validation errors, if any.
+export async function createWaForm(name: string, flowJson: Record<string, unknown>): Promise<{ id?: string; validationErrors?: string[]; error?: string }> {
+  const { token, wabaId } = getCreds();
+  if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
+  try {
+    const res = await fetch(`${GRAPH}/${wabaId}/flows`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim().slice(0, 200), categories: ["LEAD_GENERATION"] }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.id) return { error: errMsg(data, res.status) };
+    const up = await uploadFlowJson(token, data.id as string, flowJson);
+    if (up.error) return { id: data.id as string, error: `Created, but the form content failed to upload: ${up.error}` };
+    return { id: data.id as string, validationErrors: up.errors };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Publish a draft — makes it live immediately (Meta validates, no review queue).
+export async function publishWaForm(id: string): Promise<{ success: boolean; error?: string }> {
+  const { token } = getCreds();
+  if (!token) return { success: false, error: "Missing META_WA_ACCESS_TOKEN" };
+  try {
+    const res = await fetch(`${GRAPH}/${id}/publish`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) return { success: false, error: errMsg(data, res.status) };
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function listWaForms(): Promise<WaForm[]> {
+  const { token, wabaId } = getCreds();
+  if (!token || !wabaId) throw new Error("Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID");
+  const res = await fetch(
+    `${GRAPH}/${wabaId}/flows?fields=id,name,status,categories,validation_errors,preview.invalidate(false)&limit=100`,
+    { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(errMsg(data, res.status));
+  return ((data.data as Record<string, unknown>[]) ?? []).map(r => ({
+    id: r.id as string,
+    name: r.name as string,
+    status: (r.status as string) ?? "DRAFT",
+    categories: (r.categories as string[]) ?? [],
+    validationErrors: (((r.validation_errors as { message?: string; error_user_msg?: string }[]) ?? [])
+      .map(e => e.error_user_msg || e.message || "")).filter(Boolean),
+    previewUrl: ((r.preview as Record<string, unknown>)?.preview_url as string) ?? null,
+  }));
+}
+
+// Drafts can be deleted outright; published forms can only be deprecated.
+export async function deleteWaForm(id: string): Promise<{ success: boolean; deprecated?: boolean; error?: string }> {
+  const { token } = getCreds();
+  if (!token) return { success: false, error: "Missing META_WA_ACCESS_TOKEN" };
+  try {
+    const res = await fetch(`${GRAPH}/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+    if (res.ok) return { success: true };
+    const dep = await fetch(`${GRAPH}/${id}/deprecate`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+    const data = await dep.json().catch(() => ({}));
+    if (dep.ok && data.success !== false) return { success: true, deprecated: true };
+    return { success: false, error: errMsg(data, dep.status) };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Send a published form as an interactive flow message (CTA opens the form).
+export async function sendWaFormMessage(phone: string, params: { formId: string; bodyText: string; cta: string }): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds();
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: (phone || "").replace(/\D/g, ""),
+        type: "interactive",
+        interactive: {
+          type: "flow",
+          body: { text: params.bodyText.slice(0, 1024) },
+          action: {
+            name: "flow",
+            parameters: {
+              flow_message_version: "3",
+              flow_token: `${params.formId}.${Date.now()}`,
+              flow_id: params.formId,
+              flow_cta: params.cta.slice(0, 20) || "Open form",
+              flow_action: "navigate",
+              flow_action_payload: { screen: "FORM_SCREEN" },
+            },
+          },
+        },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: errMsg(data, res.status) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}

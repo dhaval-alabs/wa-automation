@@ -2,9 +2,9 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink } from "lucide-react";
 
-type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
+type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
 const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
   {
@@ -24,6 +24,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
       { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-[18px] h-[18px]" /> },
       { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-[18px] h-[18px]" /> },
       { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
+      { key: "forms", label: "WhatsApp Forms", icon: <ClipboardList className="w-[18px] h-[18px]" /> },
     ],
   },
   {
@@ -36,8 +37,8 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
 ];
 const TAB_TITLES: Record<Tab, string> = {
   home: "Home", broadcast: "Broadcast", assistant: "AI Assistant", flows: "Chatbot Flows",
-  aihub: "AI Hub", templates: "Templates", analytics: "Analytics", contacts: "Contacts",
-  campaigns: "History", optouts: "Opt-outs", settings: "Settings",
+  aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
+  contacts: "Contacts", campaigns: "History", optouts: "Opt-outs", settings: "Settings",
 };
 
 export default function Admin() {
@@ -108,6 +109,7 @@ export default function Admin() {
           {tab === "flows" && <FlowsTab />}
           {tab === "aihub" && <AiHubTab />}
           {tab === "templates" && <TemplatesTab />}
+          {tab === "forms" && <FormsTab />}
           {tab === "analytics" && <AnalyticsTab />}
           {tab === "contacts" && <ContactsTab goTo={setTab} />}
           {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
@@ -1300,6 +1302,207 @@ function TemplatesTab() {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ── WhatsApp Forms (Meta Flows — native in-chat forms) ────────────────────────
+type WaFormRow = { id: string; name: string; status: string; categories: string[]; validationErrors: string[]; previewUrl: string | null };
+type UiFormFieldType = "text" | "email" | "phone" | "number" | "textarea" | "dropdown" | "radio" | "checkbox" | "date" | "optin";
+type UiFormField = { type: UiFormFieldType; label: string; required: boolean; options: string };
+
+const FORM_FIELD_TYPES: { v: UiFormFieldType; label: string }[] = [
+  { v: "text", label: "Text" }, { v: "email", label: "Email" }, { v: "phone", label: "Phone" },
+  { v: "number", label: "Number" }, { v: "textarea", label: "Long text" }, { v: "dropdown", label: "Dropdown" },
+  { v: "radio", label: "Single choice" }, { v: "checkbox", label: "Multi choice" },
+  { v: "date", label: "Date" }, { v: "optin", label: "Opt-in tick" },
+];
+const isChoice = (t: UiFormFieldType) => t === "dropdown" || t === "radio" || t === "checkbox";
+
+function FormsTab() {
+  const [forms, setForms] = useState<WaFormRow[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [name, setName] = useState("");
+  const [title, setTitle] = useState("");
+  const [fields, setFields] = useState<UiFormField[]>([
+    { type: "text", label: "Full name", required: true, options: "" },
+    { type: "phone", label: "Mobile number", required: true, options: "" },
+  ]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const d = await fetch("/api/admin/waforms").then(r => r.json());
+      setForms(d.forms ?? []); setNotice(d.notice ?? null);
+    } catch { /* keep last list */ }
+    setRefreshing(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const setField = (i: number, patch: Partial<UiFormField>) => setFields(fs => fs.map((f, j) => (j === i ? { ...f, ...patch } : f)));
+
+  async function create(publish: boolean) {
+    setMsg(null);
+    if (!name.trim()) { setMsg("Give the form a name."); return; }
+    if (!fields.some(f => f.label.trim())) { setMsg("Add at least one field."); return; }
+    setBusy(publish ? "publish" : "draft");
+    try {
+      const res = await fetch("/api/admin/waforms", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(), title: title.trim() || name.trim(), publish,
+          fields: fields.filter(f => f.label.trim()).map(f => ({ type: f.type, label: f.label.trim(), required: f.required, options: f.options.split(",").map(s => s.trim()).filter(Boolean) })),
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) { setMsg(d.error || "Failed"); return; }
+      if (d.validationErrors?.length) setMsg(`Created as draft, but Meta flagged: ${d.validationErrors.join(" · ")}`);
+      else if (d.publishError) setMsg(`Created as draft — publishing failed: ${d.publishError}`);
+      else setMsg(d.status === "PUBLISHED" ? "Published — the form is live. Use it from the WhatsApp form block in your chatbot flows." : "Draft created — publish when ready.");
+      setName(""); setTitle("");
+      setFields([{ type: "text", label: "Full name", required: true, options: "" }, { type: "phone", label: "Mobile number", required: true, options: "" }]);
+      load();
+    } finally { setBusy(null); }
+  }
+
+  async function publish(id: string) {
+    setBusy(id);
+    try {
+      const res = await fetch("/api/admin/waforms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, publish: true }) });
+      const d = await res.json();
+      if (!res.ok) setMsg(d.error || "Publish failed"); else setMsg("Published — the form is live.");
+      load();
+    } finally { setBusy(null); }
+  }
+
+  async function remove(f: WaFormRow) {
+    if (!confirm(`${f.status === "PUBLISHED" ? "Deprecate" : "Delete"} form "${f.name}"?`)) return;
+    await fetch("/api/admin/waforms", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id }) });
+    load();
+  }
+
+  const statusPill = (s: string) =>
+    s === "PUBLISHED" ? "bg-brand-100 text-brand-700" : s === "DRAFT" ? "bg-amber-100 text-amber-700"
+    : s === "DEPRECATED" ? "bg-canvas text-ink-400" : "bg-red-100 text-red-600";
+
+  return (
+    <div className="max-w-4xl space-y-5">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold text-ink-900">WhatsApp Forms</h2>
+          <p className="text-[13px] text-ink-400">Native forms that open inside WhatsApp — collect name, email, choices and dates without the customer leaving the chat. Answers save to contact attributes automatically.</p>
+        </div>
+        <div className="flex gap-2 shrink-0">
+          <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-control border border-brand-700 text-brand-700 text-[13px] font-semibold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-50">
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync
+          </button>
+          <button onClick={() => setShowBuilder(v => !v)} className={btnPrimary}>
+            {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {showBuilder ? "Close" : "New form"}
+          </button>
+        </div>
+      </div>
+
+      {notice && <div className="bg-amber-50 border border-amber-200 rounded-control px-4 py-3 text-sm text-amber-800">{notice}</div>}
+      {msg && <div className="bg-brand-50 border border-brand-100 rounded-control px-4 py-3 text-sm text-brand-900">{msg}</div>}
+
+      {showBuilder && (
+        <div className="grid lg:grid-cols-[1fr_290px] gap-4 items-start">
+          <section className="bg-white rounded-card border border-line p-5 space-y-4">
+            <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">New form</p>
+            <div className="grid grid-cols-2 gap-2">
+              <input className={inp} placeholder="Form name (internal)" value={name} onChange={e => setName(e.target.value)} />
+              <input className={inp} maxLength={30} placeholder="Title shown on the form (30 chars)" value={title} onChange={e => setTitle(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">Fields</p>
+              {fields.map((f, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <select className={`${inp} w-32 shrink-0`} value={f.type} onChange={e => setField(i, { type: e.target.value as UiFormFieldType })}>
+                    {FORM_FIELD_TYPES.map(t => <option key={t.v} value={t.v}>{t.label}</option>)}
+                  </select>
+                  <input className={`${inp} flex-1`} maxLength={f.type === "optin" ? 120 : 30} placeholder={f.type === "optin" ? "Opt-in text, e.g. Send me updates on WhatsApp" : "Field label, e.g. Which course?"} value={f.label} onChange={e => setField(i, { label: e.target.value })} />
+                  {isChoice(f.type) && <input className={`${inp} flex-1`} placeholder="Options, comma-separated" value={f.options} onChange={e => setField(i, { options: e.target.value })} />}
+                  <label className="flex items-center gap-1 text-[11px] text-ink-400 shrink-0 cursor-pointer">
+                    <input type="checkbox" className="accent-brand-700" checked={f.required} onChange={e => setField(i, { required: e.target.checked })} /> req
+                  </label>
+                  <button onClick={() => setFields(fs => fs.filter((_, j) => j !== i))} className="p-1 text-ink-400 hover:text-red-500 shrink-0"><X className="w-4 h-4" /></button>
+                </div>
+              ))}
+              {fields.length < 15 && (
+                <button onClick={() => setFields(fs => [...fs, { type: "text", label: "", required: false, options: "" }])} className="text-xs font-semibold text-brand-700 flex items-center gap-1 hover:underline">
+                  <Plus className="w-3.5 h-3.5" /> Add field
+                </button>
+              )}
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button onClick={() => create(true)} disabled={!!busy} className={btnPrimary}>
+                {busy === "publish" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Create &amp; publish
+              </button>
+              <button onClick={() => create(false)} disabled={!!busy} className="px-4 py-2 rounded-control border border-line text-ink-600 text-[13px] font-semibold flex items-center gap-2 hover:bg-canvas disabled:opacity-60">
+                {busy === "draft" ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Save as draft
+              </button>
+            </div>
+            <p className="text-[11px] text-ink-400">Forms publish instantly (Meta validates — no review queue). Answers land on the contact as attributes named after each field.</p>
+          </section>
+
+          {/* Phone-style preview */}
+          <div className="bg-[#e5ddd5] rounded-card p-4 sticky top-4">
+            <p className="text-[10px] font-bold text-ink-600 uppercase mb-2">Preview</p>
+            <div className="bg-white rounded-xl overflow-hidden shadow-sm">
+              <div className="bg-brand-700 text-white text-[12px] font-semibold px-3 py-2">{title.trim() || name.trim() || "Form"}</div>
+              <div className="p-3 space-y-2.5">
+                {fields.filter(f => f.label.trim()).map((f, i) => (
+                  <div key={i}>
+                    <p className="text-[10px] font-semibold text-ink-600 mb-0.5">{f.label}{f.required && <span className="text-red-500"> *</span>}</p>
+                    {isChoice(f.type)
+                      ? <div className="space-y-1">{f.options.split(",").map(s => s.trim()).filter(Boolean).slice(0, 4).map(o => (
+                          <div key={o} className="flex items-center gap-1.5 text-[10px] text-ink-400">
+                            <span className={`inline-block w-3 h-3 border border-line ${f.type === "checkbox" ? "rounded" : "rounded-full"}`} />{o}
+                          </div>
+                        ))}</div>
+                      : f.type === "optin"
+                        ? <div className="flex items-center gap-1.5 text-[10px] text-ink-400"><span className="inline-block w-3 h-3 border border-line rounded" />{f.label}</div>
+                        : <div className="border border-line rounded-lg px-2 py-1.5 text-[10px] text-ink-400">{f.type === "date" ? "📅 Select date" : f.type === "textarea" ? "Type here…" : `Enter ${f.type}`}</div>}
+                  </div>
+                ))}
+                {!fields.some(f => f.label.trim()) && <p className="text-[10px] text-ink-400 text-center py-4">Add fields to see them here</p>}
+                <button className="w-full py-1.5 rounded-full bg-brand-700 text-white text-[11px] font-bold">Submit</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white rounded-card border border-line divide-y divide-line">
+        {forms.map(f => (
+          <div key={f.id} className="px-4 py-3 flex items-center gap-3">
+            <div className="w-9 h-9 rounded-control bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><ClipboardList className="w-[18px] h-[18px]" /></div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-ink-900 truncate">{f.name}</p>
+              {f.validationErrors.length > 0 && <p className="text-[11px] text-red-500 truncate">Fix before publishing: {f.validationErrors.join(" · ")}</p>}
+            </div>
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${statusPill(f.status)}`}>{f.status}</span>
+            {f.previewUrl && (
+              <a href={f.previewUrl} target="_blank" rel="noreferrer" title="Open Meta's interactive preview"
+                className="p-1.5 text-ink-400 hover:text-brand-700 hover:bg-brand-50 rounded-lg shrink-0"><ExternalLink className="w-4 h-4" /></a>
+            )}
+            {f.status === "DRAFT" && f.validationErrors.length === 0 && (
+              <button onClick={() => publish(f.id)} disabled={busy === f.id}
+                className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold shrink-0 disabled:opacity-60">
+                {busy === f.id ? "…" : "Publish"}
+              </button>
+            )}
+            <button onClick={() => remove(f)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+          </div>
+        ))}
+        {forms.length === 0 && <p className="px-4 py-8 text-center text-ink-400 text-sm">{notice ? "Forms appear here once Meta credentials are set." : "No forms yet — hit New form to build your first one."}</p>}
+      </div>
+
+      <p className="text-[11px] text-ink-400">To send a form in a chatbot: open <b>Chatbot Flows</b> → drag the <b>WhatsApp form</b> block → pick a published form. The flow waits for the submission and then continues.</p>
     </div>
   );
 }

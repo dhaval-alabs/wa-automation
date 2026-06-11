@@ -17,7 +17,7 @@ import {
   ArrowLeft, Loader2, Play, Save, Trash2, FlaskConical, Search, MessageSquare,
   Image as ImageIcon, HelpCircle, GitBranch, Clock, Tag as TagIcon, Webhook as WebhookIcon,
   ShoppingBag, Bot, Headset, Flag, List as ListIcon, MousePointerClick, Copy, ChevronDown,
-  AlertTriangle, X, Layers, BellRing,
+  AlertTriangle, X, Layers, BellRing, ClipboardList,
 } from "lucide-react";
 
 type NodeData = Record<string, unknown>;
@@ -37,6 +37,7 @@ const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: strin
   buttons: { label: "Buttons", icon: <MousePointerClick className="w-[18px] h-[18px]" />, hint: "Up to 3 reply buttons" },
   list: { label: "List menu", icon: <ListIcon className="w-[18px] h-[18px]" />, hint: "Menu of up to 10 options" },
   ask: { label: "Ask", icon: <HelpCircle className="w-[18px] h-[18px]" />, hint: "Collect a free-text answer" },
+  waform: { label: "WhatsApp form", icon: <ClipboardList className="w-[18px] h-[18px]" />, hint: "Native in-chat form" },
   condition: { label: "Condition", icon: <GitBranch className="w-[18px] h-[18px]" />, hint: "Branch on an attribute" },
   hours: { label: "Hours", icon: <Clock className="w-[18px] h-[18px]" />, hint: "Open / closed branch" },
   tag: { label: "Add tag", icon: <TagIcon className="w-[18px] h-[18px]" />, hint: "Tag this contact" },
@@ -48,7 +49,7 @@ const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: strin
 
 const TOOLBOX_GROUPS: { group: string; types: string[] }[] = [
   { group: "Send", types: ["message", "sequence", "media", "product"] },
-  { group: "Collect", types: ["buttons", "list", "ask"] },
+  { group: "Collect", types: ["buttons", "list", "ask", "waform"] },
   { group: "Logic", types: ["condition", "hours"] },
   { group: "Actions", types: ["tag", "webhook", "agent", "handoff", "end"] },
 ];
@@ -236,6 +237,34 @@ function AskNode({ id, type, selected, data }: NodeProps) {
     </Shell>
   );
 }
+// Module-level published-forms list, fetched once and shared by all WaFormNode instances.
+let FORM_CACHE: { id: string; name: string }[] | null = null;
+async function loadForms(): Promise<{ id: string; name: string }[]> {
+  if (!FORM_CACHE) {
+    FORM_CACHE = await fetch("/api/admin/waforms").then(r => r.json())
+      .then(d => ((d.forms ?? []) as { id: string; name: string; status: string }[])
+        .filter(f => f.status === "PUBLISHED").map(f => ({ id: f.id, name: f.name })))
+      .catch(() => []);
+  }
+  return FORM_CACHE ?? [];
+}
+function WaFormNode({ id, type, selected, data }: NodeProps) {
+  const set = useSet(id);
+  const [forms, setForms] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => { loadForms().then(setForms); }, []);
+  return (
+    <Shell id={id} type={type} selected={selected} foot="Waits for the submission — answers are saved to contact attributes. Build forms in the WhatsApp Forms tab.">
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="Message above the form button…" value={str(data.text)} onChange={e => set({ text: e.target.value })} />
+      <select className={inp} value={str(data.formId)} onChange={e => set({ formId: e.target.value })}>
+        <option value="">— pick a published form —</option>
+        {forms.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+      </select>
+      <input className={inp} maxLength={20} placeholder="Button label (e.g. Fill form)" value={str(data.cta)} onChange={e => set({ cta: e.target.value })} />
+      <ReminderFields data={data} set={set} />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
+    </Shell>
+  );
+}
 function ConditionNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   return (
@@ -334,7 +363,7 @@ function EndNode({ id, type, selected }: NodeProps) {
 
 const nodeTypes = {
   start: StartNode, message: MessageNode, sequence: SequenceNode, buttons: ButtonsNode, list: ListNode,
-  media: MediaNode, ask: AskNode, condition: ConditionNode, hours: HoursNode,
+  media: MediaNode, ask: AskNode, waform: WaFormNode, condition: ConditionNode, hours: HoursNode,
   tag: TagNode, webhook: WebhookNode, product: ProductNode,
   agent: AgentNode, handoff: HandoffNode, end: EndNode,
 };
@@ -389,6 +418,7 @@ function validateGraph(nodes: Node[], edges: Edge[], keywords: string, active: b
     }
     if (n.type === "media" && !/^https:\/\//.test(str(d.url))) add("Paste a public link that starts with https:// — WhatsApp fetches the file from there.");
     if (n.type === "ask" && !str(d.question).trim()) add("Type the question you want to ask the customer.");
+    if (n.type === "waform" && !str(d.formId)) add("Pick which published form to send — create one in the WhatsApp Forms tab first.");
     if (n.type === "condition") {
       if (!str(d.attribute).trim()) add("Pick which contact detail to check (e.g. city).");
       if (!out(n.id, "yes") && !out(n.id, "no")) add("Neither the yes nor the no path is connected — the flow stops here.");
@@ -398,7 +428,7 @@ function validateGraph(nodes: Node[], edges: Edge[], keywords: string, active: b
     if (n.type === "webhook" && !/^https?:\/\//.test(str(d.url))) add("Paste the full URL to notify, starting with https://.");
     if (n.type === "product" && (!str(d.catalogId).trim() || !str(d.productId).trim())) add("Fill in both the Catalog ID and the Product ID from Meta Commerce Manager.");
     if (n.type === "agent" && !str(d.agentId)) add("Choose which AI agent should take over from here.");
-    if ((n.type === "buttons" || n.type === "list" || n.type === "ask") && Number(d.reminderMinutes ?? 0) > 0 && !str(d.reminderText).trim()) {
+    if ((n.type === "buttons" || n.type === "list" || n.type === "ask" || n.type === "waform") && Number(d.reminderMinutes ?? 0) > 0 && !str(d.reminderText).trim()) {
       add("You set a reminder time but no reminder message — type what the nudge should say.");
     }
   }

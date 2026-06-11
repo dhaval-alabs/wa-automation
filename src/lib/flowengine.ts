@@ -15,6 +15,7 @@ import { db } from "./supabase";
 import {
   sendText, sendButtons, sendList, sendMedia, sendProduct,
 } from "./whatsapp";
+import { sendWaFormMessage } from "./waforms";
 import {
   appendConvMessage, touchOutbound, setConversationStatus, setBotEnabled,
   setContactAttributes, getContactByPhone, claimReply, setConversationAgent,
@@ -114,6 +115,7 @@ export interface FlowSender {
   list(body: string, buttonText: string, sections: { title: string; rows: { id: string; title: string; description?: string }[] }[]): Promise<{ id?: string; error?: string }>;
   media(kind: "image" | "video" | "document", url: string, caption?: string): Promise<{ id?: string; error?: string }>;
   product(body: string, catalogId: string, productId: string): Promise<{ id?: string; error?: string }>;
+  waform(body: string, cta: string, formId: string): Promise<{ id?: string; error?: string }>;
 }
 
 function realSender(conversationId: string, phone: string): FlowSender {
@@ -128,6 +130,7 @@ function realSender(conversationId: string, phone: string): FlowSender {
     async list(body, buttonText, sections) { const r = await sendList(phone, body, buttonText, sections); await log(`${body}\n[list: ${sections.flatMap(s => s.rows.map(x => x.title)).join(" | ")}]`, r.id); return r; },
     async media(kind, url, caption) { const r = await sendMedia(phone, kind, url, caption); await log(`[${kind}] ${caption ?? url}`, r.id); return r; },
     async product(body, catalogId, productId) { const r = await sendProduct(phone, body, catalogId, productId); await log(`[product ${productId}] ${body}`, r.id); return r; },
+    async waform(body, cta, formId) { const r = await sendWaFormMessage(phone, { formId, bodyText: body, cta }); await log(`${body}\n[form: ${cta}]`, r.id); return r; },
   };
 }
 
@@ -140,6 +143,7 @@ export function drySender(out: SimOutput[]): FlowSender {
     async list(body, _bt, sections) { out.push({ kind: "list", body, options: sections.flatMap(s => s.rows.map(r => r.title)) }); return ok(); },
     async media(kind, url, caption) { out.push({ kind, body: caption ?? url }); return ok(); },
     async product(body, _c, productId) { out.push({ kind: "product", body: `${body} (product: ${productId})` }); return ok(); },
+    async waform(body, cta, _formId) { out.push({ kind: "waform", body: `${body}\n📋 [${cta}] — opens the WhatsApp form; reply "[form] test" here to simulate a submission` }); return ok(); },
   };
 }
 
@@ -223,6 +227,14 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
       }
       case "ask": {
         await send.text(str(d.question) || "Please type your answer:");
+        await saveSession(convKey, flow.id, cur.id, {});
+        return true;
+      }
+      case "waform": {
+        // Native WhatsApp form — waits until the submission webhook arrives
+        // (the answers are saved to contact attributes by the webhook).
+        if (!str(d.formId)) { cur = nextNode(g, cur.id); continue; }
+        await send.waform(str(d.text) || "Please fill this quick form:", str(d.cta) || "Open form", str(d.formId));
         await saveSession(convKey, flow.id, cur.id, {});
         return true;
       }
@@ -334,6 +346,17 @@ export async function handleFlowMessage(
       const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id), convKey, phone, send, isReal);
       if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
       return consumed;
+    }
+
+    if (waiting.type === "waform") {
+      // Continue only on the form submission (webhook renders it as "[form] …").
+      // Anything else is off-script → AI answers while the form stays open.
+      if (text.startsWith("[form]")) {
+        const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id), convKey, phone, send, isReal);
+        if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
+        return consumed;
+      }
+      return false;
     }
 
     const optionId = matchOption(waiting, text);

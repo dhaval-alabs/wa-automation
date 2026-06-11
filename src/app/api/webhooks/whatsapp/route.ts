@@ -4,6 +4,7 @@ import crypto from "crypto";
 import {
   updateLogByMessageId, messageLogged, addOptout, optoutSet, upsertContacts,
   getOrCreateConversation, appendConvMessage, touchInbound, claimWelcome,
+  setContactAttributes,
 } from "@/lib/store";
 import { sendText } from "@/lib/whatsapp";
 import { respondToConversation } from "@/lib/assistant";
@@ -27,6 +28,24 @@ export async function GET(req: Request) {
   return new NextResponse("Forbidden", { status: 403 });
 }
 
+// Parses a WhatsApp form (Flows) submission into { field: answer } pairs.
+function formAnswers(m: Record<string, unknown>): Record<string, string> | null {
+  const it = m.interactive as Record<string, unknown> | undefined;
+  const nfm = it?.nfm_reply as Record<string, unknown> | undefined;
+  if (!nfm?.response_json) return null;
+  try {
+    const resp = JSON.parse(nfm.response_json as string) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(resp)) {
+      if (k === "flow_token" || v === null || v === undefined) continue;
+      // Choice fields submit option ids like "1_Data_Science" — strip the index.
+      const clean = (s: string) => s.replace(/^\d+_/, "").replaceAll("_", " ");
+      out[k] = Array.isArray(v) ? v.map(x => clean(String(x))).join(", ") : clean(String(v));
+    }
+    return out;
+  } catch { return null; }
+}
+
 // Extracts readable text from a Meta inbound message object.
 function messageText(m: Record<string, unknown>): string {
   const type = m.type as string;
@@ -34,6 +53,11 @@ function messageText(m: Record<string, unknown>): string {
   if (type === "button") return ((m.button as Record<string, unknown>)?.text as string) ?? "";
   if (type === "interactive") {
     const it = m.interactive as Record<string, unknown>;
+    const answers = formAnswers(m);
+    if (answers) {
+      const lines = Object.entries(answers).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`);
+      return `[form] ${lines.join(" · ") || "submitted"}`;
+    }
     const br = (it?.button_reply ?? it?.list_reply) as Record<string, unknown> | undefined;
     return (br?.title as string) ?? "";
   }
@@ -62,6 +86,13 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
 
   // Ensure the sender is a contact, then attach to a conversation.
   await upsertContacts([{ phone: from, name: profileName }], "inbound").catch(() => undefined);
+
+  // WhatsApp form submission → every answer becomes a contact attribute.
+  const answers = formAnswers(m);
+  if (answers && Object.keys(answers).length) {
+    await setContactAttributes(from, answers).catch(() => undefined);
+  }
+
   const conv = await getOrCreateConversation(from, profileName);
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound" });
   await touchInbound(conv.id, text);
