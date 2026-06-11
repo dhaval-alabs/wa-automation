@@ -6,6 +6,7 @@
 // attributes.
 
 import { getCreds } from "./whatsapp";
+import type { ChannelCreds } from "./channels";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 
@@ -86,8 +87,8 @@ async function uploadFlowJson(token: string, flowId: string, flowJson: Record<st
 }
 
 // Create a draft form (Flow asset) on the WABA. Returns validation errors, if any.
-export async function createWaForm(name: string, flowJson: Record<string, unknown>): Promise<{ id?: string; validationErrors?: string[]; error?: string }> {
-  const { token, wabaId } = getCreds();
+export async function createWaForm(name: string, flowJson: Record<string, unknown>, channel?: ChannelCreds): Promise<{ id?: string; validationErrors?: string[]; error?: string }> {
+  const { token, wabaId } = getCreds(channel);
   if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   try {
     const res = await fetch(`${GRAPH}/${wabaId}/flows`, {
@@ -106,8 +107,8 @@ export async function createWaForm(name: string, flowJson: Record<string, unknow
 }
 
 // Publish a draft — makes it live immediately (Meta validates, no review queue).
-export async function publishWaForm(id: string): Promise<{ success: boolean; error?: string }> {
-  const { token } = getCreds();
+export async function publishWaForm(id: string, channel?: ChannelCreds): Promise<{ success: boolean; error?: string }> {
+  const { token } = getCreds(channel);
   if (!token) return { success: false, error: "Missing META_WA_ACCESS_TOKEN" };
   try {
     const res = await fetch(`${GRAPH}/${id}/publish`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
@@ -119,8 +120,8 @@ export async function publishWaForm(id: string): Promise<{ success: boolean; err
   }
 }
 
-export async function listWaForms(): Promise<WaForm[]> {
-  const { token, wabaId } = getCreds();
+export async function listWaForms(channel?: ChannelCreds): Promise<WaForm[]> {
+  const { token, wabaId } = getCreds(channel);
   if (!token || !wabaId) throw new Error("Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID");
   const res = await fetch(
     `${GRAPH}/${wabaId}/flows?fields=id,name,status,categories,validation_errors,preview.invalidate(false)&limit=100`,
@@ -140,8 +141,8 @@ export async function listWaForms(): Promise<WaForm[]> {
 }
 
 // Drafts can be deleted outright; published forms can only be deprecated.
-export async function deleteWaForm(id: string): Promise<{ success: boolean; deprecated?: boolean; error?: string }> {
-  const { token } = getCreds();
+export async function deleteWaForm(id: string, channel?: ChannelCreds): Promise<{ success: boolean; deprecated?: boolean; error?: string }> {
+  const { token } = getCreds(channel);
   if (!token) return { success: false, error: "Missing META_WA_ACCESS_TOKEN" };
   try {
     const res = await fetch(`${GRAPH}/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
@@ -156,8 +157,8 @@ export async function deleteWaForm(id: string): Promise<{ success: boolean; depr
 }
 
 // Send a published form as an interactive flow message (CTA opens the form).
-export async function sendWaFormMessage(phone: string, params: { formId: string; bodyText: string; cta: string }): Promise<{ id?: string; error?: string }> {
-  const { token, phoneId } = getCreds();
+export async function sendWaFormMessage(phone: string, params: { formId: string; bodyText: string; cta: string }, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
     const res = await fetch(`${GRAPH}/${phoneId}/messages`, {

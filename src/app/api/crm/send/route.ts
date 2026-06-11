@@ -5,6 +5,7 @@ import {
   setBotEnabled, optoutSet,
 } from "@/lib/store";
 import { sendText, sendTemplateSingle } from "@/lib/whatsapp";
+import { credsFor } from "@/lib/channels";
 import { crmAuthorized } from "@/lib/crm";
 import { pushWaActivity } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
@@ -53,16 +54,17 @@ export async function POST(req: Request) {
 
     await upsertContacts([{ phone, name: body.name ?? "" }], "crm").catch(() => undefined);
     const conv = await getOrCreateConversation(phone, body.name);
+    const channel = await credsFor(conv.channelId);    // stay on the chat's number
 
     const windowOpen = !!conv.lastInboundAt && Date.now() - new Date(conv.lastInboundAt).getTime() < WINDOW_MS;
 
     let sent: { id?: string; error?: string };
     let logged: string;
     if (windowOpen && message) {
-      sent = await sendText(phone, message);
+      sent = await sendText(phone, message, channel);
       logged = message;
     } else if (templateName) {
-      sent = await sendTemplateSingle(phone, templateName, body.templateLang || "en", body.templateParams ?? []);
+      sent = await sendTemplateSingle(phone, templateName, body.templateLang || "en", body.templateParams ?? [], channel);
       logged = `[template: ${templateName}]${(body.templateParams ?? []).length ? " " + (body.templateParams ?? []).join(" | ") : ""}`;
     } else {
       return NextResponse.json({

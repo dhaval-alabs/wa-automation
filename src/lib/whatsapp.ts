@@ -1,16 +1,22 @@
 import { insertLog, optoutSet } from "./store";
 import { getTrackedUrls, mintLinks } from "./links";
+import type { ChannelCreds } from "./channels";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 const MSG_DELAY_MS = 100;   // ~10 msg/s
 const BATCH_SIZE = 30;
 const BATCH_PAUSE_MS = 3000;
 
-export function getCreds() {
+// Channel creds when provided (multi-number mode), else the env single-number setup.
+export function getCreds(channel?: ChannelCreds) {
+  if (channel?.token && channel?.phoneId) {
+    return { token: channel.token, phoneId: channel.phoneId, wabaId: channel.wabaId, appId: channel.appId ?? process.env.META_WA_APP_ID };
+  }
   return {
     token: process.env.META_WA_ACCESS_TOKEN,
     phoneId: process.env.META_WA_PHONE_NUMBER_ID,
     wabaId: process.env.META_WA_WABA_ID,
+    appId: process.env.META_WA_APP_ID,
   };
 }
 
@@ -30,8 +36,9 @@ export async function sendCampaign(params: {
   variables: string[];
   recipients: { phone: string; fullName: string }[];
   headerImageUrl?: string | null;
+  channel?: ChannelCreds;
 }): Promise<SendResult> {
-  const { token, phoneId } = getCreds();
+  const { token, phoneId } = getCreds(params.channel);
   if (!token || !phoneId) return { sentCount: 0, failedCount: params.recipients.length, skippedCount: 0, errors: ["WhatsApp credentials not configured"] };
 
   const optouts = await optoutSet();
@@ -109,8 +116,8 @@ export async function sendCampaign(params: {
 
 // Sends a free-form text message. Only valid within the 24h customer-service
 // window (i.e. in reply to a recent inbound message). Returns the Meta message id.
-export async function sendText(phone: string, body: string): Promise<{ id?: string; error?: string }> {
-  const { token, phoneId } = getCreds();
+export async function sendText(phone: string, body: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   if (!body.trim()) return { error: "Empty message body" };
   try {
@@ -134,16 +141,16 @@ export async function sendText(phone: string, body: string): Promise<{ id?: stri
 
 // Sends a single product card from the WABA's connected catalog (Meta Commerce
 // Manager). Free-form, 24h-window rules apply.
-export async function sendProduct(phone: string, body: string, catalogId: string, productRetailerId: string): Promise<{ id?: string; error?: string }> {
+export async function sendProduct(phone: string, body: string, catalogId: string, productRetailerId: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
   return sendInteractive(phone, {
     type: "product",
     body: { text: body.slice(0, 1024) },
     action: { catalog_id: catalogId, product_retailer_id: productRetailerId },
-  });
+  }, channel);
 }
 
 // Sends a multi-product list (≤30 products across ≤10 sections) from the catalog.
-export async function sendProductList(phone: string, header: string, body: string, catalogId: string, sections: { title: string; productRetailerIds: string[] }[]): Promise<{ id?: string; error?: string }> {
+export async function sendProductList(phone: string, header: string, body: string, catalogId: string, sections: { title: string; productRetailerIds: string[] }[], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
   return sendInteractive(phone, {
     type: "product_list",
     header: { type: "text", text: header.slice(0, 60) },
@@ -152,12 +159,12 @@ export async function sendProductList(phone: string, header: string, body: strin
       catalog_id: catalogId,
       sections: sections.slice(0, 10).map(s => ({ title: s.title.slice(0, 24), product_items: s.productRetailerIds.slice(0, 30).map(id => ({ product_retailer_id: id })) })),
     },
-  });
+  }, channel);
 }
 
 // Shared sender for interactive payloads (product/product_list).
-async function sendInteractive(phone: string, interactive: Record<string, unknown>): Promise<{ id?: string; error?: string }> {
-  const { token, phoneId } = getCreds();
+async function sendInteractive(phone: string, interactive: Record<string, unknown>, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
     const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
@@ -175,8 +182,8 @@ async function sendInteractive(phone: string, interactive: Record<string, unknow
 
 // Sends one approved template to one recipient — the only message type allowed
 // outside the 24h customer-service window. bodyParams fill {{1}}..{{n}} in order.
-export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = []): Promise<{ id?: string; error?: string }> {
-  const { token, phoneId } = getCreds();
+export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = [], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const components = bodyParams.length
     ? [{ type: "body", parameters: bodyParams.map(t => ({ type: "text", text: t })) }]
@@ -202,8 +209,8 @@ export async function sendTemplateSingle(phone: string, templateName: string, la
 
 // Sends a media message (image/video/document/audio) by public URL. Free-form,
 // so 24h-window rules apply just like sendText.
-export async function sendMedia(phone: string, kind: "image" | "video" | "document" | "audio", url: string, caption?: string): Promise<{ id?: string; error?: string }> {
-  const { token, phoneId } = getCreds();
+export async function sendMedia(phone: string, kind: "image" | "video" | "document" | "audio", url: string, caption?: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const media: Record<string, unknown> = { link: url };
   if (caption && (kind === "image" || kind === "video" || kind === "document")) media.caption = caption;
@@ -223,8 +230,8 @@ export async function sendMedia(phone: string, kind: "image" | "video" | "docume
 
 // Sends an interactive quick-reply button message (max 3 buttons, titles ≤20 chars).
 // Free-form → 24h-window rules apply.
-export async function sendButtons(phone: string, body: string, buttons: { id: string; title: string }[]): Promise<{ id?: string; error?: string }> {
-  const { token, phoneId } = getCreds();
+export async function sendButtons(phone: string, body: string, buttons: { id: string; title: string }[], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const btns = buttons.filter(b => b.title.trim()).slice(0, 3);
   if (!body.trim() || btns.length === 0) return { error: "Body and at least one button required" };
@@ -252,8 +259,8 @@ export async function sendButtons(phone: string, body: string, buttons: { id: st
 }
 
 // Sends an interactive list message (≤10 rows across all sections).
-export async function sendList(phone: string, body: string, buttonText: string, sections: { title: string; rows: { id: string; title: string; description?: string }[] }[]): Promise<{ id?: string; error?: string }> {
-  const { token, phoneId } = getCreds();
+export async function sendList(phone: string, body: string, buttonText: string, sections: { title: string; rows: { id: string; title: string; description?: string }[] }[], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
     const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
@@ -289,9 +296,8 @@ export async function sendList(phone: string, body: string, buttonText: string, 
 // Sample media for template submissions must go through Meta's *resumable
 // upload* API (scoped to the App, not the WABA) — the returned `h:…` handle is
 // what message_templates accepts as the header example. A plain URL won't do.
-export async function uploadSampleMedia(file: { bytes: ArrayBuffer; mime: string }): Promise<{ handle?: string; error?: string }> {
-  const { token } = getCreds();
-  const appId = process.env.META_WA_APP_ID;
+export async function uploadSampleMedia(file: { bytes: ArrayBuffer; mime: string }, channel?: ChannelCreds): Promise<{ handle?: string; error?: string }> {
+  const { token, appId } = getCreds(channel);
   if (!token) return { error: "Missing META_WA_ACCESS_TOKEN" };
   if (!appId) return { error: "Missing META_WA_APP_ID — the Meta App ID is required to upload template sample media" };
   try {
@@ -415,8 +421,8 @@ function buildTemplateComponents(input: CreateTemplateInput): { components?: Rec
 }
 
 // Submits a new template to Meta for approval. Status starts as PENDING.
-export async function createTemplate(input: CreateTemplateInput): Promise<{ id?: string; status?: string; error?: string }> {
-  const { token, wabaId } = getCreds();
+export async function createTemplate(input: CreateTemplateInput, channel?: ChannelCreds): Promise<{ id?: string; status?: string; error?: string }> {
+  const { token, wabaId } = getCreds(channel);
   if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   if (!/^[a-z0-9_]{1,512}$/.test(input.name)) return { error: "Template name must be lowercase letters, digits, underscores" };
   const built = buildTemplateComponents(input);
@@ -437,8 +443,8 @@ export async function createTemplate(input: CreateTemplateInput): Promise<{ id?:
 }
 
 // Deletes a template by name (removes all language versions of that name).
-export async function deleteTemplate(name: string): Promise<{ success: boolean; error?: string }> {
-  const { token, wabaId } = getCreds();
+export async function deleteTemplate(name: string, channel?: ChannelCreds): Promise<{ success: boolean; error?: string }> {
+  const { token, wabaId } = getCreds(channel);
   if (!token || !wabaId) return { success: false, error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   try {
     const res = await fetch(`${GRAPH}/${wabaId}/message_templates?name=${encodeURIComponent(name)}`, {
@@ -463,8 +469,8 @@ export interface WaTemplate {
   components: { type: string; format?: string; text?: string; buttons?: { type: string; text?: string }[]; cards?: unknown[] }[];
 }
 
-export async function fetchTemplates(): Promise<WaTemplate[]> {
-  const { token, wabaId } = getCreds();
+export async function fetchTemplates(channel?: ChannelCreds): Promise<WaTemplate[]> {
+  const { token, wabaId } = getCreds(channel);
   if (!token || !wabaId) throw new Error("Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID");
   const res = await fetch(`${GRAPH}/${wabaId}/message_templates?fields=id,name,status,language,category,components,rejected_reason&limit=200`, {
     headers: { Authorization: `Bearer ${token}` },

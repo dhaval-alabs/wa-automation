@@ -16,6 +16,7 @@ import {
   sendText, sendButtons, sendList, sendMedia, sendProduct,
 } from "./whatsapp";
 import { sendWaFormMessage } from "./waforms";
+import { getChannel, type Channel, type ChannelCreds } from "./channels";
 import {
   appendConvMessage, touchOutbound, setConversationStatus, setBotEnabled,
   setContactAttributes, getContactByPhone, claimReply, setConversationAgent,
@@ -32,6 +33,7 @@ export interface FlowEdge { id: string; source: string; sourceHandle?: string | 
 export interface FlowGraph { nodes: FlowNode[]; edges: FlowEdge[] }
 export interface Flow {
   id: string; name: string; active: boolean; triggerKeywords: string[];
+  channelId: string | null;     // scope to one WhatsApp number (null = every number)
   graph: FlowGraph; createdAt: string; updatedAt: string;
 }
 
@@ -44,6 +46,7 @@ function mapFlow(r: Record<string, unknown>): Flow {
   return {
     id: r.id as string, name: r.name as string, active: (r.active as boolean) ?? false,
     triggerKeywords: (r.trigger_keywords as string[]) ?? [],
+    channelId: (r.channel_id as string | null) ?? null,
     graph: (r.graph as FlowGraph) ?? { nodes: [], edges: [] },
     createdAt: r.created_at as string, updatedAt: r.updated_at as string,
   };
@@ -69,13 +72,19 @@ export async function createFlow(name: string): Promise<Flow> {
   return mapFlow(data as Record<string, unknown>);
 }
 
-export async function updateFlow(id: string, p: Partial<{ name: string; active: boolean; triggerKeywords: string[]; graph: FlowGraph }>): Promise<void> {
+export async function updateFlow(id: string, p: Partial<{ name: string; active: boolean; triggerKeywords: string[]; channelId: string | null; graph: FlowGraph }>): Promise<void> {
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (p.name !== undefined) patch.name = p.name;
   if (p.active !== undefined) patch.active = p.active;
   if (p.triggerKeywords !== undefined) patch.trigger_keywords = p.triggerKeywords.map(k => norm(k)).filter(Boolean);
+  if (p.channelId !== undefined) patch.channel_id = p.channelId;
   if (p.graph !== undefined) patch.graph = p.graph;
-  const { error } = await db().from("wa_flows").update(patch).eq("id", id);
+  let { error } = await db().from("wa_flows").update(patch).eq("id", id);
+  // channel_id column missing (migration 0013 not applied) — save the rest.
+  if (error && "channel_id" in patch) {
+    delete patch.channel_id;
+    ({ error } = await db().from("wa_flows").update(patch).eq("id", id));
+  }
   if (error) throw error;
 }
 
@@ -118,19 +127,19 @@ export interface FlowSender {
   waform(body: string, cta: string, formId: string): Promise<{ id?: string; error?: string }>;
 }
 
-function realSender(conversationId: string, phone: string): FlowSender {
+function realSender(conversationId: string, phone: string, channel?: ChannelCreds): FlowSender {
   const log = async (body: string, metaId?: string) => {
     if (!metaId) return;
     await appendConvMessage({ conversationId, role: "assistant", body, metaId, source: "bot" }).catch(() => undefined);
     await touchOutbound(conversationId, body).catch(() => undefined);
   };
   return {
-    async text(body) { const r = await sendText(phone, body); await log(body, r.id); return r; },
-    async buttons(body, buttons) { const r = await sendButtons(phone, body, buttons); await log(`${body}\n[buttons: ${buttons.map(b => b.title).join(" | ")}]`, r.id); return r; },
-    async list(body, buttonText, sections) { const r = await sendList(phone, body, buttonText, sections); await log(`${body}\n[list: ${sections.flatMap(s => s.rows.map(x => x.title)).join(" | ")}]`, r.id); return r; },
-    async media(kind, url, caption) { const r = await sendMedia(phone, kind, url, caption); await log(`[${kind}] ${caption ?? url}`, r.id); return r; },
-    async product(body, catalogId, productId) { const r = await sendProduct(phone, body, catalogId, productId); await log(`[product ${productId}] ${body}`, r.id); return r; },
-    async waform(body, cta, formId) { const r = await sendWaFormMessage(phone, { formId, bodyText: body, cta }); await log(`${body}\n[form: ${cta}]`, r.id); return r; },
+    async text(body) { const r = await sendText(phone, body, channel); await log(body, r.id); return r; },
+    async buttons(body, buttons) { const r = await sendButtons(phone, body, buttons, channel); await log(`${body}\n[buttons: ${buttons.map(b => b.title).join(" | ")}]`, r.id); return r; },
+    async list(body, buttonText, sections) { const r = await sendList(phone, body, buttonText, sections, channel); await log(`${body}\n[list: ${sections.flatMap(s => s.rows.map(x => x.title)).join(" | ")}]`, r.id); return r; },
+    async media(kind, url, caption) { const r = await sendMedia(phone, kind, url, caption, channel); await log(`[${kind}] ${caption ?? url}`, r.id); return r; },
+    async product(body, catalogId, productId) { const r = await sendProduct(phone, body, catalogId, productId, channel); await log(`[product ${productId}] ${body}`, r.id); return r; },
+    async waform(body, cta, formId) { const r = await sendWaFormMessage(phone, { formId, bodyText: body, cta }, channel); await log(`${body}\n[form: ${cta}]`, r.id); return r; },
   };
 }
 
@@ -327,9 +336,9 @@ export async function handleFlowMessage(
   convKey: string,
   phone: string,
   text: string,
-  opts: { sender?: FlowSender; onlyFlowId?: string; allowInactive?: boolean } = {},
+  opts: { sender?: FlowSender; onlyFlowId?: string; allowInactive?: boolean; channel?: Channel } = {},
 ): Promise<boolean> {
-  const send = opts.sender ?? realSender(convKey, phone);
+  const send = opts.sender ?? realSender(convKey, phone, opts.channel);
   const isReal = !opts.sender;
 
   // 1. Continue an in-progress session.
@@ -370,10 +379,12 @@ export async function handleFlowMessage(
     return false;
   }
 
-  // 2. No session — does this message trigger a flow?
-  const flows = opts.onlyFlowId
+  // 2. No session — does this message trigger a flow? Flows scoped to a
+  // specific number only fire on that number (null channelId = every number).
+  const flows = (opts.onlyFlowId
     ? [await getFlow(opts.onlyFlowId)].filter((f): f is Flow => !!f && (opts.allowInactive || f.active))
-    : (await listFlows()).filter(f => f.active);
+    : (await listFlows()).filter(f => f.active)
+  ).filter(f => !f.channelId || !opts.channel || f.channelId === opts.channel.id);
   const t = norm(text);
   for (const flow of flows) {
     if (!flow.triggerKeywords.some(k => k === t)) continue;
@@ -410,11 +421,13 @@ export async function drainFlowReminders(max = 50): Promise<number> {
     if (Date.now() - new Date(s.updated_at as string).getTime() < mins * 60_000) continue;
 
     // Meta compliance: free-form sends only inside the 24h customer window.
-    const { data: conv } = await db().from("wa_conversations").select("phone, last_inbound_at").eq("id", convKey).maybeSingle();
+    const { data: conv } = await db().from("wa_conversations").select("*").eq("id", convKey).maybeSingle();
     if (!conv?.phone || !conv.last_inbound_at) continue;
     if (Date.now() - new Date(conv.last_inbound_at as string).getTime() > 23.5 * 3600_000) continue;
 
-    const r = await realSender(convKey, conv.phone as string).text(text);
+    // Reply from the same number the chat lives on.
+    const channel = conv.channel_id ? (await getChannel(conv.channel_id as string)) ?? undefined : undefined;
+    const r = await realSender(convKey, conv.phone as string, channel).text(text);
     // Mark reminded either way so a hard failure can't loop every cron tick.
     await db().from("wa_flow_sessions").update({ state: { ...state, reminded: true } }).eq("conversation_id", convKey);
     if (!r.error) sent++;

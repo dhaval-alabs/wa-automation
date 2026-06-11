@@ -37,6 +37,7 @@ export interface Campaign {
   delayUnit: "minutes" | "hours" | "days";
   createdAt: string;
   sentAt: string | null;
+  channelId: string | null;     // which WhatsApp number this campaign sends from
 }
 
 const digits = (p: string) => (p || "").replace(/\D/g, "");
@@ -64,6 +65,7 @@ function mapCampaign(r: Record<string, unknown>): Campaign {
     delayUnit: (r.delay_unit as Campaign["delayUnit"]) ?? "minutes",
     createdAt: r.created_at as string,
     sentAt: (r.sent_at as string | null) ?? null,
+    channelId: (r.channel_id as string | null) ?? null,
   };
 }
 
@@ -211,6 +213,7 @@ export async function createCampaign(p: Partial<Campaign> & { templateName: stri
     trigger_key: p.triggerKey ?? null,
     delay_value: p.delayValue ?? 0,
     delay_unit: p.delayUnit ?? "minutes",
+    ...(p.channelId ? { channel_id: p.channelId } : {}),
   }).select().single();
   if (error) throw error;
   return mapCampaign(data as Record<string, unknown>);
@@ -375,6 +378,7 @@ export interface Conversation {
   assignedTo: string | null;
   welcomed: boolean;
   agentId: string | null;
+  channelId: string | null;     // which WhatsApp number this chat lives on
   createdAt: string;
 }
 
@@ -402,30 +406,38 @@ function mapConversation(r: Record<string, unknown>): Conversation {
     assignedTo: (r.assigned_to as string | null) ?? null,
     welcomed: (r.welcomed as boolean) ?? false,
     agentId: (r.agent_id as string | null) ?? null,
+    channelId: (r.channel_id as string | null) ?? null,
     createdAt: r.created_at as string,
   };
 }
 
-// Find-or-create by phone. Keeps the latest name if provided.
-export async function getOrCreateConversation(phone: string, name?: string): Promise<Conversation> {
+// Find-or-create by phone. Keeps the latest name if provided; stamps the
+// channel (receiving number) on create or when it was unknown.
+export async function getOrCreateConversation(phone: string, name?: string, channelId?: string | null): Promise<Conversation> {
   const p = digits(phone);
   const existing = await db().from("wa_conversations").select("*").eq("phone", p).maybeSingle();
   if (existing.data) {
-    if (name && name.trim() && !(existing.data as Record<string, unknown>).name) {
-      await db().from("wa_conversations").update({ name: name.trim() }).eq("phone", p);
+    const row = existing.data as Record<string, unknown>;
+    const patch: Record<string, unknown> = {};
+    if (name && name.trim() && !row.name) patch.name = name.trim();
+    if (channelId && !row.channel_id) patch.channel_id = channelId;
+    if (Object.keys(patch).length) {
+      const { error } = await db().from("wa_conversations").update(patch).eq("phone", p);
+      if (!error) Object.assign(row, patch);
     }
-    return mapConversation(existing.data as Record<string, unknown>);
+    return mapConversation(row);
   }
   const contact = await getContactByPhone(p);
-  const { data, error } = await db().from("wa_conversations").insert({
-    phone: p, name: (name ?? contact?.name ?? "").trim(), contact_id: contact?.id ?? null,
-  }).select().single();
-  if (error) {
+  const base: Record<string, unknown> = { phone: p, name: (name ?? contact?.name ?? "").trim(), contact_id: contact?.id ?? null };
+  let ins = await db().from("wa_conversations").insert(channelId ? { ...base, channel_id: channelId } : base).select().single();
+  // channel_id column missing (migration 0013 not applied) — insert without it.
+  if (ins.error && channelId) ins = await db().from("wa_conversations").insert(base).select().single();
+  if (ins.error) {
     // Race: another inbound created it first — re-read.
     const retry = await db().from("wa_conversations").select("*").eq("phone", p).single();
     return mapConversation(retry.data as Record<string, unknown>);
   }
-  return mapConversation(data as Record<string, unknown>);
+  return mapConversation(ins.data as Record<string, unknown>);
 }
 
 // Read-only lookup by phone — used by the CRM panel, which must not create

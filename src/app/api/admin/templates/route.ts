@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { fetchTemplates, createTemplate, deleteTemplate, type CreateTemplateInput, type TemplateButton } from "@/lib/whatsapp";
+import { credsFor } from "@/lib/channels";
 import { setTemplateMeta, siteUrl, type TrackedUrl } from "@/lib/links";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+// GET ?channelId=… — templates live on the WABA, so each channel can differ.
+export async function GET(req: Request) {
   try {
-    return NextResponse.json({ templates: await fetchTemplates() });
+    const channel = await credsFor(new URL(req.url).searchParams.get("channelId"));
+    return NextResponse.json({ templates: await fetchTemplates(channel) });
   } catch (err) {
     // Degrade gracefully — missing/invalid Meta creds shouldn't 500 the UI.
     // Return an empty list plus a notice so the Broadcast tab still renders.
@@ -21,10 +24,11 @@ export async function GET() {
 //         buttons?, carouselCards?,                                   ← CTAs / carousel
 //         clickTracking? }   ← wrap URL buttons in {SITE}/r/<code> tracked links
 export async function POST(req: Request) {
-  let body: CreateTemplateInput & { clickTracking?: boolean };
+  let body: CreateTemplateInput & { clickTracking?: boolean; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim() || !body.bodyText?.trim()) return NextResponse.json({ error: "name and bodyText are required" }, { status: 400 });
 
+  const channel = await credsFor(body.channelId);
   const name = body.name.trim().toLowerCase();
   let buttons: TemplateButton[] | undefined = body.buttons;
 
@@ -63,7 +67,7 @@ export async function POST(req: Request) {
     exampleValues: body.exampleValues,
     buttons,
     carouselCards: body.carouselCards,
-  });
+  }, channel);
   if (r.error) {
     // Roll back the meta row so a failed submission doesn't leave tracking armed.
     if (trackedUrls.length) await setTemplateMeta(name, { clickTracking: false, trackedUrls: [] }).catch(() => undefined);
@@ -72,12 +76,12 @@ export async function POST(req: Request) {
   return NextResponse.json({ success: true, id: r.id, status: r.status, clickTracking: trackedUrls.length > 0 });
 }
 
-// DELETE — remove a template by name. Body: { name }
+// DELETE — remove a template by name. Body: { name, channelId? }
 export async function DELETE(req: Request) {
-  let body: { name?: string };
+  let body: { name?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "name required" }, { status: 400 });
-  const r = await deleteTemplate(body.name.trim());
+  const r = await deleteTemplate(body.name.trim(), await credsFor(body.channelId));
   if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
   return NextResponse.json({ success: true });
 }

@@ -7,6 +7,7 @@ import {
   setContactAttributes,
 } from "@/lib/store";
 import { sendText } from "@/lib/whatsapp";
+import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { respondToConversation } from "@/lib/assistant";
 import { pushWaActivity } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours } from "@/lib/messaging-settings";
@@ -71,6 +72,11 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   if (!id || !from) return;
   if (await messageLogged(id)) return;                       // webhook retry — already handled
 
+  // Multi-number routing: Meta tells us which of our numbers received this.
+  // Replies must go out from the same number; null = env single-number mode.
+  const phoneNumberId = ((value.metadata as Record<string, unknown>)?.phone_number_id as string) ?? "";
+  const channel: Channel | undefined = (await getChannelByPhoneNumberId(phoneNumberId)) ?? undefined;
+
   const text = messageText(m).trim();
   const contacts = (value.contacts as Record<string, unknown>[]) ?? [];
   const profileName = ((contacts[0]?.profile as Record<string, unknown>)?.name as string) ?? "";
@@ -78,7 +84,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   // Opt-out keyword — suppress, confirm, and stop. Never invoke the bot.
   if (OPTOUT_RE.test(text)) {
     await addOptout(from, "inbound STOP");
-    await sendText(from, "You've been unsubscribed and won't receive further messages. Reply START to opt back in.");
+    await sendText(from, "You've been unsubscribed and won't receive further messages. Reply START to opt back in.", channel);
     return;
   }
   // Already opted out — ignore inbound entirely.
@@ -93,7 +99,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
     await setContactAttributes(from, answers).catch(() => undefined);
   }
 
-  const conv = await getOrCreateConversation(from, profileName);
+  const conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound" });
   await touchInbound(conv.id, text);
 
@@ -108,7 +114,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
 
       // First-ever message from this contact → one-time greeting.
       if (welcome.enabled && !conv.welcomed && await claimWelcome(conv.id)) {
-        const sent = await sendText(from, welcome.text);
+        const sent = await sendText(from, welcome.text, channel);
         if (sent.id) await appendConvMessage({ conversationId: conv.id, role: "assistant", body: welcome.text, metaId: sent.id, source: "bot" });
       }
 
@@ -117,7 +123,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
         const mem = await loadMemory(conv.id).catch(() => ({} as Awaited<ReturnType<typeof loadMemory>>));
         const lastAway = mem.lastAwayAt ? Date.parse(mem.lastAwayAt) : 0;
         if (Date.now() - lastAway > 12 * 3600 * 1000) {
-          const sent = await sendText(from, away.text);
+          const sent = await sendText(from, away.text, channel);
           if (sent.id) {
             await appendConvMessage({ conversationId: conv.id, role: "assistant", body: away.text, metaId: sent.id, source: "bot" });
             await saveMemory(conv.id, { ...mem, lastAwayAt: new Date().toISOString() });
@@ -129,7 +135,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
     // Chatbot flows take precedence: keyword triggers and in-progress sessions.
     // Off-script messages fall through to the AI (smarter than a dead-end).
     let flowHandled = false;
-    try { flowHandled = await handleFlowMessage(conv.id, from, text); }
+    try { flowHandled = await handleFlowMessage(conv.id, from, text, { channel }); }
     catch (e) { console.error("[webhook] flow", conv.id, e); }
 
     if (!flowHandled && process.env.LLM_BOT_ENABLED !== "false") {

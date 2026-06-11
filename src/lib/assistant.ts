@@ -9,6 +9,7 @@ import { routeMessage, recordRagAnswer } from "./router";
 import { isAutoRouteEnabled, pickAgentForQuery } from "./aihub";
 import { embedQuery } from "./kb";
 import { setConversationAgent } from "./store";
+import { getChannel, type Channel } from "./channels";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
@@ -44,14 +45,19 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   try {
     const history = await getConvHistory(conversationId, 20);
 
+    // Reply from the number this conversation lives on (env creds when unset),
+    // and prefer that number's default AI persona when the chat has no pin.
+    const channel: Channel | undefined = conv.channelId ? (await getChannel(conv.channelId)) ?? undefined : undefined;
+    const baseAgentId = conv.agentId ?? channel?.agentId ?? null;
+
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
     const lastUserMsg = [...history].reverse().find(m => m.role === "user")?.body ?? "";
     let queryEmbedding: number[] | null = null;
     if (lastUserMsg) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId: conv.agentId });
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId: baseAgentId });
       queryEmbedding = routed.queryEmbedding;
       if (routed.answer) {
-        const sent = await sendText(conv.phone, routed.answer);
+        const sent = await sendText(conv.phone, routed.answer, channel);
         if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
         await appendConvMessage({ conversationId, role: "assistant", body: routed.answer, metaId: sent.id, source: "bot" });
         await touchOutbound(conversationId, routed.answer);
@@ -63,7 +69,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // ── Auto agent routing (optional): match this query against each agent's
     // routing embedding and switch the conversation to the best fit. Reuses
     // the embedding the semantic-cache layer already computed when available.
-    let agentId = conv.agentId;
+    let agentId = baseAgentId;
     try {
       if (await isAutoRouteEnabled()) {
         const emb = queryEmbedding ?? (lastUserMsg ? await embedQuery(lastUserMsg) : null);
@@ -86,7 +92,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       await setConversationStatus(conversationId, "escalated");
       // A function handoff supplies its own reply text; otherwise use the default.
       const handoff = result.reply ?? "Thanks for reaching out — I'm connecting you with a team member who'll reply shortly.";
-      const sent = await sendText(conv.phone, handoff);
+      const sent = await sendText(conv.phone, handoff, channel);
       if (sent.id) {
         await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot" });
         await touchOutbound(conversationId, handoff);
@@ -95,7 +101,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       return { outcome: "escalated", detail: result.reason };
     }
 
-    const sent = await sendText(conv.phone, result.reply);
+    const sent = await sendText(conv.phone, result.reply, channel);
     if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
     await appendConvMessage({ conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot" });
     await touchOutbound(conversationId, result.reply);

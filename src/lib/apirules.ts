@@ -1,6 +1,7 @@
 import { db } from "./supabase";
 import { createCampaign, getContactByPhone, dailySentCount, type Contact } from "./store";
 import { sendCampaign } from "./whatsapp";
+import { credsFor } from "./channels";
 
 // ── API broadcasting rules engine ─────────────────────────────────────────────
 // One generic inbound event (name + phone + free-form data) fans out through
@@ -30,6 +31,7 @@ export interface ApiRule {
   windowStartHour: number | null;
   windowEndHour: number | null;
   frequencyCapHours: number;
+  channelId: string | null;     // which WhatsApp number this rule sends from
   createdAt: string;
 }
 
@@ -50,6 +52,7 @@ function mapRule(r: Record<string, unknown>): ApiRule {
     windowStartHour: (r.window_start_hour as number | null) ?? null,
     windowEndHour: (r.window_end_hour as number | null) ?? null,
     frequencyCapHours: (r.frequency_cap_hours as number) ?? 0,
+    channelId: (r.channel_id as string | null) ?? null,
     createdAt: r.created_at as string,
   };
 }
@@ -91,6 +94,7 @@ export async function saveRule(input: Partial<ApiRule> & { name: string; eventKe
     window_start_hour: input.windowStartHour ?? null,
     window_end_hour: input.windowEndHour ?? null,
     frequency_cap_hours: input.frequencyCapHours ?? 0,
+    channel_id: input.channelId ?? null,
     ...(campaignId ? { campaign_id: campaignId } : {}),
   };
   const q = input.id
@@ -297,6 +301,7 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
         variables: (row.variables as string[]) ?? [],
         recipients: [{ phone: row.phone as string, fullName: (row.recipient_name as string) ?? "" }],
         headerImageUrl: rule.headerImageUrl,
+        channel: await credsFor(rule.channelId),
       });
       if (r.sentCount > 0) { await finish("sent"); out.sent++; }
       else if (r.skippedCount > 0) { await finish("skipped", "opted out"); out.skipped++; }

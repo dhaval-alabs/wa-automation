@@ -1,0 +1,52 @@
+import { NextResponse } from "next/server";
+import { listChannels, getChannel, saveChannel, deleteChannel, type Channel } from "@/lib/channels";
+import { errorMessage } from "@/lib/errors";
+
+export const dynamic = "force-dynamic";
+
+const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` : "••••");
+
+// GET — all channels with masked tokens (never echo full tokens to the browser).
+export async function GET() {
+  try {
+    const channels = (await listChannels()).map(c => ({ ...c, token: mask(c.token) }));
+    const envMode = !!process.env.META_WA_ACCESS_TOKEN && channels.length === 0;
+    return NextResponse.json({ channels, envMode });
+  } catch (err) {
+    return NextResponse.json({ channels: [], notice: errorMessage(err) });
+  }
+}
+
+// POST — create/update a channel. Leave token empty on edit to keep the old one.
+export async function POST(req: Request) {
+  let body: Partial<Channel> & { name?: string; phoneId?: string; wabaId?: string; token?: string };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  if (!body.name?.trim() || !body.phoneId?.trim() || !body.wabaId?.trim()) {
+    return NextResponse.json({ error: "name, phoneId and wabaId are required" }, { status: 400 });
+  }
+  try {
+    let token = (body.token ?? "").trim();
+    if ((!token || token.includes("…")) && body.id) {
+      const existing = await getChannel(body.id);
+      if (!existing) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
+      token = existing.token;
+    }
+    if (!token) return NextResponse.json({ error: "Access token is required" }, { status: 400 });
+    const saved = await saveChannel({ ...body, name: body.name!, phoneId: body.phoneId!, wabaId: body.wabaId!, token });
+    return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) } });
+  } catch (err) {
+    return NextResponse.json({ error: `${errorMessage(err)} — make sure migration 0013_channels.sql is applied` }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  let body: { id?: string };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
+  try {
+    await deleteChannel(body.id);
+    return NextResponse.json({ success: true });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+  }
+}

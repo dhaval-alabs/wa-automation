@@ -6,6 +6,7 @@ import {
   setConversationAgent, type ConvStatus,
 } from "@/lib/store";
 import { sendText, sendButtons } from "@/lib/whatsapp";
+import { credsFor } from "@/lib/channels";
 import { pushWaActivity } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
 
@@ -41,9 +42,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const text = (body.body ?? "").trim();
       if (!text) return NextResponse.json({ error: "body required" }, { status: 400 });
       const buttons = (body.buttons ?? []).map(b => b.trim()).filter(Boolean).slice(0, 3);
+      const channel = await credsFor(conv.channelId);    // reply from the chat's own number
       const sent = buttons.length > 0
-        ? await sendButtons(conv.phone, text, buttons.map((title, i) => ({ id: `btn_${i + 1}`, title })))
-        : await sendText(conv.phone, text);
+        ? await sendButtons(conv.phone, text, buttons.map((title, i) => ({ id: `btn_${i + 1}`, title })), channel)
+        : await sendText(conv.phone, text, channel);
       if (sent.error) return NextResponse.json({ error: sent.error }, { status: 502 });
       const logged = buttons.length > 0 ? `${text}\n[buttons: ${buttons.join(" | ")}]` : text;
       await appendConvMessage({ conversationId: id, role: "assistant", body: logged, metaId: sent.id, source: "agent" });

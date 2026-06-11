@@ -125,6 +125,32 @@ export default function Admin() {
 const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400";
 const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-60";
 
+// ── Multi-number channels (shared) ──
+type ChannelRow = { id: string; name: string; phoneId: string; wabaId: string; token: string; appId: string | null; agentId: string | null; active: boolean; isDefault: boolean };
+let CHANNELS_CACHE: ChannelRow[] | null = null;
+async function loadChannelList(force = false): Promise<ChannelRow[]> {
+  if (!CHANNELS_CACHE || force) {
+    CHANNELS_CACHE = await fetch("/api/admin/channels").then(r => r.json()).then(d => d.channels ?? []).catch(() => []);
+  }
+  return CHANNELS_CACHE ?? [];
+}
+function useChannelList() {
+  const [channels, setChannels] = useState<ChannelRow[]>([]);
+  useEffect(() => { loadChannelList().then(setChannels); }, []);
+  return channels;
+}
+// Number picker — renders nothing in single-number (env) mode.
+function ChannelSelect({ value, onChange, allLabel, className }: { value: string | null; onChange: (v: string | null) => void; allLabel?: string; className?: string }) {
+  const channels = useChannelList();
+  if (!channels.length) return null;
+  return (
+    <select className={className ?? inp} value={value ?? ""} onChange={e => onChange(e.target.value || null)} title="WhatsApp number">
+      <option value="">{allLabel ?? "Default number"}</option>
+      {channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+    </select>
+  );
+}
+
 // ── Home: setup checklist + how the platform works ───────────────────────────
 interface SetupStep { ok: boolean; label: string; detail: string }
 interface SystemStatus {
@@ -250,6 +276,7 @@ function BroadcastNow() {
   const [languageCode, setLanguageCode] = useState("en_US");
   const [variables, setVariables] = useState("{name}");
   const [headerImageUrl, setHeaderImageUrl] = useState("");
+  const [channelId, setChannelId] = useState<string | null>(null);
   const [templates, setTemplates] = useState<{ name: string; status: string; language: string; category: string }[]>([]);
   const [count, setCount] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
@@ -257,7 +284,9 @@ function BroadcastNow() {
   const [error, setError] = useState<string | null>(null);
   const [retargetNote, setRetargetNote] = useState<string | null>(null);
 
-  useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTemplates(d.templates ?? [])).catch(() => {}); }, []);
+  useEffect(() => {
+    fetch(`/api/admin/templates${channelId ? `?channelId=${channelId}` : ""}`).then(r => r.json()).then(d => setTemplates(d.templates ?? [])).catch(() => {});
+  }, [channelId]);
 
   // A "Retarget →" click in Campaign history lands here with the segment prefilled.
   useEffect(() => {
@@ -294,6 +323,7 @@ function BroadcastNow() {
         languageCode: languageCode.trim() || "en_US",
         variables: variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean),
         headerImageUrl: headerImageUrl.trim() || null,
+        channelId,
       };
       if (audMode === "recipients") body.recipients = parseRecipients();
       else body.audience = {
@@ -344,7 +374,10 @@ function BroadcastNow() {
       </section>
 
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">Message (approved template)</p>
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-xs font-bold text-slate-400 uppercase">Message (approved template)</p>
+          <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Send from: default number" className={`${inp} !py-1.5 text-xs`} />
+        </div>
         <div className="grid grid-cols-[1fr_7rem] gap-2">
           <input className={inp} list="tpls" placeholder="template name" value={templateName} onChange={e => setTemplateName(e.target.value)} />
           <input className={inp} placeholder="en_US" value={languageCode} onChange={e => setLanguageCode(e.target.value)} />
@@ -831,8 +864,9 @@ function serializeTplButtons(btns: TplButton[]) {
 }
 
 // Sample media goes to Meta's resumable upload API → header_handle for the submission.
-async function uploadTplSample(file: File): Promise<{ handle?: string; error?: string }> {
+async function uploadTplSample(file: File, channelId?: string | null): Promise<{ handle?: string; error?: string }> {
   const fd = new FormData(); fd.append("file", file);
+  if (channelId) fd.append("channelId", channelId);
   try {
     const res = await fetch("/api/admin/templates/media", { method: "POST", body: fd });
     const d = await res.json().catch(() => ({}));
@@ -966,6 +1000,7 @@ function TemplatesTab() {
   const [query, setQuery] = useState("");
   const [statusTab, setStatusTab] = useState<"ALL" | "PENDING" | "APPROVED" | "ACTION">("ALL");
   const [favs, setFavs] = useState<string[]>([]);
+  const [channelId, setChannelId] = useState<string | null>(null);   // which number's WABA
 
   useEffect(() => { try { setFavs(JSON.parse(localStorage.getItem("wa_tpl_favs") || "[]")); } catch { /* fresh */ } }, []);
   const toggleFav = (n: string) => setFavs(f => {
@@ -1015,17 +1050,17 @@ function TemplatesTab() {
   const load = useCallback(async () => {
     setRefreshing(true);
     try {
-      const d = await fetch("/api/admin/templates").then(r => r.json());
+      const d = await fetch(`/api/admin/templates${channelId ? `?channelId=${channelId}` : ""}`).then(r => r.json());
       setTemplates(d.templates ?? []); setNotice(d.notice ?? null);
     } catch { /* keep last list */ }
     setRefreshing(false);
-  }, []);
+  }, [channelId]);
   useEffect(() => { load(); }, [load]);
 
   async function pickHeaderFile(f: File) {
     setHeaderUploading(true); setMsg(null);
     const preview = headerType === "IMAGE" ? URL.createObjectURL(f) : "";
-    const r = await uploadTplSample(f);
+    const r = await uploadTplSample(f, channelId);
     setHeaderUploading(false);
     if (r.error || !r.handle) { setMsg(r.error ?? "Upload failed"); return; }
     setHeaderHandle(r.handle); setHeaderFileName(f.name); setHeaderPreviewUrl(preview);
@@ -1035,7 +1070,7 @@ function TemplatesTab() {
     setMsg(null);
     setCards(cs => cs.map((c, j) => (j === i ? { ...c, uploading: true } : c)));
     const preview = cards[i].headerFormat === "IMAGE" ? URL.createObjectURL(f) : "";
-    const r = await uploadTplSample(f);
+    const r = await uploadTplSample(f, channelId);
     setCards(cs => cs.map((c, j) => (j === i
       ? { ...c, uploading: false, ...(r.handle ? { headerHandle: r.handle, fileName: f.name, previewUrl: preview } : {}) }
       : c)));
@@ -1053,6 +1088,7 @@ function TemplatesTab() {
     const payload: Record<string, unknown> = {
       name: name.trim(), language: language.trim() || "en_US", category,
       bodyText, footerText: footerText.trim() || undefined, exampleValues: exampleList,
+      channelId,
     };
     if (mode === "carousel") {
       if (cards.length < 2) { setMsg("A carousel needs at least 2 cards."); return; }
@@ -1094,7 +1130,7 @@ function TemplatesTab() {
 
   async function remove(n: string) {
     if (!confirm(`Delete template "${n}" (all languages)? This can't be undone.`)) return;
-    await fetch("/api/admin/templates", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n }) });
+    await fetch("/api/admin/templates", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n, channelId }) });
     load();
   }
 
@@ -1126,7 +1162,8 @@ function TemplatesTab() {
           <h2 className="text-xl font-extrabold text-brand-dark">Template Messages</h2>
           <p className="text-sm text-slate-500">Build templates per Meta&apos;s guidelines — text, media headers, buttons, or carousels. Only APPROVED templates can be broadcast.</p>
         </div>
-        <div className="flex gap-2 shrink-0">
+        <div className="flex gap-2 shrink-0 items-center">
+          <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Number: default" className={`${inp} !py-2 text-xs`} />
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync Status
           </button>
@@ -1332,15 +1369,16 @@ function FormsTab() {
   ]);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [channelId, setChannelId] = useState<string | null>(null);   // which number's WABA
 
   const load = useCallback(async () => {
     setRefreshing(true);
     try {
-      const d = await fetch("/api/admin/waforms").then(r => r.json());
+      const d = await fetch(`/api/admin/waforms${channelId ? `?channelId=${channelId}` : ""}`).then(r => r.json());
       setForms(d.forms ?? []); setNotice(d.notice ?? null);
     } catch { /* keep last list */ }
     setRefreshing(false);
-  }, []);
+  }, [channelId]);
   useEffect(() => { load(); }, [load]);
 
   const setField = (i: number, patch: Partial<UiFormField>) => setFields(fs => fs.map((f, j) => (j === i ? { ...f, ...patch } : f)));
@@ -1354,7 +1392,7 @@ function FormsTab() {
       const res = await fetch("/api/admin/waforms", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(), title: title.trim() || name.trim(), publish,
+          name: name.trim(), title: title.trim() || name.trim(), publish, channelId,
           fields: fields.filter(f => f.label.trim()).map(f => ({ type: f.type, label: f.label.trim(), required: f.required, options: f.options.split(",").map(s => s.trim()).filter(Boolean) })),
         }),
       });
@@ -1372,7 +1410,7 @@ function FormsTab() {
   async function publish(id: string) {
     setBusy(id);
     try {
-      const res = await fetch("/api/admin/waforms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, publish: true }) });
+      const res = await fetch("/api/admin/waforms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, publish: true, channelId }) });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Publish failed"); else setMsg("Published — the form is live.");
       load();
@@ -1381,7 +1419,7 @@ function FormsTab() {
 
   async function remove(f: WaFormRow) {
     if (!confirm(`${f.status === "PUBLISHED" ? "Deprecate" : "Delete"} form "${f.name}"?`)) return;
-    await fetch("/api/admin/waforms", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id }) });
+    await fetch("/api/admin/waforms", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id, channelId }) });
     load();
   }
 
@@ -1396,7 +1434,8 @@ function FormsTab() {
           <h2 className="text-xl font-semibold text-ink-900">WhatsApp Forms</h2>
           <p className="text-[13px] text-ink-400">Native forms that open inside WhatsApp — collect name, email, choices and dates without the customer leaving the chat. Answers save to contact attributes automatically.</p>
         </div>
-        <div className="flex gap-2 shrink-0">
+        <div className="flex gap-2 shrink-0 items-center">
+          <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Number: default" className={`${inp} !py-2 text-xs`} />
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-control border border-brand-700 text-brand-700 text-[13px] font-semibold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-50">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync
           </button>
@@ -2198,11 +2237,12 @@ type UiRule = {
   conditions: UiCond[]; templateName: string; languageCode: string; variables: string[];
   headerImageUrl: string | null; delayValue: number; delayUnit: string;
   windowStartHour: number | null; windowEndHour: number | null; frequencyCapHours: number;
+  channelId: string | null;
 };
 const NEW_RULE: UiRule = {
   name: "", active: true, eventKey: "", conditions: [], templateName: "", languageCode: "en_US",
   variables: [], headerImageUrl: null, delayValue: 0, delayUnit: "minutes",
-  windowStartHour: null, windowEndHour: null, frequencyCapHours: 0,
+  windowStartHour: null, windowEndHour: null, frequencyCapHours: 0, channelId: null,
 };
 const COND_SOURCES: { v: UiCond["source"]; label: string }[] = [
   { v: "payload", label: "Event data" },
@@ -2395,6 +2435,10 @@ function ApiBroadcasting() {
                 <span className="text-xs text-slate-400">hours (0 = off)</span>
               </div>
             </div>
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send from</p>
+              <ChannelSelect value={editing.channelId} onChange={v => setEd({ channelId: v })} allLabel="Default number" />
+            </div>
             <div className="flex-1" />
             <div className="flex gap-2">
               <button onClick={save} disabled={saving} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
@@ -2550,6 +2594,100 @@ function OptoutsTab() {
 type WelcomeS = { enabled: boolean; text: string };
 type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
 
+// ── WhatsApp numbers (multi-WABA channels) ──
+const EMPTY_CHANNEL = { id: undefined as string | undefined, name: "", phoneId: "", wabaId: "", token: "", appId: "", agentId: "", active: true, isDefault: false };
+
+function ChannelsManager() {
+  const [channels, setChannels] = useState<ChannelRow[]>([]);
+  const [envMode, setEnvMode] = useState(false);
+  const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
+  const [form, setForm] = useState<typeof EMPTY_CHANNEL | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const d = await fetch("/api/admin/channels").then(r => r.json()).catch(() => ({ channels: [] }));
+    setChannels(d.channels ?? []); setEnvMode(d.envMode ?? false);
+    CHANNELS_CACHE = d.channels ?? [];     // keep the shared pickers in sync
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAgents((d.agents ?? []).map((a: { id: string; name: string }) => ({ id: a.id, name: a.name })))).catch(() => {}); }, []);
+
+  async function save() {
+    if (!form) return;
+    if (!form.name.trim() || !form.phoneId.trim() || !form.wabaId.trim()) { setMsg("Name, Phone Number ID and WABA ID are required."); return; }
+    if (!form.id && !form.token.trim()) { setMsg("Access token is required for a new number."); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/channels", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...form, agentId: form.agentId || null, appId: form.appId || null }),
+      });
+      const d = await res.json();
+      if (!res.ok) setMsg(d.error || "Save failed");
+      else { setForm(null); load(); }
+    } finally { setBusy(false); }
+  }
+
+  async function remove(id: string) {
+    if (!confirm("Remove this number? Its conversations stay but will reply via the default credentials.")) return;
+    await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    load();
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">WhatsApp numbers</p>
+          <p className="text-xs text-slate-500 mt-0.5">Connect multiple numbers/WABAs — each gets its own AI persona, flows, templates, and broadcasts. Inbound routes automatically; replies always leave from the same number.</p>
+        </div>
+        <button onClick={() => { setForm({ ...EMPTY_CHANNEL }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add number</button>
+      </div>
+
+      {envMode && <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Currently running on the <code className="font-mono">META_WA_*</code> env credentials (single-number mode). Adding numbers here switches inbound routing to per-number.</p>}
+
+      {channels.map(c => (
+        <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
+          <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
+            <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}</p>
+          </div>
+          <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", active: c.active, isDefault: c.isDefault }); setMsg(null); }}
+            className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
+          <button onClick={() => remove(c.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+        </div>
+      ))}
+
+      {form && (
+        <div className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <input className={inp} placeholder="Label, e.g. Sales India" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+            <input className={inp} placeholder="Phone Number ID (Meta → API Setup)" value={form.phoneId} onChange={e => setForm({ ...form, phoneId: e.target.value.trim() })} />
+            <input className={inp} placeholder="WABA ID" value={form.wabaId} onChange={e => setForm({ ...form, wabaId: e.target.value.trim() })} />
+            <input className={inp} placeholder="Meta App ID (for template media)" value={form.appId} onChange={e => setForm({ ...form, appId: e.target.value.trim() })} />
+          </div>
+          <input className={`${inp} w-full font-mono`} placeholder={form.id ? "Access token — leave blank to keep the current one" : "System-user access token"} value={form.token} onChange={e => setForm({ ...form, token: e.target.value.trim() })} />
+          <div className="flex items-center gap-3 flex-wrap">
+            <select className={inp} value={form.agentId} onChange={e => setForm({ ...form, agentId: e.target.value })} title="Default AI persona for this number">
+              <option value="">AI persona: global default</option>
+              {agents.map(a => <option key={a.id} value={a.id}>AI persona: {a.name}</option>)}
+            </select>
+            <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.isDefault} onChange={e => setForm({ ...form, isDefault: e.target.checked })} /> default for sends</label>
+            <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
+            <div className="flex-1" />
+            <button onClick={save} disabled={busy} className="px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save number"}</button>
+            <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
+          </div>
+          {msg && <p className="text-xs text-red-500">{msg}</p>}
+        </div>
+      )}
+      {!channels.length && !form && !envMode && <p className="text-xs text-ink-400">No numbers connected yet.</p>}
+    </section>
+  );
+}
+
 function SettingsTab() {
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
@@ -2584,8 +2722,10 @@ function SettingsTab() {
     <div className="max-w-2xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Settings</h2>
-        <p className="text-sm text-slate-500">Automatic messages and canned responses for the team inbox.</p>
+        <p className="text-sm text-slate-500">WhatsApp numbers, automatic messages, and canned responses.</p>
       </div>
+
+      <ChannelsManager />
 
       {/* Welcome message */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
