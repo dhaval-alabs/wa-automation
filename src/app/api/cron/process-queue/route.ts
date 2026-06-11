@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { cronOk } from "@/lib/apiauth";
 import { getDueScheduledCampaigns, campaignsWithPending, conversationsNeedingReply } from "@/lib/store";
 import { fireScheduledCampaign, drainQueue, drainAutoSends } from "@/lib/campaign";
+import { drainRuleSends } from "@/lib/apirules";
 import { respondToConversation } from "@/lib/assistant";
 
 // POST /api/cron/process-queue — run on a schedule (every 5–15 min).
@@ -30,6 +31,12 @@ export async function POST(req: Request) {
       try { autoSends = await drainAutoSends(); } catch (e) { console.error("[cron] autosends", e); }
     }
 
+    // API broadcasting rules — due rule-sends (delay/window elapsed).
+    let ruleSends = { sent: 0, failed: 0, skipped: 0 };
+    if (Date.now() - startedAt < DEADLINE) {
+      try { ruleSends = await drainRuleSends(); } catch (e) { console.error("[cron] rulesends", e); }
+    }
+
     // Fallback: AI replies whose fire-and-forget job was dropped.
     let aiReplies = 0;
     if (process.env.LLM_BOT_ENABLED !== "false") {
@@ -40,7 +47,7 @@ export async function POST(req: Request) {
       }
     }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, aiReplies });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, aiReplies });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

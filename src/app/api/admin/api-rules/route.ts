@@ -1,0 +1,45 @@
+import { NextResponse } from "next/server";
+import { listRules, saveRule, setRuleActive, deleteRule, type ApiRule } from "@/lib/apirules";
+import { errorMessage } from "@/lib/errors";
+
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  try {
+    return NextResponse.json({ rules: await listRules() });
+  } catch (err) {
+    // Migration 0012 not applied yet — let the UI render with a notice.
+    return NextResponse.json({ rules: [], notice: `API rules unavailable: ${errorMessage(err)}` });
+  }
+}
+
+// POST — create/update a rule, or toggle with { id, active }.
+export async function POST(req: Request) {
+  let body: Partial<ApiRule> & { name?: string; eventKey?: string; templateName?: string };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  try {
+    if (body.id && typeof body.active === "boolean" && !body.name) {
+      await setRuleActive(body.id, body.active);
+      return NextResponse.json({ success: true });
+    }
+    if (!body.name?.trim() || !body.eventKey?.trim() || !body.templateName?.trim()) {
+      return NextResponse.json({ error: "name, eventKey and templateName are required" }, { status: 400 });
+    }
+    const rule = await saveRule(body as Parameters<typeof saveRule>[0]);
+    return NextResponse.json({ success: true, rule });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  let body: { id?: string };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
+  try {
+    await deleteRule(body.id);
+    return NextResponse.json({ success: true });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+  }
+}

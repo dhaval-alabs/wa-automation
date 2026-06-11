@@ -1,0 +1,310 @@
+import { db } from "./supabase";
+import { createCampaign, getContactByPhone, dailySentCount, type Contact } from "./store";
+import { sendCampaign } from "./whatsapp";
+
+// ── API broadcasting rules engine ─────────────────────────────────────────────
+// One generic inbound event (name + phone + free-form data) fans out through
+// portal-defined rules. Each rule = conditions + template + variable mapping +
+// delay + allowed send window + frequency cap. Sends are queued in
+// wa_rule_sends and drained by the cron, logging under the rule's hidden
+// campaign so the campaign dashboard (funnel/clicks/replies) covers API sends.
+
+export type RuleConditionSource = "payload" | "contact_attr" | "contact_tag" | "contact_field";
+export type RuleConditionOp = "equals" | "not_equals" | "contains" | "exists" | "gt" | "lt";
+
+export interface RuleCondition { source: RuleConditionSource; key: string; op: RuleConditionOp; value: string }
+
+export interface ApiRule {
+  id: string;
+  campaignId: string | null;
+  name: string;
+  active: boolean;
+  eventKey: string;
+  conditions: RuleCondition[];
+  templateName: string;
+  languageCode: string;
+  variables: string[];
+  headerImageUrl: string | null;
+  delayValue: number;
+  delayUnit: "minutes" | "hours" | "days";
+  windowStartHour: number | null;
+  windowEndHour: number | null;
+  frequencyCapHours: number;
+  createdAt: string;
+}
+
+function mapRule(r: Record<string, unknown>): ApiRule {
+  return {
+    id: r.id as string,
+    campaignId: (r.campaign_id as string | null) ?? null,
+    name: r.name as string,
+    active: r.active as boolean,
+    eventKey: r.event_key as string,
+    conditions: (r.conditions as RuleCondition[]) ?? [],
+    templateName: r.template_name as string,
+    languageCode: (r.language_code as string) ?? "en_US",
+    variables: (r.variables as string[]) ?? [],
+    headerImageUrl: (r.header_image_url as string | null) ?? null,
+    delayValue: (r.delay_value as number) ?? 0,
+    delayUnit: (r.delay_unit as ApiRule["delayUnit"]) ?? "minutes",
+    windowStartHour: (r.window_start_hour as number | null) ?? null,
+    windowEndHour: (r.window_end_hour as number | null) ?? null,
+    frequencyCapHours: (r.frequency_cap_hours as number) ?? 0,
+    createdAt: r.created_at as string,
+  };
+}
+
+// ── CRUD ──────────────────────────────────────────────────────────────────────
+
+export async function listRules(): Promise<ApiRule[]> {
+  const { data, error } = await db().from("wa_api_rules").select("*").order("created_at", { ascending: false });
+  if (error) throw error;
+  return (data ?? []).map(mapRule);
+}
+
+export async function saveRule(input: Partial<ApiRule> & { name: string; eventKey: string; templateName: string }): Promise<ApiRule> {
+  // Each rule owns a hidden campaign so its sends get funnel + click analytics.
+  let campaignId = input.campaignId ?? null;
+  if (!input.id && !campaignId) {
+    const c = await createCampaign({
+      name: `API rule: ${input.name}`,
+      templateName: input.templateName,
+      languageCode: input.languageCode ?? "en_US",
+      variables: input.variables ?? [],
+      headerImageUrl: input.headerImageUrl ?? null,
+      status: "sent",            // not a sendable campaign — just an analytics anchor
+      audience: { mode: "recipients" },
+    });
+    campaignId = c.id;
+  }
+  const row = {
+    name: input.name,
+    active: input.active ?? true,
+    event_key: input.eventKey.trim(),
+    conditions: (input.conditions ?? []).filter(c => c.key?.trim()),
+    template_name: input.templateName.trim(),
+    language_code: input.languageCode ?? "en_US",
+    variables: input.variables ?? [],
+    header_image_url: input.headerImageUrl ?? null,
+    delay_value: input.delayValue ?? 0,
+    delay_unit: input.delayUnit ?? "minutes",
+    window_start_hour: input.windowStartHour ?? null,
+    window_end_hour: input.windowEndHour ?? null,
+    frequency_cap_hours: input.frequencyCapHours ?? 0,
+    ...(campaignId ? { campaign_id: campaignId } : {}),
+  };
+  const q = input.id
+    ? db().from("wa_api_rules").update(row).eq("id", input.id).select().single()
+    : db().from("wa_api_rules").insert(row).select().single();
+  const { data, error } = await q;
+  if (error) throw error;
+  return mapRule(data as Record<string, unknown>);
+}
+
+export async function setRuleActive(id: string, active: boolean): Promise<void> {
+  const { error } = await db().from("wa_api_rules").update({ active }).eq("id", id);
+  if (error) throw error;
+}
+
+export async function deleteRule(id: string): Promise<void> {
+  const { error } = await db().from("wa_api_rules").delete().eq("id", id);
+  if (error) throw error;
+}
+
+// ── Evaluation ────────────────────────────────────────────────────────────────
+
+type Json = Record<string, unknown>;
+
+// "a.b.c" path lookup into the event payload.
+function dig(obj: Json | undefined, path: string): unknown {
+  let cur: unknown = obj;
+  for (const part of path.split(".")) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    cur = (cur as Json)[part];
+  }
+  return cur;
+}
+
+function conditionValue(c: RuleCondition, ctx: { payload: Json; contact: Contact | null }): unknown {
+  switch (c.source) {
+    case "payload": return dig(ctx.payload, c.key);
+    case "contact_attr": return ctx.contact?.attributes?.[c.key];
+    case "contact_tag": return ctx.contact?.tags?.includes(c.key) ? c.key : undefined;
+    case "contact_field": {
+      const f = c.key as keyof Contact;
+      const v = ctx.contact?.[f];
+      return typeof v === "string" ? v : undefined;
+    }
+  }
+}
+
+export function evaluateConditions(conds: RuleCondition[], ctx: { payload: Json; contact: Contact | null }): { pass: boolean; failed?: string } {
+  for (const c of conds) {
+    if (!c.key?.trim()) continue;
+    const actual = conditionValue(c, ctx);
+    const a = actual === undefined || actual === null ? "" : String(actual);
+    const expected = c.value ?? "";
+    const label = `${c.source}.${c.key} ${c.op} "${expected}"`;
+    const num = (s: string) => parseFloat(s);
+    const ok =
+      c.op === "exists" ? a !== "" :
+      c.op === "equals" ? a.trim().toLowerCase() === expected.trim().toLowerCase() :
+      c.op === "not_equals" ? a.trim().toLowerCase() !== expected.trim().toLowerCase() :
+      c.op === "contains" ? a.toLowerCase().includes(expected.trim().toLowerCase()) :
+      c.op === "gt" ? !isNaN(num(a)) && num(a) > num(expected) :
+      c.op === "lt" ? !isNaN(num(a)) && num(a) < num(expected) :
+      false;
+    if (!ok) return { pass: false, failed: label };
+  }
+  return { pass: true };
+}
+
+// Variable mapping: each template variable can be a literal or use tokens —
+// {{payload.x.y}}, {{contact.name}}, {{contact.phone}}, {{contact.email}}, {{contact.attr.key}}.
+export function resolveVariables(templateVars: string[], ctx: { payload: Json; contact: Contact | null; phone: string; name: string }): string[] {
+  return templateVars.map(v => v.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, token: string) => {
+    if (token.startsWith("payload.")) { const val = dig(ctx.payload, token.slice(8)); return val === undefined || val === null ? "" : String(val); }
+    if (token === "contact.name") return ctx.contact?.name || ctx.name || "";
+    if (token === "contact.phone") return ctx.contact?.phone || ctx.phone;
+    if (token === "contact.email") return ctx.contact?.email ?? "";
+    if (token.startsWith("contact.attr.")) return ctx.contact?.attributes?.[token.slice(13)] ?? "";
+    return "";
+  }));
+}
+
+const IST_OFFSET_MS = 5.5 * 3600_000;
+
+// now + delay, then shifted forward into the rule's allowed window (IST hours).
+export function computeSendAfter(rule: Pick<ApiRule, "delayValue" | "delayUnit" | "windowStartHour" | "windowEndHour">, now = Date.now()): string {
+  const mult = rule.delayUnit === "days" ? 86_400_000 : rule.delayUnit === "hours" ? 3_600_000 : 60_000;
+  let t = now + Math.max(0, rule.delayValue) * mult;
+  const start = rule.windowStartHour, end = rule.windowEndHour;
+  if (start !== null && end !== null && start < end) {
+    const ist = new Date(t + IST_OFFSET_MS);
+    const hour = ist.getUTCHours() + ist.getUTCMinutes() / 60;
+    if (hour < start) t += (start - hour) * 3600_000;
+    else if (hour >= end) t += (24 - hour + start) * 3600_000;   // hold until tomorrow's window opens
+  }
+  return new Date(t).toISOString();
+}
+
+// ── Event processing ─────────────────────────────────────────────────────────
+
+export interface RuleFireResult {
+  ruleId: string;
+  rule: string;
+  outcome: "scheduled" | "skipped" | "dry_run_match";
+  detail?: string;
+  sendAfter?: string;
+  variables?: string[];
+}
+
+export async function processEvent(params: {
+  event: string;
+  phone: string;
+  name?: string;
+  payload?: Json;
+  dryRun?: boolean;
+}): Promise<RuleFireResult[]> {
+  const payload = params.payload ?? {};
+  const { data, error } = await db().from("wa_api_rules").select("*").eq("event_key", params.event.trim()).eq("active", true);
+  if (error) throw error;
+  const rules = (data ?? []).map(mapRule);
+  if (!rules.length) return [];
+
+  const contact = await getContactByPhone(params.phone).catch(() => null);
+  const results: RuleFireResult[] = [];
+
+  for (const rule of rules) {
+    const base = { ruleId: rule.id, rule: rule.name };
+
+    const cond = evaluateConditions(rule.conditions, { payload, contact });
+    if (!cond.pass) { results.push({ ...base, outcome: "skipped", detail: `condition failed: ${cond.failed}` }); continue; }
+
+    // Frequency cap — has this rule already messaged this contact recently?
+    if (rule.frequencyCapHours > 0) {
+      const since = new Date(Date.now() - rule.frequencyCapHours * 3600_000).toISOString();
+      const { count } = await db().from("wa_rule_sends").select("id", { count: "exact", head: true })
+        .eq("rule_id", rule.id).eq("phone", params.phone.replace(/\D/g, ""))
+        .in("status", ["pending", "sending", "sent"]).gte("created_at", since);
+      if ((count ?? 0) > 0) { results.push({ ...base, outcome: "skipped", detail: `frequency cap (${rule.frequencyCapHours}h)` }); continue; }
+    }
+
+    const variables = resolveVariables(rule.variables, { payload, contact, phone: params.phone, name: params.name ?? "" });
+    const sendAfter = computeSendAfter(rule);
+
+    if (params.dryRun) { results.push({ ...base, outcome: "dry_run_match", sendAfter, variables }); continue; }
+
+    const { error: insErr } = await db().from("wa_rule_sends").insert({
+      rule_id: rule.id,
+      phone: params.phone.replace(/\D/g, ""),
+      recipient_name: params.name ?? contact?.name ?? "",
+      variables,
+      payload,
+      send_after: sendAfter,
+    });
+    if (insErr) results.push({ ...base, outcome: "skipped", detail: insErr.message });
+    else results.push({ ...base, outcome: "scheduled", sendAfter, variables });
+  }
+  return results;
+}
+
+// ── Drain (called from the cron) ─────────────────────────────────────────────
+
+function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
+
+export async function drainRuleSends(max = 100): Promise<{ sent: number; failed: number; skipped: number }> {
+  const out = { sent: 0, failed: 0, skipped: 0 };
+  let due: Record<string, unknown>[] = [];
+  try {
+    const { data } = await db().from("wa_rule_sends").select("*")
+      .eq("status", "pending").lte("send_after", new Date().toISOString())
+      .order("send_after", { ascending: true }).limit(max);
+    due = data ?? [];
+  } catch { return out; }   // table missing → nothing to do
+  if (!due.length) return out;
+
+  const headroom = Math.max(0, dailyLimit() - (await dailySentCount().catch(() => 0)));
+  const ruleCache = new Map<string, ApiRule | null>();
+
+  for (const row of due) {
+    if (out.sent >= headroom) break;
+    const id = row.id as string;
+    // Atomic claim — only one runner wins this row.
+    const { data: claimed } = await db().from("wa_rule_sends")
+      .update({ status: "sending" }).eq("id", id).eq("status", "pending").select("id");
+    if (!claimed?.length) continue;
+
+    const ruleId = row.rule_id as string;
+    if (!ruleCache.has(ruleId)) {
+      const { data: r } = await db().from("wa_api_rules").select("*").eq("id", ruleId).maybeSingle();
+      ruleCache.set(ruleId, r ? mapRule(r) : null);
+    }
+    const rule = ruleCache.get(ruleId);
+    const finish = (status: string, detail?: string) =>
+      db().from("wa_rule_sends").update({ status, detail: detail ?? null, processed_at: new Date().toISOString() }).eq("id", id);
+
+    if (!rule) { await finish("failed", "rule deleted"); out.failed++; continue; }
+    if (!rule.active) { await finish("cancelled", "rule deactivated"); out.skipped++; continue; }
+
+    try {
+      // One-recipient campaign send → logs under the rule's hidden campaign,
+      // so opt-outs, click tracking, and the funnel dashboard all apply.
+      const r = await sendCampaign({
+        campaignId: rule.campaignId ?? "",
+        templateName: rule.templateName,
+        languageCode: rule.languageCode,
+        variables: (row.variables as string[]) ?? [],
+        recipients: [{ phone: row.phone as string, fullName: (row.recipient_name as string) ?? "" }],
+        headerImageUrl: rule.headerImageUrl,
+      });
+      if (r.sentCount > 0) { await finish("sent"); out.sent++; }
+      else if (r.skippedCount > 0) { await finish("skipped", "opted out"); out.skipped++; }
+      else { await finish("failed", r.errors[0] ?? "send failed"); out.failed++; }
+    } catch (err) {
+      await finish("failed", err instanceof Error ? err.message : String(err));
+      out.failed++;
+    }
+  }
+  return out;
+}

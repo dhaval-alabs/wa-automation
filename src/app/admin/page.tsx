@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle } from "lucide-react";
 
-type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "automations" | "optouts" | "settings";
+type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
 const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: "home", label: "Home", icon: <Home className="w-4 h-4" /> },
@@ -16,7 +16,6 @@ const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
   { key: "contacts", label: "Contacts", icon: <Users className="w-4 h-4" /> },
   { key: "campaigns", label: "History", icon: <History className="w-4 h-4" /> },
-  { key: "automations", label: "Automations", icon: <Zap className="w-4 h-4" /> },
   { key: "optouts", label: "Opt-outs", icon: <Ban className="w-4 h-4" /> },
   { key: "settings", label: "Settings", icon: <Settings className="w-4 h-4" /> },
 ];
@@ -56,7 +55,6 @@ export default function Admin() {
         {tab === "analytics" && <AnalyticsTab />}
         {tab === "contacts" && <ContactsTab goTo={setTab} />}
         {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
-        {tab === "automations" && <AutomationsTab />}
         {tab === "optouts" && <OptoutsTab />}
         {tab === "settings" && <SettingsTab />}
       </main>
@@ -163,7 +161,25 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
 }
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
+// ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
 function BroadcastTab() {
+  const [sub, setSub] = useState<"now" | "api" | "auto">("now");
+  const seg = (active: boolean) => `px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5 ${active ? "bg-brand-dark text-white" : "bg-white border border-slate-200 text-slate-500 hover:bg-slate-50"}`;
+  return (
+    <div className="space-y-5">
+      <div className="flex gap-2">
+        <button className={seg(sub === "now")} onClick={() => setSub("now")}><Send className="w-4 h-4" />Broadcast now</button>
+        <button className={seg(sub === "api")} onClick={() => setSub("api")}><Globe className="w-4 h-4" />API broadcasting</button>
+        <button className={seg(sub === "auto")} onClick={() => setSub("auto")}><Zap className="w-4 h-4" />Auto-sends</button>
+      </div>
+      {sub === "now" && <BroadcastNow />}
+      {sub === "api" && <ApiBroadcasting />}
+      {sub === "auto" && <AutomationsTab />}
+    </div>
+  );
+}
+
+function BroadcastNow() {
   const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "recipients">("all");
   const [tag, setTag] = useState("");
   const [attrKey, setAttrKey] = useState("");
@@ -1895,6 +1911,279 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
 }
 
 // ── Automations ────────────────────────────────────────────────────────────────
+// ── API broadcasting: portal-defined rules for externally-fired events ────────
+type UiCond = { source: "payload" | "contact_attr" | "contact_tag" | "contact_field"; key: string; op: "equals" | "not_equals" | "contains" | "exists" | "gt" | "lt"; value: string };
+type UiRule = {
+  id?: string; campaignId?: string | null; name: string; active: boolean; eventKey: string;
+  conditions: UiCond[]; templateName: string; languageCode: string; variables: string[];
+  headerImageUrl: string | null; delayValue: number; delayUnit: string;
+  windowStartHour: number | null; windowEndHour: number | null; frequencyCapHours: number;
+};
+const NEW_RULE: UiRule = {
+  name: "", active: true, eventKey: "", conditions: [], templateName: "", languageCode: "en_US",
+  variables: [], headerImageUrl: null, delayValue: 0, delayUnit: "minutes",
+  windowStartHour: null, windowEndHour: null, frequencyCapHours: 0,
+};
+const COND_SOURCES: { v: UiCond["source"]; label: string }[] = [
+  { v: "payload", label: "Event data" },
+  { v: "contact_attr", label: "Contact attribute" },
+  { v: "contact_tag", label: "Contact tag" },
+  { v: "contact_field", label: "Contact field" },
+];
+const COND_OPS: { v: UiCond["op"]; label: string }[] = [
+  { v: "equals", label: "is" }, { v: "not_equals", label: "is not" }, { v: "contains", label: "contains" },
+  { v: "exists", label: "exists" }, { v: "gt", label: ">" }, { v: "lt", label: "<" },
+];
+
+function ApiBroadcasting() {
+  const [rules, setRules] = useState<UiRule[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [templates, setTemplates] = useState<{ name: string; status: string; language: string }[]>([]);
+  const [editing, setEditing] = useState<UiRule | null>(null);
+  const [varsText, setVarsText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  // Dry-run tester
+  const [tEvent, setTEvent] = useState("");
+  const [tPhone, setTPhone] = useState("");
+  const [tData, setTData] = useState("{\n  \"course\": \"Data Science\"\n}");
+  const [tBusy, setTBusy] = useState(false);
+  const [tResults, setTResults] = useState<{ rule: string; outcome: string; detail?: string; sendAfter?: string; variables?: string[] }[] | null>(null);
+  const [tErr, setTErr] = useState<string | null>(null);
+
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+
+  const load = useCallback(() => {
+    fetch("/api/admin/api-rules").then(r => r.json()).then(d => { setRules(d.rules ?? []); setNotice(d.notice ?? null); }).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTemplates(d.templates ?? [])).catch(() => {}); }, []);
+
+  function openEdit(r?: UiRule) {
+    const rule = r ?? NEW_RULE;
+    setEditing({ ...rule, conditions: rule.conditions.map(c => ({ ...c })) });
+    setVarsText((r?.variables ?? []).join("\n"));
+    setMsg(null);
+  }
+  const setEd = (patch: Partial<UiRule>) => setEditing(e => (e ? { ...e, ...patch } : e));
+  const setCond = (i: number, patch: Partial<UiCond>) => setEditing(e => (e ? { ...e, conditions: e.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) } : e));
+
+  async function save() {
+    if (!editing) return;
+    if (!editing.name.trim() || !editing.eventKey.trim() || !editing.templateName.trim()) { setMsg("Name, event key and template are required."); return; }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/api-rules", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...editing, eventKey: editing.eventKey.trim(), variables: varsText.split(/\r?\n/).map(v => v.trim()).filter(Boolean) }),
+      });
+      const d = await res.json();
+      if (!res.ok) setMsg(d.error || "Save failed");
+      else { setEditing(null); load(); }
+    } finally { setSaving(false); }
+  }
+  async function toggleRule(r: UiRule) {
+    await fetch("/api/admin/api-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id, active: !r.active }) });
+    load();
+  }
+  async function removeRule(id: string) {
+    if (!confirm("Delete this rule? Already-queued sends are cancelled.")) return;
+    await fetch("/api/admin/api-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    load();
+  }
+
+  async function dryRun() {
+    setTErr(null); setTResults(null);
+    if (!tEvent.trim() || !tPhone.trim()) { setTErr("Event name and phone are required."); return; }
+    let data: Record<string, unknown> = {};
+    if (tData.trim()) { try { data = JSON.parse(tData); } catch { setTErr("Test data is not valid JSON."); return; } }
+    setTBusy(true);
+    try {
+      const res = await fetch("/api/admin/api-rules/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: tEvent.trim(), phone: tPhone.trim(), data }) });
+      const d = await res.json();
+      if (!res.ok) setTErr(d.error || "Test failed"); else setTResults(d.results ?? []);
+    } finally { setTBusy(false); }
+  }
+
+  const curl = `curl -X POST ${origin}/api/events \\
+  -H "Authorization: Bearer $BROADCAST_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"event":"demo_booked","phone":"919876543210","name":"Asha","data":{"course":"Data Science","slot":"7 PM"}}'`;
+
+  const hourOpts = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+  return (
+    <div className="max-w-4xl space-y-5">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-extrabold text-brand-dark">API broadcasting</h2>
+          <p className="text-sm text-slate-500">Your systems fire one event — the rules you define here decide what gets sent, to whom, and when.</p>
+        </div>
+        <button onClick={() => openEdit()} className="shrink-0 px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2"><Plus className="w-4 h-4" /> New rule</button>
+      </div>
+
+      {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice} — apply migration <code className="font-mono">0012_api_rules.sql</code> in Supabase.</div>}
+
+      <section className="bg-slate-900 rounded-xl p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-slate-400 uppercase">Endpoint — fire from your backend, CRM, or website</p>
+          <button onClick={() => { navigator.clipboard.writeText(curl).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}
+            className="px-2.5 py-1 rounded-lg bg-white/10 text-white text-[11px] font-bold flex items-center gap-1.5 hover:bg-white/20">
+            {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}{copied ? "Copied" : "Copy cURL"}
+          </button>
+        </div>
+        <pre className="text-[11px] leading-relaxed text-emerald-300 font-mono overflow-x-auto whitespace-pre">{curl}</pre>
+        <p className="text-[11px] text-slate-400">
+          Auth: <code className="text-slate-300">Bearer BROADCAST_API_KEY</code> (env). Everything inside <code className="text-slate-300">data</code> is available to rule conditions and template variables as <code className="text-slate-300">{"{{payload.field}}"}</code>.
+        </p>
+      </section>
+
+      {editing && (
+        <section className="bg-white rounded-xl border-2 border-brand-dark/30 p-5 space-y-4">
+          <p className="text-xs font-bold text-slate-400 uppercase">{editing.id ? "Edit rule" : "New rule"}</p>
+          <div className="grid grid-cols-2 gap-2">
+            <input className={inp} placeholder="Rule name, e.g. Demo booked → confirmation" value={editing.name} onChange={e => setEd({ name: e.target.value })} />
+            <input className={inp} placeholder="event key, e.g. demo_booked" value={editing.eventKey} onChange={e => setEd({ eventKey: e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, "_") })} />
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[11px] font-bold text-slate-400 uppercase">Conditions <span className="font-normal normal-case">— all must pass (leave empty to always fire)</span></p>
+            {editing.conditions.map((c, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <select className={`${inp} w-40`} value={c.source} onChange={e => setCond(i, { source: e.target.value as UiCond["source"] })}>
+                  {COND_SOURCES.map(s => <option key={s.v} value={s.v}>{s.label}</option>)}
+                </select>
+                <input className={`${inp} w-40`} placeholder={c.source === "payload" ? "field, e.g. course" : c.source === "contact_tag" ? "tag name" : c.source === "contact_field" ? "name | email | source" : "attribute key"} value={c.key} onChange={e => setCond(i, { key: e.target.value })} />
+                <select className={`${inp} w-28`} value={c.op} onChange={e => setCond(i, { op: e.target.value as UiCond["op"] })}>
+                  {COND_OPS.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
+                </select>
+                {c.op !== "exists" && <input className={`${inp} flex-1`} placeholder="value" value={c.value} onChange={e => setCond(i, { value: e.target.value })} />}
+                <button onClick={() => setEditing(e => (e ? { ...e, conditions: e.conditions.filter((_, j) => j !== i) } : e))} className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
+              </div>
+            ))}
+            <button onClick={() => setEditing(e => (e ? { ...e, conditions: [...e.conditions, { source: "payload", key: "", op: "equals", value: "" }] } : e))}
+              className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline"><Plus className="w-3.5 h-3.5" /> Add condition</button>
+          </div>
+
+          <div className="grid grid-cols-[1fr_7rem] gap-2">
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template</p>
+              <input className={`${inp} w-full`} list="rule-tpls" placeholder="approved template name" value={editing.templateName} onChange={e => setEd({ templateName: e.target.value })} />
+              <datalist id="rule-tpls">{templates.filter(t => t.status === "APPROVED").map(t => <option key={`${t.name}-${t.language}`} value={t.name} />)}</datalist>
+            </div>
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Language</p>
+              <input className={`${inp} w-full`} value={editing.languageCode} onChange={e => setEd({ languageCode: e.target.value })} />
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template variables <span className="font-normal normal-case">— one per line, in {"{{1}}, {{2}}"} order</span></p>
+            <textarea className={`${inp} w-full font-mono`} rows={3} placeholder={"{{contact.name}}\n{{payload.course}}\n{{payload.slot}}"} value={varsText} onChange={e => setVarsText(e.target.value)} />
+            <p className="text-[11px] text-slate-400 mt-1">Tokens: <code className="bg-slate-100 px-1 rounded">{"{{payload.x}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.name}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.attr.key}}"}</code> — or plain literal text.</p>
+          </div>
+
+          <div className="flex items-end gap-4 flex-wrap">
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Delay</p>
+              <div className="flex gap-1.5">
+                <input type="number" min={0} className={`${inp} w-20`} value={editing.delayValue} onChange={e => setEd({ delayValue: parseInt(e.target.value || "0", 10) })} />
+                <select className={inp} value={editing.delayUnit} onChange={e => setEd({ delayUnit: e.target.value })}>
+                  <option value="minutes">min</option><option value="hours">hours</option><option value="days">days</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send window (IST)</p>
+              <div className="flex gap-1.5 items-center">
+                <select className={inp} value={editing.windowStartHour ?? ""} onChange={e => setEd({ windowStartHour: e.target.value === "" ? null : parseInt(e.target.value, 10) })}>
+                  <option value="">anytime</option>
+                  {hourOpts(0, 23).map(h => <option key={h} value={h}>{h}:00</option>)}
+                </select>
+                <span className="text-xs text-slate-400">to</span>
+                <select className={inp} value={editing.windowEndHour ?? ""} onChange={e => setEd({ windowEndHour: e.target.value === "" ? null : parseInt(e.target.value, 10) })}>
+                  <option value="">—</option>
+                  {hourOpts(1, 24).map(h => <option key={h} value={h}>{h}:00</option>)}
+                </select>
+              </div>
+            </div>
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Frequency cap</p>
+              <div className="flex gap-1.5 items-center">
+                <input type="number" min={0} className={`${inp} w-20`} value={editing.frequencyCapHours} onChange={e => setEd({ frequencyCapHours: parseInt(e.target.value || "0", 10) })} />
+                <span className="text-xs text-slate-400">hours (0 = off)</span>
+              </div>
+            </div>
+            <div className="flex-1" />
+            <div className="flex gap-2">
+              <button onClick={save} disabled={saving} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save rule
+              </button>
+              <button onClick={() => setEditing(null)} className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
+            </div>
+          </div>
+          {msg && <p className="text-xs text-red-500">{msg}</p>}
+        </section>
+      )}
+
+      <div className="space-y-2">
+        {rules.map(r => (
+          <div key={r.id} className={`bg-white rounded-xl border p-4 flex items-center gap-4 ${r.active ? "border-slate-200" : "border-slate-100 opacity-60"}`}>
+            <button onClick={() => toggleRule(r)} title={r.active ? "Deactivate" : "Activate"}
+              className={`w-9 h-5 rounded-full relative transition-colors shrink-0 ${r.active ? "bg-brand-green" : "bg-slate-200"}`}>
+              <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${r.active ? "left-4.5 right-0.5" : "left-0.5"}`} style={{ left: r.active ? "1.125rem" : "0.125rem" }} />
+            </button>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-brand-dark truncate">{r.name}</p>
+              <p className="text-[11px] text-slate-400 truncate">
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-slate-500">{r.eventKey}</span>
+                {" → "}<span className="font-mono">{r.templateName}</span>
+                {r.conditions.length > 0 && ` · ${r.conditions.length} condition${r.conditions.length > 1 ? "s" : ""}`}
+                {r.delayValue > 0 && ` · after ${r.delayValue} ${r.delayUnit}`}
+                {r.windowStartHour !== null && r.windowEndHour !== null && ` · ${r.windowStartHour}:00–${r.windowEndHour}:00 IST`}
+                {r.frequencyCapHours > 0 && ` · max 1/${r.frequencyCapHours}h`}
+              </p>
+            </div>
+            <button onClick={() => openEdit(r)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-500 hover:bg-slate-50 shrink-0">Edit</button>
+            <button onClick={() => removeRule(r.id!)} className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+          </div>
+        ))}
+        {rules.length === 0 && !notice && <p className="text-center text-slate-400 text-sm py-6">No rules yet — create one above, then fire the event from your system.</p>}
+      </div>
+
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2"><FlaskConical className="w-4 h-4" /> Test an event (dry run — nothing is sent or queued)</p>
+        <div className="grid grid-cols-2 gap-2">
+          <input className={inp} placeholder="event, e.g. demo_booked" value={tEvent} onChange={e => setTEvent(e.target.value)} />
+          <input className={inp} placeholder="phone, e.g. 919876543210" value={tPhone} onChange={e => setTPhone(e.target.value)} />
+        </div>
+        <textarea className={`${inp} w-full font-mono`} rows={3} placeholder='{"course": "Data Science"}' value={tData} onChange={e => setTData(e.target.value)} />
+        <button onClick={dryRun} disabled={tBusy} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+          {tBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FlaskConical className="w-4 h-4" />} Dry run
+        </button>
+        {tErr && <p className="text-xs text-red-500">{tErr}</p>}
+        {tResults && (
+          <div className="space-y-2">
+            {tResults.length === 0 && <p className="text-xs text-slate-400">No active rules listen to this event.</p>}
+            {tResults.map((r, i) => (
+              <div key={i} className={`rounded-lg border px-3 py-2 text-xs ${r.outcome === "dry_run_match" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
+                <p className="font-bold text-slate-700">{r.rule} — {r.outcome === "dry_run_match" ? "✓ would send" : `skipped (${r.detail})`}</p>
+                {r.outcome === "dry_run_match" && (
+                  <p className="text-slate-500 mt-0.5">
+                    at {r.sendAfter ? new Date(r.sendAfter).toLocaleString() : "now"}
+                    {r.variables?.length ? ` · variables: ${r.variables.map(v => `"${v}"`).join(", ")}` : ""}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
 function AutomationsTab() {
   const [list, setList] = useState<{ id: string; name: string | null; templateName: string; autoSendTrigger: string; triggerKey: string | null; delayValue: number; delayUnit: string }[]>([]);
   const [trigger, setTrigger] = useState("api_event");
@@ -1921,8 +2210,8 @@ function AutomationsTab() {
   return (
     <div className="max-w-2xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Automations</h2>
-        <p className="text-sm text-slate-500">Event-triggered sends. Fire them via the API: <code className="bg-slate-100 px-1 rounded">POST /api/events</code> (api_event) or <code className="bg-slate-100 px-1 rounded">POST /api/contacts</code> (contact_added).</p>
+        <h2 className="text-xl font-extrabold text-brand-dark">Auto-sends</h2>
+        <p className="text-sm text-slate-500">Simple fixed-template triggers (welcome on contact added, legacy named events). For conditional sends with payload variables, windows and caps, use <b>API broadcasting</b>.</p>
       </div>
 
       <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
