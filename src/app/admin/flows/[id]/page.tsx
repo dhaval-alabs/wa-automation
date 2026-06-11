@@ -4,28 +4,34 @@
 // Toolbox → drag a block onto the canvas → connect handles → Save. Test in the
 // simulator without WhatsApp. Off-script messages fall through to the AI.
 
-import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, use, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, MiniMap, addEdge,
   useNodesState, useEdgesState, Handle, Position, useReactFlow,
-  type Node, type Edge, type Connection, type NodeProps,
+  BaseEdge, EdgeLabelRenderer, getBezierPath,
+  type Node, type Edge, type Connection, type NodeProps, type EdgeProps, type FinalConnectionState,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
   ArrowLeft, Loader2, Play, Save, Trash2, FlaskConical, Search, MessageSquare,
   Image as ImageIcon, HelpCircle, GitBranch, Clock, Tag as TagIcon, Webhook as WebhookIcon,
   ShoppingBag, Bot, Headset, Flag, List as ListIcon, MousePointerClick, Copy, ChevronDown,
-  AlertTriangle, X,
+  AlertTriangle, X, Layers, BellRing,
 } from "lucide-react";
 
 type NodeData = Record<string, unknown>;
+
+// Per-node validation problems, provided by the editor so each block can show
+// its own red outline + plain-English fix text.
+const IssuesContext = createContext<Record<string, string[]>>({});
 const inp = "nodrag border border-line rounded-lg px-2 py-1.5 text-xs w-full bg-white text-ink-900 placeholder:text-ink-400";
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 // ── Block metadata (toolbox + node chrome share this) ─────────────────────────
 const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: string }> = {
   message: { label: "Message", icon: <MessageSquare className="w-[18px] h-[18px]" />, hint: "Send a text message" },
+  sequence: { label: "Multi-send", icon: <Layers className="w-[18px] h-[18px]" />, hint: "Several messages in one go" },
   media: { label: "Media", icon: <ImageIcon className="w-[18px] h-[18px]" />, hint: "Image, video or PDF" },
   product: { label: "Product", icon: <ShoppingBag className="w-[18px] h-[18px]" />, hint: "Catalog product card" },
   buttons: { label: "Buttons", icon: <MousePointerClick className="w-[18px] h-[18px]" />, hint: "Up to 3 reply buttons" },
@@ -41,7 +47,7 @@ const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: strin
 };
 
 const TOOLBOX_GROUPS: { group: string; types: string[] }[] = [
-  { group: "Send", types: ["message", "media", "product"] },
+  { group: "Send", types: ["message", "sequence", "media", "product"] },
   { group: "Collect", types: ["buttons", "list", "ask"] },
   { group: "Logic", types: ["condition", "hours"] },
   { group: "Actions", types: ["tag", "webhook", "agent", "handoff", "end"] },
@@ -52,23 +58,52 @@ function Shell({ id, type, selected, children, target = true, foot }: {
   id: string; type: string; selected?: boolean; children?: React.ReactNode; target?: boolean; foot?: string;
 }) {
   const meta = BLOCKS[type];
+  const problems = useContext(IssuesContext)[id] ?? [];
   const { getNode, addNodes, deleteElements } = useReactFlow();
   const duplicate = () => {
     const n = getNode(id);
     if (!n) return;
     addNodes({ ...n, id: `n${Date.now()}`, position: { x: n.position.x + 40, y: n.position.y + 48 }, selected: false, data: JSON.parse(JSON.stringify(n.data ?? {})) });
   };
+  const border = problems.length
+    ? "border-red-400 shadow-[0_0_0_3px_rgba(239,68,68,0.12)]"
+    : selected ? "border-brand-600 shadow-[0_0_0_3px_rgba(22,163,74,0.12)]" : "border-line shadow-sm";
   return (
-    <div className={`group bg-white rounded-xl border w-60 transition-colors ${selected ? "border-brand-600 shadow-[0_0_0_3px_rgba(22,163,74,0.12)]" : "border-line shadow-sm"}`}>
-      {target && <Handle type="target" position={Position.Left} className="!bg-ink-400 !border-white" />}
+    <div className={`group bg-white rounded-xl border w-60 transition-colors ${border}`}>
+      {target && <Handle type="target" position={Position.Left} className="!bg-ink-400 !border-white !w-3 !h-3" />}
       <div className="flex items-center gap-2 px-2.5 pt-2.5">
-        <div className="w-7 h-7 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0">{meta?.icon}</div>
+        <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${problems.length ? "bg-red-50 text-red-500" : "bg-brand-50 text-brand-700"}`}>{meta?.icon}</div>
         <p className="text-xs font-semibold text-ink-900 flex-1">{meta?.label}</p>
         <button title="Duplicate" onClick={duplicate} className="nodrag opacity-0 group-hover:opacity-100 p-1 text-ink-400 hover:text-ink-900"><Copy className="w-3.5 h-3.5" /></button>
         <button title="Delete" onClick={() => deleteElements({ nodes: [{ id }] })} className="nodrag opacity-0 group-hover:opacity-100 p-1 text-ink-400 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
       </div>
       <div className="p-2.5 space-y-1.5">{children}</div>
       {foot && <p className="px-2.5 pb-2 -mt-1 text-[10px] text-ink-400">{foot}</p>}
+      {problems.length > 0 && (
+        <div className="mx-2 mb-2 rounded-lg bg-red-50 border border-red-100 px-2.5 py-1.5 space-y-0.5">
+          {problems.map((p, i) => <p key={i} className="text-[10px] leading-snug text-red-600">⚠ {p}</p>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Optional "no reply → nudge" config shared by the waiting blocks (buttons/list/ask).
+function ReminderFields({ data, set }: { data: NodeData; set: (p: NodeData) => void }) {
+  const mins = Number(data.reminderMinutes ?? 0);
+  return (
+    <div className="border-t border-line pt-1.5 mt-1.5 space-y-1">
+      <div className="flex items-center gap-1.5">
+        <BellRing className="w-3 h-3 text-ink-400" />
+        <span className="text-[10px] font-bold text-ink-400">If no reply in</span>
+        <input type="number" min={0} max={1380} className={`${inp} !w-14 !py-0.5`} placeholder="off"
+          value={mins || ""} onChange={e => set({ reminderMinutes: Math.max(0, parseInt(e.target.value || "0", 10)) })} />
+        <span className="text-[10px] text-ink-400">min, send:</span>
+      </div>
+      {mins > 0 && (
+        <input className={inp} maxLength={1024} placeholder="Reminder message, e.g. Still there? Pick an option 👆"
+          value={str(data.reminderText)} onChange={e => set({ reminderText: e.target.value })} />
+      )}
     </div>
   );
 }
@@ -109,6 +144,37 @@ function MessageNode({ id, type, selected, data }: NodeProps) {
     </Shell>
   );
 }
+type SeqPart = { kind: "text" | "image" | "video" | "document"; text?: string; url?: string; caption?: string };
+function SequenceNode({ id, type, selected, data }: NodeProps) {
+  const set = useSet(id);
+  const parts = (data.parts as SeqPart[]) ?? [{ kind: "text" }];
+  const setPart = (i: number, patch: Partial<SeqPart>) => set({ parts: parts.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
+  return (
+    <Shell id={id} type={type} selected={selected} foot="All parts send back-to-back, top to bottom — no reply needed in between.">
+      {parts.map((p, i) => (
+        <div key={i} className="border border-line rounded-lg p-1.5 space-y-1 bg-canvas/50">
+          <div className="flex items-center gap-1.5">
+            <select className={`${inp} !w-auto !py-0.5`} value={p.kind} onChange={e => setPart(i, { kind: e.target.value as SeqPart["kind"] })}>
+              <option value="text">Text</option><option value="image">Image</option><option value="video">Video</option><option value="document">Document</option>
+            </select>
+            <span className="text-[9px] text-ink-400 flex-1 text-right">part {i + 1}</span>
+            {parts.length > 1 && <button className="nodrag p-0.5 text-ink-400 hover:text-red-500" onClick={() => set({ parts: parts.filter((_, j) => j !== i) })}><X className="w-3 h-3" /></button>}
+          </div>
+          {p.kind === "text"
+            ? <textarea className={inp} rows={2} maxLength={4096} placeholder="Text to send…" value={p.text ?? ""} onChange={e => setPart(i, { text: e.target.value })} />
+            : <>
+                <input className={inp} placeholder="Public https:// URL" value={p.url ?? ""} onChange={e => setPart(i, { url: e.target.value })} />
+                <input className={inp} maxLength={1024} placeholder="Caption (optional)" value={p.caption ?? ""} onChange={e => setPart(i, { caption: e.target.value })} />
+              </>}
+        </div>
+      ))}
+      {parts.length < 10 && (
+        <button className="nodrag text-[10px] font-bold text-brand-700 hover:underline" onClick={() => set({ parts: [...parts, { kind: "text" }] })}>+ add part</button>
+      )}
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
+    </Shell>
+  );
+}
 function ButtonsNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   const buttons = (data.buttons as { id: string; title: string }[]) ?? [{ id: "btn1", title: "" }, { id: "btn2", title: "" }, { id: "btn3", title: "" }];
@@ -121,6 +187,7 @@ function ButtonsNode({ id, type, selected, data }: NodeProps) {
             onChange={e => set({ buttons: buttons.map((x, j) => j === i ? { ...x, title: e.target.value } : x) })} />
         </OptionRow>
       ))}
+      <ReminderFields data={data} set={set} />
     </Shell>
   );
 }
@@ -141,6 +208,7 @@ function ListNode({ id, type, selected, data }: NodeProps) {
         <button className="nodrag text-[10px] font-bold text-brand-700 hover:underline" onClick={() => rows.length < 10 && set({ rows: [...rows, { id: `row${rows.length + 1}`, title: "" }] })}>+ add option</button>
         {rows.length > 1 && <button className="nodrag text-[10px] font-bold text-ink-400 hover:text-red-500" onClick={() => set({ rows: rows.slice(0, -1) })}>− remove last</button>}
       </div>
+      <ReminderFields data={data} set={set} />
     </Shell>
   );
 }
@@ -163,6 +231,7 @@ function AskNode({ id, type, selected, data }: NodeProps) {
     <Shell id={id} type={type} selected={selected} foot="The customer's reply is saved to the attribute, then the flow continues.">
       <textarea className={inp} rows={2} maxLength={1024} placeholder="What do you want to ask?" value={str(data.question)} onChange={e => set({ question: e.target.value })} />
       <input className={inp} placeholder="Save answer to attribute (e.g. city)" value={str(data.attribute)} onChange={e => set({ attribute: e.target.value })} />
+      <ReminderFields data={data} set={set} />
       <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
     </Shell>
   );
@@ -264,42 +333,74 @@ function EndNode({ id, type, selected }: NodeProps) {
 }
 
 const nodeTypes = {
-  start: StartNode, message: MessageNode, buttons: ButtonsNode, list: ListNode,
+  start: StartNode, message: MessageNode, sequence: SequenceNode, buttons: ButtonsNode, list: ListNode,
   media: MediaNode, ask: AskNode, condition: ConditionNode, hours: HoursNode,
   tag: TagNode, webhook: WebhookNode, product: ProductNode,
   agent: AgentNode, handoff: HandoffNode, end: EndNode,
 };
 
-// ── Graph validation (Meta limits + dead config) ──────────────────────────────
-function validateGraph(nodes: Node[], edges: Edge[], keywords: string, active: boolean): string[] {
-  const issues: string[] = [];
+// ── Edge with an × button to disconnect ───────────────────────────────────────
+function DeletableEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected }: EdgeProps) {
+  const { setEdges } = useReactFlow();
+  const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+  return (
+    <>
+      <BaseEdge id={id} path={path} style={{ stroke: selected ? "#15803D" : "#A3A3A3", strokeWidth: selected ? 2 : 1.5 }} />
+      <EdgeLabelRenderer>
+        <button
+          onClick={() => setEdges(es => es.filter(e => e.id !== id))}
+          title="Disconnect"
+          className="nodrag nopan pointer-events-auto absolute w-4 h-4 rounded-full bg-white border border-line text-ink-400 hover:bg-red-500 hover:border-red-500 hover:text-white text-[10px] leading-none flex items-center justify-center transition-colors"
+          style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
+          ×
+        </button>
+      </EdgeLabelRenderer>
+    </>
+  );
+}
+const edgeTypes = { deletable: DeletableEdge };
+
+// ── Graph validation (Meta limits + dead config) — plain-English, per block ──
+type Issue = { nodeId: string | null; msg: string };
+function validateGraph(nodes: Node[], edges: Edge[], keywords: string, active: boolean): Issue[] {
+  const issues: Issue[] = [];
   const out = (id: string, handle?: string) => edges.some(e => e.source === id && (handle === undefined || e.sourceHandle === handle));
-  if (active && !keywords.trim()) issues.push("Flow is Active but has no trigger keywords — it can never start.");
+  if (active && !keywords.trim()) issues.push({ nodeId: null, msg: "This flow is switched ON but has no trigger keywords — customers can never start it. Add keywords in the top bar (e.g. hi, hello)." });
   const start = nodes.find(n => n.type === "start");
-  if (start && !out(start.id)) issues.push("The Start node isn't connected to anything.");
+  if (start && !out(start.id)) issues.push({ nodeId: start.id, msg: "Connect the Start block to your first message — drag from its dot to the next block." });
   for (const n of nodes) {
     const d = (n.data ?? {}) as NodeData;
-    if (n.type === "message" && !str(d.text).trim()) issues.push("A Message block has no text.");
+    const add = (msg: string) => issues.push({ nodeId: n.id, msg });
+    if (n.type === "message" && !str(d.text).trim()) add("This message is empty — type what you want to send.");
+    if (n.type === "sequence") {
+      const parts = (d.parts as SeqPart[]) ?? [];
+      const ok = parts.some(p => (p.kind === "text" ? p.text?.trim() : p.url?.trim()));
+      if (!ok) add("Add at least one part with content — a text or a media link.");
+      for (const p of parts) if (p.kind !== "text" && p.url?.trim() && !/^https:\/\//.test(p.url)) add("Media links must start with https:// and be publicly reachable.");
+    }
     if (n.type === "buttons") {
       const btns = ((d.buttons as { id: string; title: string }[]) ?? []).filter(b => b.title?.trim());
-      if (!btns.length) issues.push("A Buttons block has no button labels.");
-      for (const b of btns) if (!out(n.id, b.id)) issues.push(`Button “${b.title}” isn't connected to a next step.`);
+      if (!btns.length) add("Give at least one button a label — that's what the customer taps.");
+      for (const b of btns) if (!out(n.id, b.id)) add(`The “${b.title}” button goes nowhere — drag from its dot to the block that should come next.`);
     }
     if (n.type === "list") {
       const rows = ((d.rows as { id: string; title: string }[]) ?? []).filter(r => r.title?.trim());
-      if (!rows.length) issues.push("A List block has no options.");
+      if (!rows.length) add("Add at least one option to the menu.");
     }
-    if (n.type === "media" && !/^https:\/\//.test(str(d.url))) issues.push("A Media block needs a public https:// URL.");
-    if (n.type === "ask" && !str(d.question).trim()) issues.push("An Ask block has no question.");
+    if (n.type === "media" && !/^https:\/\//.test(str(d.url))) add("Paste a public link that starts with https:// — WhatsApp fetches the file from there.");
+    if (n.type === "ask" && !str(d.question).trim()) add("Type the question you want to ask the customer.");
     if (n.type === "condition") {
-      if (!str(d.attribute).trim()) issues.push("A Condition block has no attribute to check.");
-      if (!out(n.id, "yes") && !out(n.id, "no")) issues.push("A Condition block has neither branch connected.");
+      if (!str(d.attribute).trim()) add("Pick which contact detail to check (e.g. city).");
+      if (!out(n.id, "yes") && !out(n.id, "no")) add("Neither the yes nor the no path is connected — the flow stops here.");
     }
-    if (n.type === "hours" && !out(n.id, "open") && !out(n.id, "closed")) issues.push("An Hours block has neither branch connected.");
-    if (n.type === "tag" && !str(d.tag).trim()) issues.push("An Add-tag block has no tag.");
-    if (n.type === "webhook" && !/^https?:\/\//.test(str(d.url))) issues.push("A Webhook block needs a valid URL.");
-    if (n.type === "product" && (!str(d.catalogId).trim() || !str(d.productId).trim())) issues.push("A Product block is missing its catalog or product ID.");
-    if (n.type === "agent" && !str(d.agentId)) issues.push("An AI-agent block has no agent selected.");
+    if (n.type === "hours" && !out(n.id, "open") && !out(n.id, "closed")) add("Connect the open and/or closed path so the flow knows where to go.");
+    if (n.type === "tag" && !str(d.tag).trim()) add("Type the tag to add to this contact (e.g. hot-lead).");
+    if (n.type === "webhook" && !/^https?:\/\//.test(str(d.url))) add("Paste the full URL to notify, starting with https://.");
+    if (n.type === "product" && (!str(d.catalogId).trim() || !str(d.productId).trim())) add("Fill in both the Catalog ID and the Product ID from Meta Commerce Manager.");
+    if (n.type === "agent" && !str(d.agentId)) add("Choose which AI agent should take over from here.");
+    if ((n.type === "buttons" || n.type === "list" || n.type === "ask") && Number(d.reminderMinutes ?? 0) > 0 && !str(d.reminderText).trim()) {
+      add("You set a reminder time but no reminder message — type what the nudge should say.");
+    }
   }
   return issues;
 }
@@ -329,13 +430,30 @@ function Editor({ flowId }: { flowId: string }) {
       if (!d.flow) return;
       setName(d.flow.name); setActive(d.flow.active); setKeywords((d.flow.triggerKeywords ?? []).join(", "));
       setNodes((d.flow.graph.nodes ?? []).map((n: { id: string; type: string; position: { x: number; y: number }; data: NodeData }) => ({ ...n, data: n.data ?? {} })));
-      setEdges((d.flow.graph.edges ?? []).map((e: Edge) => ({ ...e, animated: true })));
+      setEdges((d.flow.graph.edges ?? []).map((e: Edge) => ({ ...e, animated: true, type: "deletable" })));
       counter.current = (d.flow.graph.nodes?.length ?? 0) + 1;
       setLoaded(true);
     }).catch(() => setLoaded(true));
   }, [flowId, setNodes, setEdges]);
 
-  const onConnect = useCallback((c: Connection) => setEdges(eds => addEdge({ ...c, animated: true }, eds)), [setEdges]);
+  const onConnect = useCallback((c: Connection) => setEdges(eds => addEdge({ ...c, animated: true, type: "deletable" }, eds)), [setEdges]);
+
+  // Drop-anywhere connect: releasing a connection on a block (not exactly on a
+  // handle) still wires it up — we read the block under the cursor.
+  const onConnectEnd = useCallback((event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+    if (state.isValid) return;                                   // landed on a handle — normal path
+    if (!state.fromNode || state.fromHandle?.type === "target") return;
+    const pt = "changedTouches" in event ? event.changedTouches[0] : event;
+    const el = document.elementFromPoint(pt.clientX, pt.clientY)?.closest(".react-flow__node");
+    const targetId = el?.getAttribute("data-id");
+    if (!targetId || targetId === state.fromNode.id) return;
+    const source = state.fromNode.id, sourceHandle = state.fromHandle?.id ?? null;
+    setEdges(eds => {
+      // one edge per source handle — replace any existing one, like a re-drag would
+      const rest = eds.filter(e => !(e.source === source && (e.sourceHandle ?? null) === sourceHandle));
+      return [...rest, { id: `e${Date.now()}`, source, sourceHandle, target: targetId, animated: true, type: "deletable" }];
+    });
+  }, [setEdges]);
 
   const onDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -346,6 +464,11 @@ function Editor({ flowId }: { flowId: string }) {
   }, [screenToFlowPosition, setNodes]);
 
   const issues = useMemo(() => validateGraph(nodes, edges, keywords, active), [nodes, edges, keywords, active]);
+  const issuesByNode = useMemo(() => {
+    const m: Record<string, string[]> = {};
+    for (const i of issues) if (i.nodeId) (m[i.nodeId] = m[i.nodeId] ?? []).push(i.msg);
+    return m;
+  }, [issues]);
 
   async function save() {
     setSaving(true);
@@ -408,7 +531,7 @@ function Editor({ flowId }: { flowId: string }) {
                   <p className="text-[11px] font-bold text-ink-400 uppercase">Fix before going live</p>
                   <button onClick={() => setShowIssues(false)} className="text-ink-400 hover:text-ink-900"><X className="w-3.5 h-3.5" /></button>
                 </div>
-                {issues.map((s, i) => <p key={i} className="text-xs text-ink-600">• {s}</p>)}
+                {issues.map((s, i) => <p key={i} className="text-xs text-ink-600">• {s.msg}</p>)}
               </div>
             )}
           </div>
@@ -462,16 +585,19 @@ function Editor({ flowId }: { flowId: string }) {
 
         {/* Canvas */}
         <div className="flex-1" onDrop={onDrop} onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}>
-          <ReactFlow
-            nodes={nodes} edges={edges} nodeTypes={nodeTypes}
-            onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
-            fitView snapToGrid snapGrid={[8, 8]} deleteKeyCode={["Backspace", "Delete"]}
-            defaultEdgeOptions={{ animated: true, style: { stroke: "#A3A3A3" } }}
-            proOptions={{ hideAttribution: true }}>
-            <Background variant={BackgroundVariant.Dots} gap={16} size={1.5} color="#D4D4D8" />
-            <Controls />
-            <MiniMap pannable zoomable nodeColor={() => "#DCFCE7"} nodeStrokeColor={() => "#15803D"} maskColor="rgba(244,245,247,0.7)" />
-          </ReactFlow>
+          <IssuesContext.Provider value={issuesByNode}>
+            <ReactFlow
+              nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+              onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+              onConnect={onConnect} onConnectEnd={onConnectEnd} connectionRadius={42}
+              fitView snapToGrid snapGrid={[8, 8]} deleteKeyCode={["Backspace", "Delete"]}
+              defaultEdgeOptions={{ animated: true, type: "deletable" }}
+              proOptions={{ hideAttribution: true }}>
+              <Background variant={BackgroundVariant.Dots} gap={16} size={1.5} color="#D4D4D8" />
+              <Controls />
+              <MiniMap pannable zoomable nodeColor={() => "#DCFCE7"} nodeStrokeColor={() => "#15803D"} maskColor="rgba(244,245,247,0.7)" />
+            </ReactFlow>
+          </IssuesContext.Provider>
         </div>
 
         {/* Simulator */}

@@ -4,6 +4,7 @@ import { cronOk } from "@/lib/apiauth";
 import { getDueScheduledCampaigns, campaignsWithPending, conversationsNeedingReply } from "@/lib/store";
 import { fireScheduledCampaign, drainQueue, drainAutoSends } from "@/lib/campaign";
 import { drainRuleSends } from "@/lib/apirules";
+import { drainFlowReminders } from "@/lib/flowengine";
 import { respondToConversation } from "@/lib/assistant";
 
 // POST /api/cron/process-queue — run on a schedule (every 5–15 min).
@@ -37,6 +38,12 @@ export async function POST(req: Request) {
       try { ruleSends = await drainRuleSends(); } catch (e) { console.error("[cron] rulesends", e); }
     }
 
+    // Flow no-reply reminders (waiting blocks with a reminder configured).
+    let flowReminders = 0;
+    if (Date.now() - startedAt < DEADLINE) {
+      try { flowReminders = await drainFlowReminders(); } catch (e) { console.error("[cron] flowreminders", e); }
+    }
+
     // Fallback: AI replies whose fire-and-forget job was dropped.
     let aiReplies = 0;
     if (process.env.LLM_BOT_ENABLED !== "false") {
@@ -47,7 +54,7 @@ export async function POST(req: Request) {
       }
     }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, aiReplies });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, aiReplies });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

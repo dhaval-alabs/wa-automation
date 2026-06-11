@@ -188,6 +188,16 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         await send.text(str(d.text) || "…");
         cur = nextNode(g, cur.id); continue;
       }
+      case "sequence": {
+        // Multi-send: several texts/media fire back-to-back, no trigger between them.
+        const parts = ((d.parts as { kind?: string; text?: string; url?: string; caption?: string }[]) ?? []).slice(0, 10);
+        for (const p of parts) {
+          const kind = p.kind || "text";
+          if (kind === "text") { if (p.text?.trim()) await send.text(p.text); }
+          else if (p.url?.trim()) await send.media(kind as "image" | "video" | "document", p.url, p.caption?.trim() || undefined);
+        }
+        cur = nextNode(g, cur.id); continue;
+      }
       case "media": {
         const kind = (str(d.kind) || "image") as "image" | "video" | "document";
         if (str(d.url)) await send.media(kind, str(d.url), str(d.caption) || undefined);
@@ -350,4 +360,41 @@ export async function handleFlowMessage(
     return consumed;
   }
   return false;
+}
+
+// ── No-reply reminders (called from the cron) ─────────────────────────────────
+// Waiting blocks (buttons/list/ask) can set reminderMinutes + reminderText:
+// if the customer hasn't answered after that long, send one nudge and keep
+// waiting. One reminder per waiting step; replying or moving on resets it.
+export async function drainFlowReminders(max = 50): Promise<number> {
+  const { data } = await db().from("wa_flow_sessions").select("*").limit(500);
+  let sent = 0;
+  const flowCache = new Map<string, Flow | null>();
+  for (const s of data ?? []) {
+    if (sent >= max) break;
+    const convKey = s.conversation_id as string;
+    if (convKey.startsWith("sim:")) continue;                       // simulator sessions
+    const state = ((s.state as Record<string, unknown>) ?? {});
+    if (state.reminded) continue;
+
+    if (!flowCache.has(s.flow_id as string)) flowCache.set(s.flow_id as string, await getFlow(s.flow_id as string));
+    const flow = flowCache.get(s.flow_id as string);
+    if (!flow?.active) continue;
+    const node = nodeById(flow.graph, s.current_node as string);
+    const mins = Number(node?.data?.reminderMinutes ?? 0);
+    const text = str(node?.data?.reminderText);
+    if (!node || !mins || !text.trim()) continue;
+    if (Date.now() - new Date(s.updated_at as string).getTime() < mins * 60_000) continue;
+
+    // Meta compliance: free-form sends only inside the 24h customer window.
+    const { data: conv } = await db().from("wa_conversations").select("phone, last_inbound_at").eq("id", convKey).maybeSingle();
+    if (!conv?.phone || !conv.last_inbound_at) continue;
+    if (Date.now() - new Date(conv.last_inbound_at as string).getTime() > 23.5 * 3600_000) continue;
+
+    const r = await realSender(convKey, conv.phone as string).text(text);
+    // Mark reminded either way so a hard failure can't loop every cron tick.
+    await db().from("wa_flow_sessions").update({ state: { ...state, reminded: true } }).eq("conversation_id", convKey);
+    if (!r.error) sent++;
+  }
+  return sent;
 }
