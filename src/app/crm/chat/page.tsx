@@ -86,13 +86,13 @@ function ChatPanel() {
   return (
     <div className="h-screen flex flex-col bg-slate-50">
       {/* Header */}
-      <header className="px-4 py-3 bg-emerald-700 text-white flex items-center gap-3 shrink-0">
+      <header className="px-4 py-3 bg-brand-700 text-white flex items-center gap-3 shrink-0">
         <MessageSquare className="w-5 h-5" />
         <div className="flex-1 min-w-0">
           <p className="font-bold text-sm truncate">{conv?.name || leadName || `+${phone}`}</p>
           <p className="text-[11px] text-white/70">+{phone}</p>
         </div>
-        <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${windowOpen ? "bg-emerald-500" : "bg-amber-500"}`}>
+        <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${windowOpen ? "bg-brand-500" : "bg-amber-500"}`}>
           {windowOpen ? "24h window open" : "window closed — template only"}
         </span>
       </header>
@@ -110,9 +110,9 @@ function ChatPanel() {
         ) : msgs.map(m => (
           <div key={m.id} className={`flex ${m.role === "user" ? "justify-start" : "justify-end"}`}>
             <div className={`max-w-[78%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap ${
-              m.role === "user" ? "bg-white border border-slate-200 text-slate-800"
-              : m.source === "bot" ? "bg-indigo-100 text-indigo-900"
-              : "bg-emerald-600 text-white"
+              m.role === "user" ? "bg-white border border-line text-slate-800"
+              : m.source === "bot" ? "bg-brand-100 text-brand-900"
+              : "bg-brand-600 text-white"
             }`}>
               {m.role !== "user" && <p className="text-[9px] font-bold uppercase tracking-wide opacity-70 mb-0.5">{m.source === "bot" ? "AI Assistant" : "Agent"}</p>}
               {m.body}
@@ -124,12 +124,12 @@ function ChatPanel() {
       </div>
 
       {/* Composer */}
-      <div className="shrink-0 border-t border-slate-200 bg-white p-3 space-y-2">
+      <div className="shrink-0 border-t border-line bg-white p-3 space-y-2">
         {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
         {windowOpen && quickReplies.length > 0 && (
           <div className="flex gap-1.5 flex-wrap">
             {quickReplies.map(q => (
-              <button key={q.id} onClick={() => setText(q.body)} title={q.body} className="px-2 py-1 rounded-full border border-slate-300 text-[11px] font-bold text-slate-600 hover:border-emerald-500">/{q.shortcut}</button>
+              <button key={q.id} onClick={() => setText(q.body)} title={q.body} className="px-2 py-1 rounded-full border border-line text-[11px] font-bold text-slate-600 hover:border-brand-500">/{q.shortcut}</button>
             ))}
           </div>
         )}
@@ -139,10 +139,10 @@ function ChatPanel() {
               value={text} onChange={e => setText(e.target.value)} rows={2}
               onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
               placeholder="Type a message… (Enter to send)"
-              className="flex-1 resize-none rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="flex-1 resize-none rounded-card border border-line px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-600"
             />
             <button onClick={send} disabled={sending || !text.trim()}
-              className="self-end rounded-xl bg-emerald-600 text-white px-4 py-2.5 disabled:opacity-40">
+              className="self-end rounded-card bg-brand-600 text-white px-4 py-2.5 disabled:opacity-40">
               {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             </button>
           </div>
@@ -151,11 +151,11 @@ function ChatPanel() {
             <p className="text-[11px] text-amber-700 font-medium">Outside the 24h window — WhatsApp only allows approved templates.</p>
             <div className="flex gap-2">
               <input value={tplName} onChange={e => setTplName(e.target.value)} placeholder="template_name"
-                className="w-44 rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                className="w-44 rounded-card border border-line px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-600" />
               <input value={tplParams} onChange={e => setTplParams(e.target.value)} placeholder="param1 | param2 (optional)"
-                className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                className="flex-1 rounded-card border border-line px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-600" />
               <button onClick={send} disabled={sending || !tplName.trim()}
-                className="rounded-xl bg-emerald-600 text-white px-4 py-2 disabled:opacity-40">
+                className="rounded-card bg-brand-600 text-white px-4 py-2 disabled:opacity-40">
                 {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               </button>
             </div>

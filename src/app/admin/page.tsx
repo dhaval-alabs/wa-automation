@@ -6,19 +6,39 @@ import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Tr
 
 type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
-const NAV: { key: Tab; label: string; icon: React.ReactNode }[] = [
-  { key: "home", label: "Home", icon: <Home className="w-4 h-4" /> },
-  { key: "broadcast", label: "Broadcast", icon: <Send className="w-4 h-4" /> },
-  { key: "assistant", label: "AI Assistant", icon: <Bot className="w-4 h-4" /> },
-  { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-4 h-4" /> },
-  { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-4 h-4" /> },
-  { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-4 h-4" /> },
-  { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
-  { key: "contacts", label: "Contacts", icon: <Users className="w-4 h-4" /> },
-  { key: "campaigns", label: "History", icon: <History className="w-4 h-4" /> },
-  { key: "optouts", label: "Opt-outs", icon: <Ban className="w-4 h-4" /> },
-  { key: "settings", label: "Settings", icon: <Settings className="w-4 h-4" /> },
+const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
+  {
+    group: "Main Menu",
+    items: [
+      { key: "home", label: "Home", icon: <Home className="w-[18px] h-[18px]" /> },
+      { key: "broadcast", label: "Broadcast", icon: <Send className="w-[18px] h-[18px]" /> },
+      { key: "contacts", label: "Contacts", icon: <Users className="w-[18px] h-[18px]" /> },
+      { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
+      { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Features",
+    items: [
+      { key: "assistant", label: "AI Assistant", icon: <Bot className="w-[18px] h-[18px]" /> },
+      { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-[18px] h-[18px]" /> },
+      { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-[18px] h-[18px]" /> },
+      { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "General",
+    items: [
+      { key: "optouts", label: "Opt-outs", icon: <Ban className="w-[18px] h-[18px]" /> },
+      { key: "settings", label: "Settings", icon: <Settings className="w-[18px] h-[18px]" /> },
+    ],
+  },
 ];
+const TAB_TITLES: Record<Tab, string> = {
+  home: "Home", broadcast: "Broadcast", assistant: "AI Assistant", flows: "Chatbot Flows",
+  aihub: "AI Hub", templates: "Templates", analytics: "Analytics", contacts: "Contacts",
+  campaigns: "History", optouts: "Opt-outs", settings: "Settings",
+};
 
 export default function Admin() {
   const router = useRouter();
@@ -30,39 +50,78 @@ export default function Admin() {
   }
 
   return (
-    <div className="min-h-screen flex">
-      <aside className="w-52 shrink-0 bg-brand-dark text-white flex flex-col h-screen sticky top-0">
-        <div className="px-5 py-5 border-b border-white/10">
-          <p className="text-[10px] font-bold text-white/40 uppercase tracking-widest">WhatsApp</p>
-          <h1 className="text-lg font-extrabold">Broadcaster</h1>
+    <div className="min-h-screen flex bg-canvas">
+      <aside className="w-64 shrink-0 bg-white border-r border-line flex flex-col h-screen sticky top-0">
+        {/* Logo block */}
+        <div className="px-5 py-5 flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-control bg-gradient-to-br from-brand-600 to-brand-900 flex items-center justify-center shrink-0">
+            <MessageSquare className="w-[18px] h-[18px] text-white" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[15px] font-bold text-ink-900 leading-tight truncate">Broadcaster</p>
+            <p className="text-[11px] text-ink-400 leading-tight">WhatsApp Platform</p>
+          </div>
         </div>
-        <nav className="flex-1 py-3 px-2 space-y-0.5">
-          {NAV.map(n => (
-            <button key={n.key} onClick={() => setTab(n.key)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-semibold text-left ${tab === n.key ? "bg-white/15" : "text-white/55 hover:bg-white/10"}`}>
-              {n.icon}{n.label}
-            </button>
+
+        {/* Grouped nav */}
+        <nav className="flex-1 px-3 py-2 overflow-y-auto">
+          {NAV_GROUPS.map(g => (
+            <div key={g.group} className="mb-4">
+              <p className="px-3 mb-1.5 text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">{g.group}</p>
+              <div className="space-y-0.5">
+                {g.items.map(n => {
+                  const active = tab === n.key;
+                  return (
+                    <button key={n.key} onClick={() => setTab(n.key)}
+                      className={`w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left transition-colors ${active ? "bg-ink-950 text-white" : "text-ink-600 hover:bg-canvas"}`}>
+                      {n.icon}{n.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           ))}
         </nav>
-        <button onClick={logout} className="m-2 flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-white/60 hover:bg-white/10"><LogOut className="w-4 h-4" /> Sign out</button>
+
+        <div className="p-3 border-t border-line">
+          <button onClick={logout} className="w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-ink-600 hover:bg-red-50 hover:text-red-600 transition-colors">
+            <LogOut className="w-[18px] h-[18px]" /> Log out
+          </button>
+        </div>
       </aside>
-      <main className="flex-1 p-8 overflow-x-hidden">
-        {tab === "home" && <HomeTab goTo={setTab} />}
-        {tab === "broadcast" && <BroadcastTab />}
-        {tab === "assistant" && <AssistantTab />}
-        {tab === "flows" && <FlowsTab />}
-        {tab === "aihub" && <AiHubTab />}
-        {tab === "templates" && <TemplatesTab />}
-        {tab === "analytics" && <AnalyticsTab />}
-        {tab === "contacts" && <ContactsTab goTo={setTab} />}
-        {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
-        {tab === "optouts" && <OptoutsTab />}
-        {tab === "settings" && <SettingsTab />}
-      </main>
+
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Topbar */}
+        <header className="h-16 shrink-0 bg-white border-b border-line flex items-center justify-between px-6 sticky top-0 z-10">
+          <p className="text-[13px] text-ink-400">
+            Broadcaster <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
+          </p>
+          <button onClick={() => setTab("broadcast")} className={btnPrimary}>
+            <Send className="w-4 h-4" /> New broadcast
+          </button>
+        </header>
+
+        <main className="flex-1 p-6 overflow-x-hidden">
+          {tab === "home" && <HomeTab goTo={setTab} />}
+          {tab === "broadcast" && <BroadcastTab />}
+          {tab === "assistant" && <AssistantTab />}
+          {tab === "flows" && <FlowsTab />}
+          {tab === "aihub" && <AiHubTab />}
+          {tab === "templates" && <TemplatesTab />}
+          {tab === "analytics" && <AnalyticsTab />}
+          {tab === "contacts" && <ContactsTab goTo={setTab} />}
+          {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
+          {tab === "optouts" && <OptoutsTab />}
+          {tab === "settings" && <SettingsTab />}
+        </main>
+      </div>
     </div>
   );
 }
 
-const inp = "border border-slate-300 rounded-lg px-3 py-2 text-sm";
+// ── Shared component grammar (Emerald Fintech theme) ──
+const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400";
+const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-60";
 
 // ── Home: setup checklist + how the platform works ───────────────────────────
 interface SetupStep { ok: boolean; label: string; detail: string }
@@ -95,11 +154,11 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
       </div>
 
       {/* Setup checklist */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-5">
+      <section className="bg-white border border-line rounded-2xl p-5">
         <div className="flex items-center justify-between mb-1">
           <h3 className="font-bold text-sm">Setup checklist</h3>
           {s && (
-            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${s.live ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>
+            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${s.live ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>
               {s.live ? "All systems live" : `${s.completed}/${s.totalRequired} complete`}
             </span>
           )}
@@ -110,7 +169,7 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
             {stepOrder.map(k => s.steps[k] && (
               <li key={k} className="flex items-start gap-3">
                 {s.steps[k].ok
-                  ? <CircleCheck className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+                  ? <CircleCheck className="w-5 h-5 text-brand-500 shrink-0 mt-0.5" />
                   : <CircleDashed className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />}
                 <div>
                   <p className="text-sm font-semibold">{s.steps[k].label}</p>
@@ -131,7 +190,7 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
             { label: "Conversations", value: s.counts.conversations, tab: "assistant" as Tab },
             { label: "Need attention", value: s.counts.needsAttention, tab: "assistant" as Tab },
           ].map(c => (
-            <button key={c.label} onClick={() => goTo(c.tab)} className="bg-white border border-slate-200 rounded-2xl p-4 text-left hover:border-emerald-300">
+            <button key={c.label} onClick={() => goTo(c.tab)} className="bg-white border border-line rounded-2xl p-4 text-left hover:border-brand-500">
               <p className={`text-2xl font-extrabold ${c.label === "Need attention" && c.value > 0 ? "text-red-500" : ""}`}>{c.value}</p>
               <p className="text-xs text-slate-500 font-medium">{c.label}</p>
             </button>
@@ -144,10 +203,10 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
         <h3 className="font-bold text-sm mb-3">How to use this platform</h3>
         <div className="grid grid-cols-2 gap-3">
           {guide.map(g => (
-            <div key={g.title} className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col">
-              <div className="flex items-center gap-2 text-emerald-600 mb-1.5">{g.icon}<p className="font-bold text-sm">{g.title}</p></div>
+            <div key={g.title} className="bg-white border border-line rounded-2xl p-4 flex flex-col">
+              <div className="flex items-center gap-2 text-brand-600 mb-1.5">{g.icon}<p className="font-bold text-sm">{g.title}</p></div>
               <p className="text-xs text-slate-500 flex-1">{g.text}</p>
-              <button onClick={() => goTo(g.tab)} className="mt-3 self-start text-xs font-bold text-emerald-700 flex items-center gap-1 hover:gap-2 transition-all">{g.cta} <ArrowRight className="w-3.5 h-3.5" /></button>
+              <button onClick={() => goTo(g.tab)} className="mt-3 self-start text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-2 transition-all">{g.cta} <ArrowRight className="w-3.5 h-3.5" /></button>
             </div>
           ))}
         </div>
@@ -164,7 +223,7 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
 // ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
 function BroadcastTab() {
   const [sub, setSub] = useState<"now" | "api" | "auto">("now");
-  const seg = (active: boolean) => `px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5 ${active ? "bg-brand-dark text-white" : "bg-white border border-slate-200 text-slate-500 hover:bg-slate-50"}`;
+  const seg = (active: boolean) => `px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5 ${active ? "bg-brand-700 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`;
   return (
     <div className="space-y-5">
       <div className="flex gap-2">
@@ -255,17 +314,17 @@ function BroadcastNow() {
       <h2 className="text-xl font-extrabold text-brand-dark">Broadcast</h2>
 
       {retargetNote && (
-        <div className="bg-sky-50 border border-sky-200 rounded-xl px-4 py-3 text-sm text-sky-800 flex items-center justify-between">
+        <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-sm text-brand-700 flex items-center justify-between">
           <span><b>{retargetNote}</b> — recipients prefilled below. Pick a template and send.</span>
-          <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setAudMode("all"); }} className="text-sky-500 font-bold">×</button>
+          <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setAudMode("all"); }} className="text-brand-600 font-bold">×</button>
         </div>
       )}
 
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">Who</p>
         <div className="flex gap-2 flex-wrap">
           {(["all", "tag", "attribute", "recipients"] as const).map(m => (
-            <button key={m} onClick={() => setAudMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${audMode === m ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-600"}`}>
+            <button key={m} onClick={() => setAudMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${audMode === m ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>
               {m === "all" ? "All contacts" : m === "tag" ? "By tag" : m === "attribute" ? "By attribute" : "Paste list"}
             </button>
           ))}
@@ -282,7 +341,7 @@ function BroadcastNow() {
           : <p className="text-sm text-slate-600">{recipientCount === null ? "—" : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> active contacts will receive this.</>}</p>}
       </section>
 
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">Message (approved template)</p>
         <div className="grid grid-cols-[1fr_7rem] gap-2">
           <input className={inp} list="tpls" placeholder="template name" value={templateName} onChange={e => setTemplateName(e.target.value)} />
@@ -299,7 +358,7 @@ function BroadcastNow() {
       {error && <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">{error}</div>}
       {result && <div className="bg-brand-green/10 border border-brand-green/40 rounded-lg px-4 py-3 text-sm text-brand-dark font-semibold">{result}</div>}
 
-      <button onClick={send} disabled={sending} className="w-full py-3 rounded-xl bg-brand-green text-brand-dark font-bold flex items-center justify-center gap-2 disabled:opacity-60">
+      <button onClick={send} disabled={sending} className="w-full py-3 rounded-card bg-brand-green text-brand-dark font-bold flex items-center justify-center gap-2 disabled:opacity-60">
         {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Send broadcast
       </button>
     </div>
@@ -376,12 +435,12 @@ function AssistantTab() {
       )}
 
       {/* Pipeline */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5">
+      <section className="bg-white rounded-card border border-line p-5">
         <p className="text-xs font-bold text-slate-400 uppercase mb-4">How a reply is produced</p>
         <div className="flex items-stretch gap-1 overflow-x-auto">
           {PIPELINE.map((s, i) => (
             <div key={s.title} className="flex items-stretch gap-1 shrink-0">
-              <div className="w-36 shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col gap-1.5">
+              <div className="w-36 shrink-0 rounded-lg border border-line bg-slate-50 p-3 flex flex-col gap-1.5">
                 <div className="flex items-center gap-2 text-brand-dark font-bold text-sm">{s.icon}{s.title}</div>
                 <p className="text-[11px] leading-snug text-slate-500">{s.desc}</p>
               </div>
@@ -395,7 +454,7 @@ function AssistantTab() {
       <TestAssistantBox />
 
       {/* Knowledge base */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between">
           <p className="text-xs font-bold text-slate-400 uppercase">Knowledge base</p>
           <span className="text-xs text-slate-400">{docs.length} document{docs.length === 1 ? "" : "s"}</span>
@@ -422,12 +481,12 @@ function AssistantTab() {
       </section>
 
       {/* Conversations / Team Inbox */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <p className="text-xs font-bold text-slate-400 uppercase">Team inbox</p>
           <div className="flex gap-1.5">
             {([["all", "All"], ["needs_reply", "Needs reply"], ["escalated", "Escalated"], ["bot_off", "Human-handled"]] as const).map(([k, label]) => (
-              <button key={k} onClick={() => setInboxFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${inboxFilter === k ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>{label}</button>
+              <button key={k} onClick={() => setInboxFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${inboxFilter === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-500"}`}>{label}</button>
             ))}
           </div>
         </div>
@@ -444,7 +503,7 @@ function AssistantTab() {
                 <p className="text-[11px] text-slate-500 truncate max-w-md">{c.lastMessage ?? "—"}</p>
                 {((c.labels?.length ?? 0) > 0 || c.assignedTo) && (
                   <p className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                    {c.assignedTo && <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-600"><UserCheck className="w-3 h-3" />{c.assignedTo}</span>}
+                    {c.assignedTo && <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-brand-700"><UserCheck className="w-3 h-3" />{c.assignedTo}</span>}
                     {c.labels?.map(l => <span key={l} className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500">{l}</span>)}
                   </p>
                 )}
@@ -522,7 +581,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={onClose}>
       <div className="w-full max-w-md bg-white h-full flex flex-col shadow-xl" onClick={e => e.stopPropagation()}>
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-line flex items-center justify-between">
           <div className="min-w-0">
             <p className="font-bold text-brand-dark truncate">{conv?.name || conv?.phone || "Conversation"}</p>
             {conv && <p className="font-mono text-[11px] text-slate-400">{conv.phone}</p>}
@@ -533,9 +592,9 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
         {conv && (
           <div className="px-5 py-3 border-b border-slate-100 flex items-center gap-2 flex-wrap text-xs">
             <span className={statusBadge(conv.status)}>{conv.status}</span>
-            <button disabled={busy} onClick={() => act({ action: "bot", enabled: !conv.botEnabled })} className="px-2 py-1 rounded-lg border border-slate-200 font-semibold text-slate-600">{conv.botEnabled ? "Turn bot off" : "Turn bot on"}</button>
+            <button disabled={busy} onClick={() => act({ action: "bot", enabled: !conv.botEnabled })} className="px-2 py-1 rounded-lg border border-line font-semibold text-slate-600">{conv.botEnabled ? "Turn bot off" : "Turn bot on"}</button>
             {conv.status !== "escalated" && <button disabled={busy} onClick={() => act({ action: "status", status: "escalated" })} className="px-2 py-1 rounded-lg border border-red-200 text-red-600 font-semibold">Escalate</button>}
-            {conv.status !== "active" && <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} className="px-2 py-1 rounded-lg border border-slate-200 text-slate-600 font-semibold">Mark active</button>}
+            {conv.status !== "active" && <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} className="px-2 py-1 rounded-lg border border-line text-slate-600 font-semibold">Mark active</button>}
           </div>
         )}
 
@@ -550,7 +609,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
                 </span>
               ))}
               <input
-                className="border border-slate-200 rounded-full px-2 py-0.5 text-[11px] w-24 focus:outline-none focus:border-brand-dark"
+                className="border border-line rounded-full px-2 py-0.5 text-[11px] w-24 focus:outline-none focus:border-brand-dark"
                 placeholder="+ label" value={labelInput} onChange={e => setLabelInput(e.target.value)}
                 onKeyDown={e => { if (e.key === "Enter" && labelInput.trim()) { act({ action: "labels", labels: [...(conv.labels ?? []), labelInput.trim()] }); setLabelInput(""); } }}
               />
@@ -558,17 +617,17 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
             <div className="flex items-center gap-1.5 flex-wrap">
               <UserCheck className="w-3.5 h-3.5 text-slate-400" />
               <input
-                className="border border-slate-200 rounded-full px-2 py-0.5 text-[11px] w-44 focus:outline-none focus:border-brand-dark"
+                className="border border-line rounded-full px-2 py-0.5 text-[11px] w-44 focus:outline-none focus:border-brand-dark"
                 placeholder="assign to (name/email)" value={assignInput} onChange={e => setAssignInput(e.target.value)}
                 onKeyDown={e => { if (e.key === "Enter") act({ action: "assign", assignedTo: assignInput.trim() || null }); }}
               />
               {conv.assignedTo && <button disabled={busy} onClick={() => { act({ action: "assign", assignedTo: null }); setAssignInput(""); }} className="text-slate-400 hover:text-red-500 font-bold">unassign</button>}
               {aiAgents.length > 0 && (
                 <span className="flex items-center gap-1 ml-auto">
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                  <Sparkles className="w-3.5 h-3.5 text-brand-500" />
                   <select
                     disabled={busy}
-                    className="border border-slate-200 rounded-full px-2 py-0.5 text-[11px] focus:outline-none focus:border-indigo-500"
+                    className="border border-line rounded-full px-2 py-0.5 text-[11px] focus:outline-none focus:border-brand-700"
                     value={conv.agentId ?? ""}
                     onChange={e => act({ action: "agent", agentId: e.target.value || null })}
                     title="AI agent answering this conversation"
@@ -584,7 +643,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2 bg-slate-50">
           {messages.map(m => (
-            <div key={m.id} className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-white border border-slate-200 self-start" : "bg-brand-green/20 ml-auto"}`}>
+            <div key={m.id} className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-white border border-line self-start" : "bg-brand-green/20 ml-auto"}`}>
               <p className="whitespace-pre-wrap break-words">{m.body}</p>
               <p className="text-[10px] text-slate-400 mt-1">{m.source}{m.role === "assistant" && m.source === "bot" ? " · AI" : ""} · {new Date(m.createdAt).toLocaleTimeString()}</p>
             </div>
@@ -592,7 +651,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
           {messages.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No messages.</p>}
         </div>
 
-        <div className="px-5 py-3 border-t border-slate-200 space-y-2">
+        <div className="px-5 py-3 border-t border-line space-y-2">
           {actError && (
             <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
               ⚠ {actError}{/Invalid OAuth|access token|credentials not configured/i.test(actError) ? " — WhatsApp (Meta) credentials are not set yet, so messages can't actually send. See the Home tab checklist." : ""}
@@ -601,7 +660,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
           {showQuick && quickReplies.length > 0 && (
             <div className="flex gap-1.5 flex-wrap max-h-24 overflow-y-auto">
               {quickReplies.map(q => (
-                <button key={q.id} onClick={() => { setReply(q.body); setShowQuick(false); }} title={q.body} className="px-2 py-1 rounded-full border border-slate-200 text-[11px] font-bold text-slate-600 hover:border-brand-dark">/{q.shortcut}</button>
+                <button key={q.id} onClick={() => { setReply(q.body); setShowQuick(false); }} title={q.body} className="px-2 py-1 rounded-full border border-line text-[11px] font-bold text-slate-600 hover:border-brand-dark">/{q.shortcut}</button>
               ))}
             </div>
           )}
@@ -609,7 +668,7 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
             <div className="flex gap-1.5 flex-wrap">
               {aiPrompts.length === 0 && <p className="text-[11px] text-slate-400">No AI prompts yet — add them in the AI Hub tab.</p>}
               {aiPrompts.map(p => (
-                <button key={p.id} onClick={() => applyAssist(p.id)} disabled={assisting || !reply.trim()} className="px-2 py-1 rounded-full border border-indigo-300 text-[11px] font-bold text-indigo-600 hover:bg-indigo-50 disabled:opacity-40">✨ {p.name}</button>
+                <button key={p.id} onClick={() => applyAssist(p.id)} disabled={assisting || !reply.trim()} className="px-2 py-1 rounded-full border border-brand-100 text-[11px] font-bold text-brand-700 hover:bg-brand-50 disabled:opacity-40">✨ {p.name}</button>
               ))}
             </div>
           )}
@@ -624,10 +683,10 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
             <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type a manual reply… (type / for quick replies)" value={reply}
               onChange={e => { setReply(e.target.value); if (e.target.value === "/") setShowQuick(true); }}
               onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }} />
-            <button onClick={() => setShowQuick(s => !s)} title="Quick replies (canned responses)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showQuick ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>⚡</button>
-            <button onClick={() => setShowAssist(s => !s)} disabled={assisting} title="AI assist (rewrite draft)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showAssist ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-200 text-slate-500"}`}>{assisting ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨"}</button>
-            <button onClick={() => setShowButtons(s => !s)} title="Add quick-reply buttons" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showButtons ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-500"}`}>⊞</button>
-            <button onClick={sendReply} disabled={busy || !reply.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}</button>
+            <button onClick={() => setShowQuick(s => !s)} title="Quick replies (canned responses)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showQuick ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-500"}`}>⚡</button>
+            <button onClick={() => setShowAssist(s => !s)} disabled={assisting} title="AI assist (rewrite draft)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showAssist ? "border-brand-700 bg-brand-700 text-white" : "border-line text-slate-500"}`}>{assisting ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨"}</button>
+            <button onClick={() => setShowButtons(s => !s)} title="Add quick-reply buttons" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showButtons ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-500"}`}>⊞</button>
+            <button onClick={sendReply} disabled={busy || !reply.trim()} className="px-3 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}</button>
           </div>
         </div>
       </div>
@@ -668,7 +727,7 @@ function KbAddForm({ onAdded, disabled }: { onAdded: () => void; disabled: boole
     <div className="space-y-2">
       <div className="flex gap-2">
         {(["file", "text", "url"] as const).map(m => (
-          <button key={m} onClick={() => setMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${mode === m ? "border-brand-dark bg-brand-dark text-white" : "border-slate-200 text-slate-600"}`}>
+          <button key={m} onClick={() => setMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${mode === m ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>
             {m === "file" ? "PDF / Word" : m === "text" ? "Text" : "URL"}
           </button>
         ))}
@@ -678,11 +737,11 @@ function KbAddForm({ onAdded, disabled }: { onAdded: () => void; disabled: boole
       {mode === "url" && <input className={`${inp} w-full`} placeholder="https://yourbusiness.com/faq" value={url} onChange={e => setUrl(e.target.value)} />}
       <div className="flex items-center gap-3">
         {mode === "file"
-          ? <label className={`flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold cursor-pointer ${busy || disabled ? "opacity-60 pointer-events-none" : ""}`}>
+          ? <label className={`flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold cursor-pointer ${busy || disabled ? "opacity-60 pointer-events-none" : ""}`}>
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Upload & ingest
               <input type="file" accept=".pdf,.doc,.docx,.txt,.md" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) submit(f); e.currentTarget.value = ""; }} />
             </label>
-          : <button onClick={() => submit()} disabled={busy || disabled} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Add & ingest</button>}
+          : <button onClick={() => submit()} disabled={busy || disabled} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Add & ingest</button>}
         {msg && <span className="text-xs text-slate-500">{msg}</span>}
       </div>
     </div>
@@ -708,11 +767,11 @@ function TestAssistantBox() {
   }
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1.5"><FlaskConical className="w-3.5 h-3.5" /> Test the assistant (no message is sent)</p>
       <div className="flex gap-2">
         <input className={`${inp} flex-1`} placeholder="Ask like a customer would… e.g. What are your pricing plans?" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === "Enter") run(); }} />
-        <button onClick={run} disabled={busy || !q.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+        <button onClick={run} disabled={busy || !q.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />} Test
         </button>
       </div>
@@ -850,7 +909,7 @@ function TplPreview({ mode, headerType, headerText, headerExample, headerPreview
     </div>
   );
   return (
-    <div className="bg-[#e5ddd5] rounded-xl p-4 sticky top-4">
+    <div className="bg-[#e5ddd5] rounded-card p-4 sticky top-4">
       <p className="text-[10px] font-bold text-slate-600 uppercase mb-2">Live preview</p>
       <div className="bg-white rounded-lg shadow-sm overflow-hidden max-w-[270px]">
         {mode === "standard" && headerType !== "NONE" && (
@@ -1056,7 +1115,7 @@ function TemplatesTab() {
     .sort((a, b) => Number(favs.includes(b.name)) - Number(favs.includes(a.name)));
 
   const segBtn = (active: boolean) =>
-    `px-3 py-1.5 rounded-lg text-xs font-bold ${active ? "bg-brand-dark text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"}`;
+    `px-3 py-1.5 rounded-lg text-xs font-bold ${active ? "bg-brand-700 text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"}`;
 
   return (
     <div className="max-w-5xl space-y-5">
@@ -1066,10 +1125,10 @@ function TemplatesTab() {
           <p className="text-sm text-slate-500">Build templates per Meta&apos;s guidelines — text, media headers, buttons, or carousels. Only APPROVED templates can be broadcast.</p>
         </div>
         <div className="flex gap-2 shrink-0">
-          <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-dark/5">
+          <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync Status
           </button>
-          <button onClick={() => setShowBuilder(v => !v)} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2">
+          <button onClick={() => setShowBuilder(v => !v)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
             {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {showBuilder ? "Close" : "New"}
           </button>
         </div>
@@ -1078,7 +1137,7 @@ function TemplatesTab() {
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
 
       {showBuilder && <div className="grid lg:grid-cols-[1fr_310px] gap-5 items-start">
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <section className="bg-white rounded-card border border-line p-5 space-y-4">
           <div className="flex items-center justify-between">
             <p className="text-xs font-bold text-slate-400 uppercase">New template</p>
             <div className="flex gap-1.5">
@@ -1137,12 +1196,12 @@ function TemplatesTab() {
               <p className="text-xs font-bold text-slate-400 uppercase">Buttons <span className="font-normal normal-case">(up to 10 — max 2 URL, 1 phone)</span></p>
               <TplButtonEditor btns={buttons} max={10} onChange={setButtons} />
               {buttons.some(b => b.type === "URL") && (
-                <div className="flex items-start gap-3 bg-violet-50 border border-violet-200 rounded-lg px-3 py-2.5">
+                <div className="flex items-start gap-3 bg-brand-50 border border-brand-100 rounded-lg px-3 py-2.5">
                   <label className="flex items-center gap-2 shrink-0 cursor-pointer pt-0.5">
-                    <input type="checkbox" checked={clickTracking} onChange={e => setClickTracking(e.target.checked)} className="accent-violet-600" />
-                    <span className="text-xs font-bold text-violet-700 flex items-center gap-1"><MousePointerClick className="w-3.5 h-3.5" />Enable Click Tracking</span>
+                    <input type="checkbox" checked={clickTracking} onChange={e => setClickTracking(e.target.checked)} className="accent-brand-700" />
+                    <span className="text-xs font-bold text-brand-700 flex items-center gap-1"><MousePointerClick className="w-3.5 h-3.5" />Enable Click Tracking</span>
                   </label>
-                  <p className="text-[11px] text-violet-500">
+                  <p className="text-[11px] text-brand-700">
                     To track clicks we send users a link of the format {(process.env.NEXT_PUBLIC_SITE_URL || "https://your-domain").replace(/\/$/, "")}/r/xxxx which redirects to your URL on click. Click stats show on the campaign dashboard.
                   </p>
                 </div>
@@ -1154,7 +1213,7 @@ function TemplatesTab() {
             <div className="space-y-3">
               <p className="text-xs font-bold text-slate-400 uppercase">Cards ({cards.length}/10) <span className="font-normal normal-case">— Meta requires every card to have the same structure</span></p>
               {cards.map((c, i) => (
-                <div key={i} className="border border-slate-200 rounded-lg p-3 space-y-2 bg-slate-50/60">
+                <div key={i} className="border border-line rounded-lg p-3 space-y-2 bg-slate-50/60">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-bold text-slate-500">Card {i + 1}</p>
                     <div className="flex items-center gap-2">
@@ -1184,7 +1243,7 @@ function TemplatesTab() {
           )}
 
           <div className="flex items-center gap-3 pt-1">
-            <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+            <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Submit to Meta for approval
             </button>
             {msg && <span className="text-xs text-slate-500">{msg}</span>}
@@ -1198,7 +1257,7 @@ function TemplatesTab() {
         />
       </div>}
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="bg-white rounded-card border border-line overflow-hidden">
         <div className="px-4 pt-4 space-y-3">
           <input className={`${inp} w-full max-w-sm`} placeholder="Search templates (status, name etc.)" value={query} onChange={e => setQuery(e.target.value)} />
           <div className="flex gap-6 text-sm font-semibold border-b border-slate-100">
@@ -1223,7 +1282,7 @@ function TemplatesTab() {
                 {t.status === "REJECTED" && t.rejected_reason && <p className="text-[11px] text-red-500 truncate">Rejected: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}</p>}
               </div>
               <span className="w-24 shrink-0 text-[11px] font-bold text-slate-400 uppercase">{t.category}</span>
-              <span className={`w-24 shrink-0 text-[11px] font-bold ${t.status === "APPROVED" ? "text-emerald-600" : ACTIONABLE.includes(t.status) ? "text-red-500" : "text-amber-500"}`}>{t.status}</span>
+              <span className={`w-24 shrink-0 text-[11px] font-bold ${t.status === "APPROVED" ? "text-brand-600" : ACTIONABLE.includes(t.status) ? "text-red-500" : "text-amber-500"}`}>{t.status}</span>
               <span className="w-20 shrink-0 text-[11px] font-bold text-slate-500 uppercase">{tplType(t)}</span>
               <span className="w-16 shrink-0 text-[11px] text-slate-400">{t.language}</span>
               <div className="flex-1" />
@@ -1265,48 +1324,66 @@ function AnalyticsTab() {
   const pct = (n: number, d: number) => (d > 0 ? `${Math.round((n / d) * 100)}%` : "—");
   const maxDay = Math.max(1, ...(data?.daily ?? []).map(d => d.sent));
 
-  const cards: { label: string; value: string; sub?: string }[] = data ? [
-    { label: "Active contacts", value: data.contacts.active.toLocaleString(), sub: `${data.contacts.optedOut} opted out` },
-    { label: "Sent today", value: data.messaging.sentToday.toLocaleString(), sub: `cap ${process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900"}` },
-    { label: "Delivery rate", value: pct(data.messaging.totals.delivered, data.messaging.totals.sent), sub: `${data.messaging.totals.delivered.toLocaleString()} delivered (14d)` },
-    { label: "Read rate", value: pct(data.messaging.totals.read, data.messaging.totals.sent), sub: `${data.messaging.totals.read.toLocaleString()} read (14d)` },
-    { label: "Campaigns", value: data.campaigns.total.toLocaleString(), sub: `${data.campaigns.automations} automations` },
-    { label: "Conversations", value: data.conversations.total.toLocaleString(), sub: `${data.conversations.escalated} escalated · ${data.conversations.needsReply} awaiting` },
-    { label: "Failed (14d)", value: data.messaging.totals.failed.toLocaleString() },
-    { label: "KB documents", value: data.kb.documents.toLocaleString(), sub: `${data.kb.ready} ready` },
+  // Secondary KPIs (the first metric is the green hero card below).
+  const cards: { label: string; value: string; sub?: string; icon: React.ReactNode }[] = data ? [
+    { label: "Sent today", value: data.messaging.sentToday.toLocaleString(), sub: `cap ${process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900"}`, icon: <Send className="w-[18px] h-[18px]" /> },
+    { label: "Delivery rate", value: pct(data.messaging.totals.delivered, data.messaging.totals.sent), sub: `${data.messaging.totals.delivered.toLocaleString()} delivered (14d)`, icon: <CircleCheck className="w-[18px] h-[18px]" /> },
+    { label: "Read rate", value: pct(data.messaging.totals.read, data.messaging.totals.sent), sub: `${data.messaging.totals.read.toLocaleString()} read (14d)`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
+    { label: "Campaigns", value: data.campaigns.total.toLocaleString(), sub: `${data.campaigns.automations} automations`, icon: <Send className="w-[18px] h-[18px]" /> },
+    { label: "Conversations", value: data.conversations.total.toLocaleString(), sub: `${data.conversations.escalated} escalated · ${data.conversations.needsReply} awaiting`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
+    { label: "Failed (14d)", value: data.messaging.totals.failed.toLocaleString(), icon: <AlertTriangle className="w-[18px] h-[18px]" /> },
+    { label: "KB documents", value: data.kb.documents.toLocaleString(), sub: `${data.kb.ready} ready`, icon: <Database className="w-[18px] h-[18px]" /> },
   ] : [];
 
   return (
-    <div className="max-w-4xl space-y-5">
-      <h2 className="text-xl font-extrabold text-brand-dark">Analytics</h2>
-      {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
+    <div className="max-w-5xl space-y-5">
+      <div>
+        <h2 className="text-xl font-semibold text-ink-900">Overview</h2>
+        <p className="text-[13px] text-ink-400">Messaging performance across your WhatsApp platform</p>
+      </div>
+      {notice && <div className="bg-amber-50 border border-amber-200 rounded-control px-4 py-3 text-sm text-amber-800">{notice}</div>}
       {data && (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {/* Green hero card — the one signature green surface per the brief. */}
+            <div className="relative overflow-hidden rounded-card p-5 bg-gradient-to-br from-brand-600 to-brand-900 text-white">
+              <div className="flex items-center justify-between">
+                <div className="w-9 h-9 rounded-control bg-white/15 flex items-center justify-center"><Users className="w-[18px] h-[18px]" /></div>
+              </div>
+              <p className="text-[28px] font-bold mt-3 leading-none tnum">{data.contacts.active.toLocaleString()}</p>
+              <p className="text-[13px] font-medium text-white/80 mt-1.5">Active contacts</p>
+              <p className="text-[11px] text-white/60 mt-0.5">{data.contacts.optedOut.toLocaleString()} opted out</p>
+            </div>
             {cards.map(c => (
-              <div key={c.label} className="bg-white rounded-xl border border-slate-200 p-4">
-                <p className="text-[11px] font-bold text-slate-400 uppercase">{c.label}</p>
-                <p className="text-2xl font-extrabold text-brand-dark mt-1">{c.value}</p>
-                {c.sub && <p className="text-[11px] text-slate-400 mt-0.5">{c.sub}</p>}
+              <div key={c.label} className="bg-white rounded-card border border-line p-5 transition-colors hover:border-[#D4D4D8]">
+                <div className="w-9 h-9 rounded-control bg-brand-50 text-brand-700 flex items-center justify-center">{c.icon}</div>
+                <p className="text-[28px] font-bold text-ink-900 mt-3 leading-none tnum tracking-[-0.02em]">{c.value}</p>
+                <p className="text-[13px] font-medium text-ink-600 mt-1.5">{c.label}</p>
+                {c.sub && <p className="text-[11px] text-ink-400 mt-0.5">{c.sub}</p>}
               </div>
             ))}
           </div>
 
-          <section className="bg-white rounded-xl border border-slate-200 p-5">
-            <p className="text-xs font-bold text-slate-400 uppercase mb-4">Messages sent — last 14 days</p>
+          <section className="bg-white rounded-card border border-line p-5">
+            <p className="text-sm font-semibold text-ink-900 mb-4">Messages sent <span className="font-normal text-ink-400">— last 14 days</span></p>
             <div className="flex items-end gap-1.5 h-36">
-              {data.daily.map(d => (
-                <div key={d.date} className="flex-1 flex flex-col items-center gap-1 group" title={`${d.date}: ${d.sent} sent, ${d.delivered} delivered, ${d.read} read, ${d.failed} failed`}>
-                  <span className="text-[9px] text-slate-400 opacity-0 group-hover:opacity-100">{d.sent}</span>
-                  <div className="w-full bg-brand-green/70 rounded-t" style={{ height: `${Math.max(2, (d.sent / maxDay) * 110)}px` }} />
-                  <span className="text-[9px] text-slate-400">{d.date.slice(5)}</span>
-                </div>
-              ))}
+              {data.daily.map(d => {
+                const h = Math.max(2, (d.sent / maxDay) * 110);
+                const peak = d.sent === maxDay && maxDay > 1;
+                return (
+                  <div key={d.date} className="flex-1 flex flex-col items-center gap-1 group" title={`${d.date}: ${d.sent} sent, ${d.delivered} delivered, ${d.read} read, ${d.failed} failed`}>
+                    <span className="text-[9px] text-ink-400 opacity-0 group-hover:opacity-100">{d.sent}</span>
+                    {/* Inactive bars: faded green gradient; peak bar: solid deep green. */}
+                    <div className={`w-full rounded-t-md ${peak ? "bg-gradient-to-b from-brand-700 to-brand-900" : "bg-gradient-to-b from-brand-100 to-brand-50"}`} style={{ height: `${h}px` }} />
+                    <span className="text-[9px] text-ink-400">{d.date.slice(5)}</span>
+                  </div>
+                );
+              })}
             </div>
           </section>
         </>
       )}
-      {!data && !notice && <p className="text-center text-slate-400 text-sm py-8">Loading…</p>}
+      {!data && !notice && <p className="text-center text-ink-400 text-sm py-8">Loading…</p>}
     </div>
   );
 }
@@ -1525,7 +1602,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         </button>
         <div className="flex-1" />
         <button onClick={broadcastSelected} disabled={selected.size === 0}
-          className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-40">
+          className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-40">
           <Send className="w-4 h-4" /> BROADCAST{selected.size > 0 ? ` (${selected.size})` : ""}
         </button>
         <button onClick={() => { setShowAdd(v => !v); setShowImport(false); }} className={toolbarBtn}><Plus className="w-4 h-4" /> Add Contact</button>
@@ -1534,11 +1611,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </div>
 
       {showFilter && (() => {
-        const chip = "px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-500 hover:bg-slate-50";
+        const chip = "px-2.5 py-1.5 rounded-lg border border-line text-xs font-semibold text-slate-500 hover:bg-slate-50";
         const dateVal = (s: string) => (s ? s.slice(0, 10) : "");
         const endOfDay = (d: string) => (d ? `${d}T23:59:59` : "");
         return (
-          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+          <div className="bg-white rounded-card border border-line p-5 space-y-4">
             <div>
               <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
                 Last Seen
@@ -1603,7 +1680,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 </select>
               </div>
               <div className="flex-1" />
-              <button onClick={() => setApplied(adv)} className="px-5 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold">Apply</button>
+              <button onClick={() => setApplied(adv)} className="px-5 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Apply</button>
               <button onClick={() => { setAdv(EMPTY_ADV); setApplied(EMPTY_ADV); setTagFilter(""); setStatusFilter("all"); }}
                 className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-red-500">Clear All</button>
             </div>
@@ -1612,22 +1689,22 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       })()}
 
       {showAdd && (
-        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-end gap-2 flex-wrap">
+        <div className="bg-white rounded-card border border-line p-4 flex items-end gap-2 flex-wrap">
           <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Mobile *</p><input className={inp} placeholder="919876543210" value={addPhone} onChange={e => setAddPhone(e.target.value)} /></div>
           <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Name</p><input className={inp} placeholder="Asha Verma" value={addName} onChange={e => setAddName(e.target.value)} /></div>
           <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tags</p><input className={inp} placeholder="leads; webinar-june" value={addTags} onChange={e => setAddTags(e.target.value)} /></div>
-          <button onClick={addContact} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+          <button onClick={addContact} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
             {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save
           </button>
         </div>
       )}
 
       {showImport && (
-        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+        <div className="bg-white rounded-card border border-line p-4 space-y-3">
           <p className="text-[11px] font-bold text-slate-400 uppercase">Bulk import — upload a CSV, columns are mapped automatically</p>
           {!csvPreview ? (
             <>
-              <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-xl py-8 cursor-pointer hover:border-brand-dark/50 hover:bg-slate-50"
+              <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-card py-8 cursor-pointer hover:border-brand-dark/50 hover:bg-slate-50"
                 onDragOver={e => e.preventDefault()}
                 onDrop={e => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) onCsvFile(f); }}>
                 <UploadCloud className="w-8 h-8 text-slate-300" />
@@ -1661,7 +1738,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   </tbody>
                 </table>
               </div>
-              <button onClick={() => importRows(csvPreview.rows)} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+              <button onClick={() => importRows(csvPreview.rows)} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
                 {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Import {csvPreview.rows.length.toLocaleString()} contacts
               </button>
             </div>
@@ -1671,7 +1748,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       {msg && <p className="text-xs text-slate-500">{msg}</p>}
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="bg-white rounded-card border border-line overflow-hidden">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-slate-500 text-left">
             <tr>
@@ -1692,7 +1769,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <td className="px-3 py-2.5 font-mono text-xs">{c.phone}</td>
                 <td className="px-3 py-2.5">
                   <div className="flex gap-1 flex-wrap">
-                    {c.tags.slice(0, 3).map(t => <span key={t} className="px-2 py-0.5 rounded-full bg-pink-100 text-pink-700 text-[11px] font-semibold">{t}</span>)}
+                    {c.tags.slice(0, 3).map(t => <span key={t} className="px-2 py-0.5 rounded-full bg-brand-100 text-brand-700 text-[11px] font-semibold">{t}</span>)}
                     {c.tags.length > 3 && <span className="text-[11px] text-slate-400">+{c.tags.length - 3}</span>}
                   </div>
                 </td>
@@ -1736,7 +1813,7 @@ function Donut({ pct, label }: { pct: number; label: string }) {
     <div className="relative w-32 h-32">
       <svg viewBox="0 0 110 110" className="w-32 h-32 -rotate-90">
         <circle cx="55" cy="55" r={r} fill="none" stroke="#e2e8f0" strokeWidth="14" />
-        <circle cx="55" cy="55" r={r} fill="none" stroke="#8b5cf6" strokeWidth="14" strokeLinecap="round"
+        <circle cx="55" cy="55" r={r} fill="none" stroke="#15803D" strokeWidth="14" strokeLinecap="round"
           strokeDasharray={`${(Math.min(100, Math.max(0, pct)) / 100) * c} ${c}`} />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -1767,9 +1844,9 @@ function PerDayChart({ days }: { days: DayPoint[] }) {
             <text x={PX - 5} y={y(maxY * g) + 3} textAnchor="end" fontSize="9" fill="#94a3b8">{Math.round(maxY * g)}</text>
           </g>
         ))}
-        <path d={area} fill="#8b5cf6" opacity="0.25" />
-        <path d={path("clicked")} fill="none" stroke="#8b5cf6" strokeWidth="2" />
-        <path d={path("read")} fill="none" stroke="#38bdf8" strokeWidth="1.5" strokeDasharray="4 3" />
+        <path d={area} fill="#15803D" opacity="0.25" />
+        <path d={path("clicked")} fill="none" stroke="#15803D" strokeWidth="2" />
+        <path d={path("read")} fill="none" stroke="#22C55E" strokeWidth="1.5" strokeDasharray="4 3" />
         {days.map((d, i) => i % labelEvery === 0 ? (
           <text key={d.date} x={x(i)} y={H - 8} textAnchor="middle" fontSize="9" fill="#94a3b8">
             {new Date(d.date).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
@@ -1777,8 +1854,8 @@ function PerDayChart({ days }: { days: DayPoint[] }) {
         ) : null)}
       </svg>
       <div className="flex justify-center gap-5 text-[11px] text-slate-500 mt-1">
-        <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-violet-500 inline-block" /> clicked</span>
-        <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-sky-400 inline-block" /> read</span>
+        <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-brand-700 inline-block" /> clicked</span>
+        <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-brand-500 inline-block" /> read</span>
       </div>
     </div>
   );
@@ -1839,34 +1916,34 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
         {!stats ? <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-slate-300" /></div> : (
           <>
-            <div className="bg-white rounded-xl border border-slate-200 px-2 py-3 flex flex-wrap">
+            <div className="bg-white rounded-card border border-line px-2 py-3 flex flex-wrap">
               {tiles.map(t => (
-                <div key={t.label} className={`px-4 py-1.5 text-center border-b-2 ${t.hot ? "border-violet-500 bg-violet-50 rounded-t-lg" : "border-transparent"}`}>
+                <div key={t.label} className={`px-4 py-1.5 text-center border-b-2 ${t.hot ? "border-brand-700 bg-brand-50 rounded-t-lg" : "border-transparent"}`}>
                   <p className="text-sm font-extrabold text-brand-dark">{t.pct}% <span className="font-normal text-slate-400 text-xs">({t.n.toLocaleString()})</span></p>
-                  <p className={`text-[11px] font-semibold flex items-center justify-center gap-1 ${t.hot ? "text-violet-600" : "text-slate-400"}`}>{t.icon}{t.label}</p>
+                  <p className={`text-[11px] font-semibold flex items-center justify-center gap-1 ${t.hot ? "text-brand-700" : "text-slate-400"}`}>{t.icon}{t.label}</p>
                 </div>
               ))}
             </div>
 
             <div className="grid md:grid-cols-[1fr_200px] gap-5">
-              <div className="bg-white rounded-xl border border-slate-200 p-5 grid grid-cols-2 gap-x-6 gap-y-4">
+              <div className="bg-white rounded-card border border-line p-5 grid grid-cols-2 gap-x-6 gap-y-4">
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">Campaign name</p><p className="text-sm font-semibold text-brand-dark font-mono">{stats.info.templateName}</p></div>
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">Sent on</p><p className="text-sm font-semibold text-brand-dark">{new Date(stats.info.sentOn).toLocaleString()}</p></div>
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">CTA (URL)</p><p className="text-sm font-semibold text-brand-dark truncate">{stats.info.ctaUrl ?? "—"}</p></div>
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">Recipients</p><p className="text-sm font-semibold text-brand-dark">{stats.info.totalRecipients.toLocaleString()} · {stats.info.status}</p></div>
                 {!stats.info.clickTracking && <p className="col-span-2 text-[11px] text-slate-400">Click data appears for templates submitted with click tracking enabled.</p>}
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-center">
+              <div className="bg-white rounded-card border border-line p-4 flex items-center justify-center">
                 <Donut pct={total ? (stats.clicked / total) * 100 : 0} label="clicked" />
               </div>
             </div>
 
-            <div className="bg-white rounded-xl border border-slate-200 p-5">
+            <div className="bg-white rounded-card border border-line p-5">
               <p className="text-sm font-extrabold text-brand-dark mb-3">Audience (per day)</p>
               <PerDayChart days={stats.perDay} />
             </div>
 
-            <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
+            <div className="bg-white rounded-card border border-line p-5 space-y-2">
               <p className="text-sm font-extrabold text-brand-dark">Smart retargeting</p>
               {SEGMENTS.map(s => (
                 <div key={s.segment} className="flex items-center gap-3 text-xs">
@@ -1874,7 +1951,7 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   <span className="w-12 font-bold text-slate-600">{s.n}</span>
                   {s.n > 0 && (
                     <button disabled={retargeting} onClick={() => retarget(detailId, s.segment, s.label.toLowerCase())}
-                      className="px-2 py-0.5 rounded-full border border-brand-dark text-brand-dark font-bold hover:bg-brand-dark hover:text-white">
+                      className="px-2 py-0.5 rounded-full border border-brand-dark text-brand-dark font-bold hover:bg-brand-600 hover:text-white">
                       Retarget →
                     </button>
                   )}
@@ -1896,7 +1973,7 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </div>
       <div className="space-y-2">
         {campaigns.map(c => (
-          <button key={c.id} onClick={() => openDetail(c.id)} className="w-full bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between text-left hover:border-brand-dark/40">
+          <button key={c.id} onClick={() => openDetail(c.id)} className="w-full bg-white rounded-card border border-line p-4 flex items-center justify-between text-left hover:border-brand-dark/40">
             <div><p className="font-mono text-sm font-semibold text-brand-dark">{c.templateName}</p><p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()}</p></div>
             <div className="text-right text-xs text-slate-600 flex items-center gap-3">
               <div><span className="px-2 py-0.5 rounded-full bg-slate-100 font-semibold">{c.status}</span><p className="mt-1">{c.sentCount}/{c.totalRecipients} sent{c.failedCount ? ` · ${c.failedCount} failed` : ""}</p></div>
@@ -2020,12 +2097,12 @@ function ApiBroadcasting() {
           <h2 className="text-xl font-extrabold text-brand-dark">API broadcasting</h2>
           <p className="text-sm text-slate-500">Your systems fire one event — the rules you define here decide what gets sent, to whom, and when.</p>
         </div>
-        <button onClick={() => openEdit()} className="shrink-0 px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2"><Plus className="w-4 h-4" /> New rule</button>
+        <button onClick={() => openEdit()} className="shrink-0 px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2"><Plus className="w-4 h-4" /> New rule</button>
       </div>
 
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice} — apply migration <code className="font-mono">0012_api_rules.sql</code> in Supabase.</div>}
 
-      <section className="bg-slate-900 rounded-xl p-5 space-y-3">
+      <section className="bg-slate-900 rounded-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <p className="text-xs font-bold text-slate-400 uppercase">Endpoint — fire from your backend, CRM, or website</p>
           <button onClick={() => { navigator.clipboard.writeText(curl).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}
@@ -2033,14 +2110,14 @@ function ApiBroadcasting() {
             {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}{copied ? "Copied" : "Copy cURL"}
           </button>
         </div>
-        <pre className="text-[11px] leading-relaxed text-emerald-300 font-mono overflow-x-auto whitespace-pre">{curl}</pre>
+        <pre className="text-[11px] leading-relaxed text-brand-500 font-mono overflow-x-auto whitespace-pre">{curl}</pre>
         <p className="text-[11px] text-slate-400">
           Auth: <code className="text-slate-300">Bearer BROADCAST_API_KEY</code> (env). Everything inside <code className="text-slate-300">data</code> is available to rule conditions and template variables as <code className="text-slate-300">{"{{payload.field}}"}</code>.
         </p>
       </section>
 
       {editing && (
-        <section className="bg-white rounded-xl border-2 border-brand-dark/30 p-5 space-y-4">
+        <section className="bg-white rounded-card border-2 border-brand-dark/30 p-5 space-y-4">
           <p className="text-xs font-bold text-slate-400 uppercase">{editing.id ? "Edit rule" : "New rule"}</p>
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Rule name, e.g. Demo booked → confirmation" value={editing.name} onChange={e => setEd({ name: e.target.value })} />
@@ -2117,7 +2194,7 @@ function ApiBroadcasting() {
             </div>
             <div className="flex-1" />
             <div className="flex gap-2">
-              <button onClick={save} disabled={saving} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+              <button onClick={save} disabled={saving} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
                 {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save rule
               </button>
               <button onClick={() => setEditing(null)} className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
@@ -2129,7 +2206,7 @@ function ApiBroadcasting() {
 
       <div className="space-y-2">
         {rules.map(r => (
-          <div key={r.id} className={`bg-white rounded-xl border p-4 flex items-center gap-4 ${r.active ? "border-slate-200" : "border-slate-100 opacity-60"}`}>
+          <div key={r.id} className={`bg-white rounded-card border p-4 flex items-center gap-4 ${r.active ? "border-line" : "border-slate-100 opacity-60"}`}>
             <button onClick={() => toggleRule(r)} title={r.active ? "Deactivate" : "Activate"}
               className={`w-9 h-5 rounded-full relative transition-colors shrink-0 ${r.active ? "bg-brand-green" : "bg-slate-200"}`}>
               <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${r.active ? "left-4.5 right-0.5" : "left-0.5"}`} style={{ left: r.active ? "1.125rem" : "0.125rem" }} />
@@ -2145,21 +2222,21 @@ function ApiBroadcasting() {
                 {r.frequencyCapHours > 0 && ` · max 1/${r.frequencyCapHours}h`}
               </p>
             </div>
-            <button onClick={() => openEdit(r)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-500 hover:bg-slate-50 shrink-0">Edit</button>
+            <button onClick={() => openEdit(r)} className="px-3 py-1.5 rounded-lg border border-line text-xs font-bold text-slate-500 hover:bg-slate-50 shrink-0">Edit</button>
             <button onClick={() => removeRule(r.id!)} className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
           </div>
         ))}
         {rules.length === 0 && !notice && <p className="text-center text-slate-400 text-sm py-6">No rules yet — create one above, then fire the event from your system.</p>}
       </div>
 
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2"><FlaskConical className="w-4 h-4" /> Test an event (dry run — nothing is sent or queued)</p>
         <div className="grid grid-cols-2 gap-2">
           <input className={inp} placeholder="event, e.g. demo_booked" value={tEvent} onChange={e => setTEvent(e.target.value)} />
           <input className={inp} placeholder="phone, e.g. 919876543210" value={tPhone} onChange={e => setTPhone(e.target.value)} />
         </div>
         <textarea className={`${inp} w-full font-mono`} rows={3} placeholder='{"course": "Data Science"}' value={tData} onChange={e => setTData(e.target.value)} />
-        <button onClick={dryRun} disabled={tBusy} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+        <button onClick={dryRun} disabled={tBusy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
           {tBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FlaskConical className="w-4 h-4" />} Dry run
         </button>
         {tErr && <p className="text-xs text-red-500">{tErr}</p>}
@@ -2167,7 +2244,7 @@ function ApiBroadcasting() {
           <div className="space-y-2">
             {tResults.length === 0 && <p className="text-xs text-slate-400">No active rules listen to this event.</p>}
             {tResults.map((r, i) => (
-              <div key={i} className={`rounded-lg border px-3 py-2 text-xs ${r.outcome === "dry_run_match" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
+              <div key={i} className={`rounded-lg border px-3 py-2 text-xs ${r.outcome === "dry_run_match" ? "border-brand-100 bg-brand-50" : "border-amber-200 bg-amber-50"}`}>
                 <p className="font-bold text-slate-700">{r.rule} — {r.outcome === "dry_run_match" ? "✓ would send" : `skipped (${r.detail})`}</p>
                 {r.outcome === "dry_run_match" && (
                   <p className="text-slate-500 mt-0.5">
@@ -2214,7 +2291,7 @@ function AutomationsTab() {
         <p className="text-sm text-slate-500">Simple fixed-template triggers (welcome on contact added, legacy named events). For conditional sends with payload variables, windows and caps, use <b>API broadcasting</b>.</p>
       </div>
 
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">New automation</p>
         <div className="grid grid-cols-2 gap-2">
           <select className={inp} value={trigger} onChange={e => setTrigger(e.target.value)}>
@@ -2229,13 +2306,13 @@ function AutomationsTab() {
           <span className="text-xs font-semibold text-slate-500">Delay</span>
           <input type="number" min={0} className={`${inp} w-20`} value={delayValue} onChange={e => setDelayValue(parseInt(e.target.value || "0", 10))} />
           <select className={inp} value={delayUnit} onChange={e => setDelayUnit(e.target.value)}><option value="minutes">min</option><option value="hours">hours</option><option value="days">days</option></select>
-          <button onClick={add} disabled={saving} className="ml-auto px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">{saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save</button>
+          <button onClick={add} disabled={saving} className="ml-auto px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">{saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save</button>
         </div>
       </section>
 
       <div className="space-y-2">
         {list.map(a => (
-          <div key={a.id} className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between">
+          <div key={a.id} className="bg-white rounded-card border border-line p-4 flex items-center justify-between">
             <div><p className="text-sm font-semibold text-brand-dark">{a.autoSendTrigger}{a.triggerKey ? ` · ${a.triggerKey}` : ""}</p><p className="text-[11px] text-slate-400 font-mono">{a.templateName} · after {a.delayValue} {a.delayUnit}</p></div>
             <button onClick={() => disable(a.id)} className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
           </div>
@@ -2257,8 +2334,8 @@ function OptoutsTab() {
   return (
     <div className="max-w-xl space-y-4">
       <h2 className="text-xl font-extrabold text-brand-dark">Opt-outs</h2>
-      <div className="flex gap-2"><input className={`${inp} flex-1`} placeholder="phone to suppress" value={phone} onChange={e => setPhone(e.target.value)} /><button onClick={add} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold">Add</button></div>
-      <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100">
+      <div className="flex gap-2"><input className={`${inp} flex-1`} placeholder="phone to suppress" value={phone} onChange={e => setPhone(e.target.value)} /><button onClick={add} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Add</button></div>
+      <div className="bg-white rounded-card border border-line divide-y divide-slate-100">
         {list.map(o => <div key={o.phone} className="flex items-center justify-between px-4 py-2.5 text-sm"><span className="font-mono">{o.phone}</span><button onClick={() => remove(o.phone)} className="text-xs text-red-500 hover:underline">Remove</button></div>)}
         {list.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No opt-outs.</p>}
       </div>
@@ -2308,7 +2385,7 @@ function SettingsTab() {
       </div>
 
       {/* Welcome message */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <p className="text-xs font-bold text-slate-400 uppercase">Welcome message</p>
@@ -2316,7 +2393,7 @@ function SettingsTab() {
           </div>
           {welcome && (
             <button onClick={() => setWelcome({ ...welcome, enabled: !welcome.enabled })}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold ${welcome.enabled ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${welcome.enabled ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
               {welcome.enabled ? "ON" : "OFF"}
             </button>
           )}
@@ -2327,7 +2404,7 @@ function SettingsTab() {
       </section>
 
       {/* Away message */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <p className="text-xs font-bold text-slate-400 uppercase">Away message (outside working hours)</p>
@@ -2335,7 +2412,7 @@ function SettingsTab() {
           </div>
           {away && (
             <button onClick={() => setAway({ ...away, enabled: !away.enabled })}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold ${away.enabled ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${away.enabled ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
               {away.enabled ? "ON" : "OFF"}
             </button>
           )}
@@ -2354,12 +2431,12 @@ function SettingsTab() {
         ) : <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
       </section>
 
-      <button onClick={save} disabled={saving || !welcome || !away} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-60">
+      <button onClick={save} disabled={saving || !welcome || !away} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-60">
         {saving ? <Loader2 className="w-4 h-4 animate-spin inline" /> : savedAt && Date.now() - savedAt < 3000 ? "Saved ✓" : "Save messages"}
       </button>
 
       {/* Quick replies */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div>
           <p className="text-xs font-bold text-slate-400 uppercase">Quick replies (canned responses)</p>
           <p className="text-xs text-slate-500 mt-0.5">Available in the Team Inbox composer (⚡ or type /) and the CRM chat panel.</p>
@@ -2367,7 +2444,7 @@ function SettingsTab() {
         <div className="flex gap-2">
           <input className={`${inp} w-32`} placeholder="shortcut" value={qrShortcut} onChange={e => setQrShortcut(e.target.value)} />
           <input className={`${inp} flex-1`} placeholder="Reply text…" value={qrBody} onChange={e => setQrBody(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addQr(); }} />
-          <button onClick={addQr} disabled={!qrShortcut.trim() || !qrBody.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50"><Plus className="w-4 h-4" /></button>
+          <button onClick={addQr} disabled={!qrShortcut.trim() || !qrBody.trim()} className="px-3 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50"><Plus className="w-4 h-4" /></button>
         </div>
         <div className="divide-y divide-slate-100">
           {quickReplies.map(q => (
@@ -2425,11 +2502,11 @@ function FlowsTab() {
         <p className="text-sm text-slate-500">Drag-and-drop conversation flows triggered by keywords (e.g. &quot;hi&quot;, &quot;menu&quot;). Anything a flow can&apos;t handle falls through to the AI assistant — never a dead-end.</p>
       </div>
 
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">New flow</p>
         <div className="flex gap-2">
           <input className={inp + " flex-1"} placeholder="Flow name (e.g. Course enquiry menu)" value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === "Enter") create(); }} />
-          <button onClick={create} disabled={creating || !name.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50">
+          <button onClick={create} disabled={creating || !name.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
             {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : "Create & open builder"}
           </button>
         </div>
@@ -2437,15 +2514,15 @@ function FlowsTab() {
 
       <div className="space-y-2">
         {flows.map(f => (
-          <div key={f.id} className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+          <div key={f.id} className="bg-white rounded-card border border-line p-4 flex items-center justify-between gap-3">
             <button onClick={() => router.push(`/admin/flows/${f.id}`)} className="text-left min-w-0 flex-1">
               <p className="text-sm font-bold text-brand-dark">{f.name}</p>
               <p className="text-[11px] text-slate-400 truncate">
                 {f.triggerKeywords.length ? `triggers: ${f.triggerKeywords.join(", ")}` : "no trigger keywords yet"} · {(f.graph?.nodes?.length ?? 1) - 1} steps
               </p>
             </button>
-            <button onClick={() => toggle(f)} className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${f.active ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{f.active ? "● Active" : "○ Inactive"}</button>
-            <button onClick={() => router.push(`/admin/flows/${f.id}`)} className="px-3 py-1 rounded-lg border border-slate-200 text-[11px] font-bold text-slate-600 shrink-0">Edit</button>
+            <button onClick={() => toggle(f)} className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${f.active ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>{f.active ? "● Active" : "○ Inactive"}</button>
+            <button onClick={() => router.push(`/admin/flows/${f.id}`)} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-slate-600 shrink-0">Edit</button>
             <button onClick={() => remove(f.id)} className="p-1.5 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-4 h-4" /></button>
           </div>
         ))}
@@ -2518,18 +2595,18 @@ function AiHubTab() {
       </div>
 
       {/* Agents */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between">
           <p className="text-xs font-bold text-slate-400 uppercase">AI Agents — persona &amp; constraints</p>
           <div className="flex gap-2">
             <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tone: !tone }) }).then(r => r.json()); setTone(d.tone !== false); }}
               title="When ON, FAQ and cached answers are rewritten in the active agent's voice (language-matched) before sending."
-              className={`px-3 py-1.5 rounded-full text-xs font-bold ${tone ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${tone ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
               {tone === null ? "…" : tone ? "🎭 Persona tone ON" : "Persona tone OFF"}
             </button>
             <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto: !autoRoute }) }).then(r => r.json()); setAutoRoute(d.auto === true); }}
               title="When ON, each message is matched against every agent's routing keywords and the conversation switches to the best fit."
-              className={`px-3 py-1.5 rounded-full text-xs font-bold ${autoRoute ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500"}`}>
+              className={`px-3 py-1.5 rounded-full text-xs font-bold ${autoRoute ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
               {autoRoute === null ? "…" : autoRoute ? "⚡ Auto-routing ON" : "Auto-routing OFF"}
             </button>
           </div>
@@ -2537,12 +2614,12 @@ function AiHubTab() {
         {agents.map(a => (
           <div key={a.id} className="flex items-center justify-between gap-2 border border-slate-100 rounded-lg px-3 py-2">
             <div className="min-w-0">
-              <p className="text-sm font-bold text-brand-dark">{a.name} {a.active && <span className="text-[10px] font-bold text-emerald-600">● ACTIVE</span>}</p>
+              <p className="text-sm font-bold text-brand-dark">{a.name} {a.active && <span className="text-[10px] font-bold text-brand-600">● ACTIVE</span>}</p>
               <p className="text-[11px] text-slate-400 truncate">{a.description || "—"}</p>
             </div>
             <div className="flex gap-2 shrink-0">
-              {!a.active && <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...a, active: true }) }); load(); }} className="text-[11px] font-bold text-emerald-600 border border-emerald-200 rounded-lg px-2 py-1">Activate</button>}
-              <button onClick={() => setAgent(a)} className="text-[11px] font-bold text-slate-600 border border-slate-200 rounded-lg px-2 py-1">Edit</button>
+              {!a.active && <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...a, active: true }) }); load(); }} className="text-[11px] font-bold text-brand-600 border border-brand-100 rounded-lg px-2 py-1">Activate</button>}
+              <button onClick={() => setAgent(a)} className="text-[11px] font-bold text-slate-600 border border-line rounded-lg px-2 py-1">Edit</button>
               <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: a.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>
           </div>
@@ -2554,7 +2631,7 @@ function AiHubTab() {
           </div>
           <div className="flex gap-2">
             <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Describe the agent's job (used to auto-generate the persona prompt)…" value={agent.description} onChange={e => setAgent({ ...agent, description: e.target.value })} />
-            <button onClick={generatePersona} disabled={busy === "gen" || !agent.description.trim()} className="self-end px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold disabled:opacity-50">
+            <button onClick={generatePersona} disabled={busy === "gen" || !agent.description.trim()} className="self-end px-3 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold disabled:opacity-50">
               {busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨ Generate prompt"}
             </button>
           </div>
@@ -2563,7 +2640,7 @@ function AiHubTab() {
           <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"Constraints — e.g.\nYou must NOT: give predictions, discuss pricing unless asked, sound automated.\nYou SHOULD: keep replies under 30 words."} value={agent.constraintsText} onChange={e => setAgent({ ...agent, constraintsText: e.target.value })} />
           <textarea className={`${inp} w-full resize-none`} rows={2} placeholder="Product & service information (always available to the agent, on top of the knowledge base)" value={agent.productInfo} onChange={e => setAgent({ ...agent, productInfo: e.target.value })} />
           <div className="flex items-center gap-3">
-            <button onClick={saveAgent} disabled={busy === "agent" || !agent.name.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50">{agent.id ? "Update agent" : "Create agent"}</button>
+            <button onClick={saveAgent} disabled={busy === "agent" || !agent.name.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">{agent.id ? "Update agent" : "Create agent"}</button>
             <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={agent.active} onChange={e => setAgent({ ...agent, active: e.target.checked })} /> set active</label>
             {agent.id && <button onClick={() => setAgent(EMPTY_AGENT)} className="text-xs text-slate-400 font-bold">cancel edit</button>}
           </div>
@@ -2571,13 +2648,13 @@ function AiHubTab() {
       </section>
 
       {/* Functions */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <p className="text-xs font-bold text-slate-400 uppercase">AI Functions — structured data capture</p>
             <p className="text-[11px] text-slate-400 mt-0.5">The AI calls these mid-chat once it has the details: saves to contact attributes, optionally fires a webhook, optionally hands off.</p>
           </div>
-          <button onClick={() => setFn(EMPTY_FN)} className="px-3 py-1.5 rounded-lg bg-brand-dark text-white text-xs font-bold shrink-0"><Plus className="w-3.5 h-3.5 inline" /> Function</button>
+          <button onClick={() => setFn(EMPTY_FN)} className="px-3 py-1.5 rounded-lg bg-brand-700 text-white text-xs font-bold shrink-0"><Plus className="w-3.5 h-3.5 inline" /> Function</button>
         </div>
         {fns.map(f => (
           <div key={f.id} className="flex items-center justify-between gap-2 border border-slate-100 rounded-lg px-3 py-2">
@@ -2586,7 +2663,7 @@ function AiHubTab() {
               <p className="text-[11px] text-slate-400 truncate">{f.parameters.map(pm => pm.name).join(", ")}{f.webhookUrl ? " · webhook" : ""}</p>
             </div>
             <div className="flex gap-2 shrink-0">
-              <button onClick={() => setFn(f)} className="text-[11px] font-bold text-slate-600 border border-slate-200 rounded-lg px-2 py-1">Edit</button>
+              <button onClick={() => setFn(f)} className="text-[11px] font-bold text-slate-600 border border-line rounded-lg px-2 py-1">Edit</button>
               <button onClick={async () => { await fetch("/api/admin/ai/functions", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>
           </div>
@@ -2610,7 +2687,7 @@ function AiHubTab() {
             ))}
             <button onClick={() => setFn({ ...fn, parameters: [...fn.parameters, { name: "", description: "", required: false, saveToAttribute: "" }] })} className="text-[11px] font-bold text-brand-dark">+ parameter</button>
             <div className="flex items-center gap-3">
-              <button onClick={saveFn} disabled={busy === "fn" || !fn.name.trim()} className="px-4 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50">{fn.id ? "Update function" : "Create function"}</button>
+              <button onClick={saveFn} disabled={busy === "fn" || !fn.name.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">{fn.id ? "Update function" : "Create function"}</button>
               <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={fn.escalate} onChange={e => setFn({ ...fn, escalate: e.target.checked })} /> hand off to human after call</label>
               <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={fn.active} onChange={e => setFn({ ...fn, active: e.target.checked })} /> active</label>
               <button onClick={() => setFn(null)} className="text-xs text-slate-400 font-bold">cancel</button>
@@ -2620,20 +2697,20 @@ function AiHubTab() {
       </section>
 
       {/* Prompts */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div>
           <p className="text-xs font-bold text-slate-400 uppercase">AI Prompts — inbox assist</p>
           <p className="text-[11px] text-slate-400 mt-0.5">Rewrite tools your team applies to drafts in the Team Inbox composer (✨ button).</p>
         </div>
         <div className="flex gap-1.5 flex-wrap">
           {[["Friendly tone", "Rewrite the text in a warm, approachable, friendly tone, as if speaking to a friend."], ["Formal tone", "Rewrite the text in a polite, professional, formal tone."], ["Fix spelling & grammar", "Fix all spelling and grammar mistakes in the text without changing its meaning."], ["Translate to Hindi", "Translate the text to conversational Hindi written in Devanagari."], ["Translate to English", "Translate the text to natural English."], ["Shorten", "Rewrite the text to be as short as possible while keeping all key information."]].map(([n, p]) => (
-            <button key={n} onClick={() => { setPName(n); setPText(p); }} className="px-2.5 py-1 rounded-full border border-slate-200 text-[11px] font-bold text-slate-600 hover:border-brand-dark">{n}</button>
+            <button key={n} onClick={() => { setPName(n); setPText(p); }} className="px-2.5 py-1 rounded-full border border-line text-[11px] font-bold text-slate-600 hover:border-brand-dark">{n}</button>
           ))}
         </div>
         <div className="flex gap-2">
           <input className={`${inp} w-44`} placeholder="Name" value={pName} onChange={e => setPName(e.target.value)} />
           <input className={`${inp} flex-1`} placeholder="Instruction (e.g. Rewrite the text in a friendly tone…)" value={pText} onChange={e => setPText(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addPrompt(); }} />
-          <button onClick={addPrompt} disabled={!pName.trim() || !pText.trim()} className="px-3 py-2 rounded-lg bg-brand-dark text-white text-sm font-bold disabled:opacity-50"><Plus className="w-4 h-4" /></button>
+          <button onClick={addPrompt} disabled={!pName.trim() || !pText.trim()} className="px-3 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50"><Plus className="w-4 h-4" /></button>
         </div>
         <div className="divide-y divide-slate-100">
           {prompts.map(p => (
