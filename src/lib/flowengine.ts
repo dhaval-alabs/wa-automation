@@ -9,7 +9,7 @@
 //   nodes: [{ id, type, position:{x,y}, data:{...} }]
 //   edges: [{ id, source, sourceHandle?, target }]
 // Node types: start | message | buttons | list | media | ask | condition |
-//             product | handoff | end
+//             hours | tag | webhook | product | agent | handoff | end
 
 import { db } from "./supabase";
 import {
@@ -18,6 +18,7 @@ import {
 import {
   appendConvMessage, touchOutbound, setConversationStatus, setBotEnabled,
   setContactAttributes, getContactByPhone, claimReply, setConversationAgent,
+  addContactTag,
 } from "./store";
 
 export interface FlowNode {
@@ -151,6 +152,24 @@ function nextNode(g: FlowGraph, from: string, handle?: string): FlowNode | undef
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+type ListSection = { title: string; rows: { id: string; title: string; description?: string }[] };
+
+// The builder stores flat `rows`; older graphs may carry full `sections`.
+// Normalize to sections and enforce Meta's 10-row cap either way.
+function listSections(d: Record<string, unknown>): ListSection[] {
+  const fromSections = (d.sections as ListSection[]) ?? [];
+  if (fromSections.length) {
+    let budget = 10;
+    return fromSections.map(s => {
+      const rows = (s.rows ?? []).filter(r => r.title?.trim()).slice(0, Math.max(0, budget));
+      budget -= rows.length;
+      return { ...s, rows };
+    }).filter(s => s.rows.length > 0);
+  }
+  const rows = ((d.rows as { id: string; title: string; description?: string }[]) ?? []).filter(r => r.title?.trim()).slice(0, 10);
+  return rows.length ? [{ title: "", rows }] : [];
+}
+
 // Sends nodes starting at `node` until the flow waits for input or ends.
 // `menuNodeId`: the interactive node this run branched from — when the branch
 // dead-ends (no outgoing edge, no explicit End node), the session returns
@@ -186,9 +205,8 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         return true;
       }
       case "list": {
-        const sections = ((d.sections as { title: string; rows: { id: string; title: string; description?: string }[] }[]) ?? []);
-        const rows = sections.flatMap(s => s.rows ?? []);
-        if (rows.length === 0) { cur = nextNode(g, cur.id); continue; }
+        const sections = listSections(d);
+        if (sections.length === 0) { cur = nextNode(g, cur.id); continue; }
         await send.list(str(d.text) || "Pick one:", str(d.buttonText) || "Options", sections);
         await saveSession(convKey, flow.id, cur.id, {});
         return true;
@@ -212,6 +230,35 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
           match = str(d.op) === "contains" ? (want !== "" && val.includes(want)) : val === want;
         }
         cur = nextNode(g, cur.id, match ? "yes" : "no"); continue;
+      }
+      case "hours": {
+        // Business-hours branch (IST). Route 'open' inside the window, 'closed' outside.
+        const start = Number(d.start ?? 10), end = Number(d.end ?? 19);
+        const istHour = new Date(Date.now() + 5.5 * 3600_000).getUTCHours();
+        const open = start < end ? istHour >= start && istHour < end : istHour >= start || istHour < end;
+        cur = nextNode(g, cur.id, open ? "open" : "closed"); continue;
+      }
+      case "tag": {
+        if (isReal && str(d.tag)) await addContactTag(phone, str(d.tag)).catch(() => undefined);
+        cur = nextNode(g, cur.id); continue;
+      }
+      case "webhook": {
+        // Notify an external system (CRM, sheet, Zapier…) — fire-and-forget.
+        const url = str(d.url);
+        if (isReal && /^https?:\/\//.test(url)) {
+          const contact = await getContactByPhone(phone).catch(() => null);
+          void fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              event: "flow_webhook", flow: flow.name, flowId: flow.id, node: cur.id,
+              phone, name: contact?.name ?? "", tags: contact?.tags ?? [], attributes: contact?.attributes ?? {},
+              at: new Date().toISOString(),
+            }),
+            signal: AbortSignal.timeout(5000),
+          }).catch(() => undefined);
+        }
+        cur = nextNode(g, cur.id); continue;
       }
       case "handoff": {
         if (str(d.text)) await send.text(str(d.text));
@@ -245,8 +292,7 @@ function matchOption(node: FlowNode, text: string): string | null {
     }
   }
   if (node.type === "list") {
-    const sections = (node.data.sections as { rows: { id: string; title: string }[] }[]) ?? [];
-    for (const r of sections.flatMap(s => s.rows ?? [])) {
+    for (const r of listSections(node.data).flatMap(s => s.rows)) {
       if (norm(r.title) === t || norm(r.id) === t) return r.id;
     }
   }

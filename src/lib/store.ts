@@ -147,6 +147,15 @@ export async function recipientsForAudience(audience: { mode: "all" | "tag" | "a
   return (data ?? []).map(r => ({ phone: r.phone as string, fullName: (r.name as string) ?? "" }));
 }
 
+// Add one tag to a contact (no-op when missing or already tagged).
+export async function addContactTag(phone: string, tag: string): Promise<void> {
+  const t = tag.trim();
+  if (!t) return;
+  const c = await getContactByPhone(phone);
+  if (!c || c.tags.includes(t)) return;
+  await db().from("contacts").update({ tags: [...c.tags, t] }).eq("id", c.id);
+}
+
 // Merge attributes into an existing contact (does not overwrite unrelated keys).
 export async function setContactAttributes(phone: string, attributes: Record<string, string>): Promise<void> {
   const c = await getContactByPhone(phone);

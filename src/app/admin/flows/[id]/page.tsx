@@ -1,28 +1,74 @@
 "use client";
 
 // Drag-and-drop chatbot flow builder (React Flow canvas).
-// Palette → drag onto canvas → connect handles → Save. Test in the simulator
-// without WhatsApp. Off-script messages fall through to the RAG assistant.
+// Toolbox → drag a block onto the canvas → connect handles → Save. Test in the
+// simulator without WhatsApp. Off-script messages fall through to the AI.
 
-import { use, useCallback, useEffect, useRef, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ReactFlow, ReactFlowProvider, Background, Controls, addEdge, useNodesState, useEdgesState,
-  Handle, Position, useReactFlow, type Node, type Edge, type Connection, type NodeProps,
+  ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, MiniMap, addEdge,
+  useNodesState, useEdgesState, Handle, Position, useReactFlow,
+  type Node, type Edge, type Connection, type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ArrowLeft, Loader2, Play, Save, Trash2, FlaskConical } from "lucide-react";
+import {
+  ArrowLeft, Loader2, Play, Save, Trash2, FlaskConical, Search, MessageSquare,
+  Image as ImageIcon, HelpCircle, GitBranch, Clock, Tag as TagIcon, Webhook as WebhookIcon,
+  ShoppingBag, Bot, Headset, Flag, List as ListIcon, MousePointerClick, Copy, ChevronDown,
+  AlertTriangle, X,
+} from "lucide-react";
 
 type NodeData = Record<string, unknown>;
-const inp = "nodrag border border-slate-300 rounded px-2 py-1 text-xs w-full";
+const inp = "nodrag border border-line rounded-lg px-2 py-1.5 text-xs w-full bg-white text-ink-900 placeholder:text-ink-400";
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+// ── Block metadata (toolbox + node chrome share this) ─────────────────────────
+const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: string }> = {
+  message: { label: "Message", icon: <MessageSquare className="w-[18px] h-[18px]" />, hint: "Send a text message" },
+  media: { label: "Media", icon: <ImageIcon className="w-[18px] h-[18px]" />, hint: "Image, video or PDF" },
+  product: { label: "Product", icon: <ShoppingBag className="w-[18px] h-[18px]" />, hint: "Catalog product card" },
+  buttons: { label: "Buttons", icon: <MousePointerClick className="w-[18px] h-[18px]" />, hint: "Up to 3 reply buttons" },
+  list: { label: "List menu", icon: <ListIcon className="w-[18px] h-[18px]" />, hint: "Menu of up to 10 options" },
+  ask: { label: "Ask", icon: <HelpCircle className="w-[18px] h-[18px]" />, hint: "Collect a free-text answer" },
+  condition: { label: "Condition", icon: <GitBranch className="w-[18px] h-[18px]" />, hint: "Branch on an attribute" },
+  hours: { label: "Hours", icon: <Clock className="w-[18px] h-[18px]" />, hint: "Open / closed branch" },
+  tag: { label: "Add tag", icon: <TagIcon className="w-[18px] h-[18px]" />, hint: "Tag this contact" },
+  webhook: { label: "Webhook", icon: <WebhookIcon className="w-[18px] h-[18px]" />, hint: "Notify your system" },
+  agent: { label: "AI agent", icon: <Bot className="w-[18px] h-[18px]" />, hint: "Switch AI persona" },
+  handoff: { label: "Handoff", icon: <Headset className="w-[18px] h-[18px]" />, hint: "Escalate to a human" },
+  end: { label: "End", icon: <Flag className="w-[18px] h-[18px]" />, hint: "Close the flow" },
+};
+
+const TOOLBOX_GROUPS: { group: string; types: string[] }[] = [
+  { group: "Send", types: ["message", "media", "product"] },
+  { group: "Collect", types: ["buttons", "list", "ask"] },
+  { group: "Logic", types: ["condition", "hours"] },
+  { group: "Actions", types: ["tag", "webhook", "agent", "handoff", "end"] },
+];
 
 // ── Node chrome ───────────────────────────────────────────────────────────────
-function Shell({ title, color, children, target = true }: { title: string; color: string; children?: React.ReactNode; target?: boolean }) {
+function Shell({ id, type, selected, children, target = true, foot }: {
+  id: string; type: string; selected?: boolean; children?: React.ReactNode; target?: boolean; foot?: string;
+}) {
+  const meta = BLOCKS[type];
+  const { getNode, addNodes, deleteElements } = useReactFlow();
+  const duplicate = () => {
+    const n = getNode(id);
+    if (!n) return;
+    addNodes({ ...n, id: `n${Date.now()}`, position: { x: n.position.x + 40, y: n.position.y + 48 }, selected: false, data: JSON.parse(JSON.stringify(n.data ?? {})) });
+  };
   return (
-    <div className="bg-white rounded-card border-2 shadow-sm w-60" style={{ borderColor: color }}>
-      {target && <Handle type="target" position={Position.Left} className="!bg-slate-400" />}
-      <p className="text-[10px] font-bold uppercase tracking-wide px-3 py-1.5 rounded-t-[10px] text-white" style={{ background: color }}>{title}</p>
+    <div className={`group bg-white rounded-xl border w-60 transition-colors ${selected ? "border-brand-600 shadow-[0_0_0_3px_rgba(22,163,74,0.12)]" : "border-line shadow-sm"}`}>
+      {target && <Handle type="target" position={Position.Left} className="!bg-ink-400 !border-white" />}
+      <div className="flex items-center gap-2 px-2.5 pt-2.5">
+        <div className="w-7 h-7 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0">{meta?.icon}</div>
+        <p className="text-xs font-semibold text-ink-900 flex-1">{meta?.label}</p>
+        <button title="Duplicate" onClick={duplicate} className="nodrag opacity-0 group-hover:opacity-100 p-1 text-ink-400 hover:text-ink-900"><Copy className="w-3.5 h-3.5" /></button>
+        <button title="Delete" onClick={() => deleteElements({ nodes: [{ id }] })} className="nodrag opacity-0 group-hover:opacity-100 p-1 text-ink-400 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
+      </div>
       <div className="p-2.5 space-y-1.5">{children}</div>
+      {foot && <p className="px-2.5 pb-2 -mt-1 text-[10px] text-ink-400">{foot}</p>}
     </div>
   );
 }
@@ -30,7 +76,7 @@ function OptionRow({ id, children }: { id: string; children: React.ReactNode }) 
   return (
     <div className="relative flex items-center">
       <div className="flex-1">{children}</div>
-      <Handle type="source" position={Position.Right} id={id} className="!bg-brand-500" style={{ right: -16 }} />
+      <Handle type="source" position={Position.Right} id={id} className="!bg-brand-500 !border-white" style={{ right: -16 }} />
     </div>
   );
 }
@@ -38,32 +84,37 @@ function useSet(id: string) {
   const { updateNodeData } = useReactFlow();
   return (patch: NodeData) => updateNodeData(id, patch);
 }
+function Counter({ value, max }: { value: string; max: number }) {
+  if (!value) return null;
+  return <p className={`text-right text-[9px] -mt-1 ${value.length >= max ? "text-red-500 font-bold" : "text-ink-400"}`}>{value.length}/{max}</p>;
+}
 
 // ── Node types ────────────────────────────────────────────────────────────────
 function StartNode() {
   return (
-    <div className="bg-brand-600 text-white rounded-card px-4 py-3 shadow w-44">
-      <p className="text-xs font-bold">▶ Flow start</p>
-      <p className="text-[10px] text-white/70 mt-0.5">Triggered by the keywords set in the top bar.</p>
-      <Handle type="source" position={Position.Right} className="!bg-white" />
+    <div className="bg-gradient-to-br from-brand-600 to-brand-900 text-white rounded-xl px-4 py-3 shadow w-44">
+      <p className="text-xs font-bold flex items-center gap-1.5"><Play className="w-3.5 h-3.5" /> Flow start</p>
+      <p className="text-[10px] text-white/70 mt-0.5">Fires on the trigger keywords set in the top bar.</p>
+      <Handle type="source" position={Position.Right} className="!bg-white !border-brand-700" />
     </div>
   );
 }
-function MessageNode({ id, data }: NodeProps) {
+function MessageNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   return (
-    <Shell title="Message" color="#0ea5e9">
-      <textarea className={inp} rows={3} placeholder="Text to send…" value={(data.text as string) ?? ""} onChange={e => set({ text: e.target.value })} />
-      <Handle type="source" position={Position.Right} className="!bg-brand-500" />
+    <Shell id={id} type={type} selected={selected}>
+      <textarea className={inp} rows={3} maxLength={4096} placeholder="Text to send…" value={str(data.text)} onChange={e => set({ text: e.target.value })} />
+      <Counter value={str(data.text)} max={4096} />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
     </Shell>
   );
 }
-function ButtonsNode({ id, data }: NodeProps) {
+function ButtonsNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   const buttons = (data.buttons as { id: string; title: string }[]) ?? [{ id: "btn1", title: "" }, { id: "btn2", title: "" }, { id: "btn3", title: "" }];
   return (
-    <Shell title="Buttons (≤3)" color="#059669">
-      <textarea className={inp} rows={2} placeholder="Question text…" value={(data.text as string) ?? ""} onChange={e => set({ text: e.target.value })} />
+    <Shell id={id} type={type} selected={selected} foot="Meta: max 3 buttons, 20 chars each. Connect each button →">
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="Question text…" value={str(data.text)} onChange={e => set({ text: e.target.value })} />
       {buttons.map((b, i) => (
         <OptionRow key={b.id} id={b.id}>
           <input className={inp} maxLength={20} placeholder={`Button ${i + 1}`} value={b.title}
@@ -73,68 +124,108 @@ function ButtonsNode({ id, data }: NodeProps) {
     </Shell>
   );
 }
-function ListNode({ id, data }: NodeProps) {
+function ListNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   const rows = (data.rows as { id: string; title: string }[]) ?? Array.from({ length: 4 }, (_, i) => ({ id: `row${i + 1}`, title: "" }));
   return (
-    <Shell title="List (≤10)" color="#7c3aed">
-      <textarea className={inp} rows={2} placeholder="Question text…" value={(data.text as string) ?? ""} onChange={e => set({ text: e.target.value })} />
-      <input className={inp} maxLength={20} placeholder="List button label" value={(data.buttonText as string) ?? ""} onChange={e => set({ buttonText: e.target.value })} />
+    <Shell id={id} type={type} selected={selected} foot="Meta: max 10 options, 24 chars each.">
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="Question text…" value={str(data.text)} onChange={e => set({ text: e.target.value })} />
+      <input className={inp} maxLength={20} placeholder="List button label (e.g. View options)" value={str(data.buttonText)} onChange={e => set({ buttonText: e.target.value })} />
       {rows.map((r, i) => (
         <OptionRow key={r.id} id={r.id}>
           <input className={inp} maxLength={24} placeholder={`Option ${i + 1}`} value={r.title}
             onChange={e => set({ rows: rows.map((x, j) => j === i ? { ...x, title: e.target.value } : x) })} />
         </OptionRow>
       ))}
-      <button className="nodrag text-[10px] font-bold text-brand-700" onClick={() => rows.length < 10 && set({ rows: [...rows, { id: `row${rows.length + 1}`, title: "" }] })}>+ add option</button>
+      <div className="flex gap-2">
+        <button className="nodrag text-[10px] font-bold text-brand-700 hover:underline" onClick={() => rows.length < 10 && set({ rows: [...rows, { id: `row${rows.length + 1}`, title: "" }] })}>+ add option</button>
+        {rows.length > 1 && <button className="nodrag text-[10px] font-bold text-ink-400 hover:text-red-500" onClick={() => set({ rows: rows.slice(0, -1) })}>− remove last</button>}
+      </div>
     </Shell>
   );
 }
-function MediaNode({ id, data }: NodeProps) {
+function MediaNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   return (
-    <Shell title="Media" color="#f59e0b">
-      <select className={inp} value={(data.kind as string) ?? "image"} onChange={e => set({ kind: e.target.value })}>
+    <Shell id={id} type={type} selected={selected}>
+      <select className={inp} value={str(data.kind) || "image"} onChange={e => set({ kind: e.target.value })}>
         <option value="image">Image</option><option value="video">Video</option><option value="document">Document</option>
       </select>
-      <input className={inp} placeholder="Public https:// URL" value={(data.url as string) ?? ""} onChange={e => set({ url: e.target.value })} />
-      <input className={inp} placeholder="Caption (optional)" value={(data.caption as string) ?? ""} onChange={e => set({ caption: e.target.value })} />
-      <Handle type="source" position={Position.Right} className="!bg-brand-500" />
+      <input className={inp} placeholder="Public https:// URL" value={str(data.url)} onChange={e => set({ url: e.target.value })} />
+      <input className={inp} maxLength={1024} placeholder="Caption (optional)" value={str(data.caption)} onChange={e => set({ caption: e.target.value })} />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
     </Shell>
   );
 }
-function AskNode({ id, data }: NodeProps) {
+function AskNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   return (
-    <Shell title="Ask question" color="#0891b2">
-      <textarea className={inp} rows={2} placeholder="What do you want to ask?" value={(data.question as string) ?? ""} onChange={e => set({ question: e.target.value })} />
-      <input className={inp} placeholder="Save answer to attribute (e.g. city)" value={(data.attribute as string) ?? ""} onChange={e => set({ attribute: e.target.value })} />
-      <Handle type="source" position={Position.Right} className="!bg-brand-500" />
+    <Shell id={id} type={type} selected={selected} foot="The customer's reply is saved to the attribute, then the flow continues.">
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="What do you want to ask?" value={str(data.question)} onChange={e => set({ question: e.target.value })} />
+      <input className={inp} placeholder="Save answer to attribute (e.g. city)" value={str(data.attribute)} onChange={e => set({ attribute: e.target.value })} />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
     </Shell>
   );
 }
-function ConditionNode({ id, data }: NodeProps) {
+function ConditionNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   return (
-    <Shell title="Condition" color="#64748b">
-      <input className={inp} placeholder="Contact attribute (e.g. city)" value={(data.attribute as string) ?? ""} onChange={e => set({ attribute: e.target.value })} />
-      <select className={inp} value={(data.op as string) ?? "equals"} onChange={e => set({ op: e.target.value })}>
+    <Shell id={id} type={type} selected={selected}>
+      <input className={inp} placeholder="Contact attribute (e.g. city)" value={str(data.attribute)} onChange={e => set({ attribute: e.target.value })} />
+      <select className={inp} value={str(data.op) || "equals"} onChange={e => set({ op: e.target.value })}>
         <option value="equals">equals</option><option value="contains">contains</option>
       </select>
-      <input className={inp} placeholder="Value" value={(data.value as string) ?? ""} onChange={e => set({ value: e.target.value })} />
+      <input className={inp} placeholder="Value" value={str(data.value)} onChange={e => set({ value: e.target.value })} />
       <OptionRow id="yes"><p className="text-[10px] font-bold text-brand-600 text-right pr-1">✓ yes</p></OptionRow>
       <OptionRow id="no"><p className="text-[10px] font-bold text-red-500 text-right pr-1">✗ no</p></OptionRow>
     </Shell>
   );
 }
-function ProductNode({ id, data }: NodeProps) {
+function HoursNode({ id, type, selected, data }: NodeProps) {
+  const set = useSet(id);
+  const hours = Array.from({ length: 24 }, (_, h) => h);
+  return (
+    <Shell id={id} type={type} selected={selected} foot="Routes by current time (IST) — greet differently after hours.">
+      <div className="flex items-center gap-1.5">
+        <select className={inp} value={Number(data.start ?? 10)} onChange={e => set({ start: Number(e.target.value) })}>
+          {hours.map(h => <option key={h} value={h}>{h}:00</option>)}
+        </select>
+        <span className="text-[10px] text-ink-400">to</span>
+        <select className={inp} value={Number(data.end ?? 19)} onChange={e => set({ end: Number(e.target.value) })}>
+          {hours.map(h => <option key={h} value={h}>{h}:00</option>)}
+        </select>
+      </div>
+      <OptionRow id="open"><p className="text-[10px] font-bold text-brand-600 text-right pr-1">● open</p></OptionRow>
+      <OptionRow id="closed"><p className="text-[10px] font-bold text-amber-500 text-right pr-1">○ closed</p></OptionRow>
+    </Shell>
+  );
+}
+function TagNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   return (
-    <Shell title="Catalog product" color="#db2777">
-      <textarea className={inp} rows={2} placeholder="Message text…" value={(data.text as string) ?? ""} onChange={e => set({ text: e.target.value })} />
-      <input className={inp} placeholder="Catalog ID (Commerce Manager)" value={(data.catalogId as string) ?? ""} onChange={e => set({ catalogId: e.target.value })} />
-      <input className={inp} placeholder="Product retailer ID" value={(data.productId as string) ?? ""} onChange={e => set({ productId: e.target.value })} />
-      <Handle type="source" position={Position.Right} className="!bg-brand-500" />
+    <Shell id={id} type={type} selected={selected} foot="Use tags to segment broadcasts and filters (e.g. interested-ds).">
+      <input className={inp} placeholder="Tag to add (e.g. hot-lead)" value={str(data.tag)} onChange={e => set({ tag: e.target.value })} />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
+    </Shell>
+  );
+}
+function WebhookNode({ id, type, selected, data }: NodeProps) {
+  const set = useSet(id);
+  return (
+    <Shell id={id} type={type} selected={selected} foot="POSTs {phone, name, tags, attributes} to your URL — CRM, sheet, Zapier…">
+      <input className={inp} placeholder="https:// endpoint URL" value={str(data.url)} onChange={e => set({ url: e.target.value })} />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
+    </Shell>
+  );
+}
+function ProductNode({ id, type, selected, data }: NodeProps) {
+  const set = useSet(id);
+  return (
+    <Shell id={id} type={type} selected={selected}>
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="Message text…" value={str(data.text)} onChange={e => set({ text: e.target.value })} />
+      <input className={inp} placeholder="Catalog ID (Commerce Manager)" value={str(data.catalogId)} onChange={e => set({ catalogId: e.target.value })} />
+      <input className={inp} placeholder="Product retailer ID" value={str(data.productId)} onChange={e => set({ productId: e.target.value })} />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
     </Shell>
   );
 }
@@ -146,54 +237,72 @@ async function loadAgents(): Promise<{ id: string; name: string }[]> {
   }
   return AGENT_CACHE ?? [];
 }
-
-function AgentNode({ id, data }: NodeProps) {
+function AgentNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => { loadAgents().then(setAgents); }, []);
   return (
-    <Shell title="Set AI agent" color="#15803D">
-      <select className={inp} value={(data.agentId as string) ?? ""} onChange={e => set({ agentId: e.target.value })}>
+    <Shell id={id} type={type} selected={selected} foot="All future AI replies in this chat use this persona (manage in AI Hub).">
+      <select className={inp} value={str(data.agentId)} onChange={e => set({ agentId: e.target.value })}>
         <option value="">— pick an agent —</option>
         {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
       </select>
-      <p className="text-[10px] text-slate-400">All future AI replies in this chat use this persona (manage in AI Hub).</p>
-      <Handle type="source" position={Position.Right} className="!bg-brand-500" />
+      <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
     </Shell>
   );
 }
-
-function HandoffNode({ id, data }: NodeProps) {
+function HandoffNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   return (
-    <Shell title="Human handoff" color="#dc2626">
-      <textarea className={inp} rows={2} placeholder="Message before handoff (optional)" value={(data.text as string) ?? ""} onChange={e => set({ text: e.target.value })} />
-      <p className="text-[10px] text-slate-400">Escalates + turns the AI off for this chat.</p>
+    <Shell id={id} type={type} selected={selected} foot="Escalates the chat + turns the AI off until a teammate re-enables it.">
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="Message before handoff (optional)" value={str(data.text)} onChange={e => set({ text: e.target.value })} />
     </Shell>
   );
 }
-function EndNode() {
-  return <Shell title="End flow" color="#334155"><p className="text-[10px] text-slate-400">Session ends. Next message goes to the AI / triggers again.</p></Shell>;
+function EndNode({ id, type, selected }: NodeProps) {
+  return <Shell id={id} type={type} selected={selected} foot="Session ends. The next message goes to the AI / can trigger again." />;
 }
 
 const nodeTypes = {
   start: StartNode, message: MessageNode, buttons: ButtonsNode, list: ListNode,
-  media: MediaNode, ask: AskNode, condition: ConditionNode, product: ProductNode,
+  media: MediaNode, ask: AskNode, condition: ConditionNode, hours: HoursNode,
+  tag: TagNode, webhook: WebhookNode, product: ProductNode,
   agent: AgentNode, handoff: HandoffNode, end: EndNode,
 };
 
-const PALETTE: { type: string; label: string; color: string }[] = [
-  { type: "message", label: "Message", color: "#0ea5e9" },
-  { type: "buttons", label: "Buttons", color: "#059669" },
-  { type: "list", label: "List", color: "#7c3aed" },
-  { type: "media", label: "Media", color: "#f59e0b" },
-  { type: "ask", label: "Ask question", color: "#0891b2" },
-  { type: "condition", label: "Condition", color: "#64748b" },
-  { type: "product", label: "Catalog product", color: "#db2777" },
-  { type: "agent", label: "Set AI agent", color: "#15803D" },
-  { type: "handoff", label: "Human handoff", color: "#dc2626" },
-  { type: "end", label: "End flow", color: "#334155" },
-];
+// ── Graph validation (Meta limits + dead config) ──────────────────────────────
+function validateGraph(nodes: Node[], edges: Edge[], keywords: string, active: boolean): string[] {
+  const issues: string[] = [];
+  const out = (id: string, handle?: string) => edges.some(e => e.source === id && (handle === undefined || e.sourceHandle === handle));
+  if (active && !keywords.trim()) issues.push("Flow is Active but has no trigger keywords — it can never start.");
+  const start = nodes.find(n => n.type === "start");
+  if (start && !out(start.id)) issues.push("The Start node isn't connected to anything.");
+  for (const n of nodes) {
+    const d = (n.data ?? {}) as NodeData;
+    if (n.type === "message" && !str(d.text).trim()) issues.push("A Message block has no text.");
+    if (n.type === "buttons") {
+      const btns = ((d.buttons as { id: string; title: string }[]) ?? []).filter(b => b.title?.trim());
+      if (!btns.length) issues.push("A Buttons block has no button labels.");
+      for (const b of btns) if (!out(n.id, b.id)) issues.push(`Button “${b.title}” isn't connected to a next step.`);
+    }
+    if (n.type === "list") {
+      const rows = ((d.rows as { id: string; title: string }[]) ?? []).filter(r => r.title?.trim());
+      if (!rows.length) issues.push("A List block has no options.");
+    }
+    if (n.type === "media" && !/^https:\/\//.test(str(d.url))) issues.push("A Media block needs a public https:// URL.");
+    if (n.type === "ask" && !str(d.question).trim()) issues.push("An Ask block has no question.");
+    if (n.type === "condition") {
+      if (!str(d.attribute).trim()) issues.push("A Condition block has no attribute to check.");
+      if (!out(n.id, "yes") && !out(n.id, "no")) issues.push("A Condition block has neither branch connected.");
+    }
+    if (n.type === "hours" && !out(n.id, "open") && !out(n.id, "closed")) issues.push("An Hours block has neither branch connected.");
+    if (n.type === "tag" && !str(d.tag).trim()) issues.push("An Add-tag block has no tag.");
+    if (n.type === "webhook" && !/^https?:\/\//.test(str(d.url))) issues.push("A Webhook block needs a valid URL.");
+    if (n.type === "product" && (!str(d.catalogId).trim() || !str(d.productId).trim())) issues.push("A Product block is missing its catalog or product ID.");
+    if (n.type === "agent" && !str(d.agentId)) issues.push("An AI-agent block has no agent selected.");
+  }
+  return issues;
+}
 
 // ── Editor ────────────────────────────────────────────────────────────────────
 function Editor({ flowId }: { flowId: string }) {
@@ -206,6 +315,9 @@ function Editor({ flowId }: { flowId: string }) {
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(0);
+  const [search, setSearch] = useState("");
+  const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set());
+  const [showIssues, setShowIssues] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [simLog, setSimLog] = useState<{ who: "you" | "flow"; text: string; options?: string[] }[]>([]);
   const [simInput, setSimInput] = useState("");
@@ -232,6 +344,8 @@ function Editor({ flowId }: { flowId: string }) {
     const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
     setNodes(ns => [...ns, { id: `n${Date.now()}_${counter.current++}`, type, position, data: {} }]);
   }, [screenToFlowPosition, setNodes]);
+
+  const issues = useMemo(() => validateGraph(nodes, edges, keywords, active), [nodes, edges, keywords, active]);
 
   async function save() {
     setSaving(true);
@@ -269,35 +383,81 @@ function Editor({ flowId }: { flowId: string }) {
     setSimLog(l => [...l, ...entries]);
   }
 
-  if (!loaded) return <div className="h-screen flex items-center justify-center"><Loader2 className="w-6 h-6 animate-spin text-slate-300" /></div>;
+  if (!loaded) return <div className="h-screen flex items-center justify-center bg-canvas"><Loader2 className="w-6 h-6 animate-spin text-ink-400" /></div>;
+
+  const toggleGroup = (g: string) => setClosedGroups(s => { const next = new Set(s); if (next.has(g)) next.delete(g); else next.add(g); return next; });
+  const q = search.trim().toLowerCase();
 
   return (
-    <div className="h-screen flex flex-col">
+    <div className="h-screen flex flex-col bg-canvas">
       {/* Top bar */}
-      <header className="px-4 py-2.5 bg-white border-b border-line flex items-center gap-3 z-10">
-        <button onClick={() => router.push("/admin")} className="text-slate-400 hover:text-slate-700"><ArrowLeft className="w-5 h-5" /></button>
-        <input className="font-bold text-sm border-b border-transparent focus:border-slate-300 focus:outline-none w-44" value={name} onChange={e => setName(e.target.value)} />
-        <input className="border border-line rounded-lg px-3 py-1.5 text-xs flex-1 max-w-md" placeholder="Trigger keywords, comma-separated (e.g. hi, hello, menu)" value={keywords} onChange={e => setKeywords(e.target.value)} />
-        <button onClick={() => setActive(a => !a)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${active ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>{active ? "● Active" : "○ Inactive"}</button>
-        <button onClick={() => setSimOpen(s => !s)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border ${simOpen ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}><FlaskConical className="w-3.5 h-3.5" /> Test</button>
-        <button onClick={save} disabled={saving} className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand-700 text-white text-xs font-bold disabled:opacity-60">
+      <header className="px-4 h-14 shrink-0 bg-white border-b border-line flex items-center gap-3 z-20">
+        <button onClick={() => router.push("/admin")} className="p-1.5 rounded-lg text-ink-400 hover:bg-canvas hover:text-ink-900"><ArrowLeft className="w-4 h-4" /></button>
+        <span className="text-[13px] text-ink-400 hidden sm:block">Flows<span className="mx-1">/</span></span>
+        <input className="font-semibold text-sm text-ink-900 border-b border-transparent focus:border-line focus:outline-none w-44 bg-transparent" value={name} onChange={e => setName(e.target.value)} />
+        <input className="border border-line rounded-control px-3 py-1.5 text-xs flex-1 max-w-md bg-white text-ink-900 placeholder:text-ink-400" placeholder="Trigger keywords, comma-separated (e.g. hi, hello, menu)" value={keywords} onChange={e => setKeywords(e.target.value)} />
+        <div className="flex-1" />
+        {issues.length > 0 && (
+          <div className="relative">
+            <button onClick={() => setShowIssues(v => !v)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-xs font-bold">
+              <AlertTriangle className="w-3.5 h-3.5" /> {issues.length} issue{issues.length > 1 ? "s" : ""}
+            </button>
+            {showIssues && (
+              <div className="absolute right-0 top-9 w-80 bg-white rounded-control border border-line shadow-float p-3 space-y-1.5 z-30">
+                <div className="flex items-center justify-between">
+                  <p className="text-[11px] font-bold text-ink-400 uppercase">Fix before going live</p>
+                  <button onClick={() => setShowIssues(false)} className="text-ink-400 hover:text-ink-900"><X className="w-3.5 h-3.5" /></button>
+                </div>
+                {issues.map((s, i) => <p key={i} className="text-xs text-ink-600">• {s}</p>)}
+              </div>
+            )}
+          </div>
+        )}
+        <button onClick={() => setActive(a => !a)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${active ? "bg-brand-100 text-brand-700" : "bg-canvas text-ink-400"}`}>{active ? "● Active" : "○ Inactive"}</button>
+        <button onClick={() => setSimOpen(s => !s)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-control text-xs font-bold border transition-colors ${simOpen ? "border-ink-950 bg-ink-950 text-white" : "border-line text-ink-600 hover:bg-canvas"}`}><FlaskConical className="w-3.5 h-3.5" /> Test</button>
+        <button onClick={save} disabled={saving} className="flex items-center gap-1.5 px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60 transition-colors">
           {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
           {Date.now() - savedAt < 2500 ? "Saved ✓" : "Save"}
         </button>
       </header>
 
       <div className="flex-1 flex min-h-0">
-        {/* Palette */}
-        <aside className="w-44 bg-white border-r border-line p-3 space-y-1.5 overflow-y-auto">
-          <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Drag onto canvas</p>
-          {PALETTE.map(p => (
-            <div key={p.type} draggable onDragStart={e => e.dataTransfer.setData("application/wa-node", p.type)}
-              className="px-3 py-2 rounded-lg border-2 text-xs font-bold cursor-grab active:cursor-grabbing bg-white"
-              style={{ borderColor: p.color, color: p.color }}>
-              {p.label}
+        {/* Toolbox */}
+        <aside className="w-56 shrink-0 bg-white border-r border-line flex flex-col">
+          <div className="p-4 pb-2">
+            <p className="text-sm font-bold text-ink-900">Toolbox</p>
+            <p className="text-[11px] text-ink-400 mt-0.5 leading-snug">Click and drag a block to the canvas to build a flow.</p>
+            <div className="relative mt-3">
+              <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input className="w-full border border-line rounded-control pl-8 pr-2 py-1.5 text-xs bg-canvas text-ink-900 placeholder:text-ink-400" placeholder="Search…" value={search} onChange={e => setSearch(e.target.value)} />
             </div>
-          ))}
-          <p className="text-[10px] text-slate-400 pt-2 leading-relaxed">Connect the green dots. Delete a node/edge with ⌫. Unmatched replies go to the AI assistant.</p>
+          </div>
+          <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-3">
+            {TOOLBOX_GROUPS.map(g => {
+              const types = g.types.filter(t => !q || BLOCKS[t].label.toLowerCase().includes(q) || BLOCKS[t].hint.toLowerCase().includes(q));
+              if (!types.length) return null;
+              const closed = closedGroups.has(g.group) && !q;
+              return (
+                <div key={g.group}>
+                  <button onClick={() => toggleGroup(g.group)} className="w-full flex items-center gap-1.5 text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">
+                    <ChevronDown className={`w-3 h-3 transition-transform ${closed ? "-rotate-90" : ""}`} /> {g.group} blocks
+                  </button>
+                  {!closed && (
+                    <div className="grid grid-cols-2 gap-2">
+                      {types.map(t => (
+                        <div key={t} draggable onDragStart={e => e.dataTransfer.setData("application/wa-node", t)} title={BLOCKS[t].hint}
+                          className="flex flex-col items-center gap-1.5 py-3 px-1 rounded-control border border-line bg-white text-ink-600 cursor-grab active:cursor-grabbing hover:border-brand-500 hover:text-brand-700 transition-colors">
+                          {BLOCKS[t].icon}
+                          <span className="text-[11px] font-medium leading-none text-center">{BLOCKS[t].label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            <p className="text-[10px] text-ink-400 leading-relaxed pt-1">Connect the green dots. Delete with ⌫. Off-script replies fall through to the AI assistant.</p>
+          </div>
         </aside>
 
         {/* Canvas */}
@@ -305,23 +465,26 @@ function Editor({ flowId }: { flowId: string }) {
           <ReactFlow
             nodes={nodes} edges={edges} nodeTypes={nodeTypes}
             onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
-            fitView deleteKeyCode={["Backspace", "Delete"]} proOptions={{ hideAttribution: true }}>
-            <Background gap={18} />
+            fitView snapToGrid snapGrid={[8, 8]} deleteKeyCode={["Backspace", "Delete"]}
+            defaultEdgeOptions={{ animated: true, style: { stroke: "#A3A3A3" } }}
+            proOptions={{ hideAttribution: true }}>
+            <Background variant={BackgroundVariant.Dots} gap={16} size={1.5} color="#D4D4D8" />
             <Controls />
+            <MiniMap pannable zoomable nodeColor={() => "#DCFCE7"} nodeStrokeColor={() => "#15803D"} maskColor="rgba(244,245,247,0.7)" />
           </ReactFlow>
         </div>
 
         {/* Simulator */}
         {simOpen && (
-          <aside className="w-80 bg-white border-l border-line flex flex-col">
-            <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
-              <p className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1.5"><Play className="w-3.5 h-3.5" /> Simulator</p>
-              <button onClick={async () => { setSimLog([]); await fetch(`/api/admin/flows/${flowId}/simulate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reset: true }) }); }} className="text-[10px] font-bold text-slate-400 hover:text-red-500 flex items-center gap-1"><Trash2 className="w-3 h-3" /> reset</button>
+          <aside className="w-80 shrink-0 bg-white border-l border-line flex flex-col">
+            <div className="px-4 py-2.5 border-b border-line flex items-center justify-between">
+              <p className="text-xs font-bold text-ink-600 uppercase flex items-center gap-1.5"><Play className="w-3.5 h-3.5" /> Simulator</p>
+              <button onClick={async () => { setSimLog([]); await fetch(`/api/admin/flows/${flowId}/simulate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reset: true }) }); }} className="text-[10px] font-bold text-ink-400 hover:text-red-500 flex items-center gap-1"><Trash2 className="w-3 h-3" /> reset</button>
             </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-2 bg-slate-50">
-              {simLog.length === 0 && <p className="text-xs text-slate-400 text-center pt-8">Type a trigger keyword to start the flow — saves automatically before each test.</p>}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2 bg-canvas">
+              {simLog.length === 0 && <p className="text-xs text-ink-400 text-center pt-8">Type a trigger keyword to start the flow — saves automatically before each test.</p>}
               {simLog.map((m, i) => (
-                <div key={i} className={`max-w-[85%] rounded-card px-3 py-2 text-xs whitespace-pre-wrap ${m.who === "you" ? "bg-brand-600 text-white ml-auto" : "bg-white border border-line"}`}>
+                <div key={i} className={`max-w-[85%] rounded-xl px-3 py-2 text-xs whitespace-pre-wrap ${m.who === "you" ? "bg-brand-700 text-white ml-auto" : "bg-white border border-line text-ink-900"}`}>
                   {m.text}
                   {m.options && (
                     <div className="flex flex-wrap gap-1 mt-1.5">
@@ -331,8 +494,8 @@ function Editor({ flowId }: { flowId: string }) {
                 </div>
               ))}
             </div>
-            <div className="p-3 border-t border-slate-100 flex gap-2">
-              <input className="flex-1 border border-line rounded-lg px-3 py-2 text-xs" placeholder="Type as the customer…" value={simInput}
+            <div className="p-3 border-t border-line">
+              <input className="w-full border border-line rounded-control px-3 py-2 text-xs bg-white text-ink-900 placeholder:text-ink-400" placeholder="Type as the customer…" value={simInput}
                 onChange={e => setSimInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && simInput.trim()) simulate(simInput.trim()); }} />
             </div>
           </aside>
