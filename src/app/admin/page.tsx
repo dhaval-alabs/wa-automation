@@ -353,19 +353,43 @@ function HomeRail({ goTo }: { goTo: (t: Tab) => void }) {
   );
 }
 
-// Broadcast: today's sending health, template readiness, recent campaigns, rules.
+// Tier values Meta returns on the phone number node → plain language.
+const TIER_LABELS: Record<string, string> = {
+  TIER_50: "50 / day", TIER_250: "250 / day", TIER_1K: "1,000 / day",
+  TIER_10K: "10,000 / day", TIER_100K: "100,000 / day", TIER_UNLIMITED: "Unlimited",
+};
+
+// Broadcast: daily limit & number status, sending health, templates, campaigns.
 function BroadcastRail({ goTo }: { goTo: (t: Tab) => void }) {
   const a = useAnalytics();
   const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
   const [camps, setCamps] = useState<{ id: string; name?: string | null; templateName: string; status: string; sentCount: number; totalRecipients: number }[] | null>(null);
+  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; displayPhone: string | null; metaError: string | null } | null>(null);
   useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, []);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCamps((d.campaigns ?? []).slice(0, 4))).catch(() => setCamps([])); }, []);
+  useEffect(() => { fetch("/api/admin/broadcast/limits").then(r => r.json()).then(setLimits).catch(() => {}); }, []);
   const byStatus = (s: string) => (tpls ?? []).filter(t => t.status === s).length;
+  const usedPct = limits && limits.dailyCap > 0 ? Math.round((limits.sentToday / limits.dailyCap) * 100) : 0;
+  const quality = limits?.quality?.toUpperCase() ?? null;
   return (
     <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Daily sending limit">
+        {!limits ? railLoading : <>
+          <RailBar label="Used today" count={limits.sentToday} pct={usedPct} color={usedPct >= 90 ? "bg-red-400" : usedPct >= 70 ? "bg-amber-400" : "bg-brand-500"} />
+          <StatRow label="Platform cap" value={`${limits.sentToday.toLocaleString()} / ${limits.dailyCap.toLocaleString()}`} tone={usedPct >= 90 ? "bad" : usedPct >= 70 ? "warn" : undefined} />
+          <StatRow label="Meta tier limit" value={limits.tier ? (TIER_LABELS[limits.tier] ?? limits.tier) : limits.metaError ? "unavailable" : "—"} />
+          <StatRow label="Number quality" value={
+            quality === "GREEN" ? <span className="text-brand-700">● GREEN</span>
+            : quality === "YELLOW" ? <span className="text-amber-600">● YELLOW</span>
+            : quality === "RED" ? <span className="text-red-600">● RED</span>
+            : limits.metaError ? "unavailable" : (quality ?? "—")
+          } />
+          {limits.metaError && <p className="text-[11px] text-amber-600">Meta status check failed — {limits.metaError.length > 60 ? "Meta API unreachable right now (likely their outage)." : limits.metaError}</p>}
+          <p className="text-[11px] text-slate-400">When the cap is reached, remaining sends queue and resume automatically after midnight. The cap protects your Meta tier and quality rating.</p>
+        </>}
+      </RailCard>
       <RailCard title="Sending health" action="Analytics" onAction={() => goTo("analytics")}>
         {!a ? railLoading : <>
-          <StatRow label="Sent today" value={a.messaging.sentToday} />
           <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
           <StatRow label="Opted out (auto-skipped)" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
           <StatRow label="Failed (14 days)" value={a.messaging.totals.failed} tone={a.messaging.totals.failed > 0 ? "warn" : undefined} />
