@@ -1,16 +1,17 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search } from "lucide-react";
 
-type Tab = "home" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
+type Tab = "home" | "livechat" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
 const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
   {
     group: "Main Menu",
     items: [
       { key: "home", label: "Home", icon: <Home className="w-[18px] h-[18px]" /> },
+      { key: "livechat", label: "Live Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
       { key: "broadcast", label: "Broadcast", icon: <Send className="w-[18px] h-[18px]" /> },
       { key: "contacts", label: "Contacts", icon: <Users className="w-[18px] h-[18px]" /> },
       { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
@@ -36,7 +37,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   },
 ];
 const TAB_TITLES: Record<Tab, string> = {
-  home: "Home", broadcast: "Broadcast", assistant: "AI Assistant", flows: "Chatbot Flows",
+  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", assistant: "AI Assistant", flows: "Chatbot Flows",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
   contacts: "Contacts", campaigns: "History", optouts: "Opt-outs", settings: "Settings",
 };
@@ -117,6 +118,7 @@ export default function Admin() {
 
         <main className="flex-1 p-6 overflow-x-hidden">
           {tab === "home" && <HomeTab goTo={setTab} />}
+          {tab === "livechat" && <LiveChatTab />}
           {tab === "broadcast" && <BroadcastTab />}
           {tab === "assistant" && <AssistantTab />}
           {tab === "flows" && <FlowsTab />}
@@ -428,7 +430,7 @@ function ImageUpload({ onUploaded }: { onUploaded: (url: string) => void }) {
 
 // ── AI Assistant ───────────────────────────────────────────────────────────────
 type KbDoc = { id: string; title: string; sourceType: "pdf" | "docx" | "text" | "url"; status: "processing" | "ready" | "failed"; chunkCount: number; error?: string | null; createdAt: string };
-type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null };
+type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null };
 
 const PIPELINE: { icon: React.ReactNode; title: string; desc: string }[] = [
   { icon: <MessageSquare className="w-5 h-5" />, title: "Inbound", desc: "Customer sends a WhatsApp message" },
@@ -450,31 +452,21 @@ function statusBadge(s: string) {
 function AssistantTab() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [docs, setDocs] = useState<KbDoc[]>([]);
-  const [convos, setConvos] = useState<Conversation[]>([]);
   const [backendReady, setBackendReady] = useState(true);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [inboxFilter, setInboxFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
 
   const load = useCallback(() => {
     fetch("/api/admin/kb").then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then(d => { setDocs(d.documents ?? []); setEnabled(d.botEnabled ?? null); setBackendReady(true); })
       .catch(() => setBackendReady(false));
-    fetch("/api/admin/conversations").then(r => r.ok ? r.json() : { conversations: [] })
-      .then(d => setConvos(d.conversations ?? [])).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
-  // Live inbox: refresh the conversation list every 10s while the tab is open.
-  useEffect(() => {
-    const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
-    return () => clearInterval(t);
-  }, [load]);
 
   return (
     <div className="max-w-4xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI Assistant</h2>
-          <p className="text-sm text-slate-500">Gemini auto-replies to inbound WhatsApp messages, grounded in your business documents.</p>
+          <p className="text-sm text-slate-500">Teach and test the AI here — knowledge base + dry-run testing. Customer conversations live in <b>Live Chat</b>.</p>
         </div>
         <span className={statusBadge(enabled ? "active" : enabled === false ? "paused" : "processing")}>
           {enabled === null ? "status unknown" : enabled ? "● live" : "○ paused"}
@@ -533,53 +525,99 @@ function AssistantTab() {
         </div>
       </section>
 
-      {/* Conversations / Team Inbox */}
-      <section className="bg-white rounded-card border border-line p-5 space-y-3">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <p className="text-xs font-bold text-slate-400 uppercase">Team inbox</p>
-          <div className="flex gap-1.5">
-            {([["all", "All"], ["needs_reply", "Needs reply"], ["escalated", "Escalated"], ["bot_off", "Human-handled"]] as const).map(([k, label]) => (
-              <button key={k} onClick={() => setInboxFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${inboxFilter === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-500"}`}>{label}</button>
-            ))}
-          </div>
-        </div>
-        <div className="divide-y divide-slate-100">
-          {convos.filter(c =>
-            inboxFilter === "all" ? true
-            : inboxFilter === "needs_reply" ? !!c.needsReply
-            : inboxFilter === "escalated" ? c.status === "escalated"
-            : !c.botEnabled
-          ).map(c => (
-            <button key={c.id} onClick={() => setSelected(c.id)} className="w-full flex items-center justify-between py-2.5 text-left hover:bg-slate-50 -mx-2 px-2 rounded-lg">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-brand-dark">{c.name || c.phone} <span className="font-mono text-[11px] text-slate-400">{c.name ? c.phone : ""}</span></p>
-                <p className="text-[11px] text-slate-500 truncate max-w-md">{c.lastMessage ?? "—"}</p>
-                {((c.labels?.length ?? 0) > 0 || c.assignedTo) && (
-                  <p className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                    {c.assignedTo && <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-brand-700"><UserCheck className="w-3 h-3" />{c.assignedTo}</span>}
-                    {c.labels?.map(l => <span key={l} className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500">{l}</span>)}
-                  </p>
-                )}
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                {c.needsReply && <span className="w-2 h-2 rounded-full bg-brand-green" title="awaiting reply" />}
-                <span className={statusBadge(c.status)}>{c.status}</span>
-                <span className={`text-[11px] font-semibold ${c.botEnabled ? "text-brand-dark" : "text-slate-400"}`}>{c.botEnabled ? "bot on" : "bot off"}</span>
-              </div>
-            </button>
-          ))}
-          {convos.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No conversations yet. Inbound WhatsApp messages will appear here as the assistant replies.</p>}
-        </div>
-      </section>
-
-      {selected && <ThreadPanel id={selected} onClose={() => setSelected(null)} onChanged={load} />}
     </div>
   );
 }
 
 type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string };
 
-function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+// ── Live Chat: 3-pane chat workspace (list / thread / contact info) ──────────
+function LiveChatTab() {
+  const [convos, setConvos] = useState<Conversation[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
+  const [search, setSearch] = useState("");
+
+  const load = useCallback(() => {
+    fetch("/api/admin/conversations").then(r => r.ok ? r.json() : { conversations: [] })
+      .then(d => setConvos(d.conversations ?? [])).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const q = search.trim().toLowerCase();
+  const visible = convos
+    .filter(c => filter === "all" ? true : filter === "needs_reply" ? !!c.needsReply : filter === "escalated" ? c.status === "escalated" : !c.botEnabled)
+    .filter(c => !q || (c.name ?? "").toLowerCase().includes(q) || c.phone.includes(q));
+
+  const timeAgo = (iso: string | null) => {
+    if (!iso) return "";
+    const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+    if (mins < 1) return "now";
+    if (mins < 60) return `${mins}m`;
+    if (mins < 24 * 60) return `${Math.floor(mins / 60)}h`;
+    return `${Math.floor(mins / (24 * 60))}d`;
+  };
+
+  return (
+    <div className="-m-6 h-[calc(100vh-64px)] flex bg-white overflow-hidden">
+      {/* Conversation list */}
+      <aside className="w-80 shrink-0 border-r border-line flex flex-col min-h-0">
+        <div className="p-4 pb-3 space-y-3 border-b border-line">
+          <p className="text-[15px] font-bold text-ink-900">Live Chat <span className="text-xs font-normal text-ink-400">({convos.length})</span></p>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input className="w-full border border-line rounded-control pl-8 pr-3 py-2 text-sm bg-canvas text-ink-900 placeholder:text-ink-400" placeholder="Search name or number" value={search} onChange={e => setSearch(e.target.value)} />
+          </div>
+          <div className="flex gap-1 flex-wrap">
+            {([["all", "All"], ["needs_reply", "Needs reply"], ["escalated", "Escalated"], ["bot_off", "Human"]] as const).map(([k, label]) => (
+              <button key={k} onClick={() => setFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${filter === k ? "bg-ink-950 text-white" : "bg-canvas text-ink-400 hover:text-ink-600"}`}>{label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="flex-1 overflow-y-auto">
+          {visible.map(c => (
+            <button key={c.id} onClick={() => setSelected(c.id)}
+              className={`w-full flex items-start gap-3 px-4 py-3 text-left border-b border-line/60 transition-colors ${selected === c.id ? "bg-brand-50" : "hover:bg-canvas"}`}>
+              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-600 to-brand-900 text-white flex items-center justify-center text-xs font-bold shrink-0 mt-0.5">
+                {(c.name || c.phone).slice(0, 1).toUpperCase()}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[13px] font-semibold text-ink-900 truncate">{c.name || c.phone}</p>
+                  <span className="text-[10px] text-ink-400 shrink-0">{timeAgo(c.lastInboundAt ?? c.lastOutboundAt ?? null)}</span>
+                </div>
+                <p className="text-[12px] text-ink-400 truncate">{c.lastMessage ?? "—"}</p>
+                <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                  {c.needsReply && <span className="w-2 h-2 rounded-full bg-brand-500" title="awaiting reply" />}
+                  {c.status === "escalated" && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-50 text-red-600">ESCALATED</span>}
+                  {!c.botEnabled && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-canvas text-ink-400">BOT OFF</span>}
+                  {c.assignedTo && <span className="text-[9px] font-bold text-brand-700 truncate">@{c.assignedTo}</span>}
+                </div>
+              </div>
+            </button>
+          ))}
+          {visible.length === 0 && <p className="text-center text-ink-400 text-sm py-10">No conversations{q || filter !== "all" ? " match this filter" : " yet"}.</p>}
+        </div>
+      </aside>
+
+      {selected
+        ? <ChatView key={selected} id={selected} onChanged={load} />
+        : (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 text-ink-400 bg-canvas/40">
+            <div className="w-14 h-14 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center"><MessageSquare className="w-6 h-6" /></div>
+            <p className="text-sm font-medium">Select a conversation to start chatting</p>
+          </div>
+        )}
+    </div>
+  );
+}
+
+// Middle thread + right contact-info pane for one conversation.
+function ChatView({ id, onChanged }: { id: string; onChanged: () => void }) {
   const [conv, setConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [reply, setReply] = useState("");
@@ -595,17 +633,34 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   const [assisting, setAssisting] = useState(false);
   const [aiAgents, setAiAgents] = useState<{ id: string; name: string; active: boolean }[]>([]);
   const [actError, setActError] = useState("");
+  const [contact, setContact] = useState<{ email: string | null; tags: string[]; attributes: Record<string, string> } | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const prevCount = useRef(0);
 
   const load = useCallback(() => {
     fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setAssignInput(d.conversation?.assignedTo ?? ""); }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
-  // Live thread: poll every 4s while the panel is open so inbound messages,
-  // AI replies, and flow sends appear without a manual refresh.
+  // Live thread: poll every 4s so inbound messages, AI replies, and flow
+  // sends appear without a manual refresh.
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 4_000);
     return () => clearInterval(t);
   }, [load]);
+  // Contact card (tags + attributes collected by flows/forms/AI functions).
+  useEffect(() => {
+    if (!conv?.phone) return;
+    fetch(`/api/admin/contacts?search=${encodeURIComponent(conv.phone)}&limit=1`).then(r => r.json())
+      .then(d => { const c = (d.contacts ?? [])[0]; setContact(c ? { email: c.email, tags: c.tags ?? [], attributes: c.attributes ?? {} } : null); })
+      .catch(() => {});
+  }, [conv?.phone]);
+  // Stick to the bottom when new messages arrive (jump on first paint).
+  useEffect(() => {
+    if (messages.length !== prevCount.current) {
+      bottomRef.current?.scrollIntoView({ behavior: prevCount.current === 0 ? "auto" : "smooth" });
+      prevCount.current = messages.length;
+    }
+  }, [messages.length]);
   useEffect(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setAiPrompts((d.prompts ?? []).filter((p: { active: boolean }) => p.active))).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAiAgents(d.agents ?? [])).catch(() => {}); }, []);
@@ -638,94 +693,64 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-ink-950/40 backdrop-blur-[2px]" onClick={onClose}>
-      <div className="w-full max-w-lg bg-white h-full flex flex-col shadow-float border-l border-line" onClick={e => e.stopPropagation()}>
-        <div className="px-5 py-4 border-b border-line flex items-center justify-between">
-          <div className="min-w-0">
-            <p className="font-bold text-brand-dark truncate">{conv?.name || conv?.phone || "Conversation"}</p>
-            {conv && <p className="font-mono text-[11px] text-slate-400">{conv.phone}</p>}
+    <>
+      {/* ── Middle: thread ── */}
+      <section className="flex-1 flex flex-col min-w-0 min-h-0">
+        <div className="h-14 shrink-0 px-5 border-b border-line flex items-center justify-between gap-3 bg-white">
+          <div className="min-w-0 flex items-center gap-3">
+            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-600 to-brand-900 text-white flex items-center justify-center text-xs font-bold shrink-0">
+              {(conv?.name || conv?.phone || "?").slice(0, 1).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-ink-900 truncate leading-tight">{conv?.name || conv?.phone || "Conversation"}</p>
+              {conv && <p className="font-mono text-[11px] text-ink-400 leading-tight">{conv.phone}</p>}
+            </div>
+            {conv && <span className={statusBadge(conv.status)}>{conv.status}</span>}
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 text-sm">Close</button>
+          {conv && (
+            <div className="flex items-center gap-2 shrink-0 text-xs">
+              <button disabled={busy} onClick={() => act({ action: "bot", enabled: !conv.botEnabled })}
+                className={`px-2.5 py-1.5 rounded-control border font-semibold ${conv.botEnabled ? "border-line text-ink-600 hover:bg-canvas" : "border-brand-700 bg-brand-700 text-white"}`}>
+                {conv.botEnabled ? "Turn bot off" : "Turn bot on"}
+              </button>
+              {conv.status !== "escalated"
+                ? <button disabled={busy} onClick={() => act({ action: "status", status: "escalated" })} className="px-2.5 py-1.5 rounded-control border border-red-200 text-red-600 font-semibold hover:bg-red-50">Escalate</button>
+                : <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} className="px-2.5 py-1.5 rounded-control border border-line text-ink-600 font-semibold hover:bg-canvas">Mark active</button>}
+            </div>
+          )}
         </div>
 
-        {conv && (
-          <div className="px-5 py-3 border-b border-slate-100 flex items-center gap-2 flex-wrap text-xs">
-            <span className={statusBadge(conv.status)}>{conv.status}</span>
-            <button disabled={busy} onClick={() => act({ action: "bot", enabled: !conv.botEnabled })} className="px-2 py-1 rounded-lg border border-line font-semibold text-slate-600">{conv.botEnabled ? "Turn bot off" : "Turn bot on"}</button>
-            {conv.status !== "escalated" && <button disabled={busy} onClick={() => act({ action: "status", status: "escalated" })} className="px-2 py-1 rounded-lg border border-red-200 text-red-600 font-semibold">Escalate</button>}
-            {conv.status !== "active" && <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} className="px-2 py-1 rounded-lg border border-line text-slate-600 font-semibold">Mark active</button>}
-          </div>
-        )}
-
-        {conv && (
-          <div className="px-5 py-2.5 border-b border-slate-100 space-y-2 text-xs">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <Tag className="w-3.5 h-3.5 text-slate-400" />
-              {(conv.labels ?? []).map(l => (
-                <span key={l} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">
-                  {l}
-                  <button disabled={busy} onClick={() => act({ action: "labels", labels: (conv.labels ?? []).filter(x => x !== l) })} className="text-slate-400 hover:text-red-500">×</button>
-                </span>
-              ))}
-              <input
-                className="border border-line rounded-full px-2 py-0.5 text-[11px] w-24 focus:outline-none focus:border-brand-dark"
-                placeholder="+ label" value={labelInput} onChange={e => setLabelInput(e.target.value)}
-                onKeyDown={e => { if (e.key === "Enter" && labelInput.trim()) { act({ action: "labels", labels: [...(conv.labels ?? []), labelInput.trim()] }); setLabelInput(""); } }}
-              />
-            </div>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <UserCheck className="w-3.5 h-3.5 text-slate-400" />
-              <input
-                className="border border-line rounded-full px-2 py-0.5 text-[11px] w-44 focus:outline-none focus:border-brand-dark"
-                placeholder="assign to (name/email)" value={assignInput} onChange={e => setAssignInput(e.target.value)}
-                onKeyDown={e => { if (e.key === "Enter") act({ action: "assign", assignedTo: assignInput.trim() || null }); }}
-              />
-              {conv.assignedTo && <button disabled={busy} onClick={() => { act({ action: "assign", assignedTo: null }); setAssignInput(""); }} className="text-slate-400 hover:text-red-500 font-bold">unassign</button>}
-              {aiAgents.length > 0 && (
-                <span className="flex items-center gap-1 ml-auto">
-                  <Sparkles className="w-3.5 h-3.5 text-brand-500" />
-                  <select
-                    disabled={busy}
-                    className="border border-line rounded-full px-2 py-0.5 text-[11px] focus:outline-none focus:border-brand-700"
-                    value={conv.agentId ?? ""}
-                    onChange={e => act({ action: "agent", agentId: e.target.value || null })}
-                    title="AI agent answering this conversation"
-                  >
-                    <option value="">AI: default{(() => { const a = aiAgents.find(x => x.active); return a ? ` (${a.name})` : ""; })()}</option>
-                    {aiAgents.map(a => <option key={a.id} value={a.id}>AI: {a.name}</option>)}
-                  </select>
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2 bg-slate-50">
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-2 bg-canvas/60">
           {messages.map(m => (
-            <div key={m.id} className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-white border border-line self-start" : "bg-brand-green/20 ml-auto"}`}>
-              <p className="whitespace-pre-wrap break-words">{m.body}</p>
-              <p className="text-[10px] text-slate-400 mt-1">{m.source}{m.role === "assistant" && m.source === "bot" ? " · AI" : ""} · {new Date(m.createdAt).toLocaleTimeString()}</p>
+            <div key={m.id} className={`flex ${m.role === "user" ? "justify-start" : "justify-end"}`}>
+              <div className={`max-w-[72%] rounded-xl px-3.5 py-2 text-sm shadow-sm ${m.role === "user" ? "bg-white border border-line text-ink-900" : "bg-brand-100 text-ink-900"}`}>
+                <p className="whitespace-pre-wrap break-words">{m.body}</p>
+                <p className={`text-[10px] mt-1 ${m.role === "user" ? "text-ink-400" : "text-brand-900/50"}`}>
+                  {m.role === "user" ? "" : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                </p>
+              </div>
             </div>
           ))}
-          {messages.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No messages.</p>}
+          {messages.length === 0 && <p className="text-center text-ink-400 text-sm py-10">No messages yet.</p>}
+          <div ref={bottomRef} />
         </div>
 
-        <div className="px-5 py-3 border-t border-line space-y-2">
+        <div className="px-5 py-3 border-t border-line space-y-2 bg-white">
           {actError && (
-            <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-              ⚠ {actError}{/Invalid OAuth|access token|credentials not configured/i.test(actError) ? " — WhatsApp (Meta) credentials are not set yet, so messages can't actually send. See the Home tab checklist." : ""}
+            <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-2">
+              ⚠ {actError}{/Invalid OAuth|access token|credentials not configured/i.test(actError) ? " — WhatsApp (Meta) credentials are not set yet, so messages can't actually send." : ""}
             </p>
           )}
           {showQuick && quickReplies.length > 0 && (
             <div className="flex gap-1.5 flex-wrap max-h-24 overflow-y-auto">
               {quickReplies.map(q => (
-                <button key={q.id} onClick={() => { setReply(q.body); setShowQuick(false); }} title={q.body} className="px-2 py-1 rounded-full border border-line text-[11px] font-bold text-slate-600 hover:border-brand-dark">/{q.shortcut}</button>
+                <button key={q.id} onClick={() => { setReply(q.body); setShowQuick(false); }} title={q.body} className="px-2 py-1 rounded-full border border-line text-[11px] font-bold text-ink-600 hover:border-brand-700">/{q.shortcut}</button>
               ))}
             </div>
           )}
           {showAssist && (
             <div className="flex gap-1.5 flex-wrap">
-              {aiPrompts.length === 0 && <p className="text-[11px] text-slate-400">No AI prompts yet — add them in the AI Hub tab.</p>}
+              {aiPrompts.length === 0 && <p className="text-[11px] text-ink-400">No AI prompts yet — add them in the AI Hub tab.</p>}
               {aiPrompts.map(p => (
                 <button key={p.id} onClick={() => applyAssist(p.id)} disabled={assisting || !reply.trim()} className="px-2 py-1 rounded-full border border-brand-100 text-[11px] font-bold text-brand-700 hover:bg-brand-50 disabled:opacity-40">✨ {p.name}</button>
               ))}
@@ -739,17 +764,104 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
             </div>
           )}
           <div className="flex items-end gap-2">
-            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type a manual reply… (type / for quick replies)" value={reply}
+            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type a reply… (type / for quick replies, ⌘↵ to send)" value={reply}
               onChange={e => { setReply(e.target.value); if (e.target.value === "/") setShowQuick(true); }}
               onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }} />
-            <button onClick={() => setShowQuick(s => !s)} title="Quick replies (canned responses)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showQuick ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-500"}`}>⚡</button>
-            <button onClick={() => setShowAssist(s => !s)} disabled={assisting} title="AI assist (rewrite draft)" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showAssist ? "border-brand-700 bg-brand-700 text-white" : "border-line text-slate-500"}`}>{assisting ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨"}</button>
-            <button onClick={() => setShowButtons(s => !s)} title="Add quick-reply buttons" className={`px-2.5 py-2 rounded-lg border text-sm font-bold ${showButtons ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-500"}`}>⊞</button>
-            <button onClick={sendReply} disabled={busy || !reply.trim()} className="px-3 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-60">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}</button>
+            <button onClick={() => setShowQuick(s => !s)} title="Quick replies" className={`px-2.5 py-2 rounded-control border text-sm font-bold ${showQuick ? "border-ink-950 bg-ink-950 text-white" : "border-line text-ink-400 hover:bg-canvas"}`}>⚡</button>
+            <button onClick={() => setShowAssist(s => !s)} disabled={assisting} title="AI assist (rewrite draft)" className={`px-2.5 py-2 rounded-control border text-sm font-bold ${showAssist ? "border-ink-950 bg-ink-950 text-white" : "border-line text-ink-400 hover:bg-canvas"}`}>{assisting ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨"}</button>
+            <button onClick={() => setShowButtons(s => !s)} title="Quick-reply buttons" className={`px-2.5 py-2 rounded-control border text-sm font-bold ${showButtons ? "border-ink-950 bg-ink-950 text-white" : "border-line text-ink-400 hover:bg-canvas"}`}>⊞</button>
+            <button onClick={sendReply} disabled={busy || !reply.trim()} className="px-3.5 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-sm font-bold disabled:opacity-60 flex items-center gap-1.5">
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Send className="w-4 h-4" /> Send</>}
+            </button>
           </div>
         </div>
-      </div>
-    </div>
+      </section>
+
+      {/* ── Right: contact info ── */}
+      <aside className="w-80 shrink-0 border-l border-line overflow-y-auto bg-white">
+        <div className="p-5 flex flex-col items-center text-center border-b border-line">
+          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-brand-600 to-brand-900 text-white flex items-center justify-center text-xl font-bold">
+            {(conv?.name || conv?.phone || "?").slice(0, 1).toUpperCase()}
+          </div>
+          <p className="text-[15px] font-bold text-ink-900 mt-2">{conv?.name || "Unknown"}</p>
+          <p className="font-mono text-xs text-ink-400">{conv?.phone}</p>
+          {contact?.email && <p className="text-xs text-ink-400 mt-0.5">{contact.email}</p>}
+        </div>
+
+        <div className="p-4 space-y-4 text-sm">
+          {conv && (
+            <>
+              <div>
+                <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5 flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" /> Labels</p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(conv.labels ?? []).map(l => (
+                    <span key={l} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold">
+                      {l}
+                      <button disabled={busy} onClick={() => act({ action: "labels", labels: (conv.labels ?? []).filter(x => x !== l) })} className="text-brand-700/50 hover:text-red-500">×</button>
+                    </span>
+                  ))}
+                  <input
+                    className="border border-line rounded-full px-2 py-0.5 text-[11px] w-20 focus:outline-none"
+                    placeholder="+ label" value={labelInput} onChange={e => setLabelInput(e.target.value)}
+                    onKeyDown={e => { if (e.key === "Enter" && labelInput.trim()) { act({ action: "labels", labels: [...(conv.labels ?? []), labelInput.trim()] }); setLabelInput(""); } }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5 flex items-center gap-1.5"><UserCheck className="w-3.5 h-3.5" /> Assigned to</p>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    className="border border-line rounded-control px-2.5 py-1.5 text-xs flex-1 focus:outline-none"
+                    placeholder="name or email, Enter to save" value={assignInput} onChange={e => setAssignInput(e.target.value)}
+                    onKeyDown={e => { if (e.key === "Enter") act({ action: "assign", assignedTo: assignInput.trim() || null }); }}
+                  />
+                  {conv.assignedTo && <button disabled={busy} onClick={() => { act({ action: "assign", assignedTo: null }); setAssignInput(""); }} className="text-[11px] text-ink-400 hover:text-red-500 font-bold shrink-0">clear</button>}
+                </div>
+              </div>
+
+              {aiAgents.length > 0 && (
+                <div>
+                  <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> AI persona</p>
+                  <select
+                    disabled={busy}
+                    className="w-full border border-line rounded-control px-2.5 py-1.5 text-xs focus:outline-none bg-white"
+                    value={conv.agentId ?? ""}
+                    onChange={e => act({ action: "agent", agentId: e.target.value || null })}
+                  >
+                    <option value="">Auto / default{(() => { const a = aiAgents.find(x => x.active); return a ? ` (${a.name})` : ""; })()}</option>
+                    {aiAgents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                </div>
+              )}
+            </>
+          )}
+
+          {contact && contact.tags.length > 0 && (
+            <div>
+              <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Contact tags</p>
+              <div className="flex gap-1.5 flex-wrap">
+                {contact.tags.map(t => <span key={t} className="px-2 py-0.5 rounded-full bg-canvas text-ink-600 text-[11px] font-semibold">{t}</span>)}
+              </div>
+            </div>
+          )}
+
+          {contact && Object.keys(contact.attributes).length > 0 && (
+            <div>
+              <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Details collected</p>
+              <div className="border border-line rounded-control divide-y divide-line">
+                {Object.entries(contact.attributes).map(([k, v]) => (
+                  <div key={k} className="px-3 py-1.5 flex items-start justify-between gap-3">
+                    <span className="text-[11px] text-ink-400 capitalize shrink-0">{k.replaceAll("_", " ")}</span>
+                    <span className="text-[12px] text-ink-900 font-medium text-right break-words">{v}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+    </>
   );
 }
 
