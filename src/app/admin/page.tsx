@@ -21,7 +21,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   {
     group: "Features",
     items: [
-      { key: "assistant", label: "AI Assistant", icon: <Bot className="w-[18px] h-[18px]" /> },
+      { key: "assistant", label: "AI Knowledge Base", icon: <Bot className="w-[18px] h-[18px]" /> },
       { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-[18px] h-[18px]" /> },
       { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-[18px] h-[18px]" /> },
       { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
@@ -37,7 +37,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   },
 ];
 const TAB_TITLES: Record<Tab, string> = {
-  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", assistant: "AI Assistant", flows: "Chatbot Flows",
+  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
   contacts: "Contacts", campaigns: "History", optouts: "Opt-outs", settings: "Settings",
 };
@@ -119,8 +119,8 @@ export default function Admin() {
         <main className="flex-1 p-6 overflow-x-hidden">
           {tab === "home" && <HomeTab goTo={setTab} />}
           {tab === "livechat" && <LiveChatTab />}
-          {tab === "broadcast" && <BroadcastTab />}
-          {tab === "assistant" && <AssistantTab />}
+          {tab === "broadcast" && <BroadcastTab goTo={setTab} />}
+          {tab === "assistant" && <AssistantTab goTo={setTab} />}
           {tab === "flows" && <FlowsTab />}
           {tab === "aihub" && <AiHubTab />}
           {tab === "templates" && <TemplatesTab />}
@@ -186,14 +186,15 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
     { icon: <Database className="w-5 h-5" />, title: "1 · Teach the AI", text: "Upload your business docs (PDF, text, website URL) so the assistant can answer customer questions.", cta: "Add knowledge", tab: "assistant" },
     { icon: <FlaskConical className="w-5 h-5" />, title: "2 · Test it", text: "Ask the assistant questions in the test box — no WhatsApp needed. See whether the answer came from FAQ, cache, or AI.", cta: "Test assistant", tab: "assistant" },
     { icon: <Users className="w-5 h-5" />, title: "3 · Add contacts", text: "Import a CSV or add contacts with tags and attributes (e.g. city, course) for targeted broadcasts.", cta: "Import contacts", tab: "contacts" },
-    { icon: <Send className="w-5 h-5" />, title: "4 · Broadcast", text: "Pick an approved template, choose an audience (all / tag / attribute), and send. Replies land in the Team Inbox where the AI answers automatically.", cta: "Send a broadcast", tab: "broadcast" },
+    { icon: <Send className="w-5 h-5" />, title: "4 · Broadcast", text: "Pick an approved template, choose an audience (all / tag / attribute), and send. Replies land in Live Chat where the AI answers automatically.", cta: "Send a broadcast", tab: "broadcast" },
   ];
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-4xl space-y-6">
       <div>
         <h2 className="text-xl font-bold">Welcome 👋</h2>
-        <p className="text-sm text-slate-500 mt-1">This platform sends WhatsApp broadcasts, and an AI assistant answers replies automatically using your knowledge base. Humans take over anytime from the Team Inbox.</p>
+        <p className="text-sm text-slate-500 mt-1">This platform sends WhatsApp broadcasts, and an AI assistant answers replies automatically using your knowledge base. Humans take over anytime from Live Chat.</p>
       </div>
 
       {/* Setup checklist */}
@@ -259,12 +260,212 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
         <p className="text-xs text-slate-400 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Knowledge Router active — {s.router.faqEntries} FAQs answer instantly before the AI is called.</p>
       )}
     </div>
+    <HomeRail goTo={goTo} />
+    </div>
+  );
+}
+
+// ── Right-rail insights ───────────────────────────────────────────────────────
+// Contextual insight rails that fill the right side of Home, Broadcast, and
+// AI Knowledge Base — live numbers + jump-offs to the deeper feature screens.
+
+// (AnalyticsData type is declared above AnalyticsTab — same payload shape.)
+function useAnalytics(): AnalyticsData | null {
+  const [a, setA] = useState<AnalyticsData | null>(null);
+  useEffect(() => { fetch("/api/admin/analytics").then(r => r.json()).then(d => setA(d.analytics ?? null)).catch(() => {}); }, []);
+  return a;
+}
+
+function RailCard({ title, action, onAction, children }: { title: string; action?: string; onAction?: () => void; children: React.ReactNode }) {
+  return (
+    <section className="bg-white rounded-card border border-line p-4 space-y-2">
+      <div className="flex items-center justify-between">
+        <p className="text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]">{title}</p>
+        {action && <button onClick={onAction} className="text-[11px] font-bold text-brand-700 hover:underline flex items-center gap-0.5">{action} <ArrowRight className="w-3 h-3" /></button>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function StatRow({ label, value, tone, onClick }: { label: string; value: React.ReactNode; tone?: "warn" | "bad"; onClick?: () => void }) {
+  return (
+    <div onClick={onClick} className={`flex items-center justify-between py-0.5 ${onClick ? "cursor-pointer hover:bg-canvas rounded-md px-1 -mx-1" : ""}`}>
+      <span className="text-xs text-slate-500">{label}</span>
+      <span className={`text-sm font-bold ${tone === "bad" ? "text-red-600" : tone === "warn" ? "text-amber-600" : "text-ink-900"}`}>{value}</span>
+    </div>
+  );
+}
+
+function RailBar({ label, pct, count, color }: { label: string; pct: number; count: number; color: string }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between text-[11px] mb-0.5">
+        <span className="font-semibold text-ink-700">{label}</span>
+        <span className="text-slate-400">{count.toLocaleString()} · {pct}%</span>
+      </div>
+      <div className="h-1.5 rounded-full bg-canvas overflow-hidden"><div className={`h-full rounded-full ${color}`} style={{ width: `${Math.min(100, pct)}%` }} /></div>
+    </div>
+  );
+}
+
+const railLoading = <Loader2 className="w-4 h-4 animate-spin text-slate-300" />;
+
+// Home: inbox pulse, 14-day delivery funnel, audience health, quick actions.
+function HomeRail({ goTo }: { goTo: (t: Tab) => void }) {
+  const a = useAnalytics();
+  const t = a?.messaging.totals;
+  const pct = (n: number) => t && t.sent ? Math.round((n / t.sent) * 100) : 0;
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Inbox pulse" action="Live Chat" onAction={() => goTo("livechat")}>
+        {!a ? railLoading : <>
+          <StatRow label="Awaiting your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat")} />
+          <StatRow label="Escalated to humans" value={a.conversations.escalated} tone={a.conversations.escalated > 0 ? "bad" : undefined} onClick={() => goTo("livechat")} />
+          <StatRow label="Active conversations" value={a.conversations.active} />
+        </>}
+      </RailCard>
+      <RailCard title="Delivery — last 14 days" action="Analytics" onAction={() => goTo("analytics")}>
+        {!t ? railLoading : t.sent === 0
+          ? <p className="text-xs text-slate-400">No sends yet — this fills in after your first broadcast.</p>
+          : <div className="space-y-2">
+              <RailBar label="Sent" count={t.sent} pct={100} color="bg-ink-900" />
+              <RailBar label="Delivered" count={t.delivered} pct={pct(t.delivered)} color="bg-brand-500" />
+              <RailBar label="Read" count={t.read} pct={pct(t.read)} color="bg-brand-700" />
+              <RailBar label="Failed" count={t.failed} pct={pct(t.failed)} color="bg-red-400" />
+            </div>}
+      </RailCard>
+      <RailCard title="Audience" action="Contacts" onAction={() => goTo("contacts")}>
+        {!a ? railLoading : <>
+          <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
+          <StatRow label="Opted out" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
+          <StatRow label="Sent today" value={a.messaging.sentToday} />
+        </>}
+      </RailCard>
+      <RailCard title="Quick actions">
+        <div className="grid grid-cols-2 gap-1.5">
+          {([["New broadcast", "broadcast"], ["Templates", "templates"], ["Chatbot Flows", "flows"], ["Import contacts", "contacts"], ["WhatsApp Forms", "forms"], ["AI Hub", "aihub"]] as [string, Tab][]).map(([label, tab]) => (
+            <button key={tab + label} onClick={() => goTo(tab)} className="px-2.5 py-2 rounded-control border border-line text-[11px] font-bold text-ink-600 hover:border-brand-500 hover:text-brand-700 text-left">{label}</button>
+          ))}
+        </div>
+      </RailCard>
+    </aside>
+  );
+}
+
+// Broadcast: today's sending health, template readiness, recent campaigns, rules.
+function BroadcastRail({ goTo }: { goTo: (t: Tab) => void }) {
+  const a = useAnalytics();
+  const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
+  const [camps, setCamps] = useState<{ id: string; name?: string | null; templateName: string; status: string; sentCount: number; totalRecipients: number }[] | null>(null);
+  useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, []);
+  useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCamps((d.campaigns ?? []).slice(0, 4))).catch(() => setCamps([])); }, []);
+  const byStatus = (s: string) => (tpls ?? []).filter(t => t.status === s).length;
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Sending health" action="Analytics" onAction={() => goTo("analytics")}>
+        {!a ? railLoading : <>
+          <StatRow label="Sent today" value={a.messaging.sentToday} />
+          <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
+          <StatRow label="Opted out (auto-skipped)" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
+          <StatRow label="Failed (14 days)" value={a.messaging.totals.failed} tone={a.messaging.totals.failed > 0 ? "warn" : undefined} />
+        </>}
+      </RailCard>
+      <RailCard title="Templates" action="Manage" onAction={() => goTo("templates")}>
+        {!tpls ? railLoading : <>
+          <StatRow label="Approved — ready to send" value={byStatus("APPROVED")} />
+          <StatRow label="Pending Meta review" value={byStatus("PENDING")} tone={byStatus("PENDING") > 0 ? "warn" : undefined} />
+          <StatRow label="Rejected" value={byStatus("REJECTED")} tone={byStatus("REJECTED") > 0 ? "bad" : undefined} />
+          {tpls.filter(t => t.status === "APPROVED").slice(0, 3).map(t => (
+            <p key={t.name} className="text-[11px] font-mono text-ink-600 truncate border-t border-line pt-1.5">{t.name}</p>
+          ))}
+        </>}
+      </RailCard>
+      <RailCard title="Recent campaigns" action="History" onAction={() => goTo("campaigns")}>
+        {!camps ? railLoading : camps.length === 0
+          ? <p className="text-xs text-slate-400">No campaigns yet — your first send shows up here with its delivery funnel.</p>
+          : camps.map(c => (
+            <div key={c.id} className="flex items-center justify-between gap-2 py-0.5 cursor-pointer hover:bg-canvas rounded-md px-1 -mx-1" onClick={() => goTo("campaigns")}>
+              <span className="text-xs font-semibold text-ink-900 truncate">{c.name || c.templateName}</span>
+              <span className="text-[11px] text-slate-400 shrink-0">{c.sentCount}/{c.totalRecipients} · {c.status}</span>
+            </div>
+          ))}
+      </RailCard>
+      <RailCard title="Good to know">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li>Marketing templates need Meta approval — submit from <b>Templates</b>, status updates here.</li>
+          <li>Opted-out numbers are skipped automatically on every send.</li>
+          <li>Use <b>Test before sending</b> to preview the exact message on your own phone.</li>
+          <li>Event-driven sends (e.g. from your website/CRM) live in <b>API broadcasting</b> with rules and frequency caps.</li>
+        </ul>
+      </RailCard>
+    </aside>
+  );
+}
+
+// AI Knowledge Base: answer-engine split, latency/savings, personas, inbox.
+type RouterStatsData = {
+  total: number;
+  counts: Record<string, number>;
+  faqHitRate: number; cacheHitRate: number; memoryResolvedRate: number; ragUsageRate: number;
+  avgLatencyMs: Record<string, number>;
+  estTokensSaved: number;
+  faqEntries?: number;
+};
+
+function KnowledgeRail({ goTo }: { goTo: (t: Tab) => void }) {
+  const a = useAnalytics();
+  const [rs, setRs] = useState<RouterStatsData | null>(null);
+  const [agents, setAgents] = useState<{ id: string; name: string; active: boolean }[] | null>(null);
+  useEffect(() => { fetch("/api/admin/router/stats?days=7").then(r => r.json()).then(d => setRs(d.error ? null : d)).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAgents(d.agents ?? [])).catch(() => setAgents([])); }, []);
+  const answered = rs ? (rs.counts.MEMORY_HIT ?? 0) + (rs.counts.FAQ_MATCH ?? 0) + (rs.counts.CACHE_HIT ?? 0) + (rs.counts.RAG_USED ?? 0) : 0;
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Answer engine — 7 days">
+        {!rs || answered === 0
+          ? <p className="text-xs text-slate-400">No customer questions answered yet. Once chats flow in, you&apos;ll see how many were answered instantly (FAQ/cache) vs. by the full AI.</p>
+          : <div className="space-y-2">
+              <RailBar label="Instant — FAQ" count={rs.counts.FAQ_MATCH ?? 0} pct={rs.faqHitRate} color="bg-brand-700" />
+              <RailBar label="Instant — cache" count={rs.counts.CACHE_HIT ?? 0} pct={rs.cacheHitRate} color="bg-brand-500" />
+              <RailBar label="Remembered answer" count={rs.counts.MEMORY_HIT ?? 0} pct={rs.memoryResolvedRate} color="bg-brand-300" />
+              <RailBar label="Full AI (RAG)" count={rs.counts.RAG_USED ?? 0} pct={rs.ragUsageRate} color="bg-ink-900" />
+              <p className="text-[11px] text-slate-400 pt-1">{answered.toLocaleString()} answered · ~{rs.estTokensSaved.toLocaleString()} AI tokens saved{rs.avgLatencyMs.RAG_USED ? ` · AI avg ${rs.avgLatencyMs.RAG_USED}ms` : ""}</p>
+            </div>}
+      </RailCard>
+      <RailCard title="AI personas" action="AI Hub" onAction={() => goTo("aihub")}>
+        {!agents ? railLoading : agents.length === 0
+          ? <p className="text-xs text-slate-400">No personas yet — create agents in AI Hub (e.g. Sales, Support) and the router switches between them per question.</p>
+          : agents.map(ag => (
+            <div key={ag.id} className="flex items-center gap-2 py-0.5">
+              <span className={`w-1.5 h-1.5 rounded-full ${ag.active ? "bg-brand-500" : "bg-slate-300"}`} />
+              <span className="text-xs font-semibold text-ink-900 truncate">{ag.name}</span>
+              {ag.active && <span className="text-[10px] font-bold text-brand-700 ml-auto">DEFAULT</span>}
+            </div>
+          ))}
+      </RailCard>
+      <RailCard title="Conversations" action="Live Chat" onAction={() => goTo("livechat")}>
+        {!a ? railLoading : <>
+          <StatRow label="Awaiting your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat")} />
+          <StatRow label="Escalated" value={a.conversations.escalated} tone={a.conversations.escalated > 0 ? "bad" : undefined} onClick={() => goTo("livechat")} />
+          <StatRow label="Total" value={a.conversations.total} />
+        </>}
+      </RailCard>
+      <RailCard title="Make answers better">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li>Add course/brochure <b>URLs</b> to the knowledge base — the AI turns them into tappable buttons.</li>
+          <li>Short FAQ-style docs answer fastest; the router serves them without calling the AI.</li>
+          <li>Tune personas, functions, and auto-routing in <b>AI Hub</b>.</li>
+          <li>Watch real replies land in <b>Live Chat</b> — toggle the bot off per chat to take over.</li>
+        </ul>
+      </RailCard>
+    </aside>
   );
 }
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 // ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
-function BroadcastTab() {
+function BroadcastTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [sub, setSub] = useState<"now" | "api" | "auto">("now");
   const seg = (active: boolean) => `px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5 ${active ? "bg-brand-700 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`;
   return (
@@ -274,14 +475,14 @@ function BroadcastTab() {
         <button className={seg(sub === "api")} onClick={() => setSub("api")}><Globe className="w-4 h-4" />API broadcasting</button>
         <button className={seg(sub === "auto")} onClick={() => setSub("auto")}><Zap className="w-4 h-4" />Auto-sends</button>
       </div>
-      {sub === "now" && <BroadcastNow />}
+      {sub === "now" && <BroadcastNow goTo={goTo} />}
       {sub === "api" && <ApiBroadcasting />}
       {sub === "auto" && <AutomationsTab />}
     </div>
   );
 }
 
-function BroadcastNow() {
+function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "recipients">("all");
   const [tag, setTag] = useState("");
   const [attrKey, setAttrKey] = useState("");
@@ -384,7 +585,8 @@ function BroadcastNow() {
   const recipientCount = audMode === "recipients" ? parseRecipients().length : count;
 
   return (
-    <div className="max-w-2xl space-y-5">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-2xl space-y-5">
       <h2 className="text-xl font-extrabold text-brand-dark">Broadcast</h2>
 
       {retargetNote && (
@@ -455,6 +657,8 @@ function BroadcastNow() {
         {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Send broadcast
       </button>
     </div>
+    <BroadcastRail goTo={goTo} />
+    </div>
   );
 }
 
@@ -492,7 +696,7 @@ function statusBadge(s: string) {
   return `px-2 py-0.5 rounded-full text-[11px] font-semibold ${map[s] ?? "bg-slate-100 text-slate-600"}`;
 }
 
-function AssistantTab() {
+function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [docs, setDocs] = useState<KbDoc[]>([]);
   const [backendReady, setBackendReady] = useState(true);
@@ -505,10 +709,11 @@ function AssistantTab() {
   useEffect(() => { load(); }, [load]);
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-4xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI Assistant</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI Knowledge Base</h2>
           <p className="text-sm text-slate-500">Teach and test the AI here — knowledge base + dry-run testing. Customer conversations live in <b>Live Chat</b>.</p>
         </div>
         <span className={statusBadge(enabled ? "active" : enabled === false ? "paused" : "processing")}>
@@ -568,6 +773,8 @@ function AssistantTab() {
         </div>
       </section>
 
+    </div>
+    <KnowledgeRail goTo={goTo} />
     </div>
   );
 }
