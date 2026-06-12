@@ -77,6 +77,14 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   const phoneNumberId = ((value.metadata as Record<string, unknown>)?.phone_number_id as string) ?? "";
   const channel: Channel | undefined = (await getChannelByPhoneNumberId(phoneNumberId)) ?? undefined;
 
+  // Shared-WABA guard: webhooks arrive for EVERY number on the WABA. Only
+  // handle numbers this portal owns (a channel row or the env number) —
+  // other numbers may be served by a different system; never double-handle.
+  if (!channel && phoneNumberId && phoneNumberId !== process.env.META_WA_PHONE_NUMBER_ID) {
+    console.log(JSON.stringify({ tag: "webhook_skip_foreign_number", phoneNumberId }));
+    return;
+  }
+
   const text = messageText(m).trim();
   const contacts = (value.contacts as Record<string, unknown>[]) ?? [];
   const profileName = ((contacts[0]?.profile as Record<string, unknown>)?.name as string) ?? "";
