@@ -298,6 +298,9 @@ function BroadcastNow() {
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retargetNote, setRetargetNote] = useState<string | null>(null);
+  const [testPhone, setTestPhone] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     fetch(`/api/admin/templates${channelId ? `?channelId=${channelId}` : ""}`).then(r => r.json()).then(d => setTemplates(d.templates ?? [])).catch(() => {});
@@ -354,6 +357,30 @@ function BroadcastNow() {
     finally { setSending(false); }
   }
 
+  // One-off test send — exact same template/variables/header as the real
+  // broadcast, but to a single typed-in number with nothing recorded.
+  async function sendTest() {
+    setTestMsg(null);
+    if (!templateName.trim()) { setTestMsg({ ok: false, text: "Pick a template first." }); return; }
+    const [phone, ...rest] = testPhone.split(",");
+    if (phone.replace(/\D/g, "").length < 10) { setTestMsg({ ok: false, text: "Enter a number with country code, e.g. 919876543210" }); return; }
+    setTesting(true);
+    try {
+      const res = await fetch("/api/admin/broadcast/test", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone: phone.trim(), name: rest.join(",").trim() || undefined,
+          templateName: templateName.trim(), languageCode: languageCode.trim() || "en_US",
+          variables: variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean),
+          headerImageUrl: headerImageUrl.trim() || null, channelId,
+        }),
+      });
+      const d = await res.json();
+      setTestMsg(res.ok && d.success ? { ok: true, text: `Test sent to ${phone.trim()} ✓ — check the phone.` } : { ok: false, text: d.error || "Test send failed" });
+    } catch { setTestMsg({ ok: false, text: "Connection error" }); }
+    finally { setTesting(false); }
+  }
+
   const recipientCount = audMode === "recipients" ? parseRecipients().length : count;
 
   return (
@@ -403,6 +430,22 @@ function BroadcastNow() {
           <input className={`${inp} flex-1`} placeholder="Header image URL (optional)" value={headerImageUrl} onChange={e => setHeaderImageUrl(e.target.value)} />
           <ImageUpload onUploaded={setHeaderImageUrl} />
         </div>
+      </section>
+
+      <section className="bg-white rounded-card border border-line p-5 space-y-2">
+        <p className="text-xs font-bold text-slate-400 uppercase">Test before sending</p>
+        <p className="text-xs text-slate-500">Sends this exact message to one number — not saved as a campaign, contact, or log entry.</p>
+        <div className="flex items-center gap-2">
+          <input
+            className={`${inp} flex-1`} placeholder="919876543210, Name (optional)"
+            value={testPhone} onChange={e => setTestPhone(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") sendTest(); }}
+          />
+          <button onClick={sendTest} disabled={testing} className="shrink-0 px-4 py-2 rounded-control border border-brand-700 text-brand-700 hover:bg-brand-50 text-sm font-bold flex items-center gap-1.5 disabled:opacity-60">
+            {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Send test
+          </button>
+        </div>
+        {testMsg && <p className={`text-xs font-semibold ${testMsg.ok ? "text-brand-700" : "text-red-600"}`}>{testMsg.text}</p>}
       </section>
 
       {error && <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">{error}</div>}
@@ -2842,7 +2885,7 @@ function TeamManager() {
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  "auth.login": "Signed in", "broadcast.send": "Sent broadcast", "template.create": "Created template",
+  "auth.login": "Signed in", "broadcast.send": "Sent broadcast", "broadcast.test": "Sent test message", "template.create": "Created template",
   "template.delete": "Deleted template", "form.create": "Created form", "form.publish": "Published form",
   "form.delete": "Deleted form", "form.deprecate": "Deprecated form", "flow.save": "Saved flow",
   "flow.delete": "Deleted flow", "inbox.reply": "Replied in inbox", "contacts.import": "Imported contacts",

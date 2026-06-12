@@ -114,6 +114,48 @@ export async function sendCampaign(params: {
   return { sentCount, failedCount, skippedCount, errors };
 }
 
+// One-off test send to any number — renders exactly like a campaign send
+// ({name} substitution, header image, click-tracking button params) but creates
+// no campaign, contact, or send-log row. Tracked URL buttons get code "0"
+// (redirects to the site home) since there is no campaign to mint links for.
+export async function sendTemplateTest(params: {
+  phone: string;
+  name?: string;
+  templateName: string;
+  languageCode: string;
+  variables: string[];
+  headerImageUrl?: string | null;
+  channel?: ChannelCreds;
+}): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(params.channel);
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  const vars = params.variables.map(v => v.replace(/\{name\}/gi, firstName(params.name ?? "") || "there"));
+  const components: unknown[] = [];
+  if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
+  if (vars.length) components.push({ type: "body", parameters: vars.map(t => ({ type: "text", text: t })) });
+  const trackedUrls = await getTrackedUrls(params.templateName).catch(() => []);
+  for (const t of trackedUrls) {
+    components.push({ type: "button", sub_type: "url", index: String(t.index), parameters: [{ type: "text", text: "0" }] });
+  }
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: (params.phone || "").replace(/\D/g, ""),
+        type: "template",
+        template: { name: params.templateName, language: { code: params.languageCode }, ...(components.length ? { components } : {}) },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // Sends a free-form text message. Only valid within the 24h customer-service
 // window (i.e. in reply to a recent inbound message). Returns the Meta message id.
 export async function sendText(phone: string, body: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
