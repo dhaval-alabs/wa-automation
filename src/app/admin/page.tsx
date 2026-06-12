@@ -3586,6 +3586,7 @@ const ACTION_LABELS: Record<string, string> = {
   "rule.save": "Saved API rule", "rule.toggle": "Toggled API rule", "rule.delete": "Deleted API rule",
   "settings.save": "Changed settings", "optout.add": "Added opt-out", "optout.remove": "Removed opt-out",
   "team.add": "Added team member", "team.update": "Updated team member", "team.remove": "Removed team member",
+  "ads.connect": "Connected ad account", "ads.pause": "Paused ad campaign", "ads.resume": "Resumed ad campaign", "ads.budget": "Changed ad budget",
 };
 
 function ActivityLog() {
