@@ -638,8 +638,8 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={onClose}>
-      <div className="w-full max-w-md bg-white h-full flex flex-col shadow-xl" onClick={e => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-ink-950/40 backdrop-blur-[2px]" onClick={onClose}>
+      <div className="w-full max-w-lg bg-white h-full flex flex-col shadow-float border-l border-line" onClick={e => e.stopPropagation()}>
         <div className="px-5 py-4 border-b border-line flex items-center justify-between">
           <div className="min-w-0">
             <p className="font-bold text-brand-dark truncate">{conv?.name || conv?.phone || "Conversation"}</p>

@@ -228,6 +228,16 @@ export async function sendMedia(phone: string, kind: "image" | "video" | "docume
   }
 }
 
+// Sends a message with a tappable URL button (interactive cta_url). Free-form,
+// 24h-window rules apply — used when an AI answer references a link.
+export async function sendCtaUrl(phone: string, body: string, buttonText: string, url: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  return sendInteractive(phone, {
+    type: "cta_url",
+    body: { text: body.slice(0, 1024) },
+    action: { name: "cta_url", parameters: { display_text: buttonText.slice(0, 20) || "View details", url } },
+  }, channel);
+}
+
 // Sends an interactive quick-reply button message (max 3 buttons, titles ≤20 chars).
 // Free-form → 24h-window rules apply.
 export async function sendButtons(phone: string, body: string, buttons: { id: string; title: string }[], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {

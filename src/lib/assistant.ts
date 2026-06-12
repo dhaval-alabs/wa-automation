@@ -3,7 +3,8 @@ import {
   claimReply, reflagReply, optoutSet, dailySentCount,
 } from "./store";
 import { generateReply } from "./llm";
-import { sendText } from "./whatsapp";
+import { sendText, sendCtaUrl } from "./whatsapp";
+import type { ChannelCreds } from "./channels";
 import { pushWaActivity } from "./leadsquared";
 import { routeMessage, recordRagAnswer } from "./router";
 import { isAutoRouteEnabled, pickAgentForQuery } from "./aihub";
@@ -16,6 +17,33 @@ function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "9
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
 export type RespondOutcome = "sent" | "escalated" | "skipped" | "failed";
+
+// ── Smart send: answers that reference a link get a tappable URL button ──────
+const URL_RE = /https?:\/\/[^\s)\]>"']+/;
+
+function linkButtonLabel(url: string): string {
+  const u = url.toLowerCase();
+  if (u.includes("brochure") || u.endsWith(".pdf")) return "View brochure";
+  if (u.includes("course") || u.includes("program")) return "View courses";
+  if (u.includes("contact") || u.includes("wa.me")) return "Contact us";
+  if (u.includes("apply") || u.includes("enroll") || u.includes("register")) return "Apply now";
+  return "View details";
+}
+
+// The AI includes relevant KB links as bare URLs; turn the first one into a
+// WhatsApp CTA button (cleaner + tappable). Falls back to plain text.
+async function sendSmart(phone: string, text: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const m = text.match(URL_RE);
+  if (m) {
+    const url = m[0].replace(/[.,;:!?]+$/, "");
+    const body = text.replace(m[0], "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (body) {
+      const r = await sendCtaUrl(phone, body, linkButtonLabel(url), url, channel);
+      if (!r.error) return r;          // cta failed (rare) → plain text below
+    }
+  }
+  return sendText(phone, text, channel);
+}
 
 // Produces and sends one AI reply for a conversation. Safe to call from both the
 // fire-and-forget worker and the cron sweep — claimReply ensures only one wins.
@@ -73,7 +101,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
-        const sent = await sendText(conv.phone, routed.answer, channel);
+        const sent = await sendSmart(conv.phone, routed.answer, channel);
         if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
         await appendConvMessage({ conversationId, role: "assistant", body: routed.answer, metaId: sent.id, source: "bot" });
         await touchOutbound(conversationId, routed.answer);
@@ -99,7 +127,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       return { outcome: "escalated", detail: result.reason };
     }
 
-    const sent = await sendText(conv.phone, result.reply, channel);
+    const sent = await sendSmart(conv.phone, result.reply, channel);
     if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
     await appendConvMessage({ conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot" });
     await touchOutbound(conversationId, result.reply);
