@@ -2,7 +2,7 @@ export const maxDuration = 60;
 import { NextResponse, after } from "next/server";
 import crypto from "crypto";
 import {
-  updateLogByMessageId, messageLogged, addOptout, optoutSet, upsertContacts,
+  updateLogByMessageId, messageLogged, addOptout, removeOptout, optoutSet, upsertContacts,
   getOrCreateConversation, appendConvMessage, touchInbound, claimWelcome,
   setContactAttributes,
 } from "@/lib/store";
@@ -15,6 +15,7 @@ import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
+const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
 // GET — Meta webhook verification handshake.
@@ -93,6 +94,12 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   if (OPTOUT_RE.test(text)) {
     await addOptout(from, "inbound STOP");
     await sendText(from, "You've been unsubscribed and won't receive further messages. Reply START to opt back in.", channel);
+    return;
+  }
+  // Opt back in — the STOP confirmation promises "Reply START to opt back in".
+  if (OPTIN_RE.test(text) && (await optoutSet()).has(last10(from))) {
+    await removeOptout(from);
+    await sendText(from, "Welcome back! You're subscribed again and will receive our updates. Reply STOP anytime to opt out.", channel);
     return;
   }
   // Already opted out — ignore inbound entirely.
