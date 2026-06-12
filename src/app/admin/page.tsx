@@ -122,14 +122,14 @@ export default function Admin() {
           {tab === "broadcast" && <BroadcastTab goTo={setTab} />}
           {tab === "assistant" && <AssistantTab goTo={setTab} />}
           {tab === "flows" && <FlowsTab />}
-          {tab === "aihub" && <AiHubTab />}
+          {tab === "aihub" && <AiHubTab goTo={setTab} />}
           {tab === "templates" && <TemplatesTab />}
-          {tab === "forms" && <FormsTab />}
+          {tab === "forms" && <FormsTab goTo={setTab} />}
           {tab === "analytics" && <AnalyticsTab />}
           {tab === "contacts" && <ContactsTab goTo={setTab} />}
           {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
           {tab === "optouts" && <OptoutsTab />}
-          {tab === "settings" && <SettingsTab />}
+          {tab === "settings" && <SettingsTab goTo={setTab} />}
         </main>
       </div>
     </div>
@@ -457,6 +457,146 @@ function KnowledgeRail({ goTo }: { goTo: (t: Tab) => void }) {
           <li>Short FAQ-style docs answer fastest; the router serves them without calling the AI.</li>
           <li>Tune personas, functions, and auto-routing in <b>AI Hub</b>.</li>
           <li>Watch real replies land in <b>Live Chat</b> — toggle the bot off per chat to take over.</li>
+        </ul>
+      </RailCard>
+    </aside>
+  );
+}
+
+// Chatbot Flows: live flow stats + plain-language building guide.
+function FlowsRail({ flows }: { flows: FlowSummary[] }) {
+  const active = flows.filter(f => f.active).length;
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Flow status">
+        <StatRow label="Active flows" value={active} />
+        <StatRow label="Inactive" value={flows.length - active} tone={flows.length - active > 0 ? "warn" : undefined} />
+        <StatRow label="Trigger keywords" value={flows.reduce((n, f) => n + f.triggerKeywords.length, 0)} />
+      </RailCard>
+      <RailCard title="How a flow runs">
+        <ol className="space-y-1.5 text-[11px] text-slate-500 list-decimal pl-4">
+          <li><b>Trigger</b> — a customer message matches a keyword (e.g. &quot;hi&quot;, &quot;menu&quot;).</li>
+          <li><b>Steps</b> — menus, questions, forms, and messages run in order.</li>
+          <li><b>Fallback</b> — anything off-script is answered by the AI, then the menu resumes.</li>
+        </ol>
+      </RailCard>
+      <RailCard title="Blocks you can use">
+        <ul className="space-y-1 text-[11px] text-slate-500">
+          {([["Buttons / List", "tap-to-choose menus"], ["Ask & save", "store the answer on the contact"], ["WhatsApp form", "multi-field native form"], ["Send template", "approved template mid-flow"], ["Reminder", "nudge when there's no reply"], ["Business hours", "different paths day vs. night"], ["Webhook", "notify your other systems"]] as [string, string][]).map(([n, d]) => (
+            <li key={n}><b className="text-ink-700">{n}</b> — {d}</li>
+          ))}
+        </ul>
+      </RailCard>
+      <RailCard title="Tips">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li>Every waiting block can send a <b>no-reply reminder</b> (inside WhatsApp&apos;s 24h window).</li>
+          <li>Problems show as a <b>red outline</b> on the block, in plain English.</li>
+          <li>Keep one flow per job — a menu flow, a lead flow — easier to test and edit.</li>
+        </ul>
+      </RailCard>
+    </aside>
+  );
+}
+
+// WhatsApp Forms: publish pipeline + where the answers land.
+function FormsRail({ goTo, forms }: { goTo: (t: Tab) => void; forms: { status: string }[] }) {
+  const c = (s: string) => forms.filter(f => f.status === s).length;
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Form status">
+        <StatRow label="Published — live" value={c("PUBLISHED")} />
+        <StatRow label="Drafts" value={c("DRAFT")} tone={c("DRAFT") > 0 ? "warn" : undefined} />
+        <StatRow label="Deprecated" value={c("DEPRECATED")} />
+      </RailCard>
+      <RailCard title="From build to lead">
+        <ol className="space-y-1.5 text-[11px] text-slate-500 list-decimal pl-4">
+          <li><b>Build</b> — name, title, and fields (text, phone, email, dropdown, date…).</li>
+          <li><b>Publish</b> — pushed to Meta; the form opens natively inside WhatsApp.</li>
+          <li><b>Use</b> — drag the <b>WhatsApp form</b> block into a chatbot flow.</li>
+          <li><b>Collect</b> — every answer saves to the contact&apos;s attributes automatically.</li>
+        </ol>
+        <button onClick={() => goTo("flows")} className="text-[11px] font-bold text-brand-700 flex items-center gap-1">Open Chatbot Flows <ArrowRight className="w-3 h-3" /></button>
+      </RailCard>
+      <RailCard title="Where answers show up">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li><b>Live Chat</b> — right panel, under &quot;Details collected&quot;.</li>
+          <li><b>Contacts</b> — as attributes you can filter and broadcast by.</li>
+        </ul>
+      </RailCard>
+      <RailCard title="Tips">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li>Short forms convert best — 3–5 fields.</li>
+          <li>Published forms can&apos;t be edited — create a new version, deprecate the old.</li>
+          <li>Mark only truly essential fields as required.</li>
+        </ul>
+      </RailCard>
+    </aside>
+  );
+}
+
+// AI Hub: setup status + how the pieces fit together.
+function AiHubRail({ goTo, agents, fns, prompts, autoRoute, tone }: { goTo: (t: Tab) => void; agents: AiAgentT[]; fns: AiFunctionT[]; prompts: AiPromptT[]; autoRoute: boolean | null; tone: boolean | null }) {
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Hub status">
+        <StatRow label="AI agents" value={agents.length} />
+        <StatRow label="Default agent" value={agents.find(a => a.active)?.name ?? "—"} />
+        <StatRow label="Auto-routing" value={autoRoute === null ? "…" : autoRoute ? "ON" : "OFF"} tone={autoRoute === false ? "warn" : undefined} />
+        <StatRow label="Persona tone" value={tone === null ? "…" : tone ? "ON" : "OFF"} />
+        <StatRow label="Lead-capture functions" value={fns.length} />
+        <StatRow label="Writing tools" value={prompts.length} />
+      </RailCard>
+      <RailCard title="How it fits together">
+        <ol className="space-y-1.5 text-[11px] text-slate-500 list-decimal pl-4">
+          <li>A customer asks something on WhatsApp.</li>
+          <li><b>Auto-routing</b> picks the best agent for that topic.</li>
+          <li>The agent answers using your <b>AI Knowledge Base</b>.</li>
+          <li>Mid-chat, <b>lead capture</b> quietly saves details — name, course, city…</li>
+        </ol>
+        <button onClick={() => goTo("assistant")} className="text-[11px] font-bold text-brand-700 flex items-center gap-1">Open AI Knowledge Base <ArrowRight className="w-3 h-3" /></button>
+      </RailCard>
+      <RailCard title="Starter setup">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li>Two agents: <b>Sales</b> (courses, fees, admission) and <b>Support</b> (existing students).</li>
+          <li>One <b>capture_lead</b> function saving name, course interest, and city.</li>
+          <li>Writing tools: Friendly tone, Translate to Hindi, Shorten.</li>
+        </ul>
+      </RailCard>
+    </aside>
+  );
+}
+
+// Settings: workspace counts, roles, and go-live reminders.
+function SettingsRail({ goTo }: { goTo: (t: Tab) => void }) {
+  const [teamCount, setTeamCount] = useState<number | null>(null);
+  const [qrCount, setQrCount] = useState<number | null>(null);
+  useEffect(() => { fetch("/api/admin/team/members").then(r => r.json()).then(d => setTeamCount((d.members ?? []).length)).catch(() => setTeamCount(0)); }, []);
+  useEffect(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQrCount((d.quickReplies ?? []).length)).catch(() => setQrCount(0)); }, []);
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Workspace">
+        <StatRow label="People with portal access" value={teamCount ?? "…"} />
+        <StatRow label="Quick replies" value={qrCount ?? "…"} />
+      </RailCard>
+      <RailCard title="Who can do what">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li><b>Admins</b> — everything, including numbers, team, and settings.</li>
+          <li><b>Members</b> — Live Chat, broadcasts, flows, templates, contacts.</li>
+          <li>Every action is recorded in the <b>activity log</b> on this page.</li>
+        </ul>
+      </RailCard>
+      <RailCard title="Message automations">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li><b>Welcome</b> — sent once, the first time a contact ever messages you.</li>
+          <li><b>Away</b> — sent outside your business hours.</li>
+          <li><b>Quick replies</b> — type <b>/</b> in the Live Chat composer to use them.</li>
+        </ul>
+      </RailCard>
+      <RailCard title="Go-live reminders" action="Checklist" onAction={() => goTo("home")}>
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li>Keep your WhatsApp two-step PIN recorded somewhere safe.</li>
+          <li>Rotate the admin password once setup is done.</li>
+          <li>The cron heartbeat sends queued broadcasts every 5 minutes.</li>
         </ul>
       </RailCard>
     </aside>
@@ -1751,7 +1891,7 @@ const FORM_FIELD_TYPES: { v: UiFormFieldType; label: string }[] = [
 ];
 const isChoice = (t: UiFormFieldType) => t === "dropdown" || t === "radio" || t === "checkbox";
 
-function FormsTab() {
+function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [forms, setForms] = useState<WaFormRow[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -1823,7 +1963,8 @@ function FormsTab() {
     : s === "DEPRECATED" ? "bg-canvas text-ink-400" : "bg-red-100 text-red-600";
 
   return (
-    <div className="max-w-4xl space-y-5">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-4xl space-y-5">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold text-ink-900">WhatsApp Forms</h2>
@@ -1937,6 +2078,8 @@ function FormsTab() {
       </div>
 
       <p className="text-[11px] text-ink-400">To send a form in a chatbot: open <b>Chatbot Flows</b> → drag the <b>WhatsApp form</b> block → pick a published form. The flow waits for the submission and then continues.</p>
+    </div>
+    <FormsRail goTo={goTo} forms={forms} />
     </div>
   );
 }
@@ -3242,7 +3385,7 @@ function ChannelsManager() {
   );
 }
 
-function SettingsTab() {
+function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
   const [isAdmin, setIsAdmin] = useState(true);
@@ -3275,7 +3418,8 @@ function SettingsTab() {
   }
 
   return (
-    <div className="max-w-2xl space-y-5">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-2xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Settings</h2>
         <p className="text-sm text-slate-500">WhatsApp numbers, automatic messages, and canned responses.</p>
@@ -3361,6 +3505,8 @@ function SettingsTab() {
         </div>
       </section>
     </div>
+    <SettingsRail goTo={goTo} />
+    </div>
   );
 }
 
@@ -3397,7 +3543,8 @@ function FlowsTab() {
   }
 
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Chatbot Flows</h2>
         <p className="text-sm text-slate-500">Drag-and-drop conversation flows triggered by keywords (e.g. &quot;hi&quot;, &quot;menu&quot;). Anything a flow can&apos;t handle falls through to the AI assistant — never a dead-end.</p>
@@ -3430,6 +3577,8 @@ function FlowsTab() {
         {flows.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No flows yet — create one above. Example: trigger &quot;hi&quot; → welcome buttons → course info / talk to an agent.</p>}
       </div>
     </div>
+    <FlowsRail flows={flows} />
+    </div>
   );
 }
 
@@ -3442,7 +3591,9 @@ type AiPromptT = { id: string; name: string; prompt: string; active: boolean; so
 const EMPTY_AGENT: AiAgentT = { name: "", description: "", persona: "", constraintsText: "", productInfo: "", model: null, active: false, routingKeywords: "" };
 const EMPTY_FN: AiFunctionT = { name: "", description: "", parameters: [{ name: "", description: "", required: true, saveToAttribute: "" }], webhookUrl: null, escalate: false, active: true };
 
-function AiHubTab() {
+function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const [sub, setSub] = useState<"agents" | "functions" | "prompts">("agents");
+  const [agentFormOpen, setAgentFormOpen] = useState(false);
   const [agents, setAgents] = useState<AiAgentT[]>([]);
   const [agent, setAgent] = useState<AiAgentT>(EMPTY_AGENT);
   const [fns, setFns] = useState<AiFunctionT[]>([]);
@@ -3473,7 +3624,7 @@ function AiHubTab() {
   async function saveAgent() {
     if (!agent.name.trim()) return;
     setBusy("agent");
-    try { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(agent) }); setAgent(EMPTY_AGENT); load(); }
+    try { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(agent) }); setAgent(EMPTY_AGENT); setAgentFormOpen(false); load(); }
     finally { setBusy(""); }
   }
   async function saveFn() {
@@ -3489,28 +3640,44 @@ function AiHubTab() {
   }
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Sparkles className="w-5 h-5" /> AI Hub</h2>
-        <p className="text-sm text-slate-500">Shape who the AI is, what data it collects mid-conversation, and the rewrite tools your team uses in the inbox.</p>
+        <p className="text-sm text-slate-500">Three simple things live here: <b>AI agents</b> — who the AI is when it replies, <b>Lead capture</b> — the details it saves mid-chat, and <b>Writing tools</b> — one-tap rewrites for your team in Live Chat.</p>
       </div>
+
+      <div className="flex gap-2">
+        {([["agents", "AI agents"], ["functions", "Lead capture"], ["prompts", "Writing tools"]] as ["agents" | "functions" | "prompts", string][]).map(([k, label]) => (
+          <button key={k} onClick={() => setSub(k)} className={`px-4 py-2 rounded-lg text-sm font-bold ${sub === k ? "bg-brand-700 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
+        ))}
+      </div>
+
+      {sub === "agents" && <>
+      <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-[13px] text-brand-900">
+        An <b>agent</b> is a personality + job for the AI — e.g. <i>Maya, the admissions counsellor</i>. Create one per role; with auto-routing on, the best-matching agent answers each customer automatically.
+      </div>
+
+      <section className="bg-white rounded-card border border-line p-5">
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto: !autoRoute }) }).then(r => r.json()); setAutoRoute(d.auto === true); }}
+            className={`text-left rounded-control border p-3 transition-colors ${autoRoute ? "border-brand-500 bg-brand-50" : "border-line hover:border-slate-300"}`}>
+            <p className="text-xs font-bold text-ink-900">⚡ Auto-routing <span className={autoRoute ? "text-brand-700" : "text-slate-400"}>{autoRoute === null ? "…" : autoRoute ? "ON" : "OFF"}</span></p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Switch to the right agent automatically based on what the customer asks.</p>
+          </button>
+          <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tone: !tone }) }).then(r => r.json()); setTone(d.tone !== false); }}
+            className={`text-left rounded-control border p-3 transition-colors ${tone ? "border-brand-500 bg-brand-50" : "border-line hover:border-slate-300"}`}>
+            <p className="text-xs font-bold text-ink-900">🎭 Persona tone <span className={tone ? "text-brand-700" : "text-slate-400"}>{tone === null ? "…" : tone ? "ON" : "OFF"}</span></p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Instant FAQ &amp; cached answers are rewritten in the agent&apos;s voice before sending.</p>
+          </button>
+        </div>
+      </section>
 
       {/* Agents */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <p className="text-xs font-bold text-slate-400 uppercase">AI Agents — persona &amp; constraints</p>
-          <div className="flex gap-2">
-            <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tone: !tone }) }).then(r => r.json()); setTone(d.tone !== false); }}
-              title="When ON, FAQ and cached answers are rewritten in the active agent's voice (language-matched) before sending."
-              className={`px-3 py-1.5 rounded-full text-xs font-bold ${tone ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
-              {tone === null ? "…" : tone ? "🎭 Persona tone ON" : "Persona tone OFF"}
-            </button>
-            <button onClick={async () => { const d = await fetch("/api/admin/ai/routing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto: !autoRoute }) }).then(r => r.json()); setAutoRoute(d.auto === true); }}
-              title="When ON, each message is matched against every agent's routing keywords and the conversation switches to the best fit."
-              className={`px-3 py-1.5 rounded-full text-xs font-bold ${autoRoute ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
-              {autoRoute === null ? "…" : autoRoute ? "⚡ Auto-routing ON" : "Auto-routing OFF"}
-            </button>
-          </div>
+          <p className="text-xs font-bold text-slate-400 uppercase">Your agents</p>
+          <button onClick={() => { setAgent(EMPTY_AGENT); setAgentFormOpen(true); }} className="px-3 py-1.5 rounded-lg bg-brand-700 text-white text-xs font-bold"><Plus className="w-3.5 h-3.5 inline" /> New agent</button>
         </div>
         {agents.map(a => (
           <div key={a.id} className="flex items-center justify-between gap-2 border border-slate-100 rounded-lg px-3 py-2">
@@ -3520,33 +3687,54 @@ function AiHubTab() {
             </div>
             <div className="flex gap-2 shrink-0">
               {!a.active && <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...a, active: true }) }); load(); }} className="text-[11px] font-bold text-brand-600 border border-brand-100 rounded-lg px-2 py-1">Activate</button>}
-              <button onClick={() => setAgent(a)} className="text-[11px] font-bold text-slate-600 border border-line rounded-lg px-2 py-1">Edit</button>
+              <button onClick={() => { setAgent(a); setAgentFormOpen(true); }} className="text-[11px] font-bold text-slate-600 border border-line rounded-lg px-2 py-1">Edit</button>
               <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: a.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>
           </div>
         ))}
-        <div className="border-t border-slate-100 pt-3 space-y-2">
-          <div className="grid grid-cols-2 gap-2">
-            <input className={inp} placeholder="Agent name (e.g. Asha)" value={agent.name} onChange={e => setAgent({ ...agent, name: e.target.value })} />
-            <input className={inp} placeholder="Model override (optional)" value={agent.model ?? ""} onChange={e => setAgent({ ...agent, model: e.target.value || null })} />
+        {agents.length === 0 && !agentFormOpen && <p className="text-center text-slate-400 text-sm py-4">No agents yet — hit <b>New agent</b>, describe the job in one line, and ✨ Generate writes the personality for you.</p>}
+        {agentFormOpen && (
+        <div className="border-t border-slate-100 pt-3 space-y-3">
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">1 · Who is this agent?</p>
+            <input className={`${inp} w-full`} placeholder="Name — e.g. Maya" value={agent.name} onChange={e => setAgent({ ...agent, name: e.target.value })} />
+            <div className="flex gap-2">
+              <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Their job in one line — e.g. Admissions counsellor who helps visitors pick the right data-science course" value={agent.description} onChange={e => setAgent({ ...agent, description: e.target.value })} />
+              <button onClick={generatePersona} disabled={busy === "gen" || !agent.description.trim()} className="self-end px-3 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold disabled:opacity-50 shrink-0">
+                {busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨ Generate"}
+              </button>
+            </div>
           </div>
-          <div className="flex gap-2">
-            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Describe the agent's job (used to auto-generate the persona prompt)…" value={agent.description} onChange={e => setAgent({ ...agent, description: e.target.value })} />
-            <button onClick={generatePersona} disabled={busy === "gen" || !agent.description.trim()} className="self-end px-3 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold disabled:opacity-50">
-              {busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨ Generate prompt"}
-            </button>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">2 · When should this agent take over? <span className="font-normal text-slate-400">(used by auto-routing)</span></p>
+            <input className={`${inp} w-full`} placeholder="Topic keywords — e.g. courses, fees, admission, syllabus, demo class" value={agent.routingKeywords ?? ""} onChange={e => setAgent({ ...agent, routingKeywords: e.target.value })} />
           </div>
-          <input className={`${inp} w-full`} placeholder="Routing keywords — what queries belong to this agent (e.g. courses, fees, admission, syllabus, demo class)" value={agent.routingKeywords ?? ""} onChange={e => setAgent({ ...agent, routingKeywords: e.target.value })} />
-          <textarea className={`${inp} w-full resize-none font-mono text-xs`} rows={7} placeholder="Persona & role prompt (generate above or write your own)…" value={agent.persona} onChange={e => setAgent({ ...agent, persona: e.target.value })} />
-          <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"Constraints — e.g.\nYou must NOT: give predictions, discuss pricing unless asked, sound automated.\nYou SHOULD: keep replies under 30 words."} value={agent.constraintsText} onChange={e => setAgent({ ...agent, constraintsText: e.target.value })} />
-          <textarea className={`${inp} w-full resize-none`} rows={2} placeholder="Product & service information (always available to the agent, on top of the knowledge base)" value={agent.productInfo} onChange={e => setAgent({ ...agent, productInfo: e.target.value })} />
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">3 · Personality &amp; instructions <span className="font-normal text-slate-400">(✨ Generate fills this — edit freely)</span></p>
+            <textarea className={`${inp} w-full resize-none font-mono text-xs`} rows={7} placeholder="Persona & role prompt…" value={agent.persona} onChange={e => setAgent({ ...agent, persona: e.target.value })} />
+          </div>
+          <details className="rounded-control border border-line px-3 py-2">
+            <summary className="text-xs font-bold text-slate-500 cursor-pointer select-none">Advanced — hard rules, extra product info, model override</summary>
+            <div className="pt-2 space-y-2">
+              <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"Hard rules — e.g.\nNever discuss pricing unless asked. Keep replies under 30 words."} value={agent.constraintsText} onChange={e => setAgent({ ...agent, constraintsText: e.target.value })} />
+              <textarea className={`${inp} w-full resize-none`} rows={2} placeholder="Product & service info this agent always knows (on top of the knowledge base)" value={agent.productInfo} onChange={e => setAgent({ ...agent, productInfo: e.target.value })} />
+              <input className={`${inp} w-full`} placeholder="Model override (optional — leave blank for the default)" value={agent.model ?? ""} onChange={e => setAgent({ ...agent, model: e.target.value || null })} />
+            </div>
+          </details>
           <div className="flex items-center gap-3">
             <button onClick={saveAgent} disabled={busy === "agent" || !agent.name.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">{agent.id ? "Update agent" : "Create agent"}</button>
-            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={agent.active} onChange={e => setAgent({ ...agent, active: e.target.checked })} /> set active</label>
-            {agent.id && <button onClick={() => setAgent(EMPTY_AGENT)} className="text-xs text-slate-400 font-bold">cancel edit</button>}
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600"><input type="checkbox" checked={agent.active} onChange={e => setAgent({ ...agent, active: e.target.checked })} /> make this the default agent</label>
+            <button onClick={() => { setAgent(EMPTY_AGENT); setAgentFormOpen(false); }} className="text-xs text-slate-400 font-bold">cancel</button>
           </div>
         </div>
+        )}
       </section>
+      </>}
+
+      {sub === "functions" && <>
+      <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-[13px] text-brand-900">
+        Lead capture teaches the AI to <b>save details during a normal chat</b> — no form needed. Example: <b>capture_lead</b> stores name, course interest, and city as contact attributes the moment the customer mentions them.
+      </div>
 
       {/* Functions */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
@@ -3597,11 +3785,18 @@ function AiHubTab() {
         )}
       </section>
 
+      </>}
+
+      {sub === "prompts" && <>
+      <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-[13px] text-brand-900">
+        Writing tools are <b>one-tap rewrites</b> your team uses on drafts in the Live Chat composer (the ✨ button) — change tone, translate, shorten. Click a sample below to add it.
+      </div>
+
       {/* Prompts */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div>
-          <p className="text-xs font-bold text-slate-400 uppercase">AI Prompts — inbox assist</p>
-          <p className="text-[11px] text-slate-400 mt-0.5">Rewrite tools your team applies to drafts in the Team Inbox composer (✨ button).</p>
+          <p className="text-xs font-bold text-slate-400 uppercase">Your writing tools</p>
+          <p className="text-[11px] text-slate-400 mt-0.5">Available to everyone in the Live Chat composer (✨ button).</p>
         </div>
         <div className="flex gap-1.5 flex-wrap">
           {[["Friendly tone", "Rewrite the text in a warm, approachable, friendly tone, as if speaking to a friend."], ["Formal tone", "Rewrite the text in a polite, professional, formal tone."], ["Fix spelling & grammar", "Fix all spelling and grammar mistakes in the text without changing its meaning."], ["Translate to Hindi", "Translate the text to conversational Hindi written in Devanagari."], ["Translate to English", "Translate the text to natural English."], ["Shorten", "Rewrite the text to be as short as possible while keeping all key information."]].map(([n, p]) => (
@@ -3623,6 +3818,9 @@ function AiHubTab() {
           {prompts.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No prompts yet — click a sample above to prefill.</p>}
         </div>
       </section>
+      </>}
+    </div>
+    <AiHubRail goTo={goTo} agents={agents} fns={fns} prompts={prompts} autoRoute={autoRoute} tone={tone} />
     </div>
   );
 }
