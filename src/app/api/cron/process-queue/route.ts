@@ -5,6 +5,7 @@ import { getDueScheduledCampaigns, campaignsWithPending, conversationsNeedingRep
 import { fireScheduledCampaign, drainQueue, drainAutoSends } from "@/lib/campaign";
 import { drainRuleSends } from "@/lib/apirules";
 import { drainFlowReminders } from "@/lib/flowengine";
+import { drainAdRules } from "@/lib/adrules";
 import { respondToConversation } from "@/lib/assistant";
 
 // POST /api/cron/process-queue — run on a schedule (every 5–15 min).
@@ -44,6 +45,12 @@ export async function POST(req: Request) {
       try { flowReminders = await drainFlowReminders(); } catch (e) { console.error("[cron] flowreminders", e); }
     }
 
+    // Automated ad rules — budget/lead guardians against live insights.
+    let adRules = { checked: 0, triggered: 0 };
+    if (Date.now() - startedAt < DEADLINE) {
+      try { adRules = await drainAdRules(); } catch (e) { console.error("[cron] adrules", e); }
+    }
+
     // Fallback: AI replies whose fire-and-forget job was dropped.
     let aiReplies = 0;
     if (process.env.LLM_BOT_ENABLED !== "false") {
@@ -54,7 +61,7 @@ export async function POST(req: Request) {
       }
     }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, aiReplies });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, aiReplies });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

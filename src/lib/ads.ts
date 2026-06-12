@@ -37,7 +37,7 @@ async function graphGet(path: string, params: Record<string, string> = {}): Prom
   }
 }
 
-async function graphPost(path: string, params: Record<string, string>): Promise<{ ok: boolean; error?: string }> {
+async function graphPost(path: string, params: Record<string, string>): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
   const token = adsToken();
   if (!token) return { ok: false, error: "No Meta access token configured" };
   try {
@@ -47,11 +47,20 @@ async function graphPost(path: string, params: Record<string, string>): Promise<
       body: new URLSearchParams(params).toString(),
     });
     const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!r.ok) return { ok: false, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
-    return { ok: true };
+    if (!r.ok) return { ok: false, error: (((d?.error as Record<string, unknown>)?.error_user_msg as string)) || ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
+    return { ok: true, data: d };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+// CTWA ads run from a Facebook Page — portal-configurable, env fallback.
+export async function getAdsPageId(): Promise<string> {
+  const saved = await getSetting<{ pageId?: string }>("ads_page", {});
+  return (saved.pageId ?? process.env.META_ADS_PAGE_ID ?? "").trim();
+}
+export async function setAdsPageId(pageId: string): Promise<void> {
+  await setSetting("ads_page", { pageId: pageId.trim() });
 }
 
 export interface AdAccountInfo { name: string; currency: string; status: number }
@@ -112,6 +121,186 @@ export async function setCampaignStatus(campaignId: string, status: "ACTIVE" | "
 
 export async function setCampaignDailyBudget(campaignId: string, dailyBudgetMajor: number): Promise<{ ok: boolean; error?: string }> {
   return graphPost(campaignId, { daily_budget: String(Math.round(dailyBudgetMajor * 100)) });
+}
+
+// Campaigns, ad sets, and ads all accept the same field updates — one helper.
+export async function renameNode(nodeId: string, name: string): Promise<{ ok: boolean; error?: string }> {
+  return graphPost(nodeId, { name });
+}
+
+export async function duplicateCampaign(campaignId: string): Promise<{ ok: boolean; error?: string }> {
+  return graphPost(`${campaignId}/copies`, { deep_copy: "true", status_option: "PAUSED" });
+}
+
+// ── Drill-down: ad sets and ads inside a campaign ─────────────────────────────
+function insightsOf(row: Record<string, unknown>) {
+  const ins = ((row.insights as Record<string, unknown>)?.data as Record<string, unknown>[])?.[0] ?? {};
+  const actions = (ins.actions as { action_type: string; value: string }[]) ?? [];
+  const convs = actions.find(a => a.action_type.includes("messaging_conversation_started"))?.value ?? "0";
+  return {
+    spend: Number(ins.spend ?? 0), impressions: Number(ins.impressions ?? 0),
+    clicks: Number(ins.clicks ?? 0), ctr: Number(ins.ctr ?? 0), cpc: Number(ins.cpc ?? 0),
+    conversations: Number(convs),
+  };
+}
+
+export interface AdSetRow { id: string; name: string; effectiveStatus: string; dailyBudget: number | null; optimizationGoal: string; spend: number; impressions: number; clicks: number; cpc: number; conversations: number }
+export interface AdRow { id: string; name: string; effectiveStatus: string; thumbnailUrl: string | null; spend: number; impressions: number; clicks: number; cpc: number; conversations: number }
+
+export async function listAdSets(campaignId: string, preset: DatePreset): Promise<{ ok: boolean; adsets: AdSetRow[]; error?: string }> {
+  const r = await graphGet(`${campaignId}/adsets`, {
+    fields: `name,effective_status,daily_budget,optimization_goal,insights.date_preset(${preset}){spend,impressions,clicks,ctr,cpc,actions}`,
+    limit: "50",
+  });
+  if (!r.ok || !r.data) return { ok: false, adsets: [], error: r.error };
+  return {
+    ok: true,
+    adsets: ((r.data.data as Record<string, unknown>[]) ?? []).map(a => ({
+      id: a.id as string, name: a.name as string, effectiveStatus: (a.effective_status as string) ?? "UNKNOWN",
+      dailyBudget: a.daily_budget ? Number(a.daily_budget) / 100 : null,
+      optimizationGoal: ((a.optimization_goal as string) ?? "").replace(/_/g, " ").toLowerCase(),
+      ...insightsOf(a),
+    })),
+  };
+}
+
+export async function listAds(campaignId: string, preset: DatePreset): Promise<{ ok: boolean; ads: AdRow[]; error?: string }> {
+  const r = await graphGet(`${campaignId}/ads`, {
+    fields: `name,effective_status,creative{thumbnail_url},insights.date_preset(${preset}){spend,impressions,clicks,ctr,cpc,actions}`,
+    limit: "100",
+  });
+  if (!r.ok || !r.data) return { ok: false, ads: [], error: r.error };
+  return {
+    ok: true,
+    ads: ((r.data.data as Record<string, unknown>[]) ?? []).map(a => ({
+      id: a.id as string, name: a.name as string, effectiveStatus: (a.effective_status as string) ?? "UNKNOWN",
+      thumbnailUrl: ((a.creative as Record<string, unknown>)?.thumbnail_url as string) ?? null,
+      ...insightsOf(a),
+    })),
+  };
+}
+
+// Maps ad id → campaign id, for attributing our CTWA leads to campaigns.
+export async function adCampaignIndex(accountId: string): Promise<Map<string, string>> {
+  const r = await graphGet(`act_${accountId}/ads`, { fields: "campaign_id", limit: "500" });
+  const map = new Map<string, string>();
+  for (const a of ((r.data?.data as Record<string, unknown>[]) ?? [])) map.set(a.id as string, a.campaign_id as string);
+  return map;
+}
+
+// ── Targeting search (live, as the user types in the wizard) ──────────────────
+export async function searchTargeting(kind: "geo" | "interest", q: string): Promise<{ key: string; name: string; type?: string; audience?: number }[]> {
+  const params: Record<string, string> = kind === "geo"
+    ? { type: "adgeolocation", q, location_types: JSON.stringify(["country", "city", "region"]), limit: "8" }
+    : { type: "adinterest", q, limit: "8" };
+  const r = await graphGet("search", params);
+  return (((r.data?.data as Record<string, unknown>[]) ?? [])).map(x => ({
+    key: (x.key ?? x.id) as string,
+    name: x.name as string,
+    type: (x.type as string) ?? kind,
+    audience: x.audience_size_upper_bound ? Number(x.audience_size_upper_bound) : undefined,
+  }));
+}
+
+// ── Image upload → image_hash for creatives ───────────────────────────────────
+export async function uploadAdImage(accountId: string, bytes: ArrayBuffer, filename: string): Promise<{ ok: boolean; hash?: string; error?: string }> {
+  const token = adsToken();
+  if (!token) return { ok: false, error: "No Meta access token configured" };
+  try {
+    const fd = new FormData();
+    fd.append("source", new Blob([bytes]), filename || "ad.jpg");
+    const r = await fetch(`${GRAPH}/act_${accountId}/adimages`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
+    const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) return { ok: false, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
+    const images = d.images as Record<string, { hash: string }> | undefined;
+    const hash = images ? Object.values(images)[0]?.hash : undefined;
+    return hash ? { ok: true, hash } : { ok: false, error: "Upload returned no image hash" };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// ── Ad preview (Meta-rendered iframe HTML) ────────────────────────────────────
+export async function adPreview(adId: string): Promise<{ ok: boolean; html?: string; error?: string }> {
+  const r = await graphGet(`${adId}/previews`, { ad_format: "MOBILE_FEED_STANDARD" });
+  if (!r.ok || !r.data) return { ok: false, error: r.error };
+  const body = ((r.data.data as Record<string, unknown>[]) ?? [])[0]?.body as string | undefined;
+  return body ? { ok: true, html: body } : { ok: false, error: "No preview available" };
+}
+
+// ── Create a complete Click-to-WhatsApp campaign ──────────────────────────────
+// campaign → ad set (WhatsApp destination, targeting) → creative → ad.
+// Created PAUSED unless activate=true, so nothing spends by accident.
+export interface CtwaInput {
+  accountId: string;
+  pageId: string;
+  name: string;
+  dailyBudget: number;                 // major units (e.g. ₹500)
+  targeting: {
+    countries: string[];               // country keys e.g. ["IN"]
+    cities: { key: string; name?: string }[];
+    regions: { key: string; name?: string }[];
+    ageMin: number; ageMax: number;
+    interests: { id: string; name: string }[];
+  };
+  creative: { imageHash?: string | null; primaryText: string; headline: string };
+  activate: boolean;
+}
+
+export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolean; campaignId?: string; adId?: string; error?: string; stage?: string }> {
+  const status = input.activate ? "ACTIVE" : "PAUSED";
+
+  const camp = await graphPost(`act_${input.accountId}/campaigns`, {
+    name: input.name, objective: "OUTCOME_ENGAGEMENT", status,
+    special_ad_categories: "[]", buying_type: "AUCTION",
+  });
+  if (!camp.ok) return { ok: false, error: camp.error, stage: "campaign" };
+  const campaignId = camp.data?.id as string;
+
+  const t = input.targeting;
+  const geo: Record<string, unknown> = {};
+  if (t.countries.length) geo.countries = t.countries;
+  if (t.cities.length) geo.cities = t.cities.map(c => ({ key: c.key }));
+  if (t.regions.length) geo.regions = t.regions.map(r => ({ key: r.key }));
+  const targeting: Record<string, unknown> = {
+    geo_locations: Object.keys(geo).length ? geo : { countries: ["IN"] },
+    age_min: Math.max(18, t.ageMin || 18),
+    age_max: Math.min(65, t.ageMax || 65),
+    ...(t.interests.length ? { flexible_spec: [{ interests: t.interests.map(i => ({ id: i.id, name: i.name })) }] } : {}),
+  };
+
+  const adset = await graphPost(`act_${input.accountId}/adsets`, {
+    name: `${input.name} — ad set`, campaign_id: campaignId, status,
+    daily_budget: String(Math.round(input.dailyBudget * 100)),
+    billing_event: "IMPRESSIONS", optimization_goal: "CONVERSATIONS",
+    destination_type: "WHATSAPP", bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+    promoted_object: JSON.stringify({ page_id: input.pageId }),
+    targeting: JSON.stringify(targeting),
+  });
+  if (!adset.ok) return { ok: false, campaignId, error: adset.error, stage: "ad set" };
+
+  const creative = await graphPost(`act_${input.accountId}/adcreatives`, {
+    name: `${input.name} — creative`,
+    object_story_spec: JSON.stringify({
+      page_id: input.pageId,
+      link_data: {
+        message: input.creative.primaryText,
+        name: input.creative.headline,
+        ...(input.creative.imageHash ? { image_hash: input.creative.imageHash } : {}),
+        link: "https://api.whatsapp.com/send",
+        call_to_action: { type: "WHATSAPP_MESSAGE", value: { app_destination: "WHATSAPP" } },
+      },
+    }),
+  });
+  if (!creative.ok) return { ok: false, campaignId, error: creative.error, stage: "creative" };
+
+  const ad = await graphPost(`act_${input.accountId}/ads`, {
+    name: `${input.name} — ad`, adset_id: adset.data?.id as string, status,
+    creative: JSON.stringify({ creative_id: creative.data?.id as string }),
+  });
+  if (!ad.ok) return { ok: false, campaignId, error: ad.error, stage: "ad" };
+
+  return { ok: true, campaignId, adId: ad.data?.id as string };
 }
 
 // ── CTWA attribution from our own data ────────────────────────────────────────

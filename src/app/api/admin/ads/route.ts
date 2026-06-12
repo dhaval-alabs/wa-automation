@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
-import { getAdsAccountId, setAdsAccountId, getAdAccount, listAdCampaigns, adAttribution, type DatePreset } from "@/lib/ads";
+import { getAdsAccountId, setAdsAccountId, getAdsPageId, setAdsPageId, getAdAccount, listAdCampaigns, adAttribution, type DatePreset } from "@/lib/ads";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -12,8 +12,8 @@ export async function GET(req: Request) {
   const presetRaw = new URL(req.url).searchParams.get("preset") ?? "last_7d";
   const preset: DatePreset = presetRaw === "today" || presetRaw === "last_30d" ? presetRaw : "last_7d";
 
-  const accountId = await getAdsAccountId();
-  if (!accountId) return NextResponse.json({ connected: false, accountId: "" });
+  const [accountId, pageId] = await Promise.all([getAdsAccountId(), getAdsPageId()]);
+  if (!accountId) return NextResponse.json({ connected: false, accountId: "", pageId });
 
   const [acct, camps, attribution] = await Promise.all([
     getAdAccount(accountId),
@@ -24,6 +24,7 @@ export async function GET(req: Request) {
   return NextResponse.json({
     connected: acct.ok,
     accountId,
+    pageId,
     account: acct.account ?? null,
     error: acct.ok ? (camps.ok ? null : camps.error) : acct.error,
     campaigns: camps.campaigns,
@@ -31,11 +32,20 @@ export async function GET(req: Request) {
   });
 }
 
-// POST { accountId } — save the ad account connection (admins only).
+// POST { accountId?, pageId? } — save the ad account / Page connection (admins only).
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { accountId?: string };
+  let body: { accountId?: string; pageId?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+
+  if (body.pageId !== undefined) {
+    const pid = body.pageId.trim();
+    if (pid && !/^\d{5,}$/.test(pid)) return NextResponse.json({ error: "Enter the numeric Facebook Page ID" }, { status: 400 });
+    await setAdsPageId(pid);
+    logActivity(await currentUser(), "ads.connect", `page ${pid || "(cleared)"}`);
+    if (body.accountId === undefined) return NextResponse.json({ success: true });
+  }
+
   const id = (body.accountId ?? "").replace(/^act_/, "").trim();
   if (!/^\d{5,}$/.test(id)) return NextResponse.json({ error: "Enter the numeric ad account ID (the number after act_ in Ads Manager's URL)" }, { status: 400 });
   await setAdsAccountId(id);

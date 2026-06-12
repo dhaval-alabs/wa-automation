@@ -3523,10 +3523,15 @@ function OptoutsRail({ list }: { list: { reason: string | null }[] }) {
 type AdsData = {
   connected: boolean;
   accountId: string;
+  pageId: string;
   account: { name: string; currency: string; status: number } | null;
   error: string | null;
   campaigns: { id: string; name: string; effectiveStatus: string; objective: string; dailyBudget: number | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }[];
   attribution: { adId: string; headline: string; contacts: number; leads: number }[];
+};
+type AdsDrill = {
+  adsets: { id: string; name: string; effectiveStatus: string; dailyBudget: number | null; optimizationGoal: string; spend: number; clicks: number; cpc: number; conversations: number }[];
+  ads: { id: string; name: string; effectiveStatus: string; thumbnailUrl: string | null; spend: number; clicks: number; cpc: number; conversations: number }[];
 };
 
 function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
@@ -3537,6 +3542,11 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [budgetEdit, setBudgetEdit] = useState<{ id: string; value: string } | null>(null);
   const [isAdmin, setIsAdmin] = useState(true);
+  const [showWizard, setShowWizard] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [drill, setDrill] = useState<AdsDrill | null>(null);
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [pageInput, setPageInput] = useState("");
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
 
   const load = useCallback(() => {
@@ -3556,12 +3566,30 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     } finally { setBusy(""); }
   }
 
-  async function act(campaignId: string, action: "pause" | "resume" | "budget", dailyBudget?: number) {
+  async function act(campaignId: string, action: "pause" | "resume" | "budget" | "duplicate", dailyBudget?: number) {
     setBusy(campaignId); setMsg(null);
     try {
       const d = await fetch("/api/admin/ads/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ campaignId, action, dailyBudget }) }).then(r => r.json());
-      if (d.error) setMsg(d.error); else load();
+      if (d.error) setMsg(d.error);
+      else { load(); if (expanded) openDrill(expanded, true); }
     } finally { setBusy(""); setBudgetEdit(null); }
+  }
+
+  async function openDrill(campaignId: string, keepOpen = false) {
+    if (expanded === campaignId && !keepOpen) { setExpanded(null); setDrill(null); return; }
+    setExpanded(campaignId); setDrill(null);
+    try {
+      const d = await fetch(`/api/admin/ads/drill?campaignId=${campaignId}&preset=${preset}`).then(r => r.json());
+      setDrill({ adsets: d.adsets ?? [], ads: d.ads ?? [] });
+      if (d.error) setMsg(d.error);
+    } catch { setDrill({ adsets: [], ads: [] }); }
+  }
+
+  async function showPreview(adId: string) {
+    setPreviewHtml("loading");
+    const d = await fetch(`/api/admin/ads/preview?adId=${adId}`).then(r => r.json()).catch(() => ({ error: "failed" }));
+    setPreviewHtml(d.html ?? null);
+    if (d.error) { setMsg(d.error); setPreviewHtml(null); }
   }
 
   const cur = data?.account?.currency ?? "";
@@ -3642,10 +3670,18 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <button key={k} onClick={() => { setPreset(k); setData(null); }} className={`px-3 py-1.5 rounded-full text-xs font-bold ${preset === k ? "bg-ink-950 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
           ))}
           <button onClick={() => { setData(null); load(); }} className="p-2 rounded-control border border-line text-ink-600 hover:bg-canvas"><RefreshCw className="w-3.5 h-3.5" /></button>
+          {isAdmin && <button onClick={() => setShowWizard(true)} className={btnPrimary}><Plus className="w-4 h-4" /> Create ad</button>}
         </div>
       </div>
 
       {msg && <div className="bg-red-50 border border-red-200 rounded-card px-4 py-3 text-sm text-red-700">{msg}</div>}
+      {data && !data.pageId && isAdmin && (
+        <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800 flex items-center gap-2 flex-wrap">
+          <span>To <b>create ads from here</b>, save the Facebook Page your WhatsApp number is connected to:</span>
+          <input className="border border-amber-300 rounded-control px-2 py-1 text-xs w-40 bg-white" placeholder="Page ID (numeric)" value={pageInput} onChange={e => setPageInput(e.target.value)} />
+          <button onClick={async () => { const d = await fetch("/api/admin/ads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pageId: pageInput.trim() }) }).then(r => r.json()); if (d.error) setMsg(d.error); else { setPageInput(""); load(); } }} className="px-3 py-1 rounded-control bg-amber-600 text-white text-xs font-bold">Save</button>
+        </div>
+      )}
       {data?.error && <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">Meta error while loading campaigns: {data.error}</div>}
 
       {!data ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : <>
@@ -3677,6 +3713,8 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 {isAdmin && (c.effectiveStatus === "ACTIVE"
                   ? <button disabled={busy === c.id} onClick={() => act(c.id, "pause")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50">Pause</button>
                   : c.effectiveStatus === "PAUSED" && <button disabled={busy === c.id} onClick={() => act(c.id, "resume")} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Resume</button>)}
+                {isAdmin && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={() => { if (confirm(`Duplicate "${c.name}"? The copy is created PAUSED.`)) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
+                <button onClick={() => openDrill(c.id)} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas">{expanded === c.id ? "Hide" : "Details"}</button>
               </div>
             </div>
             <div className="grid grid-cols-4 gap-2 text-center">
@@ -3708,6 +3746,50 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 )}
               </div>
             )}
+
+            {expanded === c.id && (
+              <div className="border-t border-line pt-2.5 space-y-2.5">
+                {!drill ? railLoading : <>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">Ad sets — audience &amp; budget</p>
+                  {drill.adsets.map(s => (
+                    <div key={s.id} className="flex items-center gap-2 bg-canvas rounded-control px-3 py-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-ink-900 truncate">{s.name}</p>
+                        <p className="text-[10px] text-slate-400">{s.optimizationGoal} · {money(s.spend)} spent · {s.conversations} chats{s.cpc ? ` · CPC ${money(s.cpc)}` : ""}</p>
+                      </div>
+                      {budgetEdit?.id === s.id ? (
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          <input className="border border-line rounded-control px-2 py-1 w-20 text-xs bg-white" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: s.id, value: e.target.value })}
+                            onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(s.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} />
+                          <button disabled={busy === s.id} onClick={() => Number(budgetEdit.value) > 0 && act(s.id, "budget", Number(budgetEdit.value))} className="text-[11px] font-bold text-brand-700">Save</button>
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 shrink-0">{s.dailyBudget != null ? <>{money(s.dailyBudget)}/day {isAdmin && <button onClick={() => setBudgetEdit({ id: s.id, value: String(s.dailyBudget) })} className="font-bold text-brand-700 hover:underline">change</button>}</> : "—"}</span>
+                      )}
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusPill(s.effectiveStatus)}`}>{s.effectiveStatus}</span>
+                      {isAdmin && <button disabled={busy === s.id} onClick={() => act(s.id, s.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="text-[11px] font-bold text-ink-600 hover:text-brand-700 shrink-0">{s.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
+                    </div>
+                  ))}
+                  {drill.adsets.length === 0 && <p className="text-[11px] text-slate-400">No ad sets.</p>}
+
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">Ads — creatives</p>
+                  {drill.ads.map(a => (
+                    <div key={a.id} className="flex items-center gap-2 bg-canvas rounded-control px-3 py-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      {a.thumbnailUrl ? <img src={a.thumbnailUrl} alt="" className="w-8 h-8 rounded object-cover shrink-0" /> : <div className="w-8 h-8 rounded bg-line shrink-0" />}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-ink-900 truncate">{a.name}</p>
+                        <p className="text-[10px] text-slate-400">{money(a.spend)} spent · {a.clicks} clicks · {a.conversations} chats</p>
+                      </div>
+                      <button onClick={() => showPreview(a.id)} className="text-[11px] font-bold text-brand-700 hover:underline shrink-0">Preview</button>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusPill(a.effectiveStatus)}`}>{a.effectiveStatus}</span>
+                      {isAdmin && <button disabled={busy === a.id} onClick={() => act(a.id, a.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="text-[11px] font-bold text-ink-600 hover:text-brand-700 shrink-0">{a.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
+                    </div>
+                  ))}
+                  {drill.ads.length === 0 && <p className="text-[11px] text-slate-400">No ads.</p>}
+                </>}
+              </div>
+            )}
           </div>
         ))}
         {data.campaigns.length === 0 && <p className="text-center text-slate-400 text-sm py-8 bg-white rounded-card border border-line">No campaigns in this ad account yet — create your first one in Ads Manager and it appears here with live numbers.</p>}
@@ -3736,7 +3818,22 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
           </div>
         )}
       </section>
+
+      <AdRulesPanel campaigns={data.campaigns.map(x => ({ id: x.id, name: x.name }))} isAdmin={isAdmin} currency={cur} />
       </>}
+
+      {previewHtml && (
+        <div className="fixed inset-0 bg-ink-950/40 z-50 flex items-center justify-center p-6" onClick={() => setPreviewHtml(null)}>
+          <div className="bg-white rounded-card p-4 max-h-[85vh] overflow-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-xs font-bold text-slate-400 uppercase">Ad preview</p>
+              <button onClick={() => setPreviewHtml(null)} className="p-1 text-ink-400 hover:text-ink-900"><X className="w-4 h-4" /></button>
+            </div>
+            {previewHtml === "loading" ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : <div dangerouslySetInnerHTML={{ __html: previewHtml }} />}
+          </div>
+        </div>
+      )}
+      {showWizard && <CreateAdWizard currency={cur} hasPage={!!data?.pageId} onClose={() => setShowWizard(false)} onCreated={() => { setShowWizard(false); setData(null); load(); }} />}
     </div>
     <AdsRail leads={leadsTotal} chats={totals.conversations} spend={totals.spend ? money(totals.spend) : null} />
     </div>
@@ -3769,6 +3866,296 @@ function AdsRail({ leads, chats, spend }: { leads: number; chats: number; spend:
         </ul>
       </RailCard>
     </aside>
+  );
+}
+
+// Search-as-you-type picker for geo / interest targeting (create-ad wizard).
+type TargetItem = { key: string; name: string; type?: string; audience?: number };
+
+function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "geo" | "interest"; picked: TargetItem[]; onPick: (x: TargetItem) => void; onRemove: (key: string) => void; placeholder: string }) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<TargetItem[]>([]);
+  useEffect(() => {
+    if (q.trim().length < 2) { setResults([]); return; }
+    const t = setTimeout(() => {
+      fetch(`/api/admin/ads/search?kind=${kind}&q=${encodeURIComponent(q.trim())}`).then(r => r.json()).then(d => setResults(d.results ?? [])).catch(() => {});
+    }, 350);
+    return () => clearTimeout(t);
+  }, [q, kind]);
+  return (
+    <div className="space-y-1.5">
+      {picked.length > 0 && (
+        <div className="flex gap-1.5 flex-wrap">
+          {picked.map(p => (
+            <span key={p.key} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold">
+              {p.name}{p.type && p.type !== kind ? <span className="font-normal text-brand-700/60">· {p.type}</span> : null}
+              <button onClick={() => onRemove(p.key)} className="text-brand-700/50 hover:text-red-500">×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      <input className={`${inp} w-full`} placeholder={placeholder} value={q} onChange={e => setQ(e.target.value)} />
+      {results.length > 0 && (
+        <div className="border border-line rounded-control divide-y divide-line max-h-44 overflow-y-auto bg-white">
+          {results.map(r => (
+            <button key={r.key} onClick={() => { onPick(r); setQ(""); setResults([]); }} className="w-full text-left px-3 py-1.5 hover:bg-canvas">
+              <span className="text-xs font-semibold text-ink-900">{r.name}</span>
+              <span className="text-[10px] text-slate-400 ml-1.5">{r.type}{r.audience ? ` · ~${r.audience >= 1e6 ? (r.audience / 1e6).toFixed(1) + "M" : Math.round(r.audience / 1e3) + "K"} people` : ""}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Guided 4-step Click-to-WhatsApp campaign builder. Everything is created
+// PAUSED by default — nothing spends until explicitly launched live.
+function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void }) {
+  const [step, setStep] = useState(1);
+  const [name, setName] = useState("");
+  const [budget, setBudget] = useState("500");
+  const [geo, setGeo] = useState<TargetItem[]>([{ key: "IN", name: "India", type: "country" }]);
+  const [interests, setInterests] = useState<TargetItem[]>([]);
+  const [ageMin, setAgeMin] = useState(18);
+  const [ageMax, setAgeMax] = useState(55);
+  const [primaryText, setPrimaryText] = useState("");
+  const [headline, setHeadline] = useState("");
+  const [imageHash, setImageHash] = useState<string | null>(null);
+  const [imageName, setImageName] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [activate, setActivate] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const sym = currency === "INR" ? "₹" : currency ? currency + " " : "";
+
+  async function uploadImage(f: File) {
+    setUploading(true); setErr(null);
+    try {
+      const fd = new FormData(); fd.append("file", f);
+      const d = await fetch("/api/admin/ads/media", { method: "POST", body: fd }).then(r => r.json());
+      if (d.imageHash) { setImageHash(d.imageHash); setImageName(f.name); } else setErr(d.error || "Upload failed");
+    } finally { setUploading(false); }
+  }
+
+  async function create() {
+    setCreating(true); setErr(null);
+    try {
+      const d = await fetch("/api/admin/ads/create", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(), dailyBudget: Number(budget), activate,
+          targeting: {
+            countries: geo.filter(g => g.type === "country").map(g => g.key),
+            cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name })),
+            regions: geo.filter(g => g.type === "region").map(g => ({ key: g.key, name: g.name })),
+            ageMin, ageMax,
+            interests: interests.map(i => ({ id: i.key, name: i.name })),
+          },
+          creative: { imageHash, primaryText: primaryText.trim(), headline: headline.trim() },
+        }),
+      }).then(r => r.json());
+      if (d.success) onCreated();
+      else setErr(d.error || "Creation failed");
+    } finally { setCreating(false); }
+  }
+
+  const canNext =
+    step === 1 ? name.trim().length > 0 && Number(budget) > 0
+    : step === 2 ? geo.length > 0
+    : step === 3 ? primaryText.trim().length > 0 && headline.trim().length > 0
+    : true;
+  const stepTitle = ["", "Campaign basics", "Who should see it", "What they see", "Review & launch"][step];
+
+  return (
+    <div className="fixed inset-0 bg-ink-950/40 z-50 flex items-center justify-center p-6" onClick={onClose}>
+      <div className="bg-white rounded-card w-[560px] max-w-full max-h-[88vh] overflow-y-auto p-5 space-y-4" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-sm font-extrabold text-ink-900">New Click-to-WhatsApp ad</p>
+            <p className="text-[11px] text-slate-400">Step {step} of 4 — {stepTitle}</p>
+          </div>
+          <button onClick={onClose} className="p-1.5 text-ink-400 hover:text-ink-900"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="flex gap-1">{[1, 2, 3, 4].map(s => <div key={s} className={`h-1 flex-1 rounded-full ${s <= step ? "bg-brand-700" : "bg-line"}`} />)}</div>
+
+        {!hasPage && <div className="bg-amber-50 border border-amber-200 rounded-control px-3 py-2 text-xs text-amber-800">Save your Facebook Page ID first (banner on the Ads page) — Click-to-WhatsApp ads run from a Page, and the Page must have your WhatsApp number connected (Page settings → WhatsApp).</div>}
+
+        {step === 1 && <>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Campaign name (internal — customers never see it)</p>
+            <input className={`${inp} w-full`} placeholder="e.g. Data Science — June intake" value={name} onChange={e => setName(e.target.value)} autoFocus />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Daily budget ({currency || "account currency"})</p>
+            <input className={`${inp} w-40`} type="number" min="1" value={budget} onChange={e => setBudget(e.target.value)} />
+            <p className="text-[11px] text-slate-400">Meta spends up to this per day. Start small — you can raise it anytime from the campaign card.</p>
+          </div>
+        </>}
+
+        {step === 2 && <>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Locations</p>
+            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search countries, cities, regions…" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Age range</p>
+            <div className="flex items-center gap-2 text-sm">
+              <input className={`${inp} w-20`} type="number" min={18} max={65} value={ageMin} onChange={e => setAgeMin(Number(e.target.value))} />
+              <span className="text-slate-400">to</span>
+              <input className={`${inp} w-20`} type="number" min={18} max={65} value={ageMax} onChange={e => setAgeMax(Number(e.target.value))} />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Interests <span className="font-normal text-slate-400">(optional — empty = broad, Meta optimises)</span></p>
+            <TargetPicker kind="interest" picked={interests} onPick={x => setInterests(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setInterests(g => g.filter(x => x.key !== k))} placeholder="Search interests — e.g. data science, MBA, analytics…" />
+          </div>
+        </>}
+
+        {step === 3 && <>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Image <span className="font-normal text-slate-400">(optional but strongly recommended — 1080×1080 works best)</span></p>
+            <label className={`flex items-center gap-2 px-3 py-2.5 rounded-control border border-dashed border-slate-300 text-sm cursor-pointer hover:border-brand-500 ${uploading ? "opacity-60" : ""}`}>
+              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
+              {imageHash ? `✓ ${imageName} — click to replace` : "Upload ad image"}
+              <input type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f); e.currentTarget.value = ""; }} />
+            </label>
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Primary text — the message above the image</p>
+            <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"e.g. Confused about which Data Science course fits your career? Chat with our counsellor on WhatsApp — free guidance, instant replies."} value={primaryText} onChange={e => setPrimaryText(e.target.value)} />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-ink-700">Headline — bold line next to the button</p>
+            <input className={`${inp} w-full`} placeholder="e.g. Talk to a course counsellor" value={headline} onChange={e => setHeadline(e.target.value)} />
+          </div>
+          <p className="text-[11px] text-slate-400">The button is always <b>“Send WhatsApp message”</b> — tapping it opens a chat with your number, and the lead lands in Live Chat with the ad stamped on their profile.</p>
+        </>}
+
+        {step === 4 && <>
+          <div className="bg-canvas rounded-control p-3 space-y-1 text-xs">
+            <p><b className="text-ink-900">{name}</b> · {sym}{budget}/day</p>
+            <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax}{interests.length ? ` · interests: ${interests.map(i => i.name).join(", ")}` : " · broad audience"}</p>
+            <p className="text-slate-500">🖼 {imageHash ? imageName : "no image"} · “{headline}”</p>
+            <p className="text-slate-500 line-clamp-2">{primaryText}</p>
+          </div>
+          <label className="flex items-start gap-2 text-xs text-ink-700 cursor-pointer">
+            <input type="checkbox" className="accent-brand-700 mt-0.5" checked={activate} onChange={e => setActivate(e.target.checked)} />
+            <span><b>Launch live immediately.</b> Unchecked (recommended): everything is created <b>PAUSED</b> so you can preview the ad first, then hit Resume when ready.</span>
+          </label>
+        </>}
+
+        {err && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-2">{err}</p>}
+
+        <div className="flex items-center justify-between pt-1">
+          <button onClick={() => step > 1 ? setStep(step - 1) : onClose()} className="px-3 py-2 text-xs font-bold text-ink-600 hover:text-ink-900">{step > 1 ? "← Back" : "Cancel"}</button>
+          {step < 4
+            ? <button disabled={!canNext} onClick={() => setStep(step + 1)} className="px-4 py-2 rounded-control bg-brand-700 text-white text-xs font-bold disabled:opacity-50">Continue →</button>
+            : <button disabled={creating || !hasPage} onClick={create} className="px-4 py-2 rounded-control bg-brand-700 text-white text-xs font-bold disabled:opacity-50 flex items-center gap-1.5">
+                {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Megaphone className="w-4 h-4" />} {activate ? "Create & go live" : "Create (paused)"}
+              </button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Automated rules — the budget guardian, checked by the cron every ~5 minutes.
+type AdRuleRow = { id: string; name: string; active: boolean; scopeCampaignId: string | null; metric: string; op: string; threshold: number; windowPreset: string; action: string; lastTriggeredAt: string | null; lastResult: string | null };
+
+const RULE_METRICS: [string, string][] = [
+  ["spend", "Spend"], ["cpc", "Cost per click"], ["ctr", "CTR %"], ["clicks", "Clicks"],
+  ["conversations", "WhatsApp chats started"], ["leads", "Leads (our data)"], ["cost_per_lead", "Cost per lead (our data)"],
+];
+const RULE_WINDOWS: [string, string][] = [["today", "today"], ["last_7d", "last 7 days"], ["last_30d", "last 30 days"]];
+
+function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: string; name: string }[]; isAdmin: boolean; currency: string }) {
+  const [rules, setRules] = useState<AdRuleRow[] | null>(null);
+  const [form, setForm] = useState<{ name: string; scopeCampaignId: string; metric: string; op: string; threshold: string; windowPreset: string; action: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(() => { fetch("/api/admin/ads/rules").then(r => r.json()).then(d => setRules(d.rules ?? [])).catch(() => setRules([])); }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function save() {
+    if (!form || !form.name.trim() || !form.threshold.trim()) return;
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/ads/rules", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: form.name, scopeCampaignId: form.scopeCampaignId || null, metric: form.metric, op: form.op, threshold: Number(form.threshold), windowPreset: form.windowPreset, action: form.action }),
+      }).then(r => r.json());
+      if (d.error) setMsg(d.error); else { setForm(null); load(); }
+    } finally { setBusy(false); }
+  }
+
+  async function toggle(r: AdRuleRow) {
+    await fetch("/api/admin/ads/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, active: !r.active }) });
+    load();
+  }
+
+  const metricLabel = (m: string) => RULE_METRICS.find(x => x[0] === m)?.[1] ?? m;
+  const sentence = (r: AdRuleRow) =>
+    `${r.action === "pause" ? "Pause" : "Alert"} ${r.scopeCampaignId ? (campaigns.find(c => c.id === r.scopeCampaignId)?.name ?? "one campaign") : "any campaign"} when ${metricLabel(r.metric).toLowerCase()} ${RULE_WINDOWS.find(w => w[0] === r.windowPreset)?.[1]} ${r.op === "gt" ? ">" : "<"} ${r.threshold}`;
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">Automated rules — your budget guardian</p>
+          <p className="text-[11px] text-slate-400 mt-0.5">Checked every few minutes. Unlike Meta&apos;s rules, these can watch <b>your real leads</b> — e.g. pause anything that spends {currency === "INR" ? "₹" : ""}1,000 with zero leads.</p>
+        </div>
+        {isAdmin && <button onClick={() => { setForm({ name: "", scopeCampaignId: "", metric: "cost_per_lead", op: "gt", threshold: "", windowPreset: "today", action: "pause" }); setMsg(null); }} className="px-3 py-1.5 rounded-lg bg-brand-700 text-white text-xs font-bold shrink-0"><Plus className="w-3.5 h-3.5 inline" /> Rule</button>}
+      </div>
+
+      {rules === null ? railLoading : rules.map(r => (
+        <div key={r.id} className="flex items-center gap-2 border border-slate-100 rounded-control px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-ink-900">{r.name}</p>
+            <p className="text-[11px] text-slate-500">{sentence(r)}</p>
+            {r.lastResult && <p className="text-[10px] text-amber-700 truncate">Last: {r.lastResult}{r.lastTriggeredAt ? ` (${new Date(r.lastTriggeredAt).toLocaleString()})` : ""}</p>}
+          </div>
+          {isAdmin && <>
+            <button onClick={() => toggle(r)} className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${r.active ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>{r.active ? "● ON" : "○ OFF"}</button>
+            <button onClick={async () => { if (confirm(`Delete rule "${r.name}"?`)) { await fetch("/api/admin/ads/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id }) }); load(); } }} className="p-1 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
+          </>}
+        </div>
+      ))}
+      {rules !== null && rules.length === 0 && !form && <p className="text-xs text-slate-400">No rules yet — try: <i>pause any campaign when cost per lead today &gt; 500</i>.</p>}
+
+      {form && (
+        <div className="border-t border-slate-100 pt-3 space-y-2">
+          <input className={`${inp} w-full`} placeholder="Rule name — e.g. CPL guard" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+          <div className="grid grid-cols-2 gap-2">
+            <select className={inp} value={form.action} onChange={e => setForm({ ...form, action: e.target.value })}>
+              <option value="pause">Pause the campaign</option>
+              <option value="notify">Alert only (activity log)</option>
+            </select>
+            <select className={inp} value={form.scopeCampaignId} onChange={e => setForm({ ...form, scopeCampaignId: e.target.value })}>
+              <option value="">…for any campaign</option>
+              {campaigns.map(c => <option key={c.id} value={c.id}>only: {c.name}</option>)}
+            </select>
+            <select className={inp} value={form.metric} onChange={e => setForm({ ...form, metric: e.target.value })}>
+              {RULE_METRICS.map(([k, l]) => <option key={k} value={k}>when {l}</option>)}
+            </select>
+            <select className={inp} value={form.windowPreset} onChange={e => setForm({ ...form, windowPreset: e.target.value })}>
+              {RULE_WINDOWS.map(([k, l]) => <option key={k} value={k}>window: {l}</option>)}
+            </select>
+            <select className={inp} value={form.op} onChange={e => setForm({ ...form, op: e.target.value })}>
+              <option value="gt">is greater than</option>
+              <option value="lt">is less than</option>
+            </select>
+            <input className={inp} type="number" placeholder="threshold (e.g. 500)" value={form.threshold} onChange={e => setForm({ ...form, threshold: e.target.value })} />
+          </div>
+          <div className="flex items-center gap-3">
+            <button onClick={save} disabled={busy || !form.name.trim() || !form.threshold.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold disabled:opacity-50">{busy ? "Saving…" : "Save rule"}</button>
+            <button onClick={() => setForm(null)} className="text-xs text-slate-400 font-bold">cancel</button>
+          </div>
+          {msg && <p className="text-xs text-red-500">{msg}</p>}
+        </div>
+      )}
+    </section>
   );
 }
 
