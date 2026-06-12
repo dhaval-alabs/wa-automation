@@ -3888,6 +3888,7 @@ const ACTION_LABELS: Record<string, string> = {
   "settings.save": "Changed settings", "optout.add": "Added opt-out", "optout.remove": "Removed opt-out",
   "team.add": "Added team member", "team.update": "Updated team member", "team.remove": "Removed team member",
   "ads.connect": "Connected ad account", "ads.pause": "Paused ad campaign", "ads.resume": "Resumed ad campaign", "ads.budget": "Changed ad budget",
+  "contact.update": "Updated contact",
 };
 
 function ActivityLog() {
