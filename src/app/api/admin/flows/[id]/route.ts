@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { getFlow, updateFlow, deleteFlow, type FlowGraph } from "@/lib/flowengine";
+import { currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +24,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
     await updateFlow(id, body);
+    logActivity(await currentUser(), "flow.save", `${body.name ?? id}${body.active !== undefined ? ` (${body.active ? "active" : "inactive"})` : ""}`);
     return NextResponse.json({ flow: await getFlow(id) });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
@@ -32,6 +35,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const { id } = await params;
   try {
     await deleteFlow(id);
+    logActivity(await currentUser(), "flow.delete", id);
     return NextResponse.json({ success: true });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });

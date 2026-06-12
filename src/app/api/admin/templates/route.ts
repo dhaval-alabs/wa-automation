@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { fetchTemplates, createTemplate, deleteTemplate, type CreateTemplateInput, type TemplateButton } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { setTemplateMeta, siteUrl, type TrackedUrl } from "@/lib/links";
+import { currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +75,7 @@ export async function POST(req: Request) {
     if (trackedUrls.length) await setTemplateMeta(name, { clickTracking: false, trackedUrls: [] }).catch(() => undefined);
     return NextResponse.json({ error: r.error }, { status: 502 });
   }
+  logActivity(await currentUser(), "template.create", `${name} (${r.status ?? "PENDING"})`);
   return NextResponse.json({ success: true, id: r.id, status: r.status, clickTracking: trackedUrls.length > 0 });
 }
 
@@ -83,5 +86,6 @@ export async function DELETE(req: Request) {
   if (!body.name?.trim()) return NextResponse.json({ error: "name required" }, { status: 400 });
   const r = await deleteTemplate(body.name.trim(), await credsFor(body.channelId));
   if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+  logActivity(await currentUser(), "template.delete", body.name.trim());
   return NextResponse.json({ success: true });
 }

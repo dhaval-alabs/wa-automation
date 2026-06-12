@@ -8,6 +8,8 @@ import {
 import { sendText, sendButtons } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { pushWaActivity } from "@/lib/leadsquared";
+import { currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -51,6 +53,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       await appendConvMessage({ conversationId: id, role: "assistant", body: logged, metaId: sent.id, source: "agent" });
       await touchOutbound(id, logged);
       void pushWaActivity({ phone: conv.phone, direction: "outbound", body: logged, via: "agent" });
+      logActivity(await currentUser(), "inbox.reply", `to ${conv.phone}: ${text.slice(0, 80)}`);
       return NextResponse.json({ success: true, messageId: sent.id });
     }
     if (body.action === "status" && body.status) {

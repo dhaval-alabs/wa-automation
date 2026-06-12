@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { listRules, saveRule, setRuleActive, deleteRule, type ApiRule } from "@/lib/apirules";
+import { currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -20,12 +22,14 @@ export async function POST(req: Request) {
   try {
     if (body.id && typeof body.active === "boolean" && !body.name) {
       await setRuleActive(body.id, body.active);
+      logActivity(await currentUser(), "rule.toggle", `${body.id} → ${body.active ? "active" : "inactive"}`);
       return NextResponse.json({ success: true });
     }
     if (!body.name?.trim() || !body.eventKey?.trim() || !body.templateName?.trim()) {
       return NextResponse.json({ error: "name, eventKey and templateName are required" }, { status: 400 });
     }
     const rule = await saveRule(body as Parameters<typeof saveRule>[0]);
+    logActivity(await currentUser(), "rule.save", `${rule.name} (${rule.eventKey})`);
     return NextResponse.json({ success: true, rule });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
@@ -38,6 +42,7 @@ export async function DELETE(req: Request) {
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   try {
     await deleteRule(body.id);
+    logActivity(await currentUser(), "rule.delete", body.id);
     return NextResponse.json({ success: true });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { setSetting } from "@/lib/store";
 import { getWelcomeSetting, getAwaySetting, type WelcomeSetting, type AwaySetting } from "@/lib/messaging-settings";
+import { currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +33,7 @@ export async function POST(req: Request) {
       merged.endHour = Math.min(24, Math.max(0, Math.round(merged.endHour)));
       await setSetting("away", merged);
     }
+    logActivity(await currentUser(), "settings.save", [body.welcome && "welcome", body.away && "away"].filter(Boolean).join(" + "));
     const [welcome, away] = await Promise.all([getWelcomeSetting(), getAwaySetting()]);
     return NextResponse.json({ welcome, away });
   } catch (err) {

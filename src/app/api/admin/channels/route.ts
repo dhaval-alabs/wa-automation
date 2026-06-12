@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { listChannels, getChannel, saveChannel, deleteChannel, type Channel } from "@/lib/channels";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +21,7 @@ export async function GET() {
 
 // POST — create/update a channel. Leave token empty on edit to keep the old one.
 export async function POST(req: Request) {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: Partial<Channel> & { name?: string; phoneId?: string; wabaId?: string; token?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim() || !body.phoneId?.trim() || !body.wabaId?.trim()) {
@@ -33,6 +36,7 @@ export async function POST(req: Request) {
     }
     if (!token) return NextResponse.json({ error: "Access token is required" }, { status: 400 });
     const saved = await saveChannel({ ...body, name: body.name!, phoneId: body.phoneId!, wabaId: body.wabaId!, token });
+    logActivity(await currentUser(), "channel.save", `${saved.name} (${saved.phoneId})`);
     return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) } });
   } catch (err) {
     return NextResponse.json({ error: `${errorMessage(err)} — make sure migration 0013_channels.sql is applied` }, { status: 500 });
@@ -40,11 +44,13 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   try {
     await deleteChannel(body.id);
+    logActivity(await currentUser(), "channel.delete", body.id);
     return NextResponse.json({ success: true });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });

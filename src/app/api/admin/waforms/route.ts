@@ -2,6 +2,8 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { buildFlowJson, createWaForm, publishWaForm, listWaForms, deleteWaForm, type WaFormField } from "@/lib/waforms";
 import { credsFor } from "@/lib/channels";
+import { currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +31,7 @@ export async function POST(req: Request) {
   if (body.id && body.publish && !body.fields) {
     const r = await publishWaForm(body.id, channel);
     if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+    logActivity(await currentUser(), "form.publish", body.id);
     return NextResponse.json({ success: true, published: true });
   }
 
@@ -51,6 +54,7 @@ export async function POST(req: Request) {
     published = p.success;
     publishError = p.error;
   }
+  logActivity(await currentUser(), "form.create", `${body.name} (${published ? "PUBLISHED" : "DRAFT"})`);
   return NextResponse.json({ success: true, id: created.id, status: published ? "PUBLISHED" : "DRAFT", publishError });
 }
 
@@ -61,5 +65,6 @@ export async function DELETE(req: Request) {
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   const r = await deleteWaForm(body.id, await credsFor(body.channelId));
   if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+  logActivity(await currentUser(), r.deprecated ? "form.deprecate" : "form.delete", body.id);
   return NextResponse.json({ success: true, deprecated: r.deprecated ?? false });
 }

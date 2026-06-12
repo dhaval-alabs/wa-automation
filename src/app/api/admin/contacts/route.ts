@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { listContacts, upsertContacts, getContactByPhone, type ContactAttrFilter } from "@/lib/store";
 import { fireTrigger } from "@/lib/autosend";
+import { currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +51,7 @@ export async function POST(req: Request) {
         await fireTrigger({ trigger: "contact_added", triggerKey: null, contactId: c.id, phone: c.phone, name: c.name }).catch(() => undefined);
       }
     }
+    logActivity(await currentUser(), "contacts.import", `${result.inserted} added, ${result.skipped} skipped`);
     return NextResponse.json({ success: true, ...result });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });

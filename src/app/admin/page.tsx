@@ -44,6 +44,8 @@ const TAB_TITLES: Record<Tab, string> = {
 export default function Admin() {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("home");
+  const [me, setMe] = useState<{ email: string; name: string; role: string } | null>(null);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setMe(d.user ?? null)).catch(() => {}); }, []);
 
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
@@ -84,7 +86,18 @@ export default function Admin() {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-line">
+        <div className="p-3 border-t border-line space-y-1">
+          {me && (
+            <div className="flex items-center gap-2.5 px-3 py-1.5">
+              <div className="w-7 h-7 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center text-[11px] font-bold shrink-0">
+                {(me.name || me.email).slice(0, 1).toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <p className="text-[12px] font-semibold text-ink-900 truncate leading-tight">{me.name || me.email}</p>
+                <p className="text-[10px] text-ink-400 leading-tight">{me.role === "member" ? "Member" : "Admin"}</p>
+              </div>
+            </div>
+          )}
           <button onClick={logout} className="w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-ink-600 hover:bg-red-50 hover:text-red-600 transition-colors">
             <LogOut className="w-[18px] h-[18px]" /> Log out
           </button>
@@ -2594,6 +2607,164 @@ function OptoutsTab() {
 type WelcomeS = { enabled: boolean; text: string };
 type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
 
+// ── Team members + activity log ──
+type TeamUserRow = { id: string; email: string; name: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null };
+
+function TeamManager() {
+  const [users, setUsers] = useState<TeamUserRow[]>([]);
+  const [owner, setOwner] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [form, setForm] = useState<{ id?: string; email: string; name: string; role: "admin" | "member"; password: string; active: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    fetch("/api/admin/team").then(r => r.json()).then(d => { setUsers(d.users ?? []); setOwner(d.owner ?? null); setNotice(d.notice ?? null); }).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function save() {
+    if (!form) return;
+    if (!form.email.trim()) { setMsg("Email is required."); return; }
+    if (!form.id && !form.password.trim()) { setMsg("Password is required for a new member."); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/team", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
+      const d = await res.json();
+      if (!res.ok) setMsg(d.error || "Save failed");
+      else { setForm(null); load(); }
+    } finally { setBusy(false); }
+  }
+
+  async function remove(u: TeamUserRow) {
+    if (!confirm(`Remove ${u.email}? They'll be signed out and can't log in again.`)) return;
+    await fetch("/api/admin/team", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: u.id, email: u.email }) });
+    load();
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">Team members</p>
+          <p className="text-xs text-slate-500 mt-0.5">Everyone gets their own login. Admins can manage numbers, team, and settings; members get everything else (inbox, broadcasts, flows…). All actions are recorded in the activity log.</p>
+        </div>
+        <button onClick={() => { setForm({ email: "", name: "", role: "member", password: "", active: true }); setMsg(null); }}
+          className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add member</button>
+      </div>
+
+      {notice && <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">{notice} — apply migration <code className="font-mono">0014_team.sql</code>.</p>}
+
+      {owner && (
+        <div className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5 bg-canvas/50">
+          <div className="w-8 h-8 rounded-full bg-ink-950 text-white flex items-center justify-center text-xs font-bold shrink-0">★</div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-ink-900 truncate">{owner} <span className="text-[10px] font-bold text-brand-700">· OWNER</span></p>
+            <p className="text-[11px] text-ink-400">The env account — always admin, managed via ADMIN_USER/ADMIN_PASSWORD</p>
+          </div>
+        </div>
+      )}
+
+      {users.map(u => (
+        <div key={u.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
+          <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${u.active ? "bg-brand-50 text-brand-700" : "bg-canvas text-ink-400"}`}>
+            {(u.name || u.email).slice(0, 1).toUpperCase()}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-ink-900 truncate">
+              {u.name || u.email} <span className={`text-[10px] font-bold ${u.role === "admin" ? "text-brand-700" : "text-ink-400"}`}>· {u.role.toUpperCase()}</span>
+              {!u.active && <span className="text-[10px] font-bold text-red-500"> · DISABLED</span>}
+            </p>
+            <p className="text-[11px] text-ink-400 truncate">{u.email}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
+          </div>
+          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, role: u.role, password: "", active: u.active }); setMsg(null); }}
+            className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
+          <button onClick={() => remove(u)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+        </div>
+      ))}
+
+      {form && (
+        <div className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <input className={inp} placeholder="email@company.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} disabled={!!form.id} />
+            <input className={inp} placeholder="Full name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+            <select className={inp} value={form.role} onChange={e => setForm({ ...form, role: e.target.value as "admin" | "member" })}>
+              <option value="member">Member — inbox, broadcasts, flows, templates</option>
+              <option value="admin">Admin — everything incl. numbers & team</option>
+            </select>
+            <input className={inp} type="password" placeholder={form.id ? "New password (blank = keep current)" : "Password"} value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
+          </div>
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
+            <div className="flex-1" />
+            <button onClick={save} disabled={busy} className="px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save member"}</button>
+            <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
+          </div>
+          {msg && <p className="text-xs text-red-500">{msg}</p>}
+        </div>
+      )}
+      {!users.length && !form && !notice && <p className="text-xs text-ink-400">No members yet — only the owner account can log in.</p>}
+    </section>
+  );
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  "auth.login": "Signed in", "broadcast.send": "Sent broadcast", "template.create": "Created template",
+  "template.delete": "Deleted template", "form.create": "Created form", "form.publish": "Published form",
+  "form.delete": "Deleted form", "form.deprecate": "Deprecated form", "flow.save": "Saved flow",
+  "flow.delete": "Deleted flow", "inbox.reply": "Replied in inbox", "contacts.import": "Imported contacts",
+  "channel.save": "Saved WhatsApp number", "channel.delete": "Removed WhatsApp number",
+  "rule.save": "Saved API rule", "rule.toggle": "Toggled API rule", "rule.delete": "Deleted API rule",
+  "settings.save": "Changed settings", "optout.add": "Added opt-out", "optout.remove": "Removed opt-out",
+  "team.add": "Added team member", "team.update": "Updated team member", "team.remove": "Removed team member",
+};
+
+function ActivityLog() {
+  const [entries, setEntries] = useState<{ id: string; userEmail: string; userName: string; action: string; detail: string; at: string }[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const load = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const d = await fetch("/api/admin/activity?limit=200").then(r => r.json());
+      setEntries(d.activity ?? []);
+    } catch { /* keep last */ }
+    setRefreshing(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">Activity log</p>
+          <p className="text-xs text-slate-500 mt-0.5">Who did what, newest first — logins, broadcasts, template/flow/form changes, inbox replies, settings.</p>
+        </div>
+        <button onClick={load} disabled={refreshing} className="shrink-0 px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas flex items-center gap-1.5 disabled:opacity-60">
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
+        </button>
+      </div>
+      <div className="max-h-96 overflow-y-auto divide-y divide-line -mx-5 px-5">
+        {entries.map(e => (
+          <div key={e.id} className="py-2 flex items-start gap-3">
+            <div className="w-7 h-7 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5">
+              {(e.userName || e.userEmail).slice(0, 1).toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] text-ink-900">
+                <span className="font-semibold">{e.userName || e.userEmail}</span>{" "}
+                <span className="text-ink-600">{ACTION_LABELS[e.action] ?? e.action}</span>
+                {e.detail && <span className="text-ink-400"> — {e.detail}</span>}
+              </p>
+              <p className="text-[11px] text-ink-400">{new Date(e.at).toLocaleString()}</p>
+            </div>
+          </div>
+        ))}
+        {entries.length === 0 && <p className="py-6 text-center text-xs text-ink-400">No activity recorded yet (needs migration 0014_team.sql).</p>}
+      </div>
+    </section>
+  );
+}
+
 // ── WhatsApp numbers (multi-WABA channels) ──
 const EMPTY_CHANNEL = { id: undefined as string | undefined, name: "", phoneId: "", wabaId: "", token: "", appId: "", agentId: "", active: true, isDefault: false };
 
@@ -2691,6 +2862,8 @@ function ChannelsManager() {
 function SettingsTab() {
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
+  const [isAdmin, setIsAdmin] = useState(true);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);
@@ -2725,7 +2898,9 @@ function SettingsTab() {
         <p className="text-sm text-slate-500">WhatsApp numbers, automatic messages, and canned responses.</p>
       </div>
 
-      <ChannelsManager />
+      {isAdmin && <ChannelsManager />}
+      {isAdmin && <TeamManager />}
+      {isAdmin && <ActivityLog />}
 
       {/* Welcome message */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
