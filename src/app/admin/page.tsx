@@ -659,7 +659,8 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const [variables, setVariables] = useState("{name}");
   const [headerImageUrl, setHeaderImageUrl] = useState("");
   const [channelId, setChannelId] = useState<string | null>(null);
-  const [templates, setTemplates] = useState<{ name: string; status: string; language: string; category: string }[]>([]);
+  const [templates, setTemplates] = useState<{ name: string; status: string; language: string; category: string; components?: { type: string; format?: string; text?: string }[] }[]>([]);
+  const [manualTemplate, setManualTemplate] = useState(false);
   const [count, setCount] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -699,7 +700,8 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
 
   async function send() {
     setError(null); setResult(null);
-    if (!templateName.trim()) { setError("Pick or enter the approved template name."); return; }
+    const problem = templateProblem();
+    if (problem) { setError(problem); return; }
     setSending(true);
     try {
       const body: Record<string, unknown> = {
@@ -728,7 +730,8 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   // broadcast, but to a single typed-in number with nothing recorded.
   async function sendTest() {
     setTestMsg(null);
-    if (!templateName.trim()) { setTestMsg({ ok: false, text: "Pick a template first." }); return; }
+    const problem = templateProblem();
+    if (problem) { setTestMsg({ ok: false, text: problem }); return; }
     const [phone, ...rest] = testPhone.split(",");
     if (phone.replace(/\D/g, "").length < 10) { setTestMsg({ ok: false, text: "Enter a number with country code, e.g. 919876543210" }); return; }
     setTesting(true);
@@ -749,6 +752,38 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   }
 
   const recipientCount = audMode === "recipients" ? parseRecipients().length : count;
+
+  // Selected template details — drive the variable inputs and header field so
+  // the form can only produce payloads Meta will accept (no #132018).
+  const approved = templates.filter(t => t.status === "APPROVED");
+  const selected = !manualTemplate ? approved.find(t => t.name === templateName && t.language === languageCode) : undefined;
+  const comps = selected?.components ?? [];
+  const headerFormat = comps.find(c => c.type === "HEADER")?.format ?? null;
+  const needsImage = headerFormat === "IMAGE";
+  const bodyPreview = comps.find(c => c.type === "BODY")?.text ?? "";
+  const varCount = selected ? new Set(Array.from(bodyPreview.matchAll(/\{\{(\d+)\}\}/g), m => m[1])).size : 0;
+  const varsArr = Array.from({ length: varCount }, (_, i) => variables.split(/\r?\n/)[i] ?? "");
+  const setVar = (i: number, val: string) => setVariables(varsArr.map((v, j) => (j === i ? val : v)).join("\n"));
+
+  function pickTemplate(value: string) {
+    if (value === "__manual") { setManualTemplate(true); setTemplateName(""); return; }
+    setManualTemplate(false);
+    const [n, l] = value.split("|");
+    setTemplateName(n ?? ""); setLanguageCode(l || "en_US");
+    setHeaderImageUrl("");                       // never carry a header into a template that lacks one
+    const t = approved.find(x => x.name === n && x.language === l);
+    const bt = t?.components?.find(c => c.type === "BODY")?.text ?? "";
+    const nVars = new Set(Array.from(bt.matchAll(/\{\{(\d+)\}\}/g), m => m[1])).size;
+    setVariables(Array.from({ length: nVars }, (_, i) => (i === 0 ? "{name}" : "")).join("\n"));
+  }
+
+  // Shared pre-send validation for both real sends and tests.
+  function templateProblem(): string | null {
+    if (!templateName.trim()) return "Pick an approved template first.";
+    if (selected && needsImage && !headerImageUrl.trim()) return "This template has an image header — add or upload the image first.";
+    if (selected && varCount > 0 && varsArr.some(v => !v.trim())) return `Fill all ${varCount} variable value(s) — the template's text has {{${varCount}}} placeholders.`;
+    return null;
+  }
 
   return (
     <div className="flex gap-6 items-start">
@@ -788,16 +823,58 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
           <p className="text-xs font-bold text-slate-400 uppercase">Message (approved template)</p>
           <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Send from: default number" className={`${inp} !py-1.5 text-xs`} />
         </div>
-        <div className="grid grid-cols-[1fr_7rem] gap-2">
-          <input className={inp} list="tpls" placeholder="template name" value={templateName} onChange={e => setTemplateName(e.target.value)} />
-          <input className={inp} placeholder="en_US" value={languageCode} onChange={e => setLanguageCode(e.target.value)} />
-        </div>
-        <datalist id="tpls">{templates.filter(t => t.status === "APPROVED").map(t => <option key={`${t.name}-${t.language}`} value={t.name}>{t.category} · {t.language}</option>)}</datalist>
-        <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Variables, one per line\n{name}"} value={variables} onChange={e => setVariables(e.target.value)} />
-        <div className="flex items-center gap-3">
-          <input className={`${inp} flex-1`} placeholder="Header image URL (optional)" value={headerImageUrl} onChange={e => setHeaderImageUrl(e.target.value)} />
-          <ImageUpload onUploaded={setHeaderImageUrl} />
-        </div>
+        {!manualTemplate ? (
+          <select className={`${inp} w-full`} value={selected ? `${selected.name}|${selected.language}` : ""} onChange={e => pickTemplate(e.target.value)}>
+            <option value="">{approved.length ? "Choose an approved template…" : "No approved templates yet — create one in Templates"}</option>
+            {approved.map(t => (
+              <option key={`${t.name}-${t.language}`} value={`${t.name}|${t.language}`}>
+                {t.name} · {t.language} · {t.category}{t.components?.some(c => c.type === "HEADER" && c.format === "IMAGE") ? " · 🖼 image" : ""}
+              </option>
+            ))}
+            <option value="__manual">Other — type a template name manually…</option>
+          </select>
+        ) : (
+          <div className="grid grid-cols-[1fr_7rem_auto] gap-2 items-center">
+            <input className={inp} placeholder="template name" value={templateName} onChange={e => setTemplateName(e.target.value)} />
+            <input className={inp} placeholder="en_US" value={languageCode} onChange={e => setLanguageCode(e.target.value)} />
+            <button onClick={() => { setManualTemplate(false); setTemplateName(""); }} className="text-xs font-bold text-brand-700 hover:underline">use list</button>
+          </div>
+        )}
+
+        {selected && bodyPreview && (
+          <div className="bg-canvas rounded-control px-3 py-2 text-xs text-ink-600 whitespace-pre-wrap">{bodyPreview}</div>
+        )}
+
+        {selected ? (
+          varCount === 0 ? (
+            <p className="text-[11px] text-slate-400">This template has no variables — nothing else to fill in.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {varsArr.map((v, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="text-xs font-mono text-slate-400 w-12 shrink-0">{`{{${i + 1}}}`}</span>
+                  <input className={`${inp} flex-1`} placeholder={i === 0 ? "{name} — fills each contact's first name" : `Value for {{${i + 1}}}`} value={v} onChange={e => setVar(i, e.target.value)} />
+                </div>
+              ))}
+              <p className="text-[11px] text-slate-400">Tip: <b>{"{name}"}</b> is replaced with each recipient&apos;s first name automatically.</p>
+            </div>
+          )
+        ) : (
+          <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Variables, one per line\n{name}"} value={variables} onChange={e => setVariables(e.target.value)} />
+        )}
+
+        {(!selected || needsImage) && (
+          <div className="space-y-1">
+            {needsImage && <p className="text-[11px] font-bold text-amber-600">This template has an image header — an image is required.</p>}
+            <div className="flex items-center gap-3">
+              <input className={`${inp} flex-1`} placeholder={needsImage ? "Header image URL (required)" : "Header image URL (only if the template has an image header)"} value={headerImageUrl} onChange={e => setHeaderImageUrl(e.target.value)} />
+              <ImageUpload onUploaded={setHeaderImageUrl} />
+            </div>
+          </div>
+        )}
+        {selected && headerFormat && headerFormat !== "IMAGE" && headerFormat !== "TEXT" && (
+          <p className="text-[11px] text-amber-600">This template has a {headerFormat.toLowerCase()} header — broadcasting that header type isn&apos;t supported yet.</p>
+        )}
       </section>
 
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
