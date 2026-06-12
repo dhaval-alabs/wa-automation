@@ -21,7 +21,7 @@ export interface CacheLookup {
   embedding: number[] | null;   // returned so the RAG path can reuse it for the write
 }
 
-export async function cacheLookup(question: string): Promise<CacheLookup> {
+export async function cacheLookup(question: string, precomputed?: number[] | null): Promise<CacheLookup> {
   const norm = normalize(question);
   if (!norm) return { hit: null, embedding: null };
 
@@ -33,8 +33,8 @@ export async function cacheLookup(question: string): Promise<CacheLookup> {
     return { hit: { id: exact.data.id as string, answer: exact.data.answer as string, similarity: 1, exact: true }, embedding: null };
   }
 
-  // Step 2 — vector similarity.
-  const embedding = await embedQuery(question);
+  // Step 2 — vector similarity (reuse the caller's embedding when provided).
+  const embedding = precomputed ?? await embedQuery(question);
   const { data } = await db().rpc("match_semantic_cache", { query_embedding: embedding, match_count: 1 });
   const top = (data as { id: string; answer: string; similarity: number }[] | null)?.[0];
   if (top && top.similarity >= CACHE_SIMILARITY) {

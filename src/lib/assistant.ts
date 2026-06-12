@@ -48,14 +48,32 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // Reply from the number this conversation lives on (env creds when unset),
     // and prefer that number's default AI persona when the chat has no pin.
     const channel: Channel | undefined = conv.channelId ? (await getChannel(conv.channelId)) ?? undefined : undefined;
-    const baseAgentId = conv.agentId ?? channel?.agentId ?? null;
+    const lastUserMsg = [...history].reverse().find(m => m.role === "user")?.body ?? "";
+
+    // ── Auto agent routing FIRST — every message, before any answer layer, so
+    // FAQ/cache replies also speak in the right persona and the conversation
+    // switches the moment the topic changes. One embedding call, reused by the
+    // semantic-cache layer below.
+    let agentId = conv.agentId ?? channel?.agentId ?? null;
+    let queryEmbedding: number[] | null = null;
+    try {
+      if (lastUserMsg && await isAutoRouteEnabled()) {
+        queryEmbedding = await embedQuery(lastUserMsg).catch(() => null);
+        if (queryEmbedding) {
+          const pick = await pickAgentForQuery(queryEmbedding, agentId);
+          if (pick && pick.agentId !== agentId) {
+            await setConversationAgent(conversationId, pick.agentId);
+            agentId = pick.agentId;
+            console.log(JSON.stringify({ tag: "agent_route", conversationId, to: pick.name, score: Number(pick.score.toFixed(3)) }));
+          }
+        }
+      }
+    } catch (e) { console.error("[assistant] auto-route:", e); }
 
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
-    const lastUserMsg = [...history].reverse().find(m => m.role === "user")?.body ?? "";
-    let queryEmbedding: number[] | null = null;
     if (lastUserMsg) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId: baseAgentId });
-      queryEmbedding = routed.queryEmbedding;
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding });
+      queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
         const sent = await sendText(conv.phone, routed.answer, channel);
         if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
@@ -65,24 +83,6 @@ export async function respondToConversation(conversationId: string): Promise<{ o
         return { outcome: "sent", detail: `router:${routed.source}` };
       }
     }
-
-    // ── Auto agent routing (optional): match this query against each agent's
-    // routing embedding and switch the conversation to the best fit. Reuses
-    // the embedding the semantic-cache layer already computed when available.
-    let agentId = baseAgentId;
-    try {
-      if (await isAutoRouteEnabled()) {
-        const emb = queryEmbedding ?? (lastUserMsg ? await embedQuery(lastUserMsg) : null);
-        if (emb) {
-          const pick = await pickAgentForQuery(emb, agentId);
-          if (pick && pick.agentId !== agentId) {
-            await setConversationAgent(conversationId, pick.agentId);
-            agentId = pick.agentId;
-            console.log(JSON.stringify({ tag: "agent_route", conversationId, to: pick.name, score: Number(pick.score.toFixed(3)) }));
-          }
-        }
-      }
-    } catch (e) { console.error("[assistant] auto-route:", e); }
 
     // ── RAG + agent persona + function-calling pipeline ──
     // Resolution: auto-routed/pinned agent → globally active agent.
