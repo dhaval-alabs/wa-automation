@@ -2,9 +2,9 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone } from "lucide-react";
 
-type Tab = "home" | "livechat" | "broadcast" | "assistant" | "flows" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
+type Tab = "home" | "livechat" | "broadcast" | "ads" | "assistant" | "flows" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
 const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
   {
@@ -16,6 +16,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
       { key: "contacts", label: "Contacts", icon: <Users className="w-[18px] h-[18px]" /> },
       { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
       { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
+      { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
     ],
   },
   {
@@ -37,7 +38,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   },
 ];
 const TAB_TITLES: Record<Tab, string> = {
-  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
+  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
   contacts: "Contacts", campaigns: "History", optouts: "Opt-outs", settings: "Settings",
 };
@@ -120,6 +121,7 @@ export default function Admin() {
           {tab === "home" && <HomeTab goTo={setTab} />}
           {tab === "livechat" && <LiveChatTab />}
           {tab === "broadcast" && <BroadcastTab goTo={setTab} />}
+          {tab === "ads" && <AdsTab goTo={setTab} />}
           {tab === "assistant" && <AssistantTab goTo={setTab} />}
           {tab === "flows" && <FlowsTab />}
           {tab === "aihub" && <AiHubTab goTo={setTab} />}
@@ -3210,6 +3212,259 @@ function OptoutsRail({ list }: { list: { reason: string | null }[] }) {
           <li>Keep &quot;Reply STOP to opt out&quot; in template footers — it builds trust and avoids spam reports.</li>
           <li>Add a number manually when someone asks to stop via call or email.</li>
           <li>Only remove a number when the person clearly asked to hear from you again.</li>
+        </ul>
+      </RailCard>
+    </aside>
+  );
+}
+
+// ── Meta Ads: campaigns, insights, and CTWA lead attribution ──────────────────
+type AdsData = {
+  connected: boolean;
+  accountId: string;
+  account: { name: string; currency: string; status: number } | null;
+  error: string | null;
+  campaigns: { id: string; name: string; effectiveStatus: string; objective: string; dailyBudget: number | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }[];
+  attribution: { adId: string; headline: string; contacts: number; leads: number }[];
+};
+
+function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const [data, setData] = useState<AdsData | null>(null);
+  const [preset, setPreset] = useState<"today" | "last_7d" | "last_30d">("last_7d");
+  const [accountInput, setAccountInput] = useState("");
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [budgetEdit, setBudgetEdit] = useState<{ id: string; value: string } | null>(null);
+  const [isAdmin, setIsAdmin] = useState(true);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
+
+  const load = useCallback(() => {
+    fetch(`/api/admin/ads?preset=${preset}`).then(r => r.json()).then(setData).catch(() => {});
+  }, [preset]);
+  useEffect(() => { load(); }, [load]);
+
+  async function connect() {
+    if (!accountInput.trim()) return;
+    setBusy("connect"); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/ads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: accountInput.trim() }) }).then(r => r.json());
+      if (d.error && !d.success) setMsg(d.error);
+      else if (!d.connected) setMsg(`Account saved — but Meta says: "${d.error}". Finish steps 2 and 3 below, then hit Retry.`);
+      setAccountInput("");
+      load();
+    } finally { setBusy(""); }
+  }
+
+  async function act(campaignId: string, action: "pause" | "resume" | "budget", dailyBudget?: number) {
+    setBusy(campaignId); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/ads/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ campaignId, action, dailyBudget }) }).then(r => r.json());
+      if (d.error) setMsg(d.error); else load();
+    } finally { setBusy(""); setBudgetEdit(null); }
+  }
+
+  const cur = data?.account?.currency ?? "";
+  const money = (n: number) => `${cur === "INR" ? "₹" : cur ? cur + " " : ""}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  const totals = (data?.campaigns ?? []).reduce(
+    (t, c) => ({ spend: t.spend + c.spend, impressions: t.impressions + c.impressions, clicks: t.clicks + c.clicks, conversations: t.conversations + c.conversations }),
+    { spend: 0, impressions: 0, clicks: 0, conversations: 0 },
+  );
+  const leadsTotal = (data?.attribution ?? []).reduce((n, a) => n + a.leads, 0);
+  const statusPill = (s: string) =>
+    s === "ACTIVE" ? "bg-brand-100 text-brand-700" : s === "PAUSED" ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-700";
+
+  // ── Not connected: friendly 3-step wizard ──
+  if (data && (!data.accountId || !data.connected)) {
+    return (
+      <div className="max-w-2xl space-y-5">
+        <div>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
+          <p className="text-sm text-slate-500">Run and monitor your Facebook &amp; Instagram ads right here — and see exactly which ad brings WhatsApp leads, not just clicks.</p>
+        </div>
+
+        {data.accountId && !data.connected && (
+          <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">
+            Account <b>act_{data.accountId}</b> is saved, but Meta replied: <i>{data.error ?? "unknown error"}</i>.
+            {" "}Usually this means step 2 or 3 below isn&apos;t done yet — or Meta is having an outage.
+            <button onClick={load} className="ml-2 font-bold underline">Retry</button>
+          </div>
+        )}
+        {msg && <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">{msg}</div>}
+
+        <section className="bg-white rounded-card border border-line p-5 space-y-4">
+          <p className="text-xs font-bold text-slate-400 uppercase">Connect your ad account — 3 steps, one time</p>
+          <div className="flex gap-3">
+            <div className="w-7 h-7 rounded-full bg-brand-700 text-white text-xs font-bold flex items-center justify-center shrink-0">1</div>
+            <div className="flex-1 space-y-2">
+              <p className="text-sm font-semibold text-ink-900">Paste your ad account ID</p>
+              <p className="text-xs text-slate-500">Open <b>adsmanager.facebook.com</b> — the ID is the number after <code className="bg-canvas px-1 rounded">act=</code> in the address bar.</p>
+              <div className="flex gap-2">
+                <input className={`${inp} flex-1`} placeholder="e.g. 1234567890" value={accountInput} onChange={e => setAccountInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") connect(); }} />
+                <button onClick={connect} disabled={busy === "connect" || !accountInput.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
+                  {busy === "connect" ? <Loader2 className="w-4 h-4 animate-spin" /> : "Connect"}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div className="flex gap-3">
+            <div className="w-7 h-7 rounded-full bg-canvas text-ink-600 text-xs font-bold flex items-center justify-center shrink-0">2</div>
+            <div className="flex-1">
+              <p className="text-sm font-semibold text-ink-900">Give the system user access to the ad account</p>
+              <p className="text-xs text-slate-500">Business settings → Users → System users → <b>whatsapp-api</b> → Assign assets → <b>Ad accounts</b> → pick your account → Full control.</p>
+            </div>
+          </div>
+          <div className="flex gap-3">
+            <div className="w-7 h-7 rounded-full bg-canvas text-ink-600 text-xs font-bold flex items-center justify-center shrink-0">3</div>
+            <div className="flex-1">
+              <p className="text-sm font-semibold text-ink-900">Add ads permissions to the token</p>
+              <p className="text-xs text-slate-500">Generate a new token for <b>whatsapp-api</b> with <code className="bg-canvas px-1 rounded">ads_read</code> + <code className="bg-canvas px-1 rounded">ads_management</code> added to the existing WhatsApp scopes, then update <code className="bg-canvas px-1 rounded">META_WA_ACCESS_TOKEN</code> in Vercel and redeploy.</p>
+            </div>
+          </div>
+        </section>
+
+        <p className="text-xs text-slate-400">Reading insights can&apos;t break anything — your WhatsApp setup keeps working exactly as is. Campaign controls (pause/budget) are admin-only.</p>
+      </div>
+    );
+  }
+
+  // ── Connected dashboard ──
+  return (
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-3xl space-y-5">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
+          {data?.account && <p className="text-sm text-slate-500">{data.account.name} · {data.account.currency} · {data.account.status === 1 ? <span className="text-brand-700 font-semibold">● active</span> : <span className="text-amber-600 font-semibold">status {data.account.status}</span>}</p>}
+        </div>
+        <div className="flex gap-2 items-center">
+          {([["today", "Today"], ["last_7d", "7 days"], ["last_30d", "30 days"]] as ["today" | "last_7d" | "last_30d", string][]).map(([k, label]) => (
+            <button key={k} onClick={() => { setPreset(k); setData(null); }} className={`px-3 py-1.5 rounded-full text-xs font-bold ${preset === k ? "bg-ink-950 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
+          ))}
+          <button onClick={() => { setData(null); load(); }} className="p-2 rounded-control border border-line text-ink-600 hover:bg-canvas"><RefreshCw className="w-3.5 h-3.5" /></button>
+        </div>
+      </div>
+
+      {msg && <div className="bg-red-50 border border-red-200 rounded-card px-4 py-3 text-sm text-red-700">{msg}</div>}
+      {data?.error && <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">Meta error while loading campaigns: {data.error}</div>}
+
+      {!data ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : <>
+      <div className="grid grid-cols-4 gap-3">
+        {[
+          { label: "Spend", value: money(totals.spend) },
+          { label: "Impressions", value: totals.impressions.toLocaleString() },
+          { label: "Clicks", value: totals.clicks.toLocaleString() },
+          { label: "WhatsApp chats started", value: totals.conversations.toLocaleString() },
+        ].map(c => (
+          <div key={c.label} className="bg-white border border-line rounded-card p-4">
+            <p className="text-xl font-extrabold text-ink-900 truncate">{c.value}</p>
+            <p className="text-[11px] text-slate-500 font-medium">{c.label}</p>
+          </div>
+        ))}
+      </div>
+
+      <section className="space-y-2">
+        <p className="text-xs font-bold text-slate-400 uppercase">Campaigns</p>
+        {data.campaigns.map(c => (
+          <div key={c.id} className="bg-white rounded-card border border-line p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-ink-900 truncate">{c.name}</p>
+                <p className="text-[11px] text-slate-400">{c.objective.toLowerCase().replace(/_/g, " ")}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${statusPill(c.effectiveStatus)}`}>{c.effectiveStatus}</span>
+                {isAdmin && (c.effectiveStatus === "ACTIVE"
+                  ? <button disabled={busy === c.id} onClick={() => act(c.id, "pause")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50">Pause</button>
+                  : c.effectiveStatus === "PAUSED" && <button disabled={busy === c.id} onClick={() => act(c.id, "resume")} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Resume</button>)}
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-2 text-center">
+              {[
+                ["Spend", money(c.spend)], ["CPC", c.cpc ? money(c.cpc) : "—"],
+                ["CTR", c.ctr ? `${Number(c.ctr).toFixed(2)}%` : "—"], ["Chats", c.conversations.toLocaleString()],
+              ].map(([l, v]) => (
+                <div key={l} className="bg-canvas rounded-control py-1.5">
+                  <p className="text-sm font-bold text-ink-900">{v}</p>
+                  <p className="text-[10px] text-slate-400 font-semibold">{l}</p>
+                </div>
+              ))}
+            </div>
+            {isAdmin && (
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                Daily budget:
+                {budgetEdit?.id === c.id ? (
+                  <>
+                    <input className="border border-line rounded-control px-2 py-1 w-24 text-xs" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: c.id, value: e.target.value })}
+                      onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(c.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} />
+                    <button disabled={busy === c.id || !(Number(budgetEdit.value) > 0)} onClick={() => act(c.id, "budget", Number(budgetEdit.value))} className="font-bold text-brand-700 disabled:opacity-50">Save</button>
+                    <button onClick={() => setBudgetEdit(null)} className="text-slate-400 font-bold">cancel</button>
+                  </>
+                ) : (
+                  <>
+                    <b className="text-ink-900">{c.dailyBudget != null ? `${money(c.dailyBudget)}/day` : "set at ad-set level"}</b>
+                    {c.dailyBudget != null && <button onClick={() => setBudgetEdit({ id: c.id, value: String(c.dailyBudget) })} className="font-bold text-brand-700 hover:underline">change</button>}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+        {data.campaigns.length === 0 && <p className="text-center text-slate-400 text-sm py-8 bg-white rounded-card border border-line">No campaigns in this ad account yet — create your first one in Ads Manager and it appears here with live numbers.</p>}
+      </section>
+
+      <section className="bg-white rounded-card border border-line p-5 space-y-2">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-slate-400 uppercase">Leads from your ads — our data, not Meta&apos;s</p>
+          {leadsTotal > 0 && <button onClick={() => goTo("contacts")} className="text-[11px] font-bold text-brand-700 hover:underline">View in Contacts →</button>}
+        </div>
+        {data.attribution.length === 0 ? (
+          <p className="text-xs text-slate-400 py-3">
+            When someone taps a <b>Click-to-WhatsApp ad</b> and messages you, they&apos;re automatically stamped with the ad they came from — and show up here with how many became real leads. Nothing to configure.
+          </p>
+        ) : (
+          <div className="divide-y divide-line">
+            <div className="grid grid-cols-[1fr_5rem_5rem_5rem] gap-2 py-1.5 text-[10px] font-bold text-slate-400 uppercase"><span>Ad</span><span className="text-right">Chats</span><span className="text-right">Leads</span><span className="text-right">Lead rate</span></div>
+            {data.attribution.map(a => (
+              <div key={a.adId} className="grid grid-cols-[1fr_5rem_5rem_5rem] gap-2 py-2 text-sm items-center">
+                <span className="font-semibold text-ink-900 truncate">{a.headline}</span>
+                <span className="text-right">{a.contacts}</span>
+                <span className="text-right font-bold text-brand-700">{a.leads}</span>
+                <span className="text-right text-slate-500">{a.contacts ? Math.round((a.leads / a.contacts) * 100) : 0}%</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+      </>}
+    </div>
+    <AdsRail leads={leadsTotal} chats={totals.conversations} spend={totals.spend ? money(totals.spend) : null} />
+    </div>
+  );
+}
+
+// Meta Ads rail: cost-per-lead headline + how attribution works + tips.
+function AdsRail({ leads, chats, spend }: { leads: number; chats: number; spend: string | null }) {
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="The number that matters">
+        <StatRow label="WhatsApp chats from ads" value={chats} />
+        <StatRow label="Became real leads" value={leads} />
+        {spend && <StatRow label="Spend this period" value={spend} />}
+        <p className="text-[11px] text-slate-400 pt-1">Meta tells you what an ad <b>costs</b> — your portal tells you what it <b>produces</b>. Judge ads by leads, not clicks.</p>
+      </RailCard>
+      <RailCard title="How attribution works">
+        <ol className="space-y-1.5 text-[11px] text-slate-500 list-decimal pl-4">
+          <li>Someone taps your <b>Click-to-WhatsApp ad</b> and lands in your chat.</li>
+          <li>Meta tags that first message with the ad it came from.</li>
+          <li>We stamp the contact (<b>ad_id</b>, headline) — visible in Live Chat &amp; Contacts.</li>
+          <li>When the AI or a form captures their details, they count as a <b>lead</b> for that ad.</li>
+        </ol>
+      </RailCard>
+      <RailCard title="Tips">
+        <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
+          <li>Pause an ad when its <b>lead rate</b> stays well below your other ads — clicks without leads burn budget.</li>
+          <li>Filter Contacts by <b>ad_id</b> to broadcast follow-ups to one ad&apos;s audience.</li>
+          <li>Budget changes apply within minutes; Meta may take a few hours to re-learn after big jumps.</li>
         </ul>
       </RailCard>
     </aside>

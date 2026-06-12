@@ -108,6 +108,18 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   // Ensure the sender is a contact, then attach to a conversation.
   await upsertContacts([{ phone: from, name: profileName }], "inbound").catch(() => undefined);
 
+  // Click-to-WhatsApp ad attribution — when the chat was opened from an ad,
+  // Meta attaches a referral object. Stamp the contact so the Ads tab can show
+  // exactly which ad produced which conversations and leads.
+  const referral = m.referral as Record<string, unknown> | undefined;
+  if (referral?.source_id) {
+    void setContactAttributes(from, {
+      ad_id: String(referral.source_id),
+      ...(referral.headline ? { ad_headline: String(referral.headline).slice(0, 120) } : {}),
+      ...(referral.source_type ? { ad_source: String(referral.source_type) } : {}),
+    }).catch(() => undefined);
+  }
+
   // WhatsApp form submission → every answer becomes a contact attribute.
   const answers = formAnswers(m);
   if (answers && Object.keys(answers).length) {
