@@ -25,7 +25,7 @@ jobs:
     steps:
       - name: Drain queue
         env:
-          URL: ${{ vars.CRON_URL || 'https://wa.scaletrix.ai/api/cron/process-queue' }}
+          URL: ${{ vars.CRON_URL || 'https://waba.analytixlabs.co.in/api/cron/process-queue' }}
           SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           if [ -z "$SECRET" ]; then
