@@ -100,6 +100,9 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   const config = {
     systemInstruction: systemPrompt(context, agent, !!tools),
     maxOutputTokens: 1024,
+    // Chat replies don't need extended reasoning — disabling "thinking" cuts
+    // seconds off every response (Gemini 2.5 thinks by default).
+    thinkingConfig: { thinkingBudget: 0 },
     ...(tools ? { tools: [tools] } : {}),
   };
 
@@ -165,6 +168,7 @@ export async function applyPersonaTone(answer: string, userMessage: string, agen
           "Output ONLY the reply text.",
         ].filter(Boolean).join("\n\n"),
         maxOutputTokens: 512,
+        thinkingConfig: { thinkingBudget: 0 },   // tone rewrite must be near-instant
       },
     });
     const text = (res.text ?? "").trim();
@@ -180,7 +184,7 @@ export async function transformText(instruction: string, text: string): Promise<
   const res = await genai().models.generateContent({
     model: CHAT_MODEL,
     contents: [{ role: "user", parts: [{ text: `${instruction}\n\nReturn ONLY the rewritten text, no preamble.\n\n--- TEXT ---\n${text}` }] }],
-    config: { maxOutputTokens: 1024 },
+    config: { maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
   });
   return (res.text ?? "").trim();
 }

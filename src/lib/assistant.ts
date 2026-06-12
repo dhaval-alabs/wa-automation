@@ -32,12 +32,10 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     return { outcome: "skipped", detail: "outside 24h window" };
   }
 
-  // Opt-out suppression.
-  const optouts = await optoutSet();
+  // Opt-out suppression + daily cap (parallel — independent reads).
+  const [optouts, sentToday] = await Promise.all([optoutSet(), dailySentCount()]);
   if (optouts.has(last10(conv.phone))) return { outcome: "skipped", detail: "opted out" };
-
-  // Daily cap.
-  if ((await dailySentCount()) >= dailyLimit()) return { outcome: "skipped", detail: "daily cap reached" };
+  if (sentToday >= dailyLimit()) return { outcome: "skipped", detail: "daily cap reached" };
 
   // Claim — only one runner proceeds.
   if (!(await claimReply(conversationId))) return { outcome: "skipped", detail: "already claimed" };

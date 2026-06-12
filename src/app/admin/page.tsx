@@ -463,6 +463,11 @@ function AssistantTab() {
       .then(d => setConvos(d.conversations ?? [])).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
+  // Live inbox: refresh the conversation list every 10s while the tab is open.
+  useEffect(() => {
+    const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
+    return () => clearInterval(t);
+  }, [load]);
 
   return (
     <div className="max-w-4xl space-y-6">
@@ -595,6 +600,12 @@ function ThreadPanel({ id, onClose, onChanged }: { id: string; onClose: () => vo
     fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setAssignInput(d.conversation?.assignedTo ?? ""); }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
+  // Live thread: poll every 4s while the panel is open so inbound messages,
+  // AI replies, and flow sends appear without a manual refresh.
+  useEffect(() => {
+    const t = setInterval(() => { if (!document.hidden) load(); }, 4_000);
+    return () => clearInterval(t);
+  }, [load]);
   useEffect(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setAiPrompts((d.prompts ?? []).filter((p: { active: boolean }) => p.active))).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAiAgents(d.agents ?? [])).catch(() => {}); }, []);
