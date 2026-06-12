@@ -224,19 +224,19 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         const buttons = ((d.buttons as { id: string; title: string }[]) ?? []).filter(b => b.title?.trim()).slice(0, 3);
         if (buttons.length === 0) { cur = nextNode(g, cur.id); continue; }
         await send.buttons(str(d.text) || "Choose an option:", buttons);
-        await saveSession(convKey, flow.id, cur.id, {});
+        await saveSession(convKey, flow.id, cur.id, menuNodeId ? { menu: menuNodeId } : {});
         return true;
       }
       case "list": {
         const sections = listSections(d);
         if (sections.length === 0) { cur = nextNode(g, cur.id); continue; }
         await send.list(str(d.text) || "Pick one:", str(d.buttonText) || "Options", sections);
-        await saveSession(convKey, flow.id, cur.id, {});
+        await saveSession(convKey, flow.id, cur.id, menuNodeId ? { menu: menuNodeId } : {});
         return true;
       }
       case "ask": {
         await send.text(str(d.question) || "Please type your answer:");
-        await saveSession(convKey, flow.id, cur.id, {});
+        await saveSession(convKey, flow.id, cur.id, menuNodeId ? { menu: menuNodeId } : {});
         return true;
       }
       case "waform": {
@@ -244,7 +244,7 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         // (the answers are saved to contact attributes by the webhook).
         if (!str(d.formId)) { cur = nextNode(g, cur.id); continue; }
         await send.waform(str(d.text) || "Please fill this quick form:", str(d.cta) || "Open form", str(d.formId));
-        await saveSession(convKey, flow.id, cur.id, {});
+        await saveSession(convKey, flow.id, cur.id, menuNodeId ? { menu: menuNodeId } : {});
         return true;
       }
       case "agent": {
@@ -349,7 +349,23 @@ export async function handleFlowMessage(
     const waiting = nodeById(flow.graph, session.currentNode);
     if (!waiting) { await endSession(convKey); return false; }
 
+    // Menu rewind: while waiting anywhere, tapping an option of the menu this
+    // branch came from re-runs that branch (users tap old buttons constantly).
+    const rewind = async (): Promise<boolean | null> => {
+      const menuId = str(session.state?.menu);
+      const menuNode = menuId ? nodeById(flow.graph, menuId) : undefined;
+      if (!menuNode) return null;
+      const opt = matchOption(menuNode, text);
+      if (!opt) return null;
+      const consumed = await runFrom(flow, nextNode(flow.graph, menuNode.id, opt), convKey, phone, send, isReal, menuNode.id);
+      if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
+      return consumed;
+    };
+
     if (waiting.type === "ask") {
+      // An old menu tap takes priority over treating it as the answer.
+      const rewound = await rewind();
+      if (rewound !== null) return rewound;
       const attr = str(waiting.data.attribute);
       if (isReal && attr) await setContactAttributes(phone, { [attr]: text.slice(0, 200) }).catch(() => undefined);
       const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id), convKey, phone, send, isReal);
@@ -359,12 +375,14 @@ export async function handleFlowMessage(
 
     if (waiting.type === "waform") {
       // Continue only on the form submission (webhook renders it as "[form] …").
-      // Anything else is off-script → AI answers while the form stays open.
       if (text.startsWith("[form]")) {
         const consumed = await runFrom(flow, nextNode(flow.graph, waiting.id), convKey, phone, send, isReal);
         if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
         return consumed;
       }
+      // Old menu tap → rewind; anything else → AI answers while the form stays open.
+      const rewound = await rewind();
+      if (rewound !== null) return rewound;
       return false;
     }
 
@@ -375,6 +393,9 @@ export async function handleFlowMessage(
       if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
       return consumed;
     }
+    // Not an option of the current menu — maybe one from the menu before it.
+    const rewound = await rewind();
+    if (rewound !== null) return rewound;
     // Off-script reply — leave the session waiting and let the AI answer.
     return false;
   }

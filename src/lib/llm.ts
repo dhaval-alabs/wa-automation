@@ -42,6 +42,14 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
     `If you cannot help, or the user demands a human/agent, or it is a complaint or sensitive issue, reply with exactly ${ESCALATE_TOKEN} and nothing else.`,
     "Never promise anything not supported by the context. No medical, legal, or financial advice.",
   ].filter(Boolean).join("\n"));
+  parts.push([
+    "--- WhatsApp formatting (always) ---",
+    "• Keep replies under ~120 words, in short 1–2 line paragraphs.",
+    "• When listing 2+ items (courses, steps, options), put each on its own line starting with the • character. Use *asterisks* to bold key terms like course names or prices.",
+    "• When the Business context contains a relevant URL (course page, brochure, contact), include it as a bare link on its own line — never markdown [text](url).",
+    "• Never prefix replies with your name, role, or labels (no 'SUPPORT:', no 'Maya:'). Just speak naturally.",
+    "• End with one short, helpful follow-up question when it moves the conversation forward.",
+  ].join("\n"));
   parts.push(`--- Business context ---\n${context || "(no relevant context found)"}`);
   return parts.join("\n\n");
 }
