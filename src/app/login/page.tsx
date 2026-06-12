@@ -31,7 +31,7 @@ export default function LoginPage() {
             <MessageSquare className="w-6 h-6 text-white" />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-ink-900">Broadcaster</h1>
+            <h1 className="text-xl font-bold text-ink-900">Alabs Connect</h1>
             <p className="text-sm text-ink-400">Sign in to your WhatsApp platform</p>
           </div>
         </div>
