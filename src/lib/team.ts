@@ -9,6 +9,7 @@ export interface TeamUser {
   id: string;
   email: string;
   name: string;
+  title: string;             // role/persona label, e.g. "Sales Counsellor"
   role: "admin" | "member";
   active: boolean;
   lastLoginAt: string | null;
@@ -20,6 +21,7 @@ function mapUser(r: Record<string, unknown>): TeamUser {
     id: r.id as string,
     email: r.email as string,
     name: (r.name as string) ?? "",
+    title: (r.title as string) ?? "",
     role: (r.role as TeamUser["role"]) ?? "member",
     active: (r.active as boolean) ?? true,
     lastLoginAt: (r.last_login_at as string | null) ?? null,
@@ -51,19 +53,25 @@ export async function listUsers(): Promise<TeamUser[]> {
   } catch { return []; }     // table missing → owner-only mode
 }
 
-export async function saveUser(input: { id?: string; email: string; name: string; role: "admin" | "member"; password?: string; active?: boolean }): Promise<TeamUser> {
+export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: "admin" | "member"; password?: string; active?: boolean }): Promise<TeamUser> {
   const row: Record<string, unknown> = {
     email: input.email.trim().toLowerCase(),
     name: input.name.trim(),
+    title: (input.title ?? "").trim(),
     role: input.role,
     active: input.active ?? true,
   };
   if (input.password?.trim()) row.password_hash = hashPassword(input.password.trim());
   if (!input.id && !row.password_hash) throw new Error("Password is required for a new member");
-  const q = input.id
-    ? db().from("wa_users").update(row).eq("id", input.id).select().single()
-    : db().from("wa_users").insert(row).select().single();
-  const { data, error } = await q;
+  const run = (r: Record<string, unknown>) => input.id
+    ? db().from("wa_users").update(r).eq("id", input.id).select().single()
+    : db().from("wa_users").insert(r).select().single();
+  let { data, error } = await run(row);
+  if (error && /title/i.test(error.message)) {
+    // Pre-0015 schema (no title column) — save the rest so nothing blocks.
+    delete row.title;
+    ({ data, error } = await run(row));
+  }
   if (error) throw error;
   return mapUser(data as Record<string, unknown>);
 }

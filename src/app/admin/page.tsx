@@ -627,7 +627,7 @@ function ChatView({ id, onChanged }: { id: string; onChanged: () => void }) {
   const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);
   const [showQuick, setShowQuick] = useState(false);
   const [labelInput, setLabelInput] = useState("");
-  const [assignInput, setAssignInput] = useState("");
+  const [team, setTeam] = useState<{ name: string; email: string; title: string }[]>([]);
   const [aiPrompts, setAiPrompts] = useState<{ id: string; name: string; active: boolean }[]>([]);
   const [showAssist, setShowAssist] = useState(false);
   const [assisting, setAssisting] = useState(false);
@@ -638,7 +638,7 @@ function ChatView({ id, onChanged }: { id: string; onChanged: () => void }) {
   const prevCount = useRef(0);
 
   const load = useCallback(() => {
-    fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setAssignInput(d.conversation?.assignedTo ?? ""); }).catch(() => {});
+    fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
   // Live thread: poll every 4s so inbound messages, AI replies, and flow
@@ -662,6 +662,7 @@ function ChatView({ id, onChanged }: { id: string; onChanged: () => void }) {
     }
   }, [messages.length]);
   useEffect(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/team/members").then(r => r.json()).then(d => setTeam(d.members ?? [])).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/ai/prompts").then(r => r.json()).then(d => setAiPrompts((d.prompts ?? []).filter((p: { active: boolean }) => p.active))).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAiAgents(d.agents ?? [])).catch(() => {}); }, []);
 
@@ -810,14 +811,22 @@ function ChatView({ id, onChanged }: { id: string; onChanged: () => void }) {
 
               <div>
                 <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5 flex items-center gap-1.5"><UserCheck className="w-3.5 h-3.5" /> Assigned to</p>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    className="border border-line rounded-control px-2.5 py-1.5 text-xs flex-1 focus:outline-none"
-                    placeholder="name or email, Enter to save" value={assignInput} onChange={e => setAssignInput(e.target.value)}
-                    onKeyDown={e => { if (e.key === "Enter") act({ action: "assign", assignedTo: assignInput.trim() || null }); }}
-                  />
-                  {conv.assignedTo && <button disabled={busy} onClick={() => { act({ action: "assign", assignedTo: null }); setAssignInput(""); }} className="text-[11px] text-ink-400 hover:text-red-500 font-bold shrink-0">clear</button>}
-                </div>
+                <select
+                  disabled={busy}
+                  className="w-full border border-line rounded-control px-2.5 py-1.5 text-xs focus:outline-none bg-white"
+                  value={conv.assignedTo ?? ""}
+                  onChange={e => act({ action: "assign", assignedTo: e.target.value || null })}
+                >
+                  <option value="">Unassigned</option>
+                  {/* Keep a legacy free-text assignee selectable until reassigned */}
+                  {conv.assignedTo && !team.some(m => m.name === conv.assignedTo) && (
+                    <option value={conv.assignedTo}>{conv.assignedTo}</option>
+                  )}
+                  {team.map(m => (
+                    <option key={m.email} value={m.name}>{m.name}{m.title ? ` — ${m.title}` : ""}</option>
+                  ))}
+                </select>
+                {(() => { const m = team.find(x => x.name === conv.assignedTo); return m?.title ? <p className="text-[11px] text-ink-400 mt-1">{m.title}</p> : null; })()}
               </div>
 
               {aiAgents.length > 0 && (
@@ -2731,13 +2740,13 @@ type WelcomeS = { enabled: boolean; text: string };
 type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
 
 // ── Team members + activity log ──
-type TeamUserRow = { id: string; email: string; name: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null };
+type TeamUserRow = { id: string; email: string; name: string; title: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null };
 
 function TeamManager() {
   const [users, setUsers] = useState<TeamUserRow[]>([]);
   const [owner, setOwner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [form, setForm] = useState<{ id?: string; email: string; name: string; role: "admin" | "member"; password: string; active: boolean } | null>(null);
+  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: "admin" | "member"; password: string; active: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -2772,7 +2781,7 @@ function TeamManager() {
           <p className="text-xs font-bold text-slate-400 uppercase">Team members</p>
           <p className="text-xs text-slate-500 mt-0.5">Everyone gets their own login. Admins can manage numbers, team, and settings; members get everything else (inbox, broadcasts, flows…). All actions are recorded in the activity log.</p>
         </div>
-        <button onClick={() => { setForm({ email: "", name: "", role: "member", password: "", active: true }); setMsg(null); }}
+        <button onClick={() => { setForm({ email: "", name: "", title: "", role: "member", password: "", active: true }); setMsg(null); }}
           className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add member</button>
       </div>
 
@@ -2798,9 +2807,9 @@ function TeamManager() {
               {u.name || u.email} <span className={`text-[10px] font-bold ${u.role === "admin" ? "text-brand-700" : "text-ink-400"}`}>· {u.role.toUpperCase()}</span>
               {!u.active && <span className="text-[10px] font-bold text-red-500"> · DISABLED</span>}
             </p>
-            <p className="text-[11px] text-ink-400 truncate">{u.email}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
+            <p className="text-[11px] text-ink-400 truncate">{u.title ? `${u.title} · ` : ""}{u.email}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
           </div>
-          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, role: u.role, password: "", active: u.active }); setMsg(null); }}
+          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, title: u.title ?? "", role: u.role, password: "", active: u.active }); setMsg(null); }}
             className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
           <button onClick={() => remove(u)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
         </div>
@@ -2811,6 +2820,7 @@ function TeamManager() {
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="email@company.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} disabled={!!form.id} />
             <input className={inp} placeholder="Full name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+            <input className={inp} placeholder="Role / persona — e.g. Sales Counsellor, Support Lead" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
             <select className={inp} value={form.role} onChange={e => setForm({ ...form, role: e.target.value as "admin" | "member" })}>
               <option value="member">Member — inbox, broadcasts, flows, templates</option>
               <option value="admin">Admin — everything incl. numbers & team</option>
