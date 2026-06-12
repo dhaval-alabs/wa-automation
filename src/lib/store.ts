@@ -165,6 +165,18 @@ export async function setContactAttributes(phone: string, attributes: Record<str
   await db().from("contacts").update({ attributes: { ...c.attributes, ...attributes } }).eq("id", c.id);
 }
 
+// Partial profile edit from the contact drawer — only the provided fields change.
+export async function updateContactProfile(phone: string, patch: { name?: string; email?: string | null; tags?: string[]; attributes?: Record<string, string> }): Promise<void> {
+  const c = await getContactByPhone(phone);
+  if (!c) return;
+  const row: Record<string, unknown> = {};
+  if (patch.name !== undefined) row.name = patch.name;
+  if (patch.email !== undefined) row.email = patch.email;
+  if (patch.tags !== undefined) row.tags = patch.tags;
+  if (patch.attributes !== undefined) row.attributes = patch.attributes;
+  if (Object.keys(row).length) await db().from("contacts").update(row).eq("id", c.id);
+}
+
 export async function getContactByPhone(phone: string): Promise<Contact | null> {
   const { data } = await db().from("contacts").select("*").eq("phone", digits(phone)).maybeSingle();
   return data ? mapContact(data as Record<string, unknown>) : null;
