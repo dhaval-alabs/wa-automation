@@ -260,18 +260,42 @@ export async function adCampaignIndex(accountId: string): Promise<Map<string, st
 }
 
 // ── Targeting search (live, as the user types in the wizard) ──────────────────
-export async function searchTargeting(kind: "geo" | "interest" | "locale", q: string): Promise<{ key: string; name: string; type?: string; audience?: number }[]> {
+export async function searchTargeting(kind: "geo" | "interest" | "locale", q: string): Promise<{ key: string; name: string; type?: string; audience?: number; context?: string }[]> {
   const params: Record<string, string> =
-    kind === "geo" ? { type: "adgeolocation", q, location_types: JSON.stringify(["country", "city", "region"]), limit: "8" }
+    kind === "geo" ? { type: "adgeolocation", q, location_types: JSON.stringify(["country", "region", "geo_market", "city", "subcity", "neighborhood", "metro_area", "zip"]), limit: "15" }
     : kind === "locale" ? { type: "adlocale", q, limit: "8" }
     : { type: "adinterest", q, limit: "8" };
   const r = await graphGet("search", params);
-  return (((r.data?.data as Record<string, unknown>[]) ?? [])).map(x => ({
-    key: String(x.key ?? x.id),
-    name: x.name as string,
-    type: (x.type as string) ?? kind,
-    audience: x.audience_size_upper_bound ? Number(x.audience_size_upper_bound) : undefined,
-  }));
+  return (((r.data?.data as Record<string, unknown>[]) ?? [])).map(x => {
+    // Parent hierarchy disambiguates same-named areas (e.g. many "Saket"s).
+    const ctx = kind === "geo"
+      ? [x.region as string, x.country_name as string].filter(Boolean).join(", ")
+      : "";
+    return {
+      key: String(x.key ?? x.id),
+      name: x.name as string,
+      type: (x.type as string) ?? kind,
+      audience: x.audience_size_upper_bound ? Number(x.audience_size_upper_bound) : undefined,
+      context: ctx || undefined,
+    };
+  });
+}
+
+// ── Geocode a place/address → coordinates, for pinned-radius targeting. ───────
+// Uses OpenStreetMap Nominatim (no key). Powers the map search + custom_locations.
+export async function geocodePlaces(q: string): Promise<{ name: string; context: string; lat: number; lng: number }[]> {
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&q=${encodeURIComponent(q)}`, {
+      headers: { "User-Agent": "AlabsConnect/1.0 (ads geo search)", "Accept-Language": "en" }, cache: "no-store",
+    });
+    if (!r.ok) return [];
+    const rows = (await r.json().catch(() => [])) as Record<string, unknown>[];
+    return rows.map(x => {
+      const dn = String(x.display_name ?? "");
+      const parts = dn.split(",").map(s => s.trim());
+      return { name: parts[0] || dn, context: parts.slice(1, 4).join(", "), lat: Number(x.lat), lng: Number(x.lon) };
+    }).filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+  } catch { return []; }
 }
 
 // Conversion pixels/datasets on the account — for website-conversion optimisation.
@@ -308,6 +332,22 @@ export async function uploadAdImage(accountId: string, bytes: ArrayBuffer, filen
     const images = d.images as Record<string, { hash: string }> | undefined;
     const hash = images ? Object.values(images)[0]?.hash : undefined;
     return hash ? { ok: true, hash } : { ok: false, error: "Upload returned no image hash" };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// ── Video upload → video_id for video creatives ──────────────────────────────
+export async function uploadAdVideo(accountId: string, bytes: ArrayBuffer, filename: string): Promise<{ ok: boolean; videoId?: string; error?: string }> {
+  const token = adsToken();
+  if (!token) return { ok: false, error: "No Meta access token configured" };
+  try {
+    const fd = new FormData();
+    fd.append("source", new Blob([bytes]), filename || "ad.mp4");
+    const r = await fetch(`${GRAPH}/act_${accountId}/advideos`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
+    const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) return { ok: false, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
+    return d.id ? { ok: true, videoId: d.id as string } : { ok: false, error: "Upload returned no video id" };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -361,6 +401,12 @@ export interface CtwaInput {
     countries: string[];
     cities: { key: string; name?: string; radius?: number }[];   // radius in km (Meta: 17–80)
     regions: { key: string; name?: string }[];
+    zips?: { key: string }[];                                    // postal codes
+    neighborhoods?: { key: string }[];                           // local areas (e.g. Hauz Khas)
+    subcities?: { key: string }[];                               // districts within a city
+    metros?: { key: string }[];                                  // metro areas / DMA
+    geoMarkets?: { key: string }[];                              // designated market areas
+    customLocations?: { lat: number; lng: number; radius?: number; name?: string }[]; // pinned radius (any point)
     ageMin: number; ageMax: number;
     genders: number[];                 // [] = all, [1]=men, [2]=women
     interests: { id: string; name: string }[];
@@ -369,29 +415,20 @@ export interface CtwaInput {
     excludedCustomAudiences: { id: string }[];// exclude (suppression)
     advantageAudience: boolean;        // let Meta expand beyond the defined audience
   };
-  creative: { imageHash?: string | null; primaryText: string; headline: string; description?: string; urlTags?: string };
+  creative: {
+    format?: "single" | "video" | "carousel";
+    imageHash?: string | null;          // single + video thumbnail
+    videoId?: string | null;            // video
+    cards?: { imageHash?: string | null; headline: string; description?: string; link?: string }[]; // carousel (≥2)
+    primaryText: string; headline: string; description?: string; urlTags?: string;
+  };
   activate: boolean;
 }
 
-export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolean; campaignId?: string; adId?: string; error?: string; stage?: string }> {
-  const status = input.activate ? "ACTIVE" : "PAUSED";
-  const minor = (major: number) => String(Math.round(major * 100));
-  const budgetField = input.budgetType === "lifetime" ? "lifetime_budget" : "daily_budget";
-  const cbo = input.budgetLevel === "campaign";
-
-  // Campaign — holds the budget + bid strategy under CBO (Advantage campaign budget).
-  const campParams: Record<string, string> = {
-    name: input.name, objective: input.objective, status,
-    special_ad_categories: JSON.stringify(input.specialAdCategories ?? []), buying_type: "AUCTION",
-  };
-  if (cbo) {
-    campParams[budgetField] = minor(input.budget);
-    campParams.bid_strategy = input.bidStrategy;
-  }
-  const camp = await graphPost(`act_${input.accountId}/campaigns`, campParams);
-  if (!camp.ok) return { ok: false, error: camp.error, stage: "campaign" };
-  const campaignId = camp.data?.id as string;
-
+// Build the Meta targeting_spec from our targeting + placement inputs.
+// Shared by campaign creation and the audience-size estimate.
+type TargetingInput = Pick<CtwaInput, "targeting" | "placements" | "publisherPlatforms">;
+function buildTargetingSpec(input: TargetingInput): Record<string, unknown> {
   const t = input.targeting;
   const geo: Record<string, unknown> = {};
   if (t.countries.length) geo.countries = t.countries;
@@ -399,9 +436,19 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
     ? { key: c.key, radius: Math.min(80, Math.max(17, Math.round(c.radius))), distance_unit: "kilometer" }
     : { key: c.key });
   if (t.regions.length) geo.regions = t.regions.map(r => ({ key: r.key }));
+  if (t.zips?.length) geo.zips = t.zips.map(z => ({ key: z.key }));
+  if (t.neighborhoods?.length) geo.neighborhoods = t.neighborhoods.map(n => ({ key: n.key }));
+  if (t.subcities?.length) geo.subcities = t.subcities.map(s => ({ key: s.key }));
+  if (t.metros?.length) geo.metro_areas = t.metros.map(m => ({ key: m.key }));
+  if (t.geoMarkets?.length) geo.geo_markets = t.geoMarkets.map(g => ({ key: g.key }));
+  if (t.customLocations?.length) geo.custom_locations = t.customLocations.map(c => ({
+    latitude: c.lat, longitude: c.lng,
+    radius: Math.min(80, Math.max(1, Math.round(c.radius ?? 10))), distance_unit: "kilometer",
+    ...(c.name ? { address_string: c.name } : {}),
+  }));
   // Include custom audiences → turn off Advantage+ expansion (they conflict).
   const useAdvantage = t.advantageAudience && t.customAudiences.length === 0;
-  const targeting: Record<string, unknown> = {
+  return {
     geo_locations: Object.keys(geo).length ? geo : { countries: ["IN"] },
     age_min: Math.max(18, t.ageMin || 18),
     age_max: Math.min(65, t.ageMax || 65),
@@ -413,9 +460,32 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
     ...(input.placements === "manual" && input.publisherPlatforms.length ? { publisher_platforms: input.publisherPlatforms } : {}),
     targeting_automation: { advantage_audience: useAdvantage ? 1 : 0 },
   };
+}
 
-  // ── Conversion location drives destination, optimization, promoted object,
-  // and the creative's link + call-to-action. ───────────────────────────────
+// ── Audience size estimate — Meta's delivery_estimate from a targeting spec. ──
+export type AudienceEstimateInput = TargetingInput & { accountId: string } & Pick<CtwaInput, "conversionLocation" | "websiteUrl" | "pixelId" | "conversionEvent" | "leadFormId" | "ctaType" | "pageId" | "objective">;
+export async function estimateAudience(input: AudienceEstimateInput): Promise<{ ok: boolean; lower?: number; upper?: number; ready?: boolean; error?: string }> {
+  const targetingSpec = buildTargetingSpec(input);
+  const { optimizationGoal } = resolveCtwaDestination(input);
+  const r = await graphGet(`act_${input.accountId}/delivery_estimate`, {
+    optimization_goal: optimizationGoal,
+    targeting_spec: JSON.stringify(targetingSpec),
+  });
+  if (!r.ok) return { ok: false, error: r.error };
+  const row = ((r.data?.data as Record<string, unknown>[]) ?? [])[0] ?? (r.data as Record<string, unknown>);
+  const lower = (row?.estimate_mau_lower_bound ?? row?.estimate_mau ?? row?.estimate_dau) as number | undefined;
+  const upper = (row?.estimate_mau_upper_bound ?? row?.estimate_mau ?? row?.estimate_dau) as number | undefined;
+  if (lower == null && upper == null) return { ok: false, error: "No estimate available for this targeting." };
+  return { ok: true, lower, upper, ready: (row?.estimate_ready as boolean) ?? true };
+}
+
+// Conversion location → ad-set destination + the creative's link & call-to-action.
+// Shared by campaign creation and live preview so both render identically.
+type DestinationInput = Pick<CtwaInput, "conversionLocation" | "websiteUrl" | "pixelId" | "conversionEvent" | "leadFormId" | "ctaType" | "pageId" | "objective">;
+function resolveCtwaDestination(input: DestinationInput): {
+  link: string; callToAction: Record<string, unknown>;
+  destinationType: string | null; optimizationGoal: string; promotedObject: Record<string, unknown> | null;
+} {
   const loc = input.conversionLocation;
   let optimizationGoal = OBJECTIVE_OPT_GOAL[input.objective];
   let destinationType: string | null = null;
@@ -443,6 +513,108 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
     callToAction = { type: "SIGN_UP", value: { lead_gen_form_id: input.leadFormId } };
     promotedObject = { page_id: input.pageId };
   }
+  return { link, callToAction, destinationType, optimizationGoal, promotedObject };
+}
+
+// Build the object_story_spec for single image / video / carousel creatives.
+function buildCreativeStorySpec(pageId: string, c: CtwaInput["creative"], link: string, callToAction: Record<string, unknown>): Record<string, unknown> {
+  const format = c.format ?? "single";
+  if (format === "video" && c.videoId) {
+    return {
+      page_id: pageId,
+      video_data: {
+        video_id: c.videoId,
+        message: c.primaryText,
+        title: c.headline,
+        ...(c.description ? { link_description: c.description } : {}),
+        ...(c.imageHash ? { image_hash: c.imageHash } : {}),   // thumbnail (else Meta auto-generates)
+        call_to_action: callToAction,
+      },
+    };
+  }
+  if (format === "carousel" && (c.cards?.length ?? 0) >= 2) {
+    return {
+      page_id: pageId,
+      link_data: {
+        message: c.primaryText,
+        link,
+        child_attachments: c.cards!.map(card => ({
+          link: card.link?.trim() || link,
+          name: card.headline,
+          ...(card.description ? { description: card.description } : {}),
+          ...(card.imageHash ? { image_hash: card.imageHash } : {}),
+          call_to_action: callToAction,
+        })),
+        call_to_action: callToAction,
+      },
+    };
+  }
+  return {
+    page_id: pageId,
+    link_data: {
+      message: c.primaryText,
+      name: c.headline,
+      ...(c.description ? { description: c.description } : {}),
+      ...(c.imageHash ? { image_hash: c.imageHash } : {}),
+      link,
+      call_to_action: callToAction,
+    },
+  };
+}
+
+// ── Live previews — Meta-rendered iframes for the real placements, from a
+// creative spec, WITHOUT creating an ad (act_<id>/generatepreviews). ──────────
+export const PREVIEW_FORMATS: { key: string; label: string; adFormat: string }[] = [
+  { key: "fb_feed",   label: "Facebook Feed",     adFormat: "MOBILE_FEED_STANDARD" },
+  { key: "ig_feed",   label: "Instagram Feed",    adFormat: "INSTAGRAM_STANDARD" },
+  { key: "ig_story",  label: "Instagram Story",   adFormat: "INSTAGRAM_STORY" },
+  { key: "fb_story",  label: "Facebook Story",    adFormat: "FACEBOOK_STORY_MOBILE" },
+  { key: "ig_reels",  label: "Instagram Reels",   adFormat: "INSTAGRAM_REELS" },
+  { key: "fb_right",  label: "Facebook Right Col", adFormat: "RIGHT_COLUMN_STANDARD" },
+];
+
+export type PreviewInput = DestinationInput & { accountId: string; creative: CtwaInput["creative"] };
+export async function generateAdPreviews(input: PreviewInput): Promise<{ ok: boolean; previews?: { key: string; label: string; html: string }[]; error?: string }> {
+  const { link, callToAction } = resolveCtwaDestination(input);
+  const storySpec = buildCreativeStorySpec(input.pageId, input.creative, link, callToAction);
+  const creativeParam = JSON.stringify({
+    object_story_spec: storySpec,
+    ...(input.creative.urlTags ? { url_tags: input.creative.urlTags } : {}),
+  });
+  const results = await Promise.all(PREVIEW_FORMATS.map(async f => {
+    const r = await graphPost(`act_${input.accountId}/generatepreviews`, { creative: creativeParam, ad_format: f.adFormat });
+    const body = ((r.data?.data as Record<string, unknown>[]) ?? [])[0]?.body as string | undefined;
+    return { key: f.key, label: f.label, html: body ?? null };
+  }));
+  const previews = results.filter((r): r is { key: string; label: string; html: string } => !!r.html);
+  if (!previews.length) return { ok: false, error: "Meta returned no previews — check the creative (image/video uploaded?) and Page ID." };
+  return { ok: true, previews };
+}
+
+export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolean; campaignId?: string; adId?: string; error?: string; stage?: string }> {
+  const status = input.activate ? "ACTIVE" : "PAUSED";
+  const minor = (major: number) => String(Math.round(major * 100));
+  const budgetField = input.budgetType === "lifetime" ? "lifetime_budget" : "daily_budget";
+  const cbo = input.budgetLevel === "campaign";
+
+  // Campaign — holds the budget + bid strategy under CBO (Advantage campaign budget).
+  const campParams: Record<string, string> = {
+    name: input.name, objective: input.objective, status,
+    special_ad_categories: JSON.stringify(input.specialAdCategories ?? []), buying_type: "AUCTION",
+  };
+  if (cbo) {
+    campParams[budgetField] = minor(input.budget);
+    campParams.bid_strategy = input.bidStrategy;
+  }
+  const camp = await graphPost(`act_${input.accountId}/campaigns`, campParams);
+  if (!camp.ok) return { ok: false, error: camp.error, stage: "campaign" };
+  const campaignId = camp.data?.id as string;
+
+  const targeting = buildTargetingSpec(input);
+
+  // Conversion location drives destination, optimization, promoted object,
+  // and the creative's link + call-to-action.
+  const { link, callToAction, destinationType, optimizationGoal, promotedObject } = resolveCtwaDestination(input);
 
   const adsetParams: Record<string, string> = {
     name: `${input.name} — ad set`, campaign_id: campaignId, status,
@@ -467,20 +639,12 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
   const adset = await graphPost(`act_${input.accountId}/adsets`, adsetParams);
   if (!adset.ok) return { ok: false, campaignId, error: adset.error, stage: "ad set" };
 
+  // Creative spec — single image, video, or carousel (shared with live preview).
+  const storySpec = buildCreativeStorySpec(input.pageId, input.creative, link, callToAction);
   const creative = await graphPost(`act_${input.accountId}/adcreatives`, {
     name: `${input.name} — creative`,
     ...(input.creative.urlTags ? { url_tags: input.creative.urlTags } : {}),
-    object_story_spec: JSON.stringify({
-      page_id: input.pageId,
-      link_data: {
-        message: input.creative.primaryText,
-        name: input.creative.headline,
-        ...(input.creative.description ? { description: input.creative.description } : {}),
-        ...(input.creative.imageHash ? { image_hash: input.creative.imageHash } : {}),
-        link,
-        call_to_action: callToAction,
-      },
-    }),
+    object_story_spec: JSON.stringify(storySpec),
   });
   if (!creative.ok) return { ok: false, campaignId, error: creative.error, stage: "creative" };
 

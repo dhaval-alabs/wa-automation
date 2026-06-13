@@ -19,7 +19,7 @@ export async function POST(req: Request) {
     startTime?: string | null; endTime?: string | null; bidStrategy?: BidStrategy; bidAmount?: number | null;
     placements?: "advantage" | "manual"; publisherPlatforms?: string[];
     targeting?: CtwaInput["targeting"];
-    creative?: CtwaInput["creative"];
+    creative?: CtwaInput["creative"] & { cards?: { imageHash?: string | null; headline: string; description?: string; link?: string }[] };
   };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -32,6 +32,13 @@ export async function POST(req: Request) {
   if (body.conversionLocation === "WEBSITE" && !body.websiteUrl?.trim()) return NextResponse.json({ error: "Add the website URL people should land on" }, { status: 400 });
   if (body.conversionLocation === "INSTANT_FORM" && !body.leadFormId) return NextResponse.json({ error: "Pick a lead form (create one in Ads Manager first if none appear)" }, { status: 400 });
   if (!body.creative?.primaryText?.trim() || !body.creative?.headline?.trim()) return NextResponse.json({ error: "Write the ad text and headline" }, { status: 400 });
+  const fmt = body.creative?.format ?? "single";
+  if (fmt === "video" && !body.creative?.videoId) return NextResponse.json({ error: "Upload a video for a video ad" }, { status: 400 });
+  if (fmt === "carousel") {
+    const cards = body.creative?.cards ?? [];
+    if (cards.length < 2) return NextResponse.json({ error: "A carousel needs at least 2 cards" }, { status: 400 });
+    if (cards.some(c => !c.imageHash || !c.headline?.trim())) return NextResponse.json({ error: "Each carousel card needs an image and a headline" }, { status: 400 });
+  }
 
   const r = await createCtwaCampaign({
     accountId, pageId,
@@ -57,6 +64,12 @@ export async function POST(req: Request) {
       countries: body.targeting?.countries ?? [],
       cities: body.targeting?.cities ?? [],
       regions: body.targeting?.regions ?? [],
+      zips: body.targeting?.zips ?? [],
+      neighborhoods: body.targeting?.neighborhoods ?? [],
+      subcities: body.targeting?.subcities ?? [],
+      metros: body.targeting?.metros ?? [],
+      geoMarkets: body.targeting?.geoMarkets ?? [],
+      customLocations: body.targeting?.customLocations ?? [],
       ageMin: body.targeting?.ageMin ?? 18,
       ageMax: body.targeting?.ageMax ?? 65,
       genders: body.targeting?.genders ?? [],

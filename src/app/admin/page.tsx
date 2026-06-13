@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin } from "lucide-react";
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "assistant" | "flows" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
@@ -3824,8 +3824,12 @@ function AdsRail({ leads, chats, spend }: { leads: number; chats: number; spend:
 }
 
 // Search-as-you-type picker for geo / interest targeting (create-ad wizard).
-type TargetItem = { key: string; name: string; type?: string; audience?: number; radius?: number };
+type TargetItem = { key: string; name: string; type?: string; audience?: number; radius?: number; context?: string };
 
+const GEO_TYPE_LABELS: Record<string, string> = {
+  country: "Country", region: "State / region", city: "City", subcity: "District", neighborhood: "Local area", metro_area: "Metro area", geo_market: "Market", zip: "PIN / ZIP",
+};
+const geoTypeLabel = (t?: string) => (t && GEO_TYPE_LABELS[t]) || t || "";
 function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "geo" | "interest" | "locale"; picked: TargetItem[]; onPick: (x: TargetItem) => void; onRemove: (key: string) => void; placeholder: string }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<TargetItem[]>([]);
@@ -3841,8 +3845,8 @@ function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "
       {picked.length > 0 && (
         <div className="flex gap-1.5 flex-wrap">
           {picked.map(p => (
-            <span key={p.key} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold">
-              {p.name}{p.type && p.type !== kind ? <span className="font-normal text-brand-700/60">· {p.type}</span> : null}
+            <span key={p.key} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold" title={p.context}>
+              {p.name}{p.type && p.type !== kind ? <span className="font-normal text-brand-700/60">· {kind === "geo" ? geoTypeLabel(p.type) : p.type}</span> : null}{p.context ? <span className="font-normal text-brand-700/50">· {p.context}</span> : null}
               <button onClick={() => onRemove(p.key)} className="text-brand-700/50 hover:text-red-500">×</button>
             </span>
           ))}
@@ -3853,12 +3857,81 @@ function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "
         <div className="border border-line rounded-control divide-y divide-line max-h-44 overflow-y-auto bg-white">
           {results.map(r => (
             <button key={r.key} onClick={() => { onPick(r); setQ(""); setResults([]); }} className="w-full text-left px-3 py-1.5 hover:bg-canvas">
-              <span className="text-xs font-semibold text-ink-900">{r.name}</span>
-              <span className="text-[10px] text-slate-400 ml-1.5">{r.type}{r.audience ? ` · ~${r.audience >= 1e6 ? (r.audience / 1e6).toFixed(1) + "M" : Math.round(r.audience / 1e3) + "K"} people` : ""}</span>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xs font-semibold text-ink-900">{r.name}</span>
+                <span className="text-[10px] text-slate-400">{kind === "geo" ? geoTypeLabel(r.type) : r.type}{r.audience ? ` · ~${r.audience >= 1e6 ? (r.audience / 1e6).toFixed(1) + "M" : Math.round(r.audience / 1e3) + "K"} people` : ""}</span>
+              </div>
+              {r.context && <p className="text-[10px] text-slate-400 leading-tight">{r.context}</p>}
             </button>
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// A pinned radius location — any point + km radius (Meta custom_locations).
+type Pin = { id: string; name: string; context?: string; lat: number; lng: number; radius: number };
+
+// Google-Maps-style address search → drop a pin → target a radius around it.
+// This is how you get true local-radius targeting on any point (a neighbourhood,
+// a college, a mall) — Meta polygons (neighbourhoods) can't take a radius, pins can.
+function PinRadiusPicker({ pins, setPins }: { pins: Pin[]; setPins: Dispatch<SetStateAction<Pin[]>> }) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<{ name: string; context: string; lat: number; lng: number }[]>([]);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    if (q.trim().length < 3) { setResults([]); return; }
+    const t = setTimeout(() => {
+      setSearching(true);
+      fetch(`/api/admin/meta/search?kind=place&q=${encodeURIComponent(q.trim())}`).then(r => r.json()).then(d => setResults(d.results ?? [])).catch(() => {}).finally(() => setSearching(false));
+    }, 500);
+    return () => clearTimeout(t);
+  }, [q]);
+  const addPin = (r: { name: string; context: string; lat: number; lng: number }) => {
+    const id = `${r.lat.toFixed(4)},${r.lng.toFixed(4)}`;
+    setPins(ps => ps.some(p => p.id === id) ? ps : [...ps, { id, name: r.name, context: r.context, lat: r.lat, lng: r.lng, radius: 10 }]);
+    setQ(""); setResults([]);
+  };
+  return (
+    <div className="space-y-2">
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+        <input className={`${inp} w-full pl-8`} placeholder="Search any place — e.g. Saket Metro, IIT Delhi, Phoenix Mall…" value={q} onChange={e => setQ(e.target.value)} />
+        {searching && <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />}
+      </div>
+      {results.length > 0 && (
+        <div className="border border-line rounded-control divide-y divide-line max-h-44 overflow-y-auto bg-white">
+          {results.map((r, i) => (
+            <button key={i} onClick={() => addPin(r)} className="w-full text-left px-3 py-1.5 hover:bg-canvas">
+              <p className="text-xs font-semibold text-ink-900">{r.name}</p>
+              {r.context && <p className="text-[10px] text-slate-400 leading-tight">{r.context}</p>}
+            </button>
+          ))}
+        </div>
+      )}
+      {pins.map(pin => {
+        const dLat = pin.radius / 111;
+        const dLng = pin.radius / (111 * Math.max(0.2, Math.cos(pin.lat * Math.PI / 180)));
+        const bbox = `${pin.lng - dLng},${pin.lat - dLat},${pin.lng + dLng},${pin.lat + dLat}`;
+        return (
+          <div key={pin.id} className="rounded-control border border-line p-2.5 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-ink-900 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-brand-700 shrink-0" /> {pin.name}</p>
+                {pin.context && <p className="text-[10px] text-slate-400 truncate">{pin.context}</p>}
+              </div>
+              <button onClick={() => setPins(ps => ps.filter(p => p.id !== pin.id))} className="text-[11px] font-bold text-red-500 hover:text-red-600 shrink-0">Remove</button>
+            </div>
+            <iframe title={pin.name} src={`https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${pin.lat},${pin.lng}`} className="w-full h-32 rounded-control border border-line" loading="lazy" />
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-ink-700 font-semibold whitespace-nowrap">Radius</span>
+              <input type="range" min={1} max={80} value={pin.radius} onChange={e => setPins(ps => ps.map(p => p.id === pin.id ? { ...p, radius: Number(e.target.value) } : p))} className="flex-1 accent-brand-700" />
+              <span className="text-brand-700 font-bold w-12 text-right">{pin.radius} km</span>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -3913,6 +3986,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   const [bidStrategy, setBidStrategy] = useState<typeof BID_STRATEGIES[number]["key"]>("LOWEST_COST_WITHOUT_CAP");
   const [bidAmount, setBidAmount] = useState("");
   const [geo, setGeo] = useState<TargetItem[]>([{ key: "IN", name: "India", type: "country" }]);
+  const [pins, setPins] = useState<Pin[]>([]);
   const [interests, setInterests] = useState<TargetItem[]>([]);
   const [languages, setLanguages] = useState<TargetItem[]>([]);
   const [ageMin, setAgeMin] = useState(18);
@@ -3928,10 +4002,25 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   const [headline, setHeadline] = useState("");
   const [description, setDescription] = useState("");
   const [urlTags, setUrlTags] = useState("");
+  const [creativeFormat, setCreativeFormat] = useState<"single" | "video" | "carousel">("single");
   const [imageHash, setImageHash] = useState<string | null>(null);
   const [imageName, setImageName] = useState("");
   const [imagePreview, setImagePreview] = useState<string | null>(null);
-  const [placement, setPlacement] = useState<"fb_feed" | "ig_feed" | "ig_story">("fb_feed");
+  const [videoId, setVideoId] = useState<string | null>(null);
+  const [videoName, setVideoName] = useState("");
+  const [videoPreview, setVideoPreview] = useState<string | null>(null);
+  const [cards, setCards] = useState<{ imageHash: string | null; imageName: string; imagePreview: string | null; headline: string; description: string }[]>([
+    { imageHash: null, imageName: "", imagePreview: null, headline: "", description: "" },
+    { imageHash: null, imageName: "", imagePreview: null, headline: "", description: "" },
+  ]);
+  const [cardUploading, setCardUploading] = useState<number | null>(null);
+  const [placement, setPlacement] = useState<string>("fb_feed");
+  const [realPreviews, setRealPreviews] = useState<{ key: string; label: string; html: string }[] | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewErr, setPreviewErr] = useState<string | null>(null);
+  const [estimate, setEstimate] = useState<{ lower?: number; upper?: number } | null>(null);
+  const [estimateLoading, setEstimateLoading] = useState(false);
+  const [estimateErr, setEstimateErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [activate, setActivate] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -3951,6 +4040,28 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
     } finally { setUploading(false); }
   }
 
+  async function uploadVideo(f: File) {
+    setUploading(true); setErr(null);
+    try {
+      setVideoPreview(URL.createObjectURL(f));          // instant local preview
+      const fd = new FormData(); fd.append("file", f);
+      const d = await fetch("/api/admin/meta/media", { method: "POST", body: fd }).then(r => r.json());
+      if (d.videoId) { setVideoId(d.videoId); setVideoName(f.name); } else setErr(d.error || "Video upload failed");
+    } finally { setUploading(false); }
+  }
+
+  async function uploadCardImage(i: number, f: File) {
+    setCardUploading(i); setErr(null);
+    const preview = URL.createObjectURL(f);
+    setCards(cs => cs.map((c, x) => x === i ? { ...c, imagePreview: preview } : c));
+    try {
+      const fd = new FormData(); fd.append("file", f);
+      const d = await fetch("/api/admin/meta/media", { method: "POST", body: fd }).then(r => r.json());
+      if (d.imageHash) setCards(cs => cs.map((c, x) => x === i ? { ...c, imageHash: d.imageHash, imageName: f.name } : c));
+      else setErr(d.error || "Upload failed");
+    } finally { setCardUploading(null); }
+  }
+
   async function create() {
     setCreating(true); setErr(null);
     try {
@@ -3968,6 +4079,12 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
             countries: geo.filter(g => g.type === "country").map(g => g.key),
             cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name, radius: g.radius })),
             regions: geo.filter(g => g.type === "region").map(g => ({ key: g.key, name: g.name })),
+            zips: geo.filter(g => g.type === "zip").map(g => ({ key: g.key })),
+            neighborhoods: geo.filter(g => g.type === "neighborhood").map(g => ({ key: g.key })),
+            subcities: geo.filter(g => g.type === "subcity").map(g => ({ key: g.key })),
+            metros: geo.filter(g => g.type === "metro_area").map(g => ({ key: g.key })),
+            geoMarkets: geo.filter(g => g.type === "geo_market").map(g => ({ key: g.key })),
+            customLocations: pins.map(p => ({ lat: p.lat, lng: p.lng, radius: p.radius, name: p.name })),
             ageMin, ageMax,
             genders: gender === "men" ? [1] : gender === "women" ? [2] : [],
             interests: interests.map(i => ({ id: i.key, name: i.name })),
@@ -3976,7 +4093,12 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
             excludedCustomAudiences: excludeAuds.map(id => ({ id })),
             advantageAudience: advantage,
           },
-          creative: { imageHash, primaryText: primaryText.trim(), headline: headline.trim(), description: description.trim(), urlTags: urlTags.trim() },
+          creative: {
+            format: creativeFormat,
+            imageHash, videoId,
+            cards: creativeFormat === "carousel" ? cards.map(c => ({ imageHash: c.imageHash, headline: c.headline.trim(), description: c.description.trim() })) : undefined,
+            primaryText: primaryText.trim(), headline: headline.trim(), description: description.trim(), urlTags: urlTags.trim(),
+          },
         }),
       }).then(r => r.json());
       if (d.success) onCreated();
@@ -3984,11 +4106,83 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
     } finally { setCreating(false); }
   }
 
+  // Enough uploaded for Meta to render a real preview?
+  const mediaReady = creativeFormat === "single" ? !!imageHash : creativeFormat === "video" ? !!videoId : cards.filter(c => c.imageHash).length >= 2;
+  // Debounced live preview straight from Meta — the exact render each placement shows.
+  useEffect(() => {
+    if (step !== 4 || !mediaReady || !headline.trim() || !primaryText.trim()) { setRealPreviews(null); return; }
+    const handle = setTimeout(async () => {
+      setPreviewLoading(true); setPreviewErr(null);
+      try {
+        const d = await fetch("/api/admin/meta/preview", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            objective, conversionLocation: destination,
+            websiteUrl: websiteUrl.trim() || null, pixelId: pixelId || null, conversionEvent: conversionEvent || null, leadFormId: leadFormId || null, ctaType,
+            creative: {
+              format: creativeFormat, imageHash, videoId,
+              cards: creativeFormat === "carousel" ? cards.map(c => ({ imageHash: c.imageHash, headline: c.headline.trim(), description: c.description.trim() })) : undefined,
+              primaryText: primaryText.trim(), headline: headline.trim(), description: description.trim(), urlTags: urlTags.trim(),
+            },
+          }),
+        }).then(r => r.json());
+        if (d.previews?.length) {
+          setRealPreviews(d.previews);
+          setPlacement(p => d.previews.some((x: { key: string }) => x.key === p) ? p : d.previews[0].key);
+        } else { setRealPreviews(null); setPreviewErr(d.error || "Preview unavailable"); }
+      } catch { setPreviewErr("Preview unavailable"); } finally { setPreviewLoading(false); }
+    }, 900);
+    return () => clearTimeout(handle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, mediaReady, creativeFormat, imageHash, videoId, cards, primaryText, headline, description, urlTags, destination, objective, websiteUrl, ctaType, pixelId, conversionEvent, leadFormId]);
+
+  // Debounced audience-size estimate from Meta — shown on the audience step.
+  useEffect(() => {
+    if (step !== 3 || geo.length === 0) { return; }
+    const handle = setTimeout(async () => {
+      setEstimateLoading(true); setEstimateErr(null);
+      try {
+        const d = await fetch("/api/admin/meta/estimate", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            objective, conversionLocation: destination,
+            websiteUrl: websiteUrl.trim() || null, pixelId: pixelId || null, conversionEvent: conversionEvent || null, leadFormId: leadFormId || null, ctaType,
+            placements, publisherPlatforms: platforms,
+            targeting: {
+              countries: geo.filter(g => g.type === "country").map(g => g.key),
+              cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name, radius: g.radius })),
+              regions: geo.filter(g => g.type === "region").map(g => ({ key: g.key, name: g.name })),
+              zips: geo.filter(g => g.type === "zip").map(g => ({ key: g.key })),
+              neighborhoods: geo.filter(g => g.type === "neighborhood").map(g => ({ key: g.key })),
+              subcities: geo.filter(g => g.type === "subcity").map(g => ({ key: g.key })),
+              metros: geo.filter(g => g.type === "metro_area").map(g => ({ key: g.key })),
+              geoMarkets: geo.filter(g => g.type === "geo_market").map(g => ({ key: g.key })),
+              customLocations: pins.map(p => ({ lat: p.lat, lng: p.lng, radius: p.radius, name: p.name })),
+              ageMin, ageMax,
+              genders: gender === "men" ? [1] : gender === "women" ? [2] : [],
+              interests: interests.map(i => ({ id: i.key, name: i.name })),
+              locales: languages.map(l => Number(l.key)).filter(Boolean),
+              customAudiences: includeAuds.map(id => ({ id })),
+              excludedCustomAudiences: excludeAuds.map(id => ({ id })),
+              advantageAudience: advantage,
+            },
+          }),
+        }).then(r => r.json());
+        if (d.lower != null || d.upper != null) { setEstimate({ lower: d.lower, upper: d.upper }); }
+        else { setEstimate(null); setEstimateErr(d.error || "Estimate unavailable"); }
+      } catch { setEstimateErr("Estimate unavailable"); } finally { setEstimateLoading(false); }
+    }, 700);
+    return () => clearTimeout(handle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, geo, pins, interests, languages, ageMin, ageMax, gender, advantage, includeAuds, excludeAuds, placements, platforms, objective, destination]);
+
   const canNext =
     step === 1 ? name.trim().length > 0
     : step === 2 ? Number(budget) > 0 && (budgetType !== "lifetime" || !!endDate) && (!bidNeedsAmount || Number(bidAmount) > 0) && (destination !== "WEBSITE" || websiteUrl.trim().length > 0) && (destination !== "INSTANT_FORM" || !!leadFormId)
     : step === 3 ? geo.length > 0
     : step === 4 ? primaryText.trim().length > 0 && headline.trim().length > 0
+      && (creativeFormat !== "video" || !!videoId)
+      && (creativeFormat !== "carousel" || (cards.length >= 2 && cards.every(c => c.imageHash && c.headline.trim().length > 0)))
     : true;
   const stepTitle = ["", "Campaign name", "Goal & budget", "Audience", "Ad creative", "Review & launch"][step];
   const field = "space-y-1";
@@ -4154,7 +4348,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
         {step === 3 && <>
           <div className={field}>
             <p className={lbl}>Locations</p>
-            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, { ...x, radius: x.type === "city" ? 25 : undefined }])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search countries, cities, regions…" />
+            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, { ...x, radius: x.type === "city" ? 25 : undefined }])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search a country, city, local area, or PIN code… (e.g. Hauz Khas)" />
             {geo.some(g => g.type === "city") && (
               <div className="space-y-1 pt-0.5">
                 <p className="text-[11px] text-slate-400">Radius around each city (17–80 km)</p>
@@ -4167,6 +4361,10 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
                 ))}
               </div>
             )}
+          </div>
+          <div className={field}>
+            <p className={lbl}>Pin a radius on the map <span className="font-normal text-slate-400">(target any point — a metro, college, mall — with a km radius)</span></p>
+            <PinRadiusPicker pins={pins} setPins={setPins} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className={field}>
@@ -4239,13 +4437,70 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
 
         {step === 4 && <>
           <div className={field}>
-            <p className={lbl}>Image <span className="font-normal text-slate-400">(recommended — 1080×1080)</span></p>
-            <label className={`flex items-center gap-2 px-3 py-2.5 rounded-control border border-dashed border-slate-300 text-sm cursor-pointer hover:border-brand-500 ${uploading ? "opacity-60" : ""}`}>
-              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
-              {imageHash ? `✓ ${imageName} — click to replace` : "Upload ad image"}
-              <input type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f); e.currentTarget.value = ""; }} />
-            </label>
+            <p className={lbl}>Format</p>
+            <div className="grid grid-cols-3 gap-2">
+              {([["single", "Single image", ImageIcon], ["video", "Video", Video], ["carousel", "Carousel", GalleryHorizontalEnd]] as const).map(([k, l, Ic]) => (
+                <button key={k} onClick={() => setCreativeFormat(k)} className={`flex flex-col items-center gap-1 px-2 py-2.5 rounded-control border text-[11px] font-bold ${creativeFormat === k ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-500 hover:border-slate-300"}`}>
+                  <Ic className="w-4 h-4" /> {l}
+                </button>
+              ))}
+            </div>
           </div>
+
+          {creativeFormat === "single" && (
+            <div className={field}>
+              <p className={lbl}>Image <span className="font-normal text-slate-400">(recommended — 1080×1080)</span></p>
+              <label className={`flex items-center gap-2 px-3 py-2.5 rounded-control border border-dashed border-slate-300 text-sm cursor-pointer hover:border-brand-500 ${uploading ? "opacity-60" : ""}`}>
+                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
+                {imageHash ? `✓ ${imageName} — click to replace` : "Upload ad image"}
+                <input type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f); e.currentTarget.value = ""; }} />
+              </label>
+            </div>
+          )}
+
+          {creativeFormat === "video" && (
+            <div className={field}>
+              <p className={lbl}>Video <span className="font-normal text-slate-400">(MP4/MOV · square or vertical works best)</span></p>
+              <label className={`flex items-center gap-2 px-3 py-2.5 rounded-control border border-dashed border-slate-300 text-sm cursor-pointer hover:border-brand-500 ${uploading ? "opacity-60" : ""}`}>
+                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
+                {videoId ? `✓ ${videoName} — click to replace` : "Upload video"}
+                <input type="file" accept="video/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadVideo(f); e.currentTarget.value = ""; }} />
+              </label>
+              <p className="text-[11px] text-slate-400">Meta processes the video after upload — it may take a minute before it can go live. A thumbnail is auto-generated.</p>
+            </div>
+          )}
+
+          {creativeFormat === "carousel" && (
+            <div className={field}>
+              <p className={lbl}>Cards <span className="font-normal text-slate-400">(2–10 · each a swipeable image + headline)</span></p>
+              <div className="space-y-2">
+                {cards.map((c, i) => (
+                  <div key={i} className="rounded-control border border-line p-2.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-500">Card {i + 1}</span>
+                      {cards.length > 2 && <button onClick={() => setCards(cs => cs.filter((_, x) => x !== i))} className="text-[11px] font-bold text-red-500 hover:text-red-600">Remove</button>}
+                    </div>
+                    <div className="flex gap-2">
+                      <label className={`shrink-0 w-16 h-16 rounded-control border border-dashed border-slate-300 flex items-center justify-center cursor-pointer hover:border-brand-500 overflow-hidden ${cardUploading === i ? "opacity-60" : ""}`}>
+                        {cardUploading === i ? <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+                          // eslint-disable-next-line @next/next/no-img-element
+                          : c.imagePreview ? <img src={c.imagePreview} alt="" className="w-full h-full object-cover" />
+                          : <UploadCloud className="w-4 h-4 text-slate-400" />}
+                        <input type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadCardImage(i, f); e.currentTarget.value = ""; }} />
+                      </label>
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <input className={`${inp} w-full`} placeholder={`Card ${i + 1} headline`} value={c.headline} onChange={e => setCards(cs => cs.map((x, y) => y === i ? { ...x, headline: e.target.value } : x))} />
+                        <input className={`${inp} w-full`} placeholder="Description (optional)" value={c.description} onChange={e => setCards(cs => cs.map((x, y) => y === i ? { ...x, description: e.target.value } : x))} />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {cards.length < 10 && (
+                <button onClick={() => setCards(cs => [...cs, { imageHash: null, imageName: "", imagePreview: null, headline: "", description: "" }])} className="text-[11px] font-bold text-brand-700 flex items-center gap-1"><Plus className="w-3.5 h-3.5" /> Add card</button>
+              )}
+            </div>
+          )}
           <div className={field}>
             <p className={lbl}>Primary text — the message above the image</p>
             <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"e.g. Confused which Data Science course fits your career? Chat with our counsellor on WhatsApp — free guidance, instant replies."} value={primaryText} onChange={e => setPrimaryText(e.target.value)} />
@@ -4280,7 +4535,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
             <p><b className="text-ink-900">{name}</b> · {CONVERSION_LOCATIONS.find(c => c.key === destination)?.label}{destination === "WEBSITE" && pixelId ? ` (${PIXEL_EVENTS.find(e => e[0] === conversionEvent)?.[1]})` : ""}{specialCats.length ? ` · ${specialCats.length} special category` : ""}</p>
             <p className="text-slate-500">🎯 {OBJECTIVES.find(o => o.key === objective)?.label} · {budgetLevel === "campaign" ? "CBO" : "ABO"} · {sym}{budget} {budgetType === "lifetime" ? `total until ${endDate || "—"}` : "/day"} · {BID_STRATEGIES.find(b => b.key === bidStrategy)?.label}</p>
             <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax} · {gender}{interests.length ? ` · ${interests.map(i => i.name).join(", ")}` : ""}{languages.length ? ` · ${languages.map(l => l.name).join(", ")}` : ""}{includeAuds.length ? ` · +${includeAuds.length} audience` : ""}{excludeAuds.length ? ` · −${excludeAuds.length} excluded` : ""}{advantage && !includeAuds.length ? " · Advantage+" : ""} · {placements === "manual" ? platforms.join(", ") : "auto placements"}</p>
-            <p className="text-slate-500">🖼 {imageHash ? imageName : "no image"} · “{headline}”{description ? ` · ${description}` : ""}</p>
+            <p className="text-slate-500">🖼 {creativeFormat === "video" ? (videoId ? `Video · ${videoName}` : "no video") : creativeFormat === "carousel" ? `Carousel · ${cards.filter(c => c.imageHash).length}/${cards.length} cards ready` : (imageHash ? imageName : "no image")} · “{headline}”{description ? ` · ${description}` : ""}</p>
             <p className="text-slate-500 line-clamp-2">{primaryText}</p>
           </div>
           <label className="flex items-start gap-2 text-xs text-ink-700 cursor-pointer">
@@ -4303,8 +4558,15 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
 
     {/* ── Live preview pane ── */}
     <aside className="hidden lg:block w-[380px] shrink-0 sticky top-2 space-y-3">
-      <AdMockPreview placement={placement} setPlacement={setPlacement}
-        imageUrl={imagePreview} primaryText={primaryText} headline={headline} description={description} ctaLabel={ctaLabel} />
+      {step === 3
+        ? <AudienceDefinition estimate={estimate} loading={estimateLoading} err={estimateErr}
+            geo={geo} pins={pins} ageMin={ageMin} ageMax={ageMax} gender={gender} interests={interests} languages={languages}
+            includeAuds={includeAuds} excludeAuds={excludeAuds} advantage={advantage} />
+        : <AdMockPreview placement={placement} setPlacement={setPlacement}
+            format={creativeFormat} imageUrl={imagePreview} videoUrl={videoPreview}
+            cards={cards.map(c => ({ imageUrl: c.imagePreview, headline: c.headline, description: c.description }))}
+            primaryText={primaryText} headline={headline} description={description} ctaLabel={ctaLabel}
+            realPreviews={realPreviews} previewLoading={previewLoading} previewErr={previewErr} mediaReady={mediaReady} />}
       <div className="bg-white rounded-card border border-line p-4 space-y-1.5">
         <p className="text-[11px] font-bold text-slate-400 uppercase">What Meta will do</p>
         <p className="text-xs text-ink-700"><b>Goal:</b> {perfGoal}</p>
@@ -4318,59 +4580,206 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   );
 }
 
+// ── Audience definition — Meta's narrow↔broad gauge + live size estimate ──────
+function AudienceDefinition({ estimate, loading, err, geo, pins = [], ageMin, ageMax, gender, interests, languages, includeAuds, excludeAuds, advantage }: {
+  estimate: { lower?: number; upper?: number } | null; loading?: boolean; err?: string | null;
+  geo: TargetItem[]; pins?: Pin[]; ageMin: number; ageMax: number; gender: string; interests: TargetItem[]; languages: TargetItem[];
+  includeAuds: string[]; excludeAuds: string[]; advantage: boolean;
+}) {
+  const fmt = (n?: number) => n == null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}K` : String(n);
+  // Narrowness heuristic: more constraints → narrower. 0 (broad) … 1 (narrow).
+  const narrowness = Math.min(1, (interests.length ? 0.3 : 0) + (gender !== "all" ? 0.15 : 0) + (geo.some(g => g.type === "city") ? 0.2 : 0) + (ageMax - ageMin < 20 ? 0.15 : 0) + (includeAuds.length ? 0.3 : 0) + (languages.length ? 0.1 : 0));
+  const broad = narrowness < 0.34;
+  const pos = `${Math.round((1 - narrowness) * 100)}%`;
+  return (
+    <div className="bg-white rounded-card border border-line p-4 space-y-3">
+      <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5">Audience definition {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}</p>
+      <p className="text-xs text-ink-700">Your audience is <b>{narrowness > 0.66 ? "specific" : broad ? "broad" : "defined"}</b>.</p>
+      <p className="text-[11px] text-slate-500 leading-relaxed">
+        {broad ? "Broad audiences let Meta find the people most likely to respond — usually a lower cost per result for cold prospecting."
+          : narrowness > 0.66 ? "A tight audience can raise cost per result and slow learning. Loosen interests or widen age/geo if delivery stalls."
+          : "A balanced audience — enough signal for Meta to optimise without over-restricting reach."}
+      </p>
+      {/* gauge */}
+      <div className="relative h-1.5 rounded-full bg-gradient-to-r from-rose-200 via-amber-200 to-emerald-500">
+        <div className="absolute -top-1 w-3.5 h-3.5 rounded-full bg-white border-2 border-ink-900 -translate-x-1/2" style={{ left: pos }} />
+      </div>
+      <div className="flex justify-between text-[10px] font-semibold text-slate-400"><span>Narrow</span><span>Broad</span></div>
+
+      <div className="border-t border-line pt-2.5">
+        {err
+          ? <p className="text-[11px] text-amber-600">{err}</p>
+          : <p className="text-xs text-ink-800"><b>Estimated audience size:</b> {loading && !estimate ? "calculating…" : estimate ? `${fmt(estimate.lower)} – ${fmt(estimate.upper)}` : "—"}</p>}
+        <p className="text-[10px] text-slate-400 pt-1">Estimates don&apos;t include Advantage+ expansion{advantage ? " (on)" : ""} and vary over time.</p>
+      </div>
+
+      <div className="border-t border-line pt-2.5 space-y-0.5 text-[11px] text-slate-500">
+        <p>📍 {geo.map(g => g.name).join(", ") || "India"}</p>
+        {pins.length > 0 && <p>🧭 {pins.map(p => `${p.name} (${p.radius}km)`).join(", ")}</p>}
+        <p>👤 Age {ageMin}–{ageMax} · {gender}{languages.length ? ` · ${languages.map(l => l.name).join(", ")}` : ""}</p>
+        {interests.length > 0 && <p>🎯 {interests.map(i => i.name).join(", ")}</p>}
+        {includeAuds.length > 0 && <p>➕ {includeAuds.length} custom audience{includeAuds.length > 1 ? "s" : ""}</p>}
+        {excludeAuds.length > 0 && <p>➖ {excludeAuds.length} excluded</p>}
+      </div>
+    </div>
+  );
+}
+
 // Live ad mock — renders the creative as it appears in Facebook/Instagram feed
 // and Instagram story, from the wizard inputs (no API round-trip).
-function AdMockPreview({ placement, setPlacement, imageUrl, primaryText, headline, description, ctaLabel }: {
-  placement: "fb_feed" | "ig_feed" | "ig_story"; setPlacement: (p: "fb_feed" | "ig_feed" | "ig_story") => void;
-  imageUrl: string | null; primaryText: string; headline: string; description: string; ctaLabel: string;
+function AdMockPreview({ placement, setPlacement, format = "single", imageUrl, videoUrl, cards = [], primaryText, headline, description, ctaLabel, realPreviews, previewLoading, previewErr, mediaReady }: {
+  placement: string; setPlacement: (p: string) => void;
+  format?: "single" | "video" | "carousel"; imageUrl: string | null; videoUrl?: string | null;
+  cards?: { imageUrl: string | null; headline: string; description: string }[];
+  primaryText: string; headline: string; description: string; ctaLabel: string;
+  realPreviews?: { key: string; label: string; html: string }[] | null; previewLoading?: boolean; previewErr?: string | null; mediaReady?: boolean;
 }) {
-  const img = imageUrl
-    // eslint-disable-next-line @next/next/no-img-element
-    ? <img src={imageUrl} alt="" className="w-full object-cover" />
-    : <div className="w-full aspect-square bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-slate-400 text-xs">Your image appears here</div>;
-  const tabs: [typeof placement, string][] = [["fb_feed", "Facebook"], ["ig_feed", "Instagram"], ["ig_story", "Story"]];
+  // ── Real Meta render: when generatepreviews returned iframes, show the exact
+  // placement render Facebook/Instagram use, scaled to fit the pane. ──────────
+  if (realPreviews?.length) {
+    const active = realPreviews.find(p => p.key === placement) ?? realPreviews[0];
+    const m = active.html.match(/width=["']?(\d+)["']?[\s\S]*?height=["']?(\d+)["']?/i);
+    const w = m ? Number(m[1]) : 360;
+    const h = m ? Number(m[2]) : 620;
+    // Fit within the pane both ways so tall (Reels/Story) renders aren't clipped.
+    const scale = Math.min(1, 348 / w, 600 / h);
+    return (
+      <div className="bg-white rounded-card border border-line p-3 space-y-2">
+        <div className="flex items-center justify-between">
+          <p className="text-[11px] font-bold text-brand-700 uppercase flex items-center gap-1">{previewLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <CircleCheck className="w-3 h-3" />} Live from Meta</p>
+        </div>
+        <div className="flex gap-1 flex-wrap">
+          {realPreviews.map(p => <button key={p.key} onClick={() => setPlacement(p.key)} className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${placement === p.key ? "bg-ink-950 text-white" : "bg-canvas text-slate-500"}`}>{p.label}</button>)}
+        </div>
+        <div className="overflow-hidden rounded-lg border border-line bg-canvas mx-auto" style={{ width: Math.ceil(w * scale), height: Math.ceil(h * scale) }}>
+          <div style={{ width: w, height: h, transform: `scale(${scale})`, transformOrigin: "top left" }} dangerouslySetInnerHTML={{ __html: active.html }} />
+        </div>
+        <p className="text-[11px] text-slate-400">Rendered by Meta — exactly how it appears in {active.label}.</p>
+      </div>
+    );
+  }
+  // Otherwise: instant hand-drawn mock (renders live as you type, before media uploads).
+  // The media block shown inside feed previews — image, video, or carousel strip.
+  const media = format === "video"
+    ? (videoUrl
+        ? <video src={videoUrl} className="w-full aspect-square object-cover bg-black" autoPlay muted loop playsInline />
+        : <div className="w-full aspect-square bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-slate-400 text-xs">Your video appears here</div>)
+    : format === "carousel"
+    ? <div className="flex gap-1.5 overflow-x-auto p-1.5 bg-canvas snap-x">
+        {cards.map((c, i) => (
+          <div key={i} className="shrink-0 w-[120px] snap-start rounded-md border border-line overflow-hidden bg-white">
+            {c.imageUrl
+              // eslint-disable-next-line @next/next/no-img-element
+              ? <img src={c.imageUrl} alt="" className="w-full aspect-square object-cover" />
+              : <div className="w-full aspect-square bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-slate-400 text-[10px]">Card {i + 1}</div>}
+            <div className="px-1.5 py-1"><p className="text-[10px] font-bold text-ink-900 truncate">{c.headline || `Card ${i + 1}`}</p>{c.description && <p className="text-[9px] text-slate-400 truncate">{c.description}</p>}</div>
+          </div>
+        ))}
+      </div>
+    : (imageUrl
+        // eslint-disable-next-line @next/next/no-img-element
+        ? <img src={imageUrl} alt="" className="w-full object-cover" />
+        : <div className="w-full aspect-square bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-slate-400 text-xs">Your image appears here</div>);
+  const img = media;
+  const storyMedia = format === "video" && videoUrl;
+  const tabs: [typeof placement, string][] = [["fb_feed", "Facebook"], ["ig_feed", "Instagram"], ["ig_story", "Story"], ["ig_reels", "Reels"]];
+  const vBg = format === "carousel" ? cards[0]?.imageUrl : imageUrl;
   return (
     <div className="bg-white rounded-card border border-line p-3 space-y-2">
       <div className="flex items-center justify-between">
-        <p className="text-[11px] font-bold text-slate-400 uppercase">Live preview</p>
+        <p className="text-[11px] font-bold text-slate-400 uppercase flex items-center gap-1">{previewLoading && <Loader2 className="w-3 h-3 animate-spin" />} Preview</p>
         <div className="flex gap-1">
           {tabs.map(([k, l]) => <button key={k} onClick={() => setPlacement(k)} className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${placement === k ? "bg-ink-950 text-white" : "bg-canvas text-slate-500"}`}>{l}</button>)}
         </div>
       </div>
+      {!mediaReady
+        ? <p className="text-[11px] text-slate-400">{format === "video" ? "Upload a video" : format === "carousel" ? "Add 2+ card images" : "Upload an image"} to see the exact Meta render. Showing a quick mock for now.</p>
+        : previewErr
+        ? <p className="text-[11px] text-amber-600">Meta render unavailable ({previewErr}). Showing a quick mock.</p>
+        : previewLoading
+        ? <p className="text-[11px] text-slate-400">Rendering the real Meta preview…</p>
+        : null}
 
-      {placement === "ig_story" ? (
-        <div className="relative mx-auto w-[200px] aspect-[9/16] rounded-xl overflow-hidden bg-ink-950">
-          {imageUrl
+      {placement === "ig_reels" ? (
+        /* ── Instagram Reels ── */
+        <div className="relative mx-auto w-[210px] h-[373px] rounded-xl overflow-hidden bg-ink-950">
+          {storyMedia
+            ? <video src={videoUrl!} className="absolute inset-0 w-full h-full object-cover" autoPlay muted loop playsInline />
+            : vBg
             // eslint-disable-next-line @next/next/no-img-element
-            ? <img src={imageUrl} alt="" className="absolute inset-0 w-full h-full object-cover" />
-            : <div className="absolute inset-0 bg-gradient-to-br from-brand-500 to-brand-900" />}
-          <div className="absolute top-2 left-2 right-2 flex items-center gap-1.5">
-            <div className="w-5 h-5 rounded-full bg-white/90" /><span className="text-[10px] font-bold text-white drop-shadow">Your Page</span><span className="text-[9px] text-white/70">Sponsored</span>
+            ? <img src={vBg as string} alt="" className="absolute inset-0 w-full h-full object-cover" />
+            : <div className="absolute inset-0 bg-gradient-to-br from-brand-500 to-brand-900 flex items-center justify-center"><span className="text-[10px] text-white/60">Your reel appears here</span></div>}
+          {/* top label */}
+          <div className="absolute top-2 left-2.5 text-[11px] font-bold text-white drop-shadow">Reels</div>
+          {/* right action rail */}
+          <div className="absolute right-2 bottom-20 flex flex-col items-center gap-3.5 text-white">
+            <Heart className="w-5 h-5 drop-shadow" /><MessageCircle className="w-5 h-5 drop-shadow" /><Send className="w-5 h-5 drop-shadow" /><MoreHorizontal className="w-5 h-5 drop-shadow" />
           </div>
-          <div className="absolute bottom-2 left-2 right-2 space-y-1">
-            <p className="text-[11px] font-bold text-white drop-shadow line-clamp-2">{headline || "Your headline"}</p>
-            <div className="bg-white/95 rounded-md text-center text-[11px] font-bold text-ink-900 py-1.5">{ctaLabel}</div>
+          {/* bottom info + CTA */}
+          <div className="absolute inset-x-0 bottom-0 pt-10 pb-2.5 px-2.5 pr-10 bg-gradient-to-t from-black/75 via-black/30 to-transparent space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <div className="w-5 h-5 rounded-full bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 p-[1.5px]"><div className="w-full h-full rounded-full bg-gradient-to-br from-brand-500 to-brand-700" /></div>
+              <span className="text-[10px] font-bold text-white drop-shadow truncate">yourpage</span><span className="text-[9px] text-white/70 shrink-0">· Sponsored</span>
+            </div>
+            {primaryText && <p className="text-[10px] text-white/90 drop-shadow line-clamp-2">{primaryText}</p>}
+            <div className="bg-white rounded-md flex items-center justify-between gap-1 text-[11px] font-bold text-ink-900 px-2.5 py-1.5"><span className="truncate">{ctaLabel}</span><ChevronRight className="w-3.5 h-3.5 shrink-0 text-ink-500" /></div>
+          </div>
+        </div>
+      ) : placement === "ig_story" ? (
+        /* ── Instagram Story ── */
+        <div className="relative mx-auto w-[210px] h-[373px] rounded-xl overflow-hidden bg-ink-950">
+          {storyMedia
+            ? <video src={videoUrl!} className="absolute inset-0 w-full h-full object-cover" autoPlay muted loop playsInline />
+            : (format === "carousel" ? cards[0]?.imageUrl : imageUrl)
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={(format === "carousel" ? cards[0]?.imageUrl : imageUrl) as string} alt="" className="absolute inset-0 w-full h-full object-cover" />
+            : <div className="absolute inset-0 bg-gradient-to-br from-brand-500 to-brand-900" />}
+          <div className="absolute top-1.5 left-2 right-2 h-0.5 rounded-full bg-white/40"><div className="h-full w-1/3 rounded-full bg-white" /></div>
+          <div className="absolute top-3.5 left-2 right-2 flex items-center gap-1.5">
+            <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 p-[1.5px]"><div className="w-full h-full rounded-full bg-gradient-to-br from-brand-500 to-brand-700" /></div>
+            <span className="text-[10px] font-bold text-white drop-shadow">yourpage</span><span className="text-[9px] text-white/70">Sponsored</span>
+          </div>
+          <div className="absolute inset-x-0 bottom-0 pt-10 pb-3 px-2.5 bg-gradient-to-t from-black/70 via-black/30 to-transparent space-y-2">
+            {primaryText && <p className="text-[10px] text-white/90 drop-shadow line-clamp-2 text-center">{primaryText}</p>}
+            <div className="bg-white rounded-full flex items-center justify-center gap-1 text-[11px] font-bold text-ink-900 py-2 px-3"><ChevronRight className="w-3 h-3 -rotate-90 shrink-0" /> <span className="truncate">{ctaLabel}</span></div>
+          </div>
+        </div>
+      ) : placement === "ig_feed" ? (
+        /* ── Instagram Feed ── */
+        <div className="rounded-lg border border-line overflow-hidden bg-white">
+          <div className="flex items-center gap-2 px-2.5 py-2">
+            <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 p-[1.5px]"><div className="w-full h-full rounded-full bg-white p-[1.5px]"><div className="w-full h-full rounded-full bg-gradient-to-br from-brand-500 to-brand-700" /></div></div>
+            <div className="min-w-0 flex-1"><p className="text-xs font-bold text-ink-900 leading-tight">yourpage</p><p className="text-[9px] text-slate-400">Sponsored</p></div>
+            <MoreHorizontal className="w-4 h-4 text-ink-700" />
+          </div>
+          {img}
+          <button className="w-full flex items-center justify-between bg-canvas px-2.5 py-2 border-y border-line"><span className="text-[11px] font-bold text-ink-900">{ctaLabel}</span><ChevronRight className="w-3.5 h-3.5 text-ink-500" /></button>
+          <div className="flex items-center gap-3 px-2.5 pt-2">
+            <Heart className="w-4 h-4 text-ink-800" /><MessageCircle className="w-4 h-4 text-ink-800" /><Send className="w-4 h-4 text-ink-800" /><Bookmark className="w-4 h-4 text-ink-800 ml-auto" />
+          </div>
+          <div className="px-2.5 py-1.5">
+            <p className="text-[11px] text-ink-800 line-clamp-3"><b>yourpage</b> {primaryText || "Your caption appears here — the hook that makes people stop scrolling."}</p>
           </div>
         </div>
       ) : (
-        <div className="rounded-lg border border-line overflow-hidden">
-          <div className="flex items-center gap-2 p-2.5">
-            <div className="w-7 h-7 rounded-full bg-gradient-to-br from-brand-500 to-brand-700" />
-            <div className="min-w-0"><p className="text-xs font-bold text-ink-900 leading-tight">Your Page</p><p className="text-[9px] text-slate-400">Sponsored{placement === "fb_feed" ? " · 🌐" : ""}</p></div>
+        /* ── Facebook Feed ── */
+        <div className="rounded-lg border border-line overflow-hidden bg-white">
+          <div className="flex items-center gap-2 px-2.5 pt-2.5 pb-1.5">
+            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-500 to-brand-700" />
+            <div className="min-w-0 flex-1"><p className="text-xs font-bold text-ink-900 leading-tight">Your Page</p><p className="text-[9px] text-slate-400">Sponsored · 🌐</p></div>
+            <MoreHorizontal className="w-4 h-4 text-ink-500" />
           </div>
-          {placement === "fb_feed" && <p className="text-[11px] text-ink-800 px-2.5 pb-2 whitespace-pre-wrap line-clamp-4">{primaryText || "Your primary text appears here — the hook that makes people stop scrolling."}</p>}
+          <p className="text-[11px] text-ink-800 px-2.5 pb-2 whitespace-pre-wrap line-clamp-4">{primaryText || "Your primary text appears here — the hook that makes people stop scrolling."}</p>
           {img}
-          {placement === "fb_feed" ? (
-            <div className="flex items-center justify-between gap-2 bg-canvas px-2.5 py-2">
-              <div className="min-w-0"><p className="text-[9px] text-slate-400 uppercase">{description || "your site"}</p><p className="text-xs font-bold text-ink-900 truncate">{headline || "Your headline"}</p></div>
-              <button className="shrink-0 text-[11px] font-bold bg-slate-200 text-ink-900 rounded-md px-2.5 py-1">{ctaLabel}</button>
-            </div>
-          ) : (
-            <div className="px-2.5 py-2 space-y-1">
-              <button className="w-full text-[11px] font-bold text-brand-700 flex items-center justify-between"><span>{ctaLabel}</span><ChevronRight className="w-3.5 h-3.5" /></button>
-              <p className="text-[11px] text-ink-800 line-clamp-2"><b>yourpage</b> {primaryText || "Your caption appears here."}</p>
-            </div>
-          )}
+          <div className="flex items-center justify-between gap-2 bg-canvas px-2.5 py-2">
+            <div className="min-w-0"><p className="text-[9px] text-slate-400 uppercase truncate">{description || "your site"}</p><p className="text-xs font-bold text-ink-900 truncate">{headline || "Your headline"}</p></div>
+            <button className="shrink-0 text-[11px] font-bold bg-slate-200 text-ink-900 rounded-md px-2.5 py-1.5">{ctaLabel}</button>
+          </div>
+          <div className="flex items-center justify-around px-2.5 py-1.5 border-t border-line text-slate-500">
+            <span className="flex items-center gap-1 text-[10px] font-semibold"><ThumbsUp className="w-3.5 h-3.5" /> Like</span>
+            <span className="flex items-center gap-1 text-[10px] font-semibold"><MessageCircle className="w-3.5 h-3.5" /> Comment</span>
+            <span className="flex items-center gap-1 text-[10px] font-semibold"><Reply className="w-3.5 h-3.5 -scale-x-100" /> Share</span>
+          </div>
         </div>
       )}
     </div>
