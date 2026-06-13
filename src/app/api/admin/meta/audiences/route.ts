@@ -1,13 +1,18 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
-import { getAdsAccountId, listCustomAudiences } from "@/lib/ads";
+import { getAdsAccountId, getAdsPageId, listCustomAudiences, listPixels, listLeadForms } from "@/lib/ads";
 
 export const dynamic = "force-dynamic";
 
-// GET — saved/custom audiences on the connected account (for include/exclude).
+// GET — assets the create wizard needs: custom audiences, pixels, lead forms.
 export async function GET() {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const accountId = await getAdsAccountId();
-  if (!accountId) return NextResponse.json({ audiences: [] });
-  return NextResponse.json({ audiences: await listCustomAudiences(accountId).catch(() => []) });
+  const [accountId, pageId] = await Promise.all([getAdsAccountId(), getAdsPageId()]);
+  if (!accountId) return NextResponse.json({ audiences: [], pixels: [], leadForms: [] });
+  const [audiences, pixels, leadForms] = await Promise.all([
+    listCustomAudiences(accountId).catch(() => []),
+    listPixels(accountId).catch(() => []),
+    pageId ? listLeadForms(pageId).catch(() => []) : Promise.resolve([]),
+  ]);
+  return NextResponse.json({ audiences, pixels, leadForms });
 }

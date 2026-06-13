@@ -274,6 +274,18 @@ export async function searchTargeting(kind: "geo" | "interest" | "locale", q: st
   }));
 }
 
+// Conversion pixels/datasets on the account — for website-conversion optimisation.
+export async function listPixels(accountId: string): Promise<{ id: string; name: string }[]> {
+  const r = await graphGet(`act_${accountId}/adspixels`, { fields: "id,name", limit: "50" });
+  return (((r.data?.data as Record<string, unknown>[]) ?? [])).map(p => ({ id: p.id as string, name: (p.name as string) || (p.id as string) }));
+}
+
+// Existing instant lead forms on the Page — for the lead-form conversion location.
+export async function listLeadForms(pageId: string): Promise<{ id: string; name: string; status: string }[]> {
+  const r = await graphGet(`${pageId}/leadgen_forms`, { fields: "id,name,status", limit: "100" });
+  return (((r.data?.data as Record<string, unknown>[]) ?? [])).map(f => ({ id: f.id as string, name: f.name as string, status: (f.status as string) ?? "" }));
+}
+
 // Saved/custom audiences on the account — for include/exclude (retargeting & suppression).
 export async function listCustomAudiences(accountId: string): Promise<{ id: string; name: string; count: number | null }[]> {
   const r = await graphGet(`act_${accountId}/customaudiences`, { fields: "id,name,approximate_count_lower_bound", limit: "100" });
@@ -330,7 +342,12 @@ export interface CtwaInput {
   name: string;
   objective: AdObjective;
   specialAdCategories: string[];       // [] | ["CREDIT"] | ["EMPLOYMENT"] | ["HOUSING"] | ["ISSUES_ELECTIONS_POLITICS"] | ["FINANCIAL_PRODUCTS_SERVICES"]
-  destinationType: "WHATSAPP" | "MESSENGER";
+  conversionLocation: "WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTANT_FORM";
+  websiteUrl?: string | null;          // WEBSITE: landing page
+  pixelId?: string | null;             // WEBSITE: optimise for a pixel conversion
+  conversionEvent?: string | null;     // WEBSITE: e.g. LEAD, PURCHASE, COMPLETE_REGISTRATION
+  leadFormId?: string | null;          // INSTANT_FORM: existing lead form id
+  ctaType?: string | null;             // WEBSITE: LEARN_MORE, SIGN_UP, …
   budgetLevel: "campaign" | "adset";   // CBO (campaign) vs ABO (ad set)
   budgetType: "daily" | "lifetime";
   budget: number;                      // major units (e.g. ₹500)
@@ -397,15 +414,42 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
     targeting_automation: { advantage_audience: useAdvantage ? 1 : 0 },
   };
 
-  const ctaType = input.destinationType === "MESSENGER" ? "MESSAGE_PAGE" : "WHATSAPP_MESSAGE";
-  const appDest = input.destinationType === "MESSENGER" ? "MESSENGER" : "WHATSAPP";
+  // ── Conversion location drives destination, optimization, promoted object,
+  // and the creative's link + call-to-action. ───────────────────────────────
+  const loc = input.conversionLocation;
+  let optimizationGoal = OBJECTIVE_OPT_GOAL[input.objective];
+  let destinationType: string | null = null;
+  let promotedObject: Record<string, unknown> | null = { page_id: input.pageId };
+  let link = "https://api.whatsapp.com/send";
+  let callToAction: Record<string, unknown> = { type: "WHATSAPP_MESSAGE", value: { app_destination: "WHATSAPP" } };
+
+  if (loc === "WHATSAPP") {
+    destinationType = "WHATSAPP"; optimizationGoal = "CONVERSATIONS";
+  } else if (loc === "MESSENGER") {
+    destinationType = "MESSENGER"; optimizationGoal = "CONVERSATIONS";
+    callToAction = { type: "MESSAGE_PAGE", value: { app_destination: "MESSENGER" } };
+  } else if (loc === "WEBSITE") {
+    destinationType = null; link = input.websiteUrl || "https://www.example.com";
+    callToAction = { type: input.ctaType || "LEARN_MORE", value: { link } };
+    if (input.pixelId && input.conversionEvent) {
+      optimizationGoal = "OFFSITE_CONVERSIONS";
+      promotedObject = { pixel_id: input.pixelId, custom_event_type: input.conversionEvent };
+    } else {
+      optimizationGoal = "LANDING_PAGE_VIEWS"; promotedObject = null;
+    }
+  } else if (loc === "INSTANT_FORM") {
+    destinationType = "ON_AD"; optimizationGoal = "LEAD_GENERATION";
+    link = input.websiteUrl || "https://fb.com/";
+    callToAction = { type: "SIGN_UP", value: { lead_gen_form_id: input.leadFormId } };
+    promotedObject = { page_id: input.pageId };
+  }
 
   const adsetParams: Record<string, string> = {
     name: `${input.name} — ad set`, campaign_id: campaignId, status,
     billing_event: "IMPRESSIONS",
-    optimization_goal: OBJECTIVE_OPT_GOAL[input.objective],
-    destination_type: input.destinationType,
-    promoted_object: JSON.stringify({ page_id: input.pageId }),
+    optimization_goal: optimizationGoal,
+    ...(destinationType ? { destination_type: destinationType } : {}),
+    ...(promotedObject ? { promoted_object: JSON.stringify(promotedObject) } : {}),
     targeting: JSON.stringify(targeting),
   };
   if (!cbo) {                                   // ABO — budget + strategy on the ad set
@@ -433,8 +477,8 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
         name: input.creative.headline,
         ...(input.creative.description ? { description: input.creative.description } : {}),
         ...(input.creative.imageHash ? { image_hash: input.creative.imageHash } : {}),
-        link: "https://api.whatsapp.com/send",
-        call_to_action: { type: ctaType, value: { app_destination: appDest } },
+        link,
+        call_to_action: callToAction,
       },
     }),
   });

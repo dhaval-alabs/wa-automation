@@ -3878,13 +3878,28 @@ const SPECIAL_CATS: [string, string][] = [
   ["FINANCIAL_PRODUCTS_SERVICES", "Financial products & services"], ["ISSUES_ELECTIONS_POLITICS", "Social issues, elections or politics"],
 ];
 const AD_PLATFORMS: [string, string][] = [["facebook", "Facebook"], ["instagram", "Instagram"], ["messenger", "Messenger"], ["audience_network", "Audience Network"]];
+const CONVERSION_LOCATIONS: { key: "WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTANT_FORM"; label: string; hint: string }[] = [
+  { key: "WHATSAPP", label: "WhatsApp", hint: "Chat opens with your number" },
+  { key: "WEBSITE", label: "Website", hint: "Send people to your site / landing page" },
+  { key: "INSTANT_FORM", label: "Instant form", hint: "Collect leads in a native Meta form" },
+  { key: "MESSENGER", label: "Messenger", hint: "Chat opens in Messenger" },
+];
+const WEB_CTAS: [string, string][] = [["LEARN_MORE", "Learn more"], ["SIGN_UP", "Sign up"], ["APPLY_NOW", "Apply now"], ["GET_OFFER", "Get offer"], ["BOOK_TRAVEL", "Book now"], ["DOWNLOAD", "Download"], ["SHOP_NOW", "Shop now"], ["CONTACT_US", "Contact us"], ["SUBSCRIBE", "Subscribe"]];
+const PIXEL_EVENTS: [string, string][] = [["LEAD", "Lead"], ["COMPLETE_REGISTRATION", "Complete registration"], ["PURCHASE", "Purchase"], ["ADD_TO_CART", "Add to cart"], ["INITIATED_CHECKOUT", "Initiated checkout"], ["CONTACT", "Contact"], ["SUBMIT_APPLICATION", "Submit application"], ["SCHEDULE", "Schedule"], ["VIEW_CONTENT", "View content"]];
 
 function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void }) {
   const TOTAL = 5;
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
   const [objective, setObjective] = useState<typeof OBJECTIVES[number]["key"]>("OUTCOME_ENGAGEMENT");
-  const [destination, setDestination] = useState<"WHATSAPP" | "MESSENGER">("WHATSAPP");
+  const [destination, setDestination] = useState<"WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTANT_FORM">("WHATSAPP");
+  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [pixelId, setPixelId] = useState("");
+  const [conversionEvent, setConversionEvent] = useState("LEAD");
+  const [leadFormId, setLeadFormId] = useState("");
+  const [ctaType, setCtaType] = useState("LEARN_MORE");
+  const [pixels, setPixels] = useState<{ id: string; name: string }[]>([]);
+  const [leadForms, setLeadForms] = useState<{ id: string; name: string; status: string }[]>([]);
   const [specialCats, setSpecialCats] = useState<string[]>([]);
   const [budgetLevel, setBudgetLevel] = useState<"adset" | "campaign">("adset");
   const [budgetType, setBudgetType] = useState<"daily" | "lifetime">("daily");
@@ -3917,7 +3932,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   const [err, setErr] = useState<string | null>(null);
   const sym = currency === "INR" ? "₹" : currency ? currency + " " : "";
   const bidNeedsAmount = BID_STRATEGIES.find(b => b.key === bidStrategy)?.needsAmount ?? false;
-  useEffect(() => { fetch("/api/admin/meta/audiences").then(r => r.json()).then(d => setCustomAudiences(d.audiences ?? [])).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/meta/audiences").then(r => r.json()).then(d => { setCustomAudiences(d.audiences ?? []); setPixels(d.pixels ?? []); setLeadForms(d.leadForms ?? []); }).catch(() => {}); }, []);
   const toIso = (d: string, end = false) => d ? new Date(`${d}T${end ? "23:59" : "00:00"}:00`).toISOString() : null;
 
   async function uploadImage(f: File) {
@@ -3935,7 +3950,9 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
       const d = await fetch("/api/admin/meta/create", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(), objective, destinationType: destination, specialAdCategories: specialCats,
+          name: name.trim(), objective, conversionLocation: destination, specialAdCategories: specialCats,
+          websiteUrl: websiteUrl.trim() || null, pixelId: pixelId || null, conversionEvent: conversionEvent || null,
+          leadFormId: leadFormId || null, ctaType,
           budgetLevel, budgetType, budget: Number(budget),
           startTime: toIso(startDate), endTime: toIso(endDate, true),
           bidStrategy, bidAmount: bidNeedsAmount ? Number(bidAmount) : null,
@@ -3962,7 +3979,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
 
   const canNext =
     step === 1 ? name.trim().length > 0
-    : step === 2 ? Number(budget) > 0 && (budgetType !== "lifetime" || !!endDate) && (!bidNeedsAmount || Number(bidAmount) > 0)
+    : step === 2 ? Number(budget) > 0 && (budgetType !== "lifetime" || !!endDate) && (!bidNeedsAmount || Number(bidAmount) > 0) && (destination !== "WEBSITE" || websiteUrl.trim().length > 0) && (destination !== "INSTANT_FORM" || !!leadFormId)
     : step === 3 ? geo.length > 0
     : step === 4 ? primaryText.trim().length > 0 && headline.trim().length > 0
     : true;
@@ -4005,16 +4022,55 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
             </div>
           </div>
           <div className={field}>
-            <p className={lbl}>Where do conversations happen?</p>
+            <p className={lbl}>Conversion location — where people go after they click</p>
             <div className="grid grid-cols-2 gap-2">
-              {([["WHATSAPP", "WhatsApp", "Chat opens with your number"], ["MESSENGER", "Messenger", "Chat opens in Messenger"]] as [string, string, string][]).map(([k, l, h]) => (
-                <button key={k} onClick={() => setDestination(k as "WHATSAPP" | "MESSENGER")} className={`text-left rounded-control border p-2.5 ${destination === k ? "border-brand-500 bg-brand-50" : "border-line hover:border-slate-300"}`}>
-                  <p className="text-xs font-bold text-ink-900">{l}</p>
-                  <p className="text-[10px] text-slate-500">{h}</p>
+              {CONVERSION_LOCATIONS.map(c => (
+                <button key={c.key} onClick={() => setDestination(c.key)} className={`text-left rounded-control border p-2.5 ${destination === c.key ? "border-brand-500 bg-brand-50" : "border-line hover:border-slate-300"}`}>
+                  <p className="text-xs font-bold text-ink-900">{c.label}</p>
+                  <p className="text-[10px] text-slate-500">{c.hint}</p>
                 </button>
               ))}
             </div>
           </div>
+          {destination === "WEBSITE" && (
+            <div className="rounded-control border border-line p-3 space-y-2">
+              <div className={field}>
+                <p className={lbl}>Website URL</p>
+                <input className={`${inp} w-full`} placeholder="https://yoursite.com/landing" value={websiteUrl} onChange={e => setWebsiteUrl(e.target.value)} />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className={field}>
+                  <p className={lbl}>Button</p>
+                  <select className={`${inp} w-full`} value={ctaType} onChange={e => setCtaType(e.target.value)}>{WEB_CTAS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+                </div>
+                <div className={field}>
+                  <p className={lbl}>Optimise for (pixel)</p>
+                  <select className={`${inp} w-full`} value={pixelId} onChange={e => setPixelId(e.target.value)}>
+                    <option value="">Traffic — just clicks/visits</option>
+                    {pixels.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </div>
+              </div>
+              {pixelId && (
+                <div className={field}>
+                  <p className={lbl}>Conversion event</p>
+                  <select className={`${inp} w-full`} value={conversionEvent} onChange={e => setConversionEvent(e.target.value)}>{PIXEL_EVENTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+                </div>
+              )}
+              {pixels.length === 0 && <p className="text-[11px] text-amber-600">No pixels found on this account — the ad will optimise for visits. Install a pixel in Events Manager to optimise for conversions.</p>}
+            </div>
+          )}
+          {destination === "INSTANT_FORM" && (
+            <div className="rounded-control border border-line p-3 space-y-1.5">
+              <p className={lbl}>Lead form</p>
+              {leadForms.length === 0
+                ? <p className="text-[11px] text-amber-600">No lead forms found on your Page. Create one in Ads Manager (or Page → Lead forms) and it&apos;ll appear here.</p>
+                : <select className={`${inp} w-full`} value={leadFormId} onChange={e => setLeadFormId(e.target.value)}>
+                    <option value="">Choose a form…</option>
+                    {leadForms.map(f => <option key={f.id} value={f.id}>{f.name}{f.status && f.status !== "ACTIVE" ? ` (${f.status})` : ""}</option>)}
+                  </select>}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <div className={field}>
               <p className={lbl}>Budget control</p>
@@ -4176,7 +4232,12 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
             <p className={lbl}>Headline — bold line next to the button</p>
             <input className={`${inp} w-full`} placeholder="e.g. Talk to a course counsellor" value={headline} onChange={e => setHeadline(e.target.value)} />
           </div>
-          <p className="text-[11px] text-slate-400">Button is <b>{destination === "MESSENGER" ? "“Send message”" : "“Send WhatsApp message”"}</b> → opens a chat; the lead lands in Live Chat stamped with this ad.</p>
+          <p className="text-[11px] text-slate-400">
+            {destination === "WHATSAPP" ? <>Button is <b>“Send WhatsApp message”</b> → opens a chat with your number; the lead lands in Live Chat stamped with this ad.</>
+            : destination === "MESSENGER" ? <>Button is <b>“Send message”</b> → opens a Messenger chat.</>
+            : destination === "INSTANT_FORM" ? <>Button is <b>“Sign up”</b> → opens your lead form inside the ad.</>
+            : <>Button is <b>“{WEB_CTAS.find(c => c[0] === ctaType)?.[1]}”</b> → sends people to your website.</>}
+          </p>
           <details className="rounded-control border border-line px-3 py-2">
             <summary className="text-xs font-bold text-slate-500 cursor-pointer select-none">Advanced — description &amp; tracking</summary>
             <div className="pt-2 space-y-2">
@@ -4194,7 +4255,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
 
         {step === 5 && <>
           <div className="bg-canvas rounded-control p-3 space-y-1 text-xs">
-            <p><b className="text-ink-900">{name}</b> · {destination === "MESSENGER" ? "Messenger" : "WhatsApp"}{specialCats.length ? ` · ${specialCats.length} special category` : ""}</p>
+            <p><b className="text-ink-900">{name}</b> · {CONVERSION_LOCATIONS.find(c => c.key === destination)?.label}{destination === "WEBSITE" && pixelId ? ` (${PIXEL_EVENTS.find(e => e[0] === conversionEvent)?.[1]})` : ""}{specialCats.length ? ` · ${specialCats.length} special category` : ""}</p>
             <p className="text-slate-500">🎯 {OBJECTIVES.find(o => o.key === objective)?.label} · {budgetLevel === "campaign" ? "CBO" : "ABO"} · {sym}{budget} {budgetType === "lifetime" ? `total until ${endDate || "—"}` : "/day"} · {BID_STRATEGIES.find(b => b.key === bidStrategy)?.label}</p>
             <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax} · {gender}{interests.length ? ` · ${interests.map(i => i.name).join(", ")}` : ""}{languages.length ? ` · ${languages.map(l => l.name).join(", ")}` : ""}{includeAuds.length ? ` · +${includeAuds.length} audience` : ""}{excludeAuds.length ? ` · −${excludeAuds.length} excluded` : ""}{advantage && !includeAuds.length ? " · Advantage+" : ""} · {placements === "manual" ? platforms.join(", ") : "auto placements"}</p>
             <p className="text-slate-500">🖼 {imageHash ? imageName : "no image"} · “{headline}”{description ? ` · ${description}` : ""}</p>
