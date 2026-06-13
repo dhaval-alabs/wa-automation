@@ -3547,10 +3547,11 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [drill, setDrill] = useState<AdsDrill | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [pageInput, setPageInput] = useState("");
+  const [blocked, setBlocked] = useState(false);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
 
   const load = useCallback(() => {
-    fetch(`/api/admin/ads?preset=${preset}`).then(r => r.json()).then(setData).catch(() => {});
+    fetch(`/api/admin/meta?preset=${preset}`).then(r => r.json()).then(d => { setData(d); setBlocked(false); }).catch(() => setBlocked(true));
   }, [preset]);
   useEffect(() => { load(); }, [load]);
 
@@ -3558,18 +3559,19 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (!accountInput.trim()) return;
     setBusy("connect"); setMsg(null);
     try {
-      const d = await fetch("/api/admin/ads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: accountInput.trim() }) }).then(r => r.json());
+      const d = await fetch("/api/admin/meta", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: accountInput.trim() }) }).then(r => r.json());
       if (d.error && !d.success) setMsg(d.error);
       else if (!d.connected) setMsg(`Account saved — but Meta says: "${d.error}". Finish steps 2 and 3 below, then hit Retry.`);
       setAccountInput("");
       load();
-    } finally { setBusy(""); }
+    } catch { setBlocked(true); }
+    finally { setBusy(""); }
   }
 
   async function act(campaignId: string, action: "pause" | "resume" | "budget" | "duplicate", dailyBudget?: number) {
     setBusy(campaignId); setMsg(null);
     try {
-      const d = await fetch("/api/admin/ads/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ campaignId, action, dailyBudget }) }).then(r => r.json());
+      const d = await fetch("/api/admin/meta/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ campaignId, action, dailyBudget }) }).then(r => r.json());
       if (d.error) setMsg(d.error);
       else { load(); if (expanded) openDrill(expanded, true); }
     } finally { setBusy(""); setBudgetEdit(null); }
@@ -3579,7 +3581,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (expanded === campaignId && !keepOpen) { setExpanded(null); setDrill(null); return; }
     setExpanded(campaignId); setDrill(null);
     try {
-      const d = await fetch(`/api/admin/ads/drill?campaignId=${campaignId}&preset=${preset}`).then(r => r.json());
+      const d = await fetch(`/api/admin/meta/drill?campaignId=${campaignId}&preset=${preset}`).then(r => r.json());
       setDrill({ adsets: d.adsets ?? [], ads: d.ads ?? [] });
       if (d.error) setMsg(d.error);
     } catch { setDrill({ adsets: [], ads: [] }); }
@@ -3587,7 +3589,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   async function showPreview(adId: string) {
     setPreviewHtml("loading");
-    const d = await fetch(`/api/admin/ads/preview?adId=${adId}`).then(r => r.json()).catch(() => ({ error: "failed" }));
+    const d = await fetch(`/api/admin/meta/preview?adId=${adId}`).then(r => r.json()).catch(() => ({ error: "failed" }));
     setPreviewHtml(d.html ?? null);
     if (d.error) { setMsg(d.error); setPreviewHtml(null); }
   }
@@ -3601,6 +3603,25 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const leadsTotal = (data?.attribution ?? []).reduce((n, a) => n + a.leads, 0);
   const statusPill = (s: string) =>
     s === "ACTIVE" ? "bg-brand-100 text-brand-700" : s === "PAUSED" ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-700";
+
+  // ── Request blocked client-side (almost always an ad blocker) ──
+  if (blocked) {
+    return (
+      <div className="max-w-2xl space-y-4">
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
+        <div className="bg-amber-50 border border-amber-200 rounded-card px-5 py-4 text-sm text-amber-900 space-y-2">
+          <p className="font-bold">An ad blocker is blocking this page.</p>
+          <p>Your browser extension (uBlock Origin, AdBlock, Brave Shields, Privacy Badger, etc.) is blocking the request because the address contains advertising-related words. This is a browser issue, not a problem with the platform — every other tab works.</p>
+          <p className="font-semibold">To fix it, do one of these:</p>
+          <ul className="list-disc pl-5 space-y-1">
+            <li>Click your ad-blocker icon → <b>pause / disable on waba.analytixlabs.co.in</b>, then reload.</li>
+            <li>Or open this page in an <b>Incognito window</b> with extensions off.</li>
+          </ul>
+          <button onClick={() => { setBlocked(false); load(); }} className="mt-1 px-4 py-2 rounded-control bg-amber-600 text-white text-xs font-bold">I&apos;ve disabled it — retry</button>
+        </div>
+      </div>
+    );
+  }
 
   // ── Not connected: friendly 3-step wizard ──
   if (data && (!data.accountId || !data.connected)) {
@@ -3679,7 +3700,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
         <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800 flex items-center gap-2 flex-wrap">
           <span>To <b>create ads from here</b>, save the Facebook Page your WhatsApp number is connected to:</span>
           <input className="border border-amber-300 rounded-control px-2 py-1 text-xs w-40 bg-white" placeholder="Page ID (numeric)" value={pageInput} onChange={e => setPageInput(e.target.value)} />
-          <button onClick={async () => { const d = await fetch("/api/admin/ads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pageId: pageInput.trim() }) }).then(r => r.json()); if (d.error) setMsg(d.error); else { setPageInput(""); load(); } }} className="px-3 py-1 rounded-control bg-amber-600 text-white text-xs font-bold">Save</button>
+          <button onClick={async () => { const d = await fetch("/api/admin/meta", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pageId: pageInput.trim() }) }).then(r => r.json()); if (d.error) setMsg(d.error); else { setPageInput(""); load(); } }} className="px-3 py-1 rounded-control bg-amber-600 text-white text-xs font-bold">Save</button>
         </div>
       )}
       {data?.error && <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">Meta error while loading campaigns: {data.error}</div>}
@@ -3878,7 +3899,7 @@ function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "
   useEffect(() => {
     if (q.trim().length < 2) { setResults([]); return; }
     const t = setTimeout(() => {
-      fetch(`/api/admin/ads/search?kind=${kind}&q=${encodeURIComponent(q.trim())}`).then(r => r.json()).then(d => setResults(d.results ?? [])).catch(() => {});
+      fetch(`/api/admin/meta/search?kind=${kind}&q=${encodeURIComponent(q.trim())}`).then(r => r.json()).then(d => setResults(d.results ?? [])).catch(() => {});
     }, 350);
     return () => clearTimeout(t);
   }, [q, kind]);
@@ -3933,7 +3954,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
     setUploading(true); setErr(null);
     try {
       const fd = new FormData(); fd.append("file", f);
-      const d = await fetch("/api/admin/ads/media", { method: "POST", body: fd }).then(r => r.json());
+      const d = await fetch("/api/admin/meta/media", { method: "POST", body: fd }).then(r => r.json());
       if (d.imageHash) { setImageHash(d.imageHash); setImageName(f.name); } else setErr(d.error || "Upload failed");
     } finally { setUploading(false); }
   }
@@ -3941,7 +3962,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   async function create() {
     setCreating(true); setErr(null);
     try {
-      const d = await fetch("/api/admin/ads/create", {
+      const d = await fetch("/api/admin/meta/create", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: name.trim(), dailyBudget: Number(budget), activate,
@@ -4075,14 +4096,14 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const load = useCallback(() => { fetch("/api/admin/ads/rules").then(r => r.json()).then(d => setRules(d.rules ?? [])).catch(() => setRules([])); }, []);
+  const load = useCallback(() => { fetch("/api/admin/meta/rules").then(r => r.json()).then(d => setRules(d.rules ?? [])).catch(() => setRules([])); }, []);
   useEffect(() => { load(); }, [load]);
 
   async function save() {
     if (!form || !form.name.trim() || !form.threshold.trim()) return;
     setBusy(true); setMsg(null);
     try {
-      const d = await fetch("/api/admin/ads/rules", {
+      const d = await fetch("/api/admin/meta/rules", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: form.name, scopeCampaignId: form.scopeCampaignId || null, metric: form.metric, op: form.op, threshold: Number(form.threshold), windowPreset: form.windowPreset, action: form.action }),
       }).then(r => r.json());
@@ -4091,7 +4112,7 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
   }
 
   async function toggle(r: AdRuleRow) {
-    await fetch("/api/admin/ads/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, active: !r.active }) });
+    await fetch("/api/admin/meta/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, active: !r.active }) });
     load();
   }
 
@@ -4118,7 +4139,7 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
           </div>
           {isAdmin && <>
             <button onClick={() => toggle(r)} className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${r.active ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>{r.active ? "● ON" : "○ OFF"}</button>
-            <button onClick={async () => { if (confirm(`Delete rule "${r.name}"?`)) { await fetch("/api/admin/ads/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id }) }); load(); } }} className="p-1 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
+            <button onClick={async () => { if (confirm(`Delete rule "${r.name}"?`)) { await fetch("/api/admin/meta/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id }) }); load(); } }} className="p-1 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
           </>}
         </div>
       ))}
