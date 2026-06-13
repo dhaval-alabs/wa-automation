@@ -3542,7 +3542,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [budgetEdit, setBudgetEdit] = useState<{ id: string; value: string } | null>(null);
   const [isAdmin, setIsAdmin] = useState(true);
-  const [showWizard, setShowWizard] = useState(false);
+  const [building, setBuilding] = useState(false);
   const [detail, setDetail] = useState<{ level: "campaign" | "adset" | "ad"; id: string; name: string } | null>(null);
   const [pageInput, setPageInput] = useState("");
   const [blocked, setBlocked] = useState(false);
@@ -3657,6 +3657,11 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     );
   }
 
+  // ── Full-page ad builder (replaces the dashboard while creating) ──
+  if (building) {
+    return <CreateAdBuilder currency={cur} hasPage={!!data?.pageId} onClose={() => setBuilding(false)} onCreated={() => { setBuilding(false); setData(null); load(); }} />;
+  }
+
   // ── Connected dashboard ──
   return (
     <div className="flex gap-6 items-start">
@@ -3671,7 +3676,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <button key={k} onClick={() => { setPreset(k); setData(null); }} className={`px-3 py-1.5 rounded-full text-xs font-bold ${preset === k ? "bg-ink-950 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
           ))}
           <button onClick={() => { setData(null); load(); }} className="p-2 rounded-control border border-line text-ink-600 hover:bg-canvas"><RefreshCw className="w-3.5 h-3.5" /></button>
-          {isAdmin && <button onClick={() => setShowWizard(true)} className={btnPrimary}><Plus className="w-4 h-4" /> Create ad</button>}
+          {isAdmin && <button onClick={() => setBuilding(true)} className={btnPrimary}><Plus className="w-4 h-4" /> Create ad</button>}
         </div>
       </div>
 
@@ -3783,7 +3788,6 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
       <AdRulesPanel campaigns={data.campaigns.map(x => ({ id: x.id, name: x.name }))} isAdmin={isAdmin} currency={cur} />
       </>}
 
-      {showWizard && <CreateAdWizard currency={cur} hasPage={!!data?.pageId} onClose={() => setShowWizard(false)} onCreated={() => { setShowWizard(false); setData(null); load(); }} />}
     </div>
     <AdsRail leads={leadsTotal} chats={totals.conversations} spend={totals.spend ? money(totals.spend) : null} />
     </div>
@@ -3887,7 +3891,7 @@ const CONVERSION_LOCATIONS: { key: "WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTA
 const WEB_CTAS: [string, string][] = [["LEARN_MORE", "Learn more"], ["SIGN_UP", "Sign up"], ["APPLY_NOW", "Apply now"], ["GET_OFFER", "Get offer"], ["BOOK_TRAVEL", "Book now"], ["DOWNLOAD", "Download"], ["SHOP_NOW", "Shop now"], ["CONTACT_US", "Contact us"], ["SUBSCRIBE", "Subscribe"]];
 const PIXEL_EVENTS: [string, string][] = [["LEAD", "Lead"], ["COMPLETE_REGISTRATION", "Complete registration"], ["PURCHASE", "Purchase"], ["ADD_TO_CART", "Add to cart"], ["INITIATED_CHECKOUT", "Initiated checkout"], ["CONTACT", "Contact"], ["SUBMIT_APPLICATION", "Submit application"], ["SCHEDULE", "Schedule"], ["VIEW_CONTENT", "View content"]];
 
-function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void }) {
+function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void }) {
   const TOTAL = 5;
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
@@ -3926,6 +3930,8 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   const [urlTags, setUrlTags] = useState("");
   const [imageHash, setImageHash] = useState<string | null>(null);
   const [imageName, setImageName] = useState("");
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [placement, setPlacement] = useState<"fb_feed" | "ig_feed" | "ig_story">("fb_feed");
   const [uploading, setUploading] = useState(false);
   const [activate, setActivate] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -3938,6 +3944,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   async function uploadImage(f: File) {
     setUploading(true); setErr(null);
     try {
+      setImagePreview(URL.createObjectURL(f));          // instant local preview
       const fd = new FormData(); fd.append("file", f);
       const d = await fetch("/api/admin/meta/media", { method: "POST", body: fd }).then(r => r.json());
       if (d.imageHash) { setImageHash(d.imageHash); setImageName(f.name); } else setErr(d.error || "Upload failed");
@@ -3987,17 +3994,28 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   const field = "space-y-1";
   const lbl = "text-[11px] font-bold text-ink-700";
 
+  const perfGoal =
+    destination === "WHATSAPP" || destination === "MESSENGER" ? "Maximise conversations"
+    : destination === "INSTANT_FORM" ? "Maximise leads"
+    : destination === "WEBSITE" && pixelId ? `Maximise conversions · ${PIXEL_EVENTS.find(e => e[0] === conversionEvent)?.[1]}`
+    : "Maximise landing-page views";
+  const ctaLabel =
+    destination === "WHATSAPP" ? "Send WhatsApp message"
+    : destination === "MESSENGER" ? "Send message"
+    : destination === "INSTANT_FORM" ? "Sign up"
+    : WEB_CTAS.find(c => c[0] === ctaType)?.[1] ?? "Learn more";
+
   return (
-    <div className="fixed inset-0 bg-ink-950/40 z-50 flex items-center justify-center p-6" onClick={onClose}>
-      <div className="bg-white rounded-card w-[560px] max-w-full max-h-[88vh] overflow-y-auto p-5 space-y-3" onClick={e => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-sm font-extrabold text-ink-900">New Click-to-WhatsApp ad</p>
-            <p className="text-[11px] text-slate-400">Step {step} of {TOTAL} — {stepTitle}</p>
-          </div>
-          <button onClick={onClose} className="p-1.5 text-ink-400 hover:text-ink-900"><X className="w-4 h-4" /></button>
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-2xl space-y-3">
+      <button onClick={onClose} className="text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-1.5 transition-all"><ArrowLeft className="w-3.5 h-3.5" /> Back to campaigns</button>
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> New ad</h2>
+          <p className="text-[11px] text-slate-400">Step {step} of {TOTAL} — {stepTitle}</p>
         </div>
-        <div className="flex gap-1">{Array.from({ length: TOTAL }, (_, i) => i + 1).map(s => <div key={s} className={`h-1 flex-1 rounded-full ${s <= step ? "bg-brand-700" : "bg-line"}`} />)}</div>
+      </div>
+      <div className="flex gap-1">{Array.from({ length: TOTAL }, (_, i) => i + 1).map(s => <div key={s} className={`h-1 flex-1 rounded-full ${s <= step ? "bg-brand-700" : "bg-line"}`} />)}</div>
 
         {!hasPage && <div className="bg-amber-50 border border-amber-200 rounded-control px-3 py-2 text-xs text-amber-800">Save your Facebook Page ID first (banner on the Ads page) — Click-to-WhatsApp ads run from a Page with your WhatsApp number connected.</div>}
 
@@ -4071,6 +4089,10 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
                   </select>}
             </div>
           )}
+          <div className="bg-canvas rounded-control px-3 py-2 flex items-center justify-between">
+            <span className="text-[11px] font-bold text-slate-500">Performance goal</span>
+            <span className="text-xs font-bold text-ink-900">{perfGoal}</span>
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <div className={field}>
               <p className={lbl}>Budget control</p>
@@ -4277,7 +4299,80 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
                 {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Megaphone className="w-4 h-4" />} {activate ? "Create & go live" : "Create (paused)"}
               </button>}
         </div>
+    </div>
+
+    {/* ── Live preview pane ── */}
+    <aside className="hidden lg:block w-[380px] shrink-0 sticky top-2 space-y-3">
+      <AdMockPreview placement={placement} setPlacement={setPlacement}
+        imageUrl={imagePreview} primaryText={primaryText} headline={headline} description={description} ctaLabel={ctaLabel} />
+      <div className="bg-white rounded-card border border-line p-4 space-y-1.5">
+        <p className="text-[11px] font-bold text-slate-400 uppercase">What Meta will do</p>
+        <p className="text-xs text-ink-700"><b>Goal:</b> {perfGoal}</p>
+        <p className="text-xs text-ink-700"><b>Sends to:</b> {CONVERSION_LOCATIONS.find(c => c.key === destination)?.label}{destination === "WEBSITE" && websiteUrl ? ` · ${websiteUrl}` : ""}</p>
+        <p className="text-xs text-ink-700"><b>Budget:</b> {sym}{budget || "0"} {budgetType === "lifetime" ? "total" : "/day"} · {budgetLevel === "campaign" ? "CBO" : "ABO"}</p>
+        <p className="text-xs text-ink-700"><b>Audience:</b> {geo.map(g => g.name).join(", ") || "—"} · {ageMin}–{ageMax} · {gender}{advantage && !includeAuds.length ? " · Advantage+" : ""}</p>
+        <p className="text-[11px] text-slate-400 pt-1">Preview is an approximation — real rendering varies slightly by placement and device.</p>
       </div>
+    </aside>
+    </div>
+  );
+}
+
+// Live ad mock — renders the creative as it appears in Facebook/Instagram feed
+// and Instagram story, from the wizard inputs (no API round-trip).
+function AdMockPreview({ placement, setPlacement, imageUrl, primaryText, headline, description, ctaLabel }: {
+  placement: "fb_feed" | "ig_feed" | "ig_story"; setPlacement: (p: "fb_feed" | "ig_feed" | "ig_story") => void;
+  imageUrl: string | null; primaryText: string; headline: string; description: string; ctaLabel: string;
+}) {
+  const img = imageUrl
+    // eslint-disable-next-line @next/next/no-img-element
+    ? <img src={imageUrl} alt="" className="w-full object-cover" />
+    : <div className="w-full aspect-square bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-slate-400 text-xs">Your image appears here</div>;
+  const tabs: [typeof placement, string][] = [["fb_feed", "Facebook"], ["ig_feed", "Instagram"], ["ig_story", "Story"]];
+  return (
+    <div className="bg-white rounded-card border border-line p-3 space-y-2">
+      <div className="flex items-center justify-between">
+        <p className="text-[11px] font-bold text-slate-400 uppercase">Live preview</p>
+        <div className="flex gap-1">
+          {tabs.map(([k, l]) => <button key={k} onClick={() => setPlacement(k)} className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${placement === k ? "bg-ink-950 text-white" : "bg-canvas text-slate-500"}`}>{l}</button>)}
+        </div>
+      </div>
+
+      {placement === "ig_story" ? (
+        <div className="relative mx-auto w-[200px] aspect-[9/16] rounded-xl overflow-hidden bg-ink-950">
+          {imageUrl
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={imageUrl} alt="" className="absolute inset-0 w-full h-full object-cover" />
+            : <div className="absolute inset-0 bg-gradient-to-br from-brand-500 to-brand-900" />}
+          <div className="absolute top-2 left-2 right-2 flex items-center gap-1.5">
+            <div className="w-5 h-5 rounded-full bg-white/90" /><span className="text-[10px] font-bold text-white drop-shadow">Your Page</span><span className="text-[9px] text-white/70">Sponsored</span>
+          </div>
+          <div className="absolute bottom-2 left-2 right-2 space-y-1">
+            <p className="text-[11px] font-bold text-white drop-shadow line-clamp-2">{headline || "Your headline"}</p>
+            <div className="bg-white/95 rounded-md text-center text-[11px] font-bold text-ink-900 py-1.5">{ctaLabel}</div>
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-lg border border-line overflow-hidden">
+          <div className="flex items-center gap-2 p-2.5">
+            <div className="w-7 h-7 rounded-full bg-gradient-to-br from-brand-500 to-brand-700" />
+            <div className="min-w-0"><p className="text-xs font-bold text-ink-900 leading-tight">Your Page</p><p className="text-[9px] text-slate-400">Sponsored{placement === "fb_feed" ? " · 🌐" : ""}</p></div>
+          </div>
+          {placement === "fb_feed" && <p className="text-[11px] text-ink-800 px-2.5 pb-2 whitespace-pre-wrap line-clamp-4">{primaryText || "Your primary text appears here — the hook that makes people stop scrolling."}</p>}
+          {img}
+          {placement === "fb_feed" ? (
+            <div className="flex items-center justify-between gap-2 bg-canvas px-2.5 py-2">
+              <div className="min-w-0"><p className="text-[9px] text-slate-400 uppercase">{description || "your site"}</p><p className="text-xs font-bold text-ink-900 truncate">{headline || "Your headline"}</p></div>
+              <button className="shrink-0 text-[11px] font-bold bg-slate-200 text-ink-900 rounded-md px-2.5 py-1">{ctaLabel}</button>
+            </div>
+          ) : (
+            <div className="px-2.5 py-2 space-y-1">
+              <button className="w-full text-[11px] font-bold text-brand-700 flex items-center justify-between"><span>{ctaLabel}</span><ChevronRight className="w-3.5 h-3.5" /></button>
+              <p className="text-[11px] text-ink-800 line-clamp-2"><b>yourpage</b> {primaryText || "Your caption appears here."}</p>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
