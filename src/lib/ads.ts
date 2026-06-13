@@ -342,7 +342,7 @@ export interface CtwaInput {
   publisherPlatforms: string[];        // manual only: facebook, instagram, messenger, audience_network
   targeting: {
     countries: string[];
-    cities: { key: string; name?: string }[];
+    cities: { key: string; name?: string; radius?: number }[];   // radius in km (Meta: 17–80)
     regions: { key: string; name?: string }[];
     ageMin: number; ageMax: number;
     genders: number[];                 // [] = all, [1]=men, [2]=women
@@ -378,7 +378,9 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
   const t = input.targeting;
   const geo: Record<string, unknown> = {};
   if (t.countries.length) geo.countries = t.countries;
-  if (t.cities.length) geo.cities = t.cities.map(c => ({ key: c.key }));
+  if (t.cities.length) geo.cities = t.cities.map(c => c.radius
+    ? { key: c.key, radius: Math.min(80, Math.max(17, Math.round(c.radius))), distance_unit: "kilometer" }
+    : { key: c.key });
   if (t.regions.length) geo.regions = t.regions.map(r => ({ key: r.key }));
   // Include custom audiences → turn off Advantage+ expansion (they conflict).
   const useAdvantage = t.advantageAudience && t.customAudiences.length === 0;

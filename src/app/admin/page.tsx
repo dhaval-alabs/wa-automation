@@ -3820,7 +3820,7 @@ function AdsRail({ leads, chats, spend }: { leads: number; chats: number; spend:
 }
 
 // Search-as-you-type picker for geo / interest targeting (create-ad wizard).
-type TargetItem = { key: string; name: string; type?: string; audience?: number };
+type TargetItem = { key: string; name: string; type?: string; audience?: number; radius?: number };
 
 function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "geo" | "interest" | "locale"; picked: TargetItem[]; onPick: (x: TargetItem) => void; onRemove: (key: string) => void; placeholder: string }) {
   const [q, setQ] = useState("");
@@ -3942,7 +3942,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
           placements, publisherPlatforms: platforms, activate,
           targeting: {
             countries: geo.filter(g => g.type === "country").map(g => g.key),
-            cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name })),
+            cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name, radius: g.radius })),
             regions: geo.filter(g => g.type === "region").map(g => ({ key: g.key, name: g.name })),
             ageMin, ageMax,
             genders: gender === "men" ? [1] : gender === "women" ? [2] : [],
@@ -4076,7 +4076,19 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
         {step === 3 && <>
           <div className={field}>
             <p className={lbl}>Locations</p>
-            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search countries, cities, regions…" />
+            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, { ...x, radius: x.type === "city" ? 25 : undefined }])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search countries, cities, regions…" />
+            {geo.some(g => g.type === "city") && (
+              <div className="space-y-1 pt-0.5">
+                <p className="text-[11px] text-slate-400">Radius around each city (17–80 km)</p>
+                {geo.filter(g => g.type === "city").map(c => (
+                  <div key={c.key} className="flex items-center gap-2 text-xs">
+                    <span className="text-ink-700 font-semibold w-28 truncate">{c.name}</span>
+                    <input type="range" min={17} max={80} value={c.radius ?? 25} onChange={e => setGeo(g => g.map(x => x.key === c.key ? { ...x, radius: Number(e.target.value) } : x))} className="flex-1 accent-brand-700" />
+                    <span className="w-12 text-right font-bold text-ink-900">{c.radius ?? 25} km</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className={field}>
