@@ -16,14 +16,17 @@
     "@xyflow/react": "^12.11.0",
     "cheerio": "^1.2.0",
     "jose": "^5.9.6",
+    "leaflet": "^1.9.4",
     "lucide-react": "^0.469.0",
     "mammoth": "^1.12.0",
     "next": "^15.1.6",
     "pdf-parse": "^2.4.5",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "react-leaflet": "^5.0.0"
   },
   "devDependencies": {
+    "@types/leaflet": "^1.9.21",
     "@types/node": "^22.10.7",
     "@types/react": "^19.0.7",
     "@types/react-dom": "^19.0.3",

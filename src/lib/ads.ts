@@ -283,7 +283,7 @@ export async function searchTargeting(kind: "geo" | "interest" | "locale", q: st
 
 // ── Geocode a place/address → coordinates, for pinned-radius targeting. ───────
 // Uses OpenStreetMap Nominatim (no key). Powers the map search + custom_locations.
-export async function geocodePlaces(q: string): Promise<{ name: string; context: string; lat: number; lng: number }[]> {
+export async function geocodePlaces(q: string): Promise<{ name: string; context: string; lat: number; lng: number; type: string; countryCode?: string }[]> {
   try {
     const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&q=${encodeURIComponent(q)}`, {
       headers: { "User-Agent": "AlabsConnect/1.0 (ads geo search)", "Accept-Language": "en" }, cache: "no-store",
@@ -293,7 +293,14 @@ export async function geocodePlaces(q: string): Promise<{ name: string; context:
     return rows.map(x => {
       const dn = String(x.display_name ?? "");
       const parts = dn.split(",").map(s => s.trim());
-      return { name: parts[0] || dn, context: parts.slice(1, 4).join(", "), lat: Number(x.lat), lng: Number(x.lon) };
+      const addr = (x.address as Record<string, unknown>) ?? {};
+      return {
+        name: parts[0] || dn,
+        context: parts.slice(1, 4).join(", "),
+        lat: Number(x.lat), lng: Number(x.lon),
+        type: String(x.addresstype ?? x.type ?? "place"),
+        countryCode: addr.country_code ? String(addr.country_code).toUpperCase() : undefined,
+      };
     }).filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng));
   } catch { return []; }
 }
@@ -437,11 +444,11 @@ type TargetingInput = Pick<CtwaInput, "targeting" | "placements" | "publisherPla
 function buildTargetingSpec(input: TargetingInput): Record<string, unknown> {
   const t = input.targeting;
   const geo: Record<string, unknown> = {};
-  if (t.countries.length) geo.countries = t.countries;
-  if (t.cities.length) geo.cities = t.cities.map(c => c.radius
+  if (t.countries?.length) geo.countries = t.countries;
+  if (t.cities?.length) geo.cities = t.cities.map(c => c.radius
     ? { key: c.key, radius: Math.min(80, Math.max(17, Math.round(c.radius))), distance_unit: "kilometer" }
     : { key: c.key });
-  if (t.regions.length) geo.regions = t.regions.map(r => ({ key: r.key }));
+  if (t.regions?.length) geo.regions = t.regions.map(r => ({ key: r.key }));
   if (t.zips?.length) geo.zips = t.zips.map(z => ({ key: z.key }));
   if (t.neighborhoods?.length) geo.neighborhoods = t.neighborhoods.map(n => ({ key: n.key }));
   if (t.subcities?.length) geo.subcities = t.subcities.map(s => ({ key: s.key }));
@@ -453,17 +460,17 @@ function buildTargetingSpec(input: TargetingInput): Record<string, unknown> {
     ...(c.name ? { address_string: c.name } : {}),
   }));
   // Include custom audiences → turn off Advantage+ expansion (they conflict).
-  const useAdvantage = t.advantageAudience && t.customAudiences.length === 0;
+  const useAdvantage = t.advantageAudience && (t.customAudiences?.length ?? 0) === 0;
   return {
     geo_locations: Object.keys(geo).length ? geo : { countries: ["IN"] },
     age_min: Math.max(18, t.ageMin || 18),
     age_max: Math.min(65, t.ageMax || 65),
-    ...(t.genders.length ? { genders: t.genders } : {}),
-    ...(t.interests.length ? { flexible_spec: [{ interests: t.interests.map(i => ({ id: i.id, name: i.name })) }] } : {}),
-    ...(t.locales.length ? { locales: t.locales } : {}),
-    ...(t.customAudiences.length ? { custom_audiences: t.customAudiences } : {}),
-    ...(t.excludedCustomAudiences.length ? { excluded_custom_audiences: t.excludedCustomAudiences } : {}),
-    ...(input.placements === "manual" && input.publisherPlatforms.length ? { publisher_platforms: input.publisherPlatforms } : {}),
+    ...(t.genders?.length ? { genders: t.genders } : {}),
+    ...(t.interests?.length ? { flexible_spec: [{ interests: t.interests.map(i => ({ id: i.id, name: i.name })) }] } : {}),
+    ...(t.locales?.length ? { locales: t.locales } : {}),
+    ...(t.customAudiences?.length ? { custom_audiences: t.customAudiences } : {}),
+    ...(t.excludedCustomAudiences?.length ? { excluded_custom_audiences: t.excludedCustomAudiences } : {}),
+    ...(input.placements === "manual" && input.publisherPlatforms?.length ? { publisher_platforms: input.publisherPlatforms } : {}),
     targeting_automation: { advantage_audience: useAdvantage ? 1 : 0 },
   };
 }

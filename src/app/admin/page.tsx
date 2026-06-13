@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from "react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin } from "lucide-react";
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "assistant" | "flows" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
@@ -3846,68 +3847,119 @@ function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "
   );
 }
 
-// A pinned radius location — any point + km radius (Meta custom_locations).
-type Pin = { id: string; name: string; context?: string; lat: number; lng: number; radius: number };
+// ── One unified location model ────────────────────────────────────────────────
+// A location is either a whole country (no radius) or a radius around a point
+// (any place — city, local area, metro, mall, college). Radius locations target
+// Meta custom_locations (lat/lng + km); the map shows exactly what's covered.
+type GeoResult = { name: string; context: string; lat: number; lng: number; type: string; countryCode?: string };
+type LocationItem = { id: string; kind: "country" | "radius"; name: string; context?: string; countryCode?: string; lat?: number; lng?: number; radius?: number };
+const DEFAULT_LOCATION: LocationItem = { id: "country:IN", kind: "country", name: "India", countryCode: "IN" };
 
-// Google-Maps-style address search → drop a pin → target a radius around it.
-// This is how you get true local-radius targeting on any point (a neighbourhood,
-// a college, a mall) — Meta polygons (neighbourhoods) can't take a radius, pins can.
-function PinRadiusPicker({ pins, setPins }: { pins: Pin[]; setPins: Dispatch<SetStateAction<Pin[]>> }) {
+// Client-only Leaflet map (needs `window`) — clean labelled tiles + true circle.
+const RadiusLeafletMap = dynamic(() => import("./RadiusLeafletMap"), {
+  ssr: false,
+  loading: () => <div className="w-full h-full flex items-center justify-center bg-canvas"><Loader2 className="w-4 h-4 animate-spin text-slate-300" /></div>,
+});
+function RadiusMap({ lat, lng, radius }: { lat: number; lng: number; radius: number }) {
+  return (
+    <div className="w-full h-52 rounded-control overflow-hidden border border-line">
+      <RadiusLeafletMap lat={lat} lng={lng} radius={radius} />
+    </div>
+  );
+}
+
+// One search bar for everything: countries, cities, local areas, PINs, and any
+// landmark (metro, college, mall). Countries become a plain target; everything
+// else becomes a radius location with a slider + map.
+function LocationPicker({ locations, setLocations }: { locations: LocationItem[]; setLocations: Dispatch<SetStateAction<LocationItem[]>> }) {
   const [q, setQ] = useState("");
-  const [results, setResults] = useState<{ name: string; context: string; lat: number; lng: number }[]>([]);
+  const [results, setResults] = useState<GeoResult[]>([]);
   const [searching, setSearching] = useState(false);
   useEffect(() => {
     if (q.trim().length < 3) { setResults([]); return; }
     const t = setTimeout(() => {
       setSearching(true);
       fetch(`/api/admin/meta/search?kind=place&q=${encodeURIComponent(q.trim())}`).then(r => r.json()).then(d => setResults(d.results ?? [])).catch(() => {}).finally(() => setSearching(false));
-    }, 500);
+    }, 450);
     return () => clearTimeout(t);
   }, [q]);
-  const addPin = (r: { name: string; context: string; lat: number; lng: number }) => {
-    const id = `${r.lat.toFixed(4)},${r.lng.toFixed(4)}`;
-    setPins(ps => ps.some(p => p.id === id) ? ps : [...ps, { id, name: r.name, context: r.context, lat: r.lat, lng: r.lng, radius: 10 }]);
+
+  const pick = (r: GeoResult) => {
+    const isCountry = r.type === "country";
+    const item: LocationItem = isCountry
+      ? { id: `country:${r.countryCode ?? r.name}`, kind: "country", name: r.name, countryCode: r.countryCode }
+      : { id: `radius:${r.lat.toFixed(4)},${r.lng.toFixed(4)}`, kind: "radius", name: r.name, context: r.context, lat: r.lat, lng: r.lng, radius: 10 };
+    setLocations(ls => {
+      if (ls.some(l => l.id === item.id)) return ls;
+      // Adding a specific radius area? Drop the default whole-country target so
+      // you don't accidentally end up targeting the entire country + the area.
+      const base = (item.kind === "radius" && ls.length === 1 && ls[0].id === DEFAULT_LOCATION.id) ? [] : ls;
+      return [...base, item];
+    });
     setQ(""); setResults([]);
   };
+  const remove = (id: string) => setLocations(ls => ls.filter(l => l.id !== id));
+  const setRadius = (id: string, radius: number) => setLocations(ls => ls.map(l => l.id === id ? { ...l, radius } : l));
+
+  const radiusItems = locations.filter(l => l.kind === "radius");
+  const countryItems = locations.filter(l => l.kind === "country");
+
   return (
     <div className="space-y-2">
+      {/* chips */}
+      {locations.length > 0 && (
+        <div className="flex gap-1.5 flex-wrap">
+          {countryItems.map(l => (
+            <span key={l.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold">
+              {l.name}<span className="font-normal text-brand-700/60">· Country</span>
+              <button onClick={() => remove(l.id)} className="text-brand-700/50 hover:text-red-500">×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      {/* single search */}
       <div className="relative">
         <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-        <input className={`${inp} w-full pl-8`} placeholder="Search any place — e.g. Saket Metro, IIT Delhi, Phoenix Mall…" value={q} onChange={e => setQ(e.target.value)} />
+        <input className={`${inp} w-full pl-8`} placeholder="Search a country, city, local area, PIN, or any place (e.g. Saket, IIT Delhi, Phoenix Mall)…" value={q} onChange={e => setQ(e.target.value)} />
         {searching && <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />}
       </div>
       {results.length > 0 && (
-        <div className="border border-line rounded-control divide-y divide-line max-h-44 overflow-y-auto bg-white">
+        <div className="border border-line rounded-control divide-y divide-line max-h-52 overflow-y-auto bg-white">
           {results.map((r, i) => (
-            <button key={i} onClick={() => addPin(r)} className="w-full text-left px-3 py-1.5 hover:bg-canvas">
-              <p className="text-xs font-semibold text-ink-900">{r.name}</p>
-              {r.context && <p className="text-[10px] text-slate-400 leading-tight">{r.context}</p>}
+            <button key={i} onClick={() => pick(r)} className="w-full text-left px-3 py-1.5 hover:bg-canvas flex items-center gap-2">
+              {r.type === "country" ? <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" /> : <MapPin className="w-3.5 h-3.5 text-brand-600 shrink-0" />}
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-ink-900 truncate">{r.name} <span className="font-normal text-[10px] text-slate-400">{r.type === "country" ? "Country" : "+ radius"}</span></p>
+                {r.context && <p className="text-[10px] text-slate-400 leading-tight truncate">{r.context}</p>}
+              </div>
             </button>
           ))}
         </div>
       )}
-      {pins.map(pin => {
-        const dLat = pin.radius / 111;
-        const dLng = pin.radius / (111 * Math.max(0.2, Math.cos(pin.lat * Math.PI / 180)));
-        const bbox = `${pin.lng - dLng},${pin.lat - dLat},${pin.lng + dLng},${pin.lat + dLat}`;
-        return (
-          <div key={pin.id} className="rounded-control border border-line p-2.5 space-y-2">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-ink-900 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-brand-700 shrink-0" /> {pin.name}</p>
-                {pin.context && <p className="text-[10px] text-slate-400 truncate">{pin.context}</p>}
-              </div>
-              <button onClick={() => setPins(ps => ps.filter(p => p.id !== pin.id))} className="text-[11px] font-bold text-red-500 hover:text-red-600 shrink-0">Remove</button>
+
+      {/* radius areas — each with slider + coverage map */}
+      {radiusItems.map(l => (
+        <div key={l.id} className="rounded-control border border-line p-2.5 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-ink-900 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-brand-700 shrink-0" /> {l.name}</p>
+              {l.context && <p className="text-[10px] text-slate-400 truncate">{l.context}</p>}
             </div>
-            <iframe title={pin.name} src={`https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${pin.lat},${pin.lng}`} className="w-full h-32 rounded-control border border-line" loading="lazy" />
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-ink-700 font-semibold whitespace-nowrap">Radius</span>
-              <input type="range" min={1} max={80} value={pin.radius} onChange={e => setPins(ps => ps.map(p => p.id === pin.id ? { ...p, radius: Number(e.target.value) } : p))} className="flex-1 accent-brand-700" />
-              <span className="text-brand-700 font-bold w-12 text-right">{pin.radius} km</span>
-            </div>
+            <button onClick={() => remove(l.id)} className="text-[11px] font-bold text-red-500 hover:text-red-600 shrink-0">Remove</button>
           </div>
-        );
-      })}
+          <RadiusMap lat={l.lat!} lng={l.lng!} radius={l.radius ?? 10} />
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-ink-700 font-semibold whitespace-nowrap">Radius</span>
+            <input type="range" min={1} max={80} value={l.radius ?? 10} onChange={e => setRadius(l.id, Number(e.target.value))} className="flex-1 accent-brand-700" />
+            <span className="text-brand-700 font-bold w-12 text-right">{l.radius ?? 10} km</span>
+          </div>
+        </div>
+      ))}
+
+      {countryItems.length > 0 && radiusItems.length > 0 && (
+        <p className="text-[11px] text-amber-600">You have a whole country and specific areas selected — Meta will target <b>both</b>. Remove the country to target only the pinned areas.</p>
+      )}
+      {locations.length === 0 && <p className="text-[11px] text-slate-400">Add at least one location.</p>}
     </div>
   );
 }
@@ -3961,8 +4013,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   const [endDate, setEndDate] = useState("");
   const [bidStrategy, setBidStrategy] = useState<typeof BID_STRATEGIES[number]["key"]>("LOWEST_COST_WITHOUT_CAP");
   const [bidAmount, setBidAmount] = useState("");
-  const [geo, setGeo] = useState<TargetItem[]>([{ key: "IN", name: "India", type: "country" }]);
-  const [pins, setPins] = useState<Pin[]>([]);
+  const [locations, setLocations] = useState<LocationItem[]>([DEFAULT_LOCATION]);
   const [flows, setFlows] = useState<{ id: string; name: string; active: boolean }[]>([]);
   const [flowId, setFlowId] = useState("");
   const [flowScope, setFlowScope] = useState<"campaign" | "ad">("campaign");
@@ -4056,15 +4107,8 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
           bidStrategy, bidAmount: bidNeedsAmount ? Number(bidAmount) : null,
           placements, publisherPlatforms: platforms, activate,
           targeting: {
-            countries: geo.filter(g => g.type === "country").map(g => g.key),
-            cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name, radius: g.radius })),
-            regions: geo.filter(g => g.type === "region").map(g => ({ key: g.key, name: g.name })),
-            zips: geo.filter(g => g.type === "zip").map(g => ({ key: g.key })),
-            neighborhoods: geo.filter(g => g.type === "neighborhood").map(g => ({ key: g.key })),
-            subcities: geo.filter(g => g.type === "subcity").map(g => ({ key: g.key })),
-            metros: geo.filter(g => g.type === "metro_area").map(g => ({ key: g.key })),
-            geoMarkets: geo.filter(g => g.type === "geo_market").map(g => ({ key: g.key })),
-            customLocations: pins.map(p => ({ lat: p.lat, lng: p.lng, radius: p.radius, name: p.name })),
+            countries: locations.filter(l => l.kind === "country").map(l => l.countryCode!).filter(Boolean),
+            customLocations: locations.filter(l => l.kind === "radius").map(l => ({ lat: l.lat!, lng: l.lng!, radius: l.radius ?? 10, name: l.name })),
             ageMin, ageMax,
             genders: gender === "men" ? [1] : gender === "women" ? [2] : [],
             interests: interests.map(i => ({ id: i.key, name: i.name })),
@@ -4119,7 +4163,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
 
   // Debounced audience-size estimate from Meta — shown on the audience step.
   useEffect(() => {
-    if (step !== 3 || geo.length === 0) { return; }
+    if (step !== 3 || locations.length === 0) { return; }
     const handle = setTimeout(async () => {
       setEstimateLoading(true); setEstimateErr(null);
       try {
@@ -4130,15 +4174,8 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
             websiteUrl: websiteUrl.trim() || null, pixelId: pixelId || null, conversionEvent: conversionEvent || null, leadFormId: leadFormId || null, ctaType,
             placements, publisherPlatforms: platforms,
             targeting: {
-              countries: geo.filter(g => g.type === "country").map(g => g.key),
-              cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name, radius: g.radius })),
-              regions: geo.filter(g => g.type === "region").map(g => ({ key: g.key, name: g.name })),
-              zips: geo.filter(g => g.type === "zip").map(g => ({ key: g.key })),
-              neighborhoods: geo.filter(g => g.type === "neighborhood").map(g => ({ key: g.key })),
-              subcities: geo.filter(g => g.type === "subcity").map(g => ({ key: g.key })),
-              metros: geo.filter(g => g.type === "metro_area").map(g => ({ key: g.key })),
-              geoMarkets: geo.filter(g => g.type === "geo_market").map(g => ({ key: g.key })),
-              customLocations: pins.map(p => ({ lat: p.lat, lng: p.lng, radius: p.radius, name: p.name })),
+              countries: locations.filter(l => l.kind === "country").map(l => l.countryCode!).filter(Boolean),
+              customLocations: locations.filter(l => l.kind === "radius").map(l => ({ lat: l.lat!, lng: l.lng!, radius: l.radius ?? 10, name: l.name })),
               ageMin, ageMax,
               genders: gender === "men" ? [1] : gender === "women" ? [2] : [],
               interests: interests.map(i => ({ id: i.key, name: i.name })),
@@ -4155,12 +4192,12 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
     }, 700);
     return () => clearTimeout(handle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, geo, pins, interests, languages, ageMin, ageMax, gender, advantage, includeAuds, excludeAuds, placements, platforms, objective, destination]);
+  }, [step, locations, interests, languages, ageMin, ageMax, gender, advantage, includeAuds, excludeAuds, placements, platforms, objective, destination]);
 
   const canNext =
     step === 1 ? name.trim().length > 0
     : step === 2 ? Number(budget) > 0 && (budgetType !== "lifetime" || !!endDate) && (!bidNeedsAmount || Number(bidAmount) > 0) && (destination !== "WEBSITE" || websiteUrl.trim().length > 0) && (destination !== "INSTANT_FORM" || !!leadFormId)
-    : step === 3 ? geo.length > 0
+    : step === 3 ? locations.length > 0
     : step === 4 ? primaryText.trim().length > 0 && headline.trim().length > 0
       && (creativeFormat !== "video" || !!videoId)
       && (creativeFormat !== "carousel" || (cards.length >= 2 && cards.every(c => c.imageHash && c.headline.trim().length > 0)))
@@ -4328,24 +4365,8 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
 
         {step === 3 && <>
           <div className={field}>
-            <p className={lbl}>Locations</p>
-            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, { ...x, radius: x.type === "city" ? 25 : undefined }])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search a country, city, local area, or PIN code… (e.g. Hauz Khas)" />
-            {geo.some(g => g.type === "city") && (
-              <div className="space-y-1 pt-0.5">
-                <p className="text-[11px] text-slate-400">Radius around each city (17–80 km)</p>
-                {geo.filter(g => g.type === "city").map(c => (
-                  <div key={c.key} className="flex items-center gap-2 text-xs">
-                    <span className="text-ink-700 font-semibold w-28 truncate">{c.name}</span>
-                    <input type="range" min={17} max={80} value={c.radius ?? 25} onChange={e => setGeo(g => g.map(x => x.key === c.key ? { ...x, radius: Number(e.target.value) } : x))} className="flex-1 accent-brand-700" />
-                    <span className="w-12 text-right font-bold text-ink-900">{c.radius ?? 25} km</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className={field}>
-            <p className={lbl}>Pin a radius on the map <span className="font-normal text-slate-400">(target any point — a metro, college, mall — with a km radius)</span></p>
-            <PinRadiusPicker pins={pins} setPins={setPins} />
+            <p className={lbl}>Locations <span className="font-normal text-slate-400">(search a place — pick a country, or any area to target a radius around it)</span></p>
+            <LocationPicker locations={locations} setLocations={setLocations} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className={field}>
@@ -4515,7 +4536,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
           <div className="bg-canvas rounded-control p-3 space-y-1 text-xs">
             <p><b className="text-ink-900">{name}</b> · {CONVERSION_LOCATIONS.find(c => c.key === destination)?.label}{destination === "WEBSITE" && pixelId ? ` (${PIXEL_EVENTS.find(e => e[0] === conversionEvent)?.[1]})` : ""}{specialCats.length ? ` · ${specialCats.length} special category` : ""}</p>
             <p className="text-slate-500">🎯 {OBJECTIVES.find(o => o.key === objective)?.label} · {budgetLevel === "campaign" ? "CBO" : "ABO"} · {sym}{budget} {budgetType === "lifetime" ? `total until ${endDate || "—"}` : "/day"} · {BID_STRATEGIES.find(b => b.key === bidStrategy)?.label}</p>
-            <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax} · {gender}{interests.length ? ` · ${interests.map(i => i.name).join(", ")}` : ""}{languages.length ? ` · ${languages.map(l => l.name).join(", ")}` : ""}{includeAuds.length ? ` · +${includeAuds.length} audience` : ""}{excludeAuds.length ? ` · −${excludeAuds.length} excluded` : ""}{advantage && !includeAuds.length ? " · Advantage+" : ""} · {placements === "manual" ? platforms.join(", ") : "auto placements"}</p>
+            <p className="text-slate-500">📍 {locations.map(l => l.kind === "radius" ? `${l.name} (${l.radius ?? 10}km)` : l.name).join(", ") || "—"} · age {ageMin}–{ageMax} · {gender}{interests.length ? ` · ${interests.map(i => i.name).join(", ")}` : ""}{languages.length ? ` · ${languages.map(l => l.name).join(", ")}` : ""}{includeAuds.length ? ` · +${includeAuds.length} audience` : ""}{excludeAuds.length ? ` · −${excludeAuds.length} excluded` : ""}{advantage && !includeAuds.length ? " · Advantage+" : ""} · {placements === "manual" ? platforms.join(", ") : "auto placements"}</p>
             <p className="text-slate-500">🖼 {creativeFormat === "video" ? (videoId ? `Video · ${videoName}` : "no video") : creativeFormat === "carousel" ? `Carousel · ${cards.filter(c => c.imageHash).length}/${cards.length} cards ready` : (imageHash ? imageName : "no image")} · “{headline}”{description ? ` · ${description}` : ""}</p>
             <p className="text-slate-500 line-clamp-2">{primaryText}</p>
           </div>
@@ -4561,7 +4582,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
     <aside className="hidden lg:block w-[380px] shrink-0 sticky top-2 space-y-3">
       {step === 3
         ? <AudienceDefinition estimate={estimate} loading={estimateLoading} err={estimateErr}
-            geo={geo} pins={pins} ageMin={ageMin} ageMax={ageMax} gender={gender} interests={interests} languages={languages}
+            locations={locations} ageMin={ageMin} ageMax={ageMax} gender={gender} interests={interests} languages={languages}
             includeAuds={includeAuds} excludeAuds={excludeAuds} advantage={advantage} />
         : <AdMockPreview placement={placement} setPlacement={setPlacement}
             format={creativeFormat} imageUrl={imagePreview} videoUrl={videoPreview}
@@ -4573,7 +4594,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
         <p className="text-xs text-ink-700"><b>Goal:</b> {perfGoal}</p>
         <p className="text-xs text-ink-700"><b>Sends to:</b> {CONVERSION_LOCATIONS.find(c => c.key === destination)?.label}{destination === "WEBSITE" && websiteUrl ? ` · ${websiteUrl}` : ""}</p>
         <p className="text-xs text-ink-700"><b>Budget:</b> {sym}{budget || "0"} {budgetType === "lifetime" ? "total" : "/day"} · {budgetLevel === "campaign" ? "CBO" : "ABO"}</p>
-        <p className="text-xs text-ink-700"><b>Audience:</b> {geo.map(g => g.name).join(", ") || "—"} · {ageMin}–{ageMax} · {gender}{advantage && !includeAuds.length ? " · Advantage+" : ""}</p>
+        <p className="text-xs text-ink-700"><b>Audience:</b> {locations.map(l => l.name).join(", ") || "—"} · {ageMin}–{ageMax} · {gender}{advantage && !includeAuds.length ? " · Advantage+" : ""}</p>
         <p className="text-[11px] text-slate-400 pt-1">Preview is an approximation — real rendering varies slightly by placement and device.</p>
       </div>
     </aside>
@@ -4582,23 +4603,30 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
 }
 
 // ── Audience definition — Meta's narrow↔broad gauge + live size estimate ──────
-function AudienceDefinition({ estimate, loading, err, geo, pins = [], ageMin, ageMax, gender, interests, languages, includeAuds, excludeAuds, advantage }: {
+function AudienceDefinition({ estimate, loading, err, locations, ageMin, ageMax, gender, interests, languages, includeAuds, excludeAuds, advantage }: {
   estimate: { lower?: number; upper?: number } | null; loading?: boolean; err?: string | null;
-  geo: TargetItem[]; pins?: Pin[]; ageMin: number; ageMax: number; gender: string; interests: TargetItem[]; languages: TargetItem[];
+  locations: LocationItem[]; ageMin: number; ageMax: number; gender: string; interests: TargetItem[]; languages: TargetItem[];
   includeAuds: string[]; excludeAuds: string[]; advantage: boolean;
 }) {
   const fmt = (n?: number) => n == null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}K` : String(n);
-  // Narrowness heuristic: more constraints → narrower. 0 (broad) … 1 (narrow).
-  const narrowness = Math.min(1, (interests.length ? 0.3 : 0) + (gender !== "all" ? 0.15 : 0) + (geo.some(g => g.type === "city") ? 0.2 : 0) + (ageMax - ageMin < 20 ? 0.15 : 0) + (includeAuds.length ? 0.3 : 0) + (languages.length ? 0.1 : 0));
-  const broad = narrowness < 0.34;
-  const pos = `${Math.round((1 - narrowness) * 100)}%`;
+  // Broadness drives the gauge. Prefer the real estimate (audience size on a log
+  // scale: ~30k → narrow, ~30M → broad); fall back to a constraint heuristic.
+  const mid = estimate && (estimate.lower != null || estimate.upper != null)
+    ? ((estimate.lower ?? estimate.upper ?? 0) + (estimate.upper ?? estimate.lower ?? 0)) / 2
+    : null;
+  const heuristicNarrow = Math.min(1, (interests.length ? 0.3 : 0) + (gender !== "all" ? 0.15 : 0) + (locations.some(l => l.kind === "radius") ? 0.25 : 0) + (ageMax - ageMin < 20 ? 0.15 : 0) + (includeAuds.length ? 0.3 : 0) + (languages.length ? 0.1 : 0));
+  const broadness = mid && mid > 0
+    ? Math.min(1, Math.max(0, (Math.log10(mid) - 4.3) / 3.2))   // 10^4.3≈20k narrow … 10^7.5≈32M broad
+    : 1 - heuristicNarrow;
+  const tier = broadness > 0.62 ? "broad" : broadness < 0.3 ? "specific" : "defined";
+  const pos = `${Math.round(broadness * 100)}%`;
   return (
     <div className="bg-white rounded-card border border-line p-4 space-y-3">
       <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5">Audience definition {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}</p>
-      <p className="text-xs text-ink-700">Your audience is <b>{narrowness > 0.66 ? "specific" : broad ? "broad" : "defined"}</b>.</p>
+      <p className="text-xs text-ink-700">Your audience is <b>{tier}</b>.</p>
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        {broad ? "Broad audiences let Meta find the people most likely to respond — usually a lower cost per result for cold prospecting."
-          : narrowness > 0.66 ? "A tight audience can raise cost per result and slow learning. Loosen interests or widen age/geo if delivery stalls."
+        {tier === "broad" ? "Broad audiences let Meta find the people most likely to respond — usually a lower cost per result for cold prospecting."
+          : tier === "specific" ? "A tight audience can raise cost per result and slow learning. Widen the radius / age, or remove some filters if delivery stalls."
           : "A balanced audience — enough signal for Meta to optimise without over-restricting reach."}
       </p>
       {/* gauge */}
@@ -4615,8 +4643,8 @@ function AudienceDefinition({ estimate, loading, err, geo, pins = [], ageMin, ag
       </div>
 
       <div className="border-t border-line pt-2.5 space-y-0.5 text-[11px] text-slate-500">
-        <p>📍 {geo.map(g => g.name).join(", ") || "India"}</p>
-        {pins.length > 0 && <p>🧭 {pins.map(p => `${p.name} (${p.radius}km)`).join(", ")}</p>}
+        <p>📍 {locations.filter(l => l.kind === "country").map(l => l.name).join(", ") || "—"}</p>
+        {locations.some(l => l.kind === "radius") && <p>🧭 {locations.filter(l => l.kind === "radius").map(l => `${l.name} (${l.radius ?? 10}km)`).join(", ")}</p>}
         <p>👤 Age {ageMin}–{ageMax} · {gender}{languages.length ? ` · ${languages.map(l => l.name).join(", ")}` : ""}</p>
         {interests.length > 0 && <p>🎯 {interests.map(i => i.name).join(", ")}</p>}
         {includeAuds.length > 0 && <p>➕ {includeAuds.length} custom audience{includeAuds.length > 1 ? "s" : ""}</p>}
