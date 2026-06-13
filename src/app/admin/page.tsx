@@ -3543,9 +3543,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [budgetEdit, setBudgetEdit] = useState<{ id: string; value: string } | null>(null);
   const [isAdmin, setIsAdmin] = useState(true);
   const [showWizard, setShowWizard] = useState(false);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [drill, setDrill] = useState<AdsDrill | null>(null);
-  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [detail, setDetail] = useState<{ level: "campaign" | "adset" | "ad"; id: string; name: string } | null>(null);
   const [pageInput, setPageInput] = useState("");
   const [blocked, setBlocked] = useState(false);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
@@ -3572,26 +3570,8 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     setBusy(campaignId); setMsg(null);
     try {
       const d = await fetch("/api/admin/meta/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ campaignId, action, dailyBudget }) }).then(r => r.json());
-      if (d.error) setMsg(d.error);
-      else { load(); if (expanded) openDrill(expanded, true); }
+      if (d.error) setMsg(d.error); else load();
     } finally { setBusy(""); setBudgetEdit(null); }
-  }
-
-  async function openDrill(campaignId: string, keepOpen = false) {
-    if (expanded === campaignId && !keepOpen) { setExpanded(null); setDrill(null); return; }
-    setExpanded(campaignId); setDrill(null);
-    try {
-      const d = await fetch(`/api/admin/meta/drill?campaignId=${campaignId}&preset=${preset}`).then(r => r.json());
-      setDrill({ adsets: d.adsets ?? [], ads: d.ads ?? [] });
-      if (d.error) setMsg(d.error);
-    } catch { setDrill({ adsets: [], ads: [] }); }
-  }
-
-  async function showPreview(adId: string) {
-    setPreviewHtml("loading");
-    const d = await fetch(`/api/admin/meta/preview?adId=${adId}`).then(r => r.json()).catch(() => ({ error: "failed" }));
-    setPreviewHtml(d.html ?? null);
-    if (d.error) { setMsg(d.error); setPreviewHtml(null); }
   }
 
   const cur = data?.account?.currency ?? "";
@@ -3603,57 +3583,6 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const leadsTotal = (data?.attribution ?? []).reduce((n, a) => n + a.leads, 0);
   const statusPill = (s: string) =>
     s === "ACTIVE" ? "bg-brand-100 text-brand-700" : s === "PAUSED" ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-700";
-
-  // One scannable row for an ad set or ad: name + status + actions on top,
-  // a spend-share bar, then labeled funnel tiles ending in cost-per-result.
-  type DrillNode = { id: string; name: string; effectiveStatus: string; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number; thumbnailUrl?: string | null; dailyBudget?: number | null; optimizationGoal?: string };
-  function nodeRow(n: DrillNode, kind: "adset" | "ad", maxSpend: number) {
-    const costPerResult = n.conversations > 0 ? { label: "per chat", value: money(n.spend / n.conversations) }
-      : n.clicks > 0 ? { label: "per click", value: money(n.spend / n.clicks) }
-      : { label: "no results", value: "—" };
-    // Money spent with nothing to show for it → quietly flag for review.
-    const wasteful = n.effectiveStatus === "ACTIVE" && n.spend > 100 && n.conversations === 0 && n.clicks === 0;
-    const tile = (label: string, value: React.ReactNode, strong?: boolean) => (
-      <div className="text-center">
-        <p className={`text-xs font-bold ${strong ? "text-ink-900" : "text-ink-700"}`}>{value}</p>
-        <p className="text-[9px] text-slate-400 font-semibold uppercase tracking-wide">{label}</p>
-      </div>
-    );
-    return (
-      <div key={n.id} className={`rounded-control border px-3 py-2.5 ${wasteful ? "border-amber-200 bg-amber-50/40" : "border-line bg-white"}`}>
-        <div className="flex items-center gap-2">
-          {kind === "ad" && (n.thumbnailUrl
-            // eslint-disable-next-line @next/next/no-img-element
-            ? <img src={n.thumbnailUrl} alt="" className="w-7 h-7 rounded object-cover shrink-0" />
-            : <div className="w-7 h-7 rounded bg-canvas shrink-0" />)}
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-ink-900 truncate">{n.name}</p>
-            {kind === "adset" && <p className="text-[10px] text-slate-400 truncate">{n.optimizationGoal}{n.dailyBudget != null ? ` · ${money(n.dailyBudget)}/day` : ""}</p>}
-          </div>
-          {wasteful && <span className="text-[9px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full shrink-0">REVIEW</span>}
-          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusPill(n.effectiveStatus)}`}>{n.effectiveStatus}</span>
-          {kind === "ad" && <button onClick={() => showPreview(n.id)} className="text-[11px] font-bold text-brand-700 hover:underline shrink-0">Preview</button>}
-          {kind === "adset" && isAdmin && (budgetEdit?.id === n.id
-            ? <span className="flex items-center gap-1 shrink-0">
-                <input className="border border-line rounded-control px-1.5 py-0.5 w-16 text-xs bg-white" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: n.id, value: e.target.value })}
-                  onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(n.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} />
-                <button disabled={busy === n.id} onClick={() => Number(budgetEdit.value) > 0 && act(n.id, "budget", Number(budgetEdit.value))} className="text-[11px] font-bold text-brand-700">Save</button>
-              </span>
-            : n.dailyBudget != null && <button onClick={() => setBudgetEdit({ id: n.id, value: String(n.dailyBudget) })} className="text-[11px] font-bold text-brand-700 hover:underline shrink-0">budget</button>)}
-          {isAdmin && <button disabled={busy === n.id} onClick={() => act(n.id, n.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="text-[11px] font-bold text-ink-600 hover:text-brand-700 shrink-0">{n.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
-        </div>
-        {/* spend-share bar */}
-        <div className="h-1 rounded-full bg-canvas overflow-hidden my-2"><div className="h-full rounded-full bg-brand-400" style={{ width: `${maxSpend > 0 ? Math.max(3, (n.spend / maxSpend) * 100) : 0}%` }} /></div>
-        <div className="grid grid-cols-5 gap-1">
-          {tile("spend", money(n.spend), true)}
-          {tile("clicks", n.clicks.toLocaleString())}
-          {tile("CTR", n.ctr ? `${Number(n.ctr).toFixed(1)}%` : "—")}
-          {tile("chats", n.conversations.toLocaleString())}
-          {tile(costPerResult.label, costPerResult.value, true)}
-        </div>
-      </div>
-    );
-  }
 
   // ── Request blocked client-side (almost always an ad blocker) ──
   if (blocked) {
@@ -3756,7 +3685,11 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
       )}
       {data?.error && <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">Meta error while loading campaigns: {data.error}</div>}
 
-      {!data ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : <>
+      {detail ? (
+        <AdNodeDetail node={detail} preset={preset} currency={cur} isAdmin={isAdmin}
+          onBack={() => setDetail(null)}
+          onOpen={(level, id, name) => setDetail({ level, id, name })} />
+      ) : !data ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : <>
       <div className="grid grid-cols-4 gap-3">
         {[
           { label: "Spend", value: money(totals.spend) },
@@ -3772,7 +3705,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </div>
 
       <section className="space-y-2">
-        <p className="text-xs font-bold text-slate-400 uppercase">Campaigns</p>
+        <p className="text-xs font-bold text-slate-400 uppercase">Campaigns — click any card for full analytics</p>
         {data.campaigns.map(c => (
           <div key={c.id} className="bg-white rounded-card border border-line p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-3">
@@ -3786,20 +3719,20 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   ? <button disabled={busy === c.id} onClick={() => act(c.id, "pause")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50">Pause</button>
                   : c.effectiveStatus === "PAUSED" && <button disabled={busy === c.id} onClick={() => act(c.id, "resume")} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Resume</button>)}
                 {isAdmin && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={() => { if (confirm(`Duplicate "${c.name}"? The copy is created PAUSED.`)) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
-                <button onClick={() => openDrill(c.id)} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas">{expanded === c.id ? "Hide" : "Details"}</button>
+                <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="px-3 py-1 rounded-lg bg-ink-950 text-white text-[11px] font-bold">Open</button>
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-2 text-center">
+            <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="w-full grid grid-cols-4 gap-2 text-center">
               {[
                 ["Spend", money(c.spend)], ["CPC", c.cpc ? money(c.cpc) : "—"],
                 ["CTR", c.ctr ? `${Number(c.ctr).toFixed(2)}%` : "—"], ["Chats", c.conversations.toLocaleString()],
               ].map(([l, v]) => (
-                <div key={l} className="bg-canvas rounded-control py-1.5">
+                <div key={l} className="bg-canvas rounded-control py-1.5 hover:bg-brand-50">
                   <p className="text-sm font-bold text-ink-900">{v}</p>
                   <p className="text-[10px] text-slate-400 font-semibold">{l}</p>
                 </div>
               ))}
-            </div>
+            </button>
             {isAdmin && (
               <div className="flex items-center gap-2 text-[11px] text-slate-500">
                 Daily budget:
@@ -3816,25 +3749,6 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
                     {c.dailyBudget != null && <button onClick={() => setBudgetEdit({ id: c.id, value: String(c.dailyBudget) })} className="font-bold text-brand-700 hover:underline">change</button>}
                   </>
                 )}
-              </div>
-            )}
-
-            {expanded === c.id && (
-              <div className="border-t border-line pt-2.5 space-y-2">
-                {!drill ? railLoading : (() => {
-                  const sets = [...drill.adsets].sort((a, b) => b.spend - a.spend);
-                  const ads = [...drill.ads].sort((a, b) => b.spend - a.spend);
-                  const maxSetSpend = Math.max(0, ...sets.map(s => s.spend));
-                  const maxAdSpend = Math.max(0, ...ads.map(a => a.spend));
-                  return <>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase">Ad sets — audience &amp; budget · most spend first</p>
-                    {sets.map(s => nodeRow(s, "adset", maxSetSpend))}
-                    {sets.length === 0 && <p className="text-[11px] text-slate-400">No ad sets.</p>}
-                    <p className="text-[10px] font-bold text-slate-400 uppercase pt-1">Ads — creatives · most spend first</p>
-                    {ads.map(a => nodeRow(a, "ad", maxAdSpend))}
-                    {ads.length === 0 && <p className="text-[11px] text-slate-400">No ads.</p>}
-                  </>;
-                })()}
               </div>
             )}
           </div>
@@ -3869,17 +3783,6 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
       <AdRulesPanel campaigns={data.campaigns.map(x => ({ id: x.id, name: x.name }))} isAdmin={isAdmin} currency={cur} />
       </>}
 
-      {previewHtml && (
-        <div className="fixed inset-0 bg-ink-950/40 z-50 flex items-center justify-center p-6" onClick={() => setPreviewHtml(null)}>
-          <div className="bg-white rounded-card p-4 max-h-[85vh] overflow-auto" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-bold text-slate-400 uppercase">Ad preview</p>
-              <button onClick={() => setPreviewHtml(null)} className="p-1 text-ink-400 hover:text-ink-900"><X className="w-4 h-4" /></button>
-            </div>
-            {previewHtml === "loading" ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : <div dangerouslySetInnerHTML={{ __html: previewHtml }} />}
-          </div>
-        </div>
-      )}
       {showWizard && <CreateAdWizard currency={cur} hasPage={!!data?.pageId} onClose={() => setShowWizard(false)} onCreated={() => { setShowWizard(false); setData(null); load(); }} />}
     </div>
     <AdsRail leads={leadsTotal} chats={totals.conversations} spend={totals.spend ? money(totals.spend) : null} />
@@ -4103,6 +4006,205 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
               </button>}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ── Dedicated ad detail view — full Meta analytics for one node + child cards ──
+type NodeFull = {
+  id: string; name: string; effectiveStatus: string; level: "campaign" | "adset" | "ad";
+  objective: string | null; dailyBudget: number | null; thumbnailUrl: string | null;
+  dateStart: string | null; dateStop: string | null;
+  spend: number; impressions: number; reach: number; frequency: number;
+  clicks: number; uniqueClicks: number; linkClicks: number; ctr: number; cpc: number; cpm: number; cpp: number;
+  conversations: number; costPerConversation: number | null;
+  actions: { type: string; value: number }[]; costPerAction: { type: string; value: number }[];
+};
+type ChildRow = { id: string; name: string; effectiveStatus: string; thumbnailUrl?: string | null; dailyBudget?: number | null; optimizationGoal?: string; spend: number; clicks: number; ctr: number; conversations: number };
+
+const ACTION_LABELS_META: Record<string, string> = {
+  link_click: "Link clicks", landing_page_view: "Landing page views", post_engagement: "Post engagement",
+  page_engagement: "Page engagement", post_reaction: "Reactions", comment: "Comments", onsite_conversion_post_save: "Saves",
+  video_view: "Video views", lead: "Leads", purchase: "Purchases", "onsite_conversion.messaging_conversation_started_7d": "WhatsApp conversations",
+  messaging_conversation_started_7d: "WhatsApp conversations", "onsite_conversion.messaging_first_reply": "WhatsApp first replies",
+};
+function humanizeAction(t: string): string {
+  return ACTION_LABELS_META[t] ?? t.replace(/^onsite_conversion\./, "").replace(/_/g, " ").replace(/\b\w/g, m => m.toUpperCase());
+}
+
+function AdNodeDetail({ node, preset, currency, isAdmin, onBack, onOpen }: {
+  node: { level: "campaign" | "adset" | "ad"; id: string; name: string };
+  preset: "today" | "last_7d" | "last_30d"; currency: string; isAdmin: boolean;
+  onBack: () => void; onOpen: (level: "campaign" | "adset" | "ad", id: string, name: string) => void;
+}) {
+  const [full, setFull] = useState<NodeFull | null>(null);
+  const [adsets, setAdsets] = useState<ChildRow[]>([]);
+  const [ads, setAds] = useState<ChildRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const [budgetEdit, setBudgetEdit] = useState<{ id: string; value: string } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const money = (n: number) => `${currency === "INR" ? "₹" : currency ? currency + " " : ""}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+
+  const load = useCallback(() => {
+    setLoading(true);
+    fetch(`/api/admin/meta/node?id=${node.id}&level=${node.level}&preset=${preset}`).then(r => r.json())
+      .then(d => { if (d.error) setErr(d.error); else { setFull(d.node); setAdsets(d.adsets ?? []); setAds(d.ads ?? []); } })
+      .catch(() => setErr("Could not load — an ad blocker may be active."))
+      .finally(() => setLoading(false));
+  }, [node.id, node.level, preset]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (node.level === "ad") fetch(`/api/admin/meta/preview?adId=${node.id}`).then(r => r.json()).then(d => setPreview(d.html ?? null)).catch(() => {}); }, [node.id, node.level]);
+
+  async function act(id: string, action: "pause" | "resume" | "budget" | "duplicate", dailyBudget?: number) {
+    setBusy(id);
+    try {
+      const d = await fetch("/api/admin/meta/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ campaignId: id, action, dailyBudget }) }).then(r => r.json());
+      if (d.error) setErr(d.error); else load();
+    } finally { setBusy(""); setBudgetEdit(null); }
+  }
+
+  const statusPill = (s: string) => s === "ACTIVE" ? "bg-brand-100 text-brand-700" : s === "PAUSED" ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-700";
+  const levelLabel = node.level === "campaign" ? "Campaign" : node.level === "adset" ? "Ad set" : "Ad";
+  const childLevel: "adset" | "ad" = node.level === "campaign" ? "adset" : "ad";
+
+  // The metric tiles — everything Meta reports, grouped reach → clicks → cost.
+  const tiles: { label: string; value: string; hint?: string }[] = full ? [
+    { label: "Amount spent", value: money(full.spend) },
+    { label: "Impressions", value: full.impressions.toLocaleString() },
+    { label: "Reach", value: full.reach.toLocaleString(), hint: "unique people" },
+    { label: "Frequency", value: full.frequency ? full.frequency.toFixed(2) : "—", hint: "times each saw it" },
+    { label: "Clicks (all)", value: full.clicks.toLocaleString() },
+    { label: "Link clicks", value: full.linkClicks.toLocaleString() },
+    { label: "Unique clicks", value: full.uniqueClicks.toLocaleString() },
+    { label: "CTR", value: full.ctr ? `${full.ctr.toFixed(2)}%` : "—", hint: "click-through rate" },
+    { label: "CPC", value: full.cpc ? money(full.cpc) : "—", hint: "per click" },
+    { label: "CPM", value: full.cpm ? money(full.cpm) : "—", hint: "per 1,000 impressions" },
+    { label: "WhatsApp chats", value: full.conversations.toLocaleString() },
+    { label: "Cost / chat", value: full.costPerConversation != null ? money(full.costPerConversation) : (full.conversations ? money(full.spend / full.conversations) : "—") },
+  ] : [];
+
+  const childCard = (c: ChildRow, kind: "adset" | "ad") => {
+    const cpr = c.conversations > 0 ? { l: "per chat", v: money(c.spend / c.conversations) } : c.clicks > 0 ? { l: "per click", v: money(c.spend / c.clicks) } : { l: "results", v: "—" };
+    const wasteful = c.effectiveStatus === "ACTIVE" && c.spend > 100 && c.conversations === 0 && c.clicks === 0;
+    return (
+      <div key={c.id} className={`rounded-card border p-3 text-left transition-colors ${wasteful ? "border-amber-200 bg-amber-50/40" : "border-line bg-white hover:border-brand-400"}`}>
+        <button onClick={() => onOpen(kind, c.id, c.name)} className="w-full text-left">
+          <div className="flex items-center gap-2 mb-2">
+            {kind === "ad" && (c.thumbnailUrl
+              // eslint-disable-next-line @next/next/no-img-element
+              ? <img src={c.thumbnailUrl} alt="" className="w-7 h-7 rounded object-cover shrink-0" />
+              : <div className="w-7 h-7 rounded bg-canvas shrink-0" />)}
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold text-ink-900 truncate">{c.name}</p>
+              {kind === "adset" && <p className="text-[10px] text-slate-400 truncate">{c.optimizationGoal}{c.dailyBudget != null ? ` · ${money(c.dailyBudget)}/day` : ""}</p>}
+            </div>
+            {wasteful && <span className="text-[9px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full shrink-0">REVIEW</span>}
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusPill(c.effectiveStatus)}`}>{c.effectiveStatus}</span>
+          </div>
+          <div className="grid grid-cols-4 gap-1 text-center">
+            {[["spend", money(c.spend)], ["clicks", c.clicks.toLocaleString()], ["chats", c.conversations.toLocaleString()], [cpr.l, cpr.v]].map(([l, v]) => (
+              <div key={l} className="bg-canvas rounded-control py-1">
+                <p className="text-xs font-bold text-ink-900">{v}</p>
+                <p className="text-[9px] text-slate-400 font-semibold uppercase">{l}</p>
+              </div>
+            ))}
+          </div>
+        </button>
+        {isAdmin && (
+          <div className="flex items-center gap-3 mt-2 pt-2 border-t border-line text-[11px]">
+            <button disabled={busy === c.id} onClick={() => act(c.id, c.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="font-bold text-ink-600 hover:text-brand-700">{c.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>
+            {kind === "adset" && c.dailyBudget != null && (budgetEdit?.id === c.id
+              ? <span className="flex items-center gap-1"><input className="border border-line rounded-control px-1.5 py-0.5 w-16 bg-white" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: c.id, value: e.target.value })} onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(c.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} /><button onClick={() => Number(budgetEdit.value) > 0 && act(c.id, "budget", Number(budgetEdit.value))} className="font-bold text-brand-700">Save</button></span>
+              : <button onClick={() => setBudgetEdit({ id: c.id, value: String(c.dailyBudget) })} className="font-bold text-brand-700 hover:underline">budget</button>)}
+            <span className="text-slate-300">·</span>
+            <button onClick={() => onOpen(kind, c.id, c.name)} className="font-bold text-brand-700 hover:underline">Open →</button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      <button onClick={onBack} className="text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-1.5 transition-all"><ArrowLeft className="w-3.5 h-3.5" /> Back to campaigns</button>
+
+      {err && <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">{err}</div>}
+
+      {loading && !full ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : full && (
+        <>
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold text-slate-400 uppercase">{levelLabel}{full.objective ? ` · ${full.objective.toLowerCase().replace(/_/g, " ")}` : ""}</p>
+              <h3 className="text-lg font-extrabold text-ink-900">{full.name}</h3>
+              <p className="text-[11px] text-slate-400">{full.dateStart && full.dateStop ? `${full.dateStart} → ${full.dateStop}` : ""}{full.dailyBudget != null ? ` · ${money(full.dailyBudget)}/day` : ""}</p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${statusPill(full.effectiveStatus)}`}>{full.effectiveStatus}</span>
+              {isAdmin && <button disabled={busy === full.id} onClick={() => act(full.id, full.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas">{full.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
+              {isAdmin && node.level === "campaign" && <button disabled={busy === full.id} onClick={() => { if (confirm(`Duplicate "${full.name}"? The copy is created PAUSED.`)) act(full.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas"><Copy className="w-3 h-3" /></button>}
+            </div>
+          </div>
+
+          {/* Full metric grid */}
+          <div className="grid grid-cols-4 gap-2">
+            {tiles.map(t => (
+              <div key={t.label} className="bg-white border border-line rounded-card p-3">
+                <p className="text-base font-extrabold text-ink-900 truncate">{t.value}</p>
+                <p className="text-[10px] text-slate-500 font-semibold">{t.label}</p>
+                {t.hint && <p className="text-[9px] text-slate-400">{t.hint}</p>}
+              </div>
+            ))}
+          </div>
+
+          {/* All actions Meta tracked */}
+          {full.actions.length > 0 && (
+            <section className="bg-white rounded-card border border-line p-4">
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-2">All results Meta tracked</p>
+              <div className="divide-y divide-line">
+                <div className="grid grid-cols-[1fr_5rem_6rem] gap-2 py-1 text-[10px] font-bold text-slate-400 uppercase"><span>Action</span><span className="text-right">Count</span><span className="text-right">Cost each</span></div>
+                {full.actions.map(a => {
+                  const cost = full.costPerAction.find(c => c.type === a.type)?.value;
+                  return (
+                    <div key={a.type} className="grid grid-cols-[1fr_5rem_6rem] gap-2 py-1.5 text-sm">
+                      <span className="text-ink-900 truncate">{humanizeAction(a.type)}</span>
+                      <span className="text-right font-semibold">{a.value.toLocaleString()}</span>
+                      <span className="text-right text-slate-500">{cost != null ? money(cost) : "—"}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Ad preview (ad level) */}
+          {node.level === "ad" && (
+            <section className="bg-white rounded-card border border-line p-4">
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-2">Ad preview</p>
+              {preview ? <div className="overflow-auto" dangerouslySetInnerHTML={{ __html: preview }} /> : <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
+            </section>
+          )}
+
+          {/* Child cards */}
+          {node.level !== "ad" && (
+            <>
+              {node.level === "campaign" && (
+                <section className="space-y-2">
+                  <p className="text-[11px] font-bold text-slate-400 uppercase">Ad sets ({adsets.length}) — click to drill in</p>
+                  <div className="grid grid-cols-2 gap-2">{[...adsets].sort((a, b) => b.spend - a.spend).map(s => childCard(s, "adset"))}</div>
+                  {adsets.length === 0 && <p className="text-[11px] text-slate-400">No ad sets.</p>}
+                </section>
+              )}
+              <section className="space-y-2">
+                <p className="text-[11px] font-bold text-slate-400 uppercase">Ads ({ads.length}) — click to drill in</p>
+                <div className="grid grid-cols-2 gap-2">{[...ads].sort((a, b) => b.spend - a.spend).map(a => childCard(a, "ad"))}</div>
+                {ads.length === 0 && <p className="text-[11px] text-slate-400">No ads.</p>}
+              </section>
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }

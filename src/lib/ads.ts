@@ -180,6 +180,77 @@ export async function listAds(campaignId: string, preset: DatePreset): Promise<{
   };
 }
 
+// ── Full single-node analytics (campaign / ad set / ad detail view) ───────────
+export interface NodeInsights {
+  id: string;
+  name: string;
+  effectiveStatus: string;
+  level: "campaign" | "adset" | "ad";
+  objective: string | null;
+  dailyBudget: number | null;
+  thumbnailUrl: string | null;
+  dateStart: string | null;
+  dateStop: string | null;
+  // core delivery
+  spend: number; impressions: number; reach: number; frequency: number;
+  // clicks
+  clicks: number; uniqueClicks: number; linkClicks: number; ctr: number; cpc: number; cpm: number; cpp: number;
+  // messaging
+  conversations: number; costPerConversation: number | null;
+  // full action + cost breakdowns (everything Meta reports)
+  actions: { type: string; value: number }[];
+  costPerAction: { type: string; value: number }[];
+}
+
+const INSIGHT_FIELDS = "spend,impressions,reach,frequency,clicks,unique_clicks,inline_link_clicks,ctr,cpc,cpm,cpp,actions,cost_per_action_type,date_start,date_stop";
+
+function num(v: unknown): number { return Number(v ?? 0) || 0; }
+
+export async function getNodeInsights(nodeId: string, level: NodeInsights["level"], preset: DatePreset): Promise<{ ok: boolean; node?: NodeInsights; error?: string }> {
+  const extra = level === "campaign" ? ",objective,daily_budget" : level === "adset" ? ",daily_budget,optimization_goal" : ",creative{thumbnail_url}";
+  const r = await graphGet(nodeId, { fields: `name,effective_status${extra},insights.date_preset(${preset}){${INSIGHT_FIELDS}}` });
+  if (!r.ok || !r.data) return { ok: false, error: r.error };
+  const d = r.data;
+  const ins = ((d.insights as Record<string, unknown>)?.data as Record<string, unknown>[])?.[0] ?? {};
+  const actions = ((ins.actions as { action_type: string; value: string }[]) ?? []).map(a => ({ type: a.action_type, value: num(a.value) }));
+  const costs = ((ins.cost_per_action_type as { action_type: string; value: string }[]) ?? []).map(a => ({ type: a.action_type, value: num(a.value) }));
+  const conv = actions.find(a => a.type.includes("messaging_conversation_started"))?.value ?? 0;
+  const costConv = costs.find(a => a.type.includes("messaging_conversation_started"))?.value ?? null;
+  return {
+    ok: true,
+    node: {
+      id: nodeId,
+      name: (d.name as string) ?? "",
+      effectiveStatus: (d.effective_status as string) ?? "UNKNOWN",
+      level,
+      objective: ((d.objective as string) ?? "").replace(/^OUTCOME_/, "") || null,
+      dailyBudget: d.daily_budget ? num(d.daily_budget) / 100 : null,
+      thumbnailUrl: ((d.creative as Record<string, unknown>)?.thumbnail_url as string) ?? null,
+      dateStart: (ins.date_start as string) ?? null,
+      dateStop: (ins.date_stop as string) ?? null,
+      spend: num(ins.spend), impressions: num(ins.impressions), reach: num(ins.reach), frequency: num(ins.frequency),
+      clicks: num(ins.clicks), uniqueClicks: num(ins.unique_clicks), linkClicks: num(ins.inline_link_clicks),
+      ctr: num(ins.ctr), cpc: num(ins.cpc), cpm: num(ins.cpm), cpp: num(ins.cpp),
+      conversations: conv, costPerConversation: costConv,
+      actions, costPerAction: costs,
+    },
+  };
+}
+
+// Children cards for a detail view: a campaign shows its ad sets + ads; an ad
+// set shows its ads. Meta's /{id}/ads edge works for both campaign and ad set.
+export async function getNodeChildren(level: NodeInsights["level"], id: string, preset: DatePreset): Promise<{ adsets: AdSetRow[]; ads: AdRow[] }> {
+  if (level === "campaign") {
+    const [s, a] = await Promise.all([listAdSets(id, preset), listAds(id, preset)]);
+    return { adsets: s.adsets, ads: a.ads };
+  }
+  if (level === "adset") {
+    const a = await listAds(id, preset);
+    return { adsets: [], ads: a.ads };
+  }
+  return { adsets: [], ads: [] };
+}
+
 // Maps ad id → campaign id, for attributing our CTWA leads to campaigns.
 export async function adCampaignIndex(accountId: string): Promise<Map<string, string>> {
   const r = await graphGet(`act_${accountId}/ads`, { fields: "campaign_id", limit: "500" });
