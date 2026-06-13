@@ -3861,14 +3861,36 @@ function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "
 
 // Guided 4-step Click-to-WhatsApp campaign builder. Everything is created
 // PAUSED by default — nothing spends until explicitly launched live.
+const OBJECTIVES: { key: "OUTCOME_ENGAGEMENT" | "OUTCOME_SALES" | "OUTCOME_LEADS" | "OUTCOME_TRAFFIC" | "OUTCOME_AWARENESS"; label: string; hint: string }[] = [
+  { key: "OUTCOME_ENGAGEMENT", label: "Engagement", hint: "Most WhatsApp chats — best for lead gen (recommended)" },
+  { key: "OUTCOME_LEADS", label: "Leads", hint: "Optimise for people likely to become leads" },
+  { key: "OUTCOME_SALES", label: "Sales", hint: "Optimise for people likely to convert / buy" },
+  { key: "OUTCOME_TRAFFIC", label: "Traffic", hint: "Cheapest clicks into WhatsApp — high volume, lower intent" },
+  { key: "OUTCOME_AWARENESS", label: "Awareness", hint: "Maximum reach — brand visibility, not chats" },
+];
+const BID_STRATEGIES: { key: "LOWEST_COST_WITHOUT_CAP" | "COST_CAP" | "LOWEST_COST_WITH_BID_CAP"; label: string; hint: string; needsAmount: boolean }[] = [
+  { key: "LOWEST_COST_WITHOUT_CAP", label: "Highest volume", hint: "Get the most results for your budget (recommended)", needsAmount: false },
+  { key: "COST_CAP", label: "Cost per result goal", hint: "Meta keeps your average cost per result around a target", needsAmount: true },
+  { key: "LOWEST_COST_WITH_BID_CAP", label: "Bid cap", hint: "Hard limit on what you bid in each auction (advanced)", needsAmount: true },
+];
+
 function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void }) {
+  const TOTAL = 5;
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
+  const [objective, setObjective] = useState<typeof OBJECTIVES[number]["key"]>("OUTCOME_ENGAGEMENT");
+  const [budgetLevel, setBudgetLevel] = useState<"adset" | "campaign">("adset");
+  const [budgetType, setBudgetType] = useState<"daily" | "lifetime">("daily");
   const [budget, setBudget] = useState("500");
+  const [endDate, setEndDate] = useState("");
+  const [bidStrategy, setBidStrategy] = useState<typeof BID_STRATEGIES[number]["key"]>("LOWEST_COST_WITHOUT_CAP");
+  const [bidAmount, setBidAmount] = useState("");
   const [geo, setGeo] = useState<TargetItem[]>([{ key: "IN", name: "India", type: "country" }]);
   const [interests, setInterests] = useState<TargetItem[]>([]);
   const [ageMin, setAgeMin] = useState(18);
   const [ageMax, setAgeMax] = useState(55);
+  const [gender, setGender] = useState<"all" | "men" | "women">("all");
+  const [advantage, setAdvantage] = useState(true);
   const [primaryText, setPrimaryText] = useState("");
   const [headline, setHeadline] = useState("");
   const [imageHash, setImageHash] = useState<string | null>(null);
@@ -3878,6 +3900,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   const [creating, setCreating] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const sym = currency === "INR" ? "₹" : currency ? currency + " " : "";
+  const bidNeedsAmount = BID_STRATEGIES.find(b => b.key === bidStrategy)?.needsAmount ?? false;
 
   async function uploadImage(f: File) {
     setUploading(true); setErr(null);
@@ -3894,13 +3917,17 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
       const d = await fetch("/api/admin/meta/create", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(), dailyBudget: Number(budget), activate,
+          name: name.trim(), objective, budgetLevel, budgetType, budget: Number(budget),
+          endTime: budgetType === "lifetime" && endDate ? new Date(`${endDate}T23:59:00`).toISOString() : null,
+          bidStrategy, bidAmount: bidNeedsAmount ? Number(bidAmount) : null, activate,
           targeting: {
             countries: geo.filter(g => g.type === "country").map(g => g.key),
             cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name })),
             regions: geo.filter(g => g.type === "region").map(g => ({ key: g.key, name: g.name })),
             ageMin, ageMax,
+            genders: gender === "men" ? [1] : gender === "women" ? [2] : [],
             interests: interests.map(i => ({ id: i.key, name: i.name })),
+            advantageAudience: advantage,
           },
           creative: { imageHash, primaryText: primaryText.trim(), headline: headline.trim() },
         }),
@@ -3911,87 +3938,154 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   }
 
   const canNext =
-    step === 1 ? name.trim().length > 0 && Number(budget) > 0
-    : step === 2 ? geo.length > 0
-    : step === 3 ? primaryText.trim().length > 0 && headline.trim().length > 0
+    step === 1 ? name.trim().length > 0
+    : step === 2 ? Number(budget) > 0 && (budgetType !== "lifetime" || !!endDate) && (!bidNeedsAmount || Number(bidAmount) > 0)
+    : step === 3 ? geo.length > 0
+    : step === 4 ? primaryText.trim().length > 0 && headline.trim().length > 0
     : true;
-  const stepTitle = ["", "Campaign basics", "Who should see it", "What they see", "Review & launch"][step];
+  const stepTitle = ["", "Campaign name", "Goal & budget", "Audience", "Ad creative", "Review & launch"][step];
+  const field = "space-y-1";
+  const lbl = "text-[11px] font-bold text-ink-700";
 
   return (
     <div className="fixed inset-0 bg-ink-950/40 z-50 flex items-center justify-center p-6" onClick={onClose}>
-      <div className="bg-white rounded-card w-[560px] max-w-full max-h-[88vh] overflow-y-auto p-5 space-y-4" onClick={e => e.stopPropagation()}>
+      <div className="bg-white rounded-card w-[560px] max-w-full max-h-[88vh] overflow-y-auto p-5 space-y-3" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <div>
             <p className="text-sm font-extrabold text-ink-900">New Click-to-WhatsApp ad</p>
-            <p className="text-[11px] text-slate-400">Step {step} of 4 — {stepTitle}</p>
+            <p className="text-[11px] text-slate-400">Step {step} of {TOTAL} — {stepTitle}</p>
           </div>
           <button onClick={onClose} className="p-1.5 text-ink-400 hover:text-ink-900"><X className="w-4 h-4" /></button>
         </div>
-        <div className="flex gap-1">{[1, 2, 3, 4].map(s => <div key={s} className={`h-1 flex-1 rounded-full ${s <= step ? "bg-brand-700" : "bg-line"}`} />)}</div>
+        <div className="flex gap-1">{Array.from({ length: TOTAL }, (_, i) => i + 1).map(s => <div key={s} className={`h-1 flex-1 rounded-full ${s <= step ? "bg-brand-700" : "bg-line"}`} />)}</div>
 
-        {!hasPage && <div className="bg-amber-50 border border-amber-200 rounded-control px-3 py-2 text-xs text-amber-800">Save your Facebook Page ID first (banner on the Ads page) — Click-to-WhatsApp ads run from a Page, and the Page must have your WhatsApp number connected (Page settings → WhatsApp).</div>}
+        {!hasPage && <div className="bg-amber-50 border border-amber-200 rounded-control px-3 py-2 text-xs text-amber-800">Save your Facebook Page ID first (banner on the Ads page) — Click-to-WhatsApp ads run from a Page with your WhatsApp number connected.</div>}
 
-        {step === 1 && <>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Campaign name (internal — customers never see it)</p>
+        {step === 1 && (
+          <div className={field}>
+            <p className={lbl}>Campaign name <span className="font-normal text-slate-400">(internal — customers never see it)</span></p>
             <input className={`${inp} w-full`} placeholder="e.g. Data Science — June intake" value={name} onChange={e => setName(e.target.value)} autoFocus />
+            <p className="text-[11px] text-slate-400">Name it so you&apos;ll recognise it later in reports — audience + offer is a good pattern.</p>
           </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Daily budget ({currency || "account currency"})</p>
-            <input className={`${inp} w-40`} type="number" min="1" value={budget} onChange={e => setBudget(e.target.value)} />
-            <p className="text-[11px] text-slate-400">Meta spends up to this per day. Start small — you can raise it anytime from the campaign card.</p>
-          </div>
-        </>}
+        )}
 
         {step === 2 && <>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Locations</p>
-            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search countries, cities, regions…" />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Age range</p>
-            <div className="flex items-center gap-2 text-sm">
-              <input className={`${inp} w-20`} type="number" min={18} max={65} value={ageMin} onChange={e => setAgeMin(Number(e.target.value))} />
-              <span className="text-slate-400">to</span>
-              <input className={`${inp} w-20`} type="number" min={18} max={65} value={ageMax} onChange={e => setAgeMax(Number(e.target.value))} />
+          <div className={field}>
+            <p className={lbl}>Campaign goal</p>
+            <div className="grid grid-cols-1 gap-1.5">
+              {OBJECTIVES.map(o => (
+                <button key={o.key} onClick={() => setObjective(o.key)} className={`text-left rounded-control border p-2.5 transition-colors ${objective === o.key ? "border-brand-500 bg-brand-50" : "border-line hover:border-slate-300"}`}>
+                  <p className="text-xs font-bold text-ink-900">{o.label}</p>
+                  <p className="text-[11px] text-slate-500">{o.hint}</p>
+                </button>
+              ))}
             </div>
           </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Interests <span className="font-normal text-slate-400">(optional — empty = broad, Meta optimises)</span></p>
-            <TargetPicker kind="interest" picked={interests} onPick={x => setInterests(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setInterests(g => g.filter(x => x.key !== k))} placeholder="Search interests — e.g. data science, MBA, analytics…" />
+          <div className="grid grid-cols-2 gap-2">
+            <div className={field}>
+              <p className={lbl}>Budget control</p>
+              <select className={`${inp} w-full`} value={budgetLevel} onChange={e => setBudgetLevel(e.target.value as "adset" | "campaign")}>
+                <option value="adset">Ad-set budget (ABO)</option>
+                <option value="campaign">Campaign budget — Advantage (CBO)</option>
+              </select>
+            </div>
+            <div className={field}>
+              <p className={lbl}>Budget type</p>
+              <select className={`${inp} w-full`} value={budgetType} onChange={e => setBudgetType(e.target.value as "daily" | "lifetime")}>
+                <option value="daily">Daily</option>
+                <option value="lifetime">Lifetime</option>
+              </select>
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-400 -mt-1">{budgetLevel === "campaign" ? "CBO: Meta splits one budget across ad sets automatically — best when you add multiple audiences." : "ABO: this ad set gets its own fixed budget — best for tight control."}</p>
+          <div className="grid grid-cols-2 gap-2">
+            <div className={field}>
+              <p className={lbl}>{budgetType === "lifetime" ? "Total budget" : "Daily budget"} ({currency || "acct currency"})</p>
+              <input className={`${inp} w-full`} type="number" min="1" value={budget} onChange={e => setBudget(e.target.value)} />
+            </div>
+            {budgetType === "lifetime" && (
+              <div className={field}>
+                <p className={lbl}>Run until</p>
+                <input className={`${inp} w-full`} type="date" value={endDate} onChange={e => setEndDate(e.target.value)} />
+              </div>
+            )}
+          </div>
+          <div className={field}>
+            <p className={lbl}>Bidding</p>
+            <select className={`${inp} w-full`} value={bidStrategy} onChange={e => setBidStrategy(e.target.value as typeof bidStrategy)}>
+              {BID_STRATEGIES.map(b => <option key={b.key} value={b.key}>{b.label}</option>)}
+            </select>
+            <p className="text-[11px] text-slate-400">{BID_STRATEGIES.find(b => b.key === bidStrategy)?.hint}</p>
+            {bidNeedsAmount && (
+              <input className={`${inp} w-40 mt-1`} type="number" min="1" placeholder={`${sym}target per result`} value={bidAmount} onChange={e => setBidAmount(e.target.value)} />
+            )}
           </div>
         </>}
 
         {step === 3 && <>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Image <span className="font-normal text-slate-400">(optional but strongly recommended — 1080×1080 works best)</span></p>
+          <div className={field}>
+            <p className={lbl}>Locations</p>
+            <TargetPicker kind="geo" picked={geo} onPick={x => setGeo(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setGeo(g => g.filter(x => x.key !== k))} placeholder="Search countries, cities, regions…" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className={field}>
+              <p className={lbl}>Age range</p>
+              <div className="flex items-center gap-2 text-sm">
+                <input className={`${inp} w-16`} type="number" min={18} max={65} value={ageMin} onChange={e => setAgeMin(Number(e.target.value))} />
+                <span className="text-slate-400">to</span>
+                <input className={`${inp} w-16`} type="number" min={18} max={65} value={ageMax} onChange={e => setAgeMax(Number(e.target.value))} />
+              </div>
+            </div>
+            <div className={field}>
+              <p className={lbl}>Gender</p>
+              <select className={`${inp} w-full`} value={gender} onChange={e => setGender(e.target.value as "all" | "men" | "women")}>
+                <option value="all">All</option>
+                <option value="men">Men</option>
+                <option value="women">Women</option>
+              </select>
+            </div>
+          </div>
+          <div className={field}>
+            <p className={lbl}>Interests <span className="font-normal text-slate-400">(optional)</span></p>
+            <TargetPicker kind="interest" picked={interests} onPick={x => setInterests(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setInterests(g => g.filter(x => x.key !== k))} placeholder="Search interests — e.g. data science, MBA…" />
+          </div>
+          <label className="flex items-start gap-2 text-[11px] text-ink-700 cursor-pointer bg-canvas rounded-control p-2.5">
+            <input type="checkbox" className="accent-brand-700 mt-0.5" checked={advantage} onChange={e => setAdvantage(e.target.checked)} />
+            <span><b>Advantage+ audience</b> — let Meta find more people beyond your selections when it improves results. Recommended; your locations/age act as a guide.</span>
+          </label>
+        </>}
+
+        {step === 4 && <>
+          <div className={field}>
+            <p className={lbl}>Image <span className="font-normal text-slate-400">(recommended — 1080×1080)</span></p>
             <label className={`flex items-center gap-2 px-3 py-2.5 rounded-control border border-dashed border-slate-300 text-sm cursor-pointer hover:border-brand-500 ${uploading ? "opacity-60" : ""}`}>
               {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
               {imageHash ? `✓ ${imageName} — click to replace` : "Upload ad image"}
               <input type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f); e.currentTarget.value = ""; }} />
             </label>
           </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Primary text — the message above the image</p>
-            <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"e.g. Confused about which Data Science course fits your career? Chat with our counsellor on WhatsApp — free guidance, instant replies."} value={primaryText} onChange={e => setPrimaryText(e.target.value)} />
+          <div className={field}>
+            <p className={lbl}>Primary text — the message above the image</p>
+            <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"e.g. Confused which Data Science course fits your career? Chat with our counsellor on WhatsApp — free guidance, instant replies."} value={primaryText} onChange={e => setPrimaryText(e.target.value)} />
           </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-ink-700">Headline — bold line next to the button</p>
+          <div className={field}>
+            <p className={lbl}>Headline — bold line next to the button</p>
             <input className={`${inp} w-full`} placeholder="e.g. Talk to a course counsellor" value={headline} onChange={e => setHeadline(e.target.value)} />
           </div>
-          <p className="text-[11px] text-slate-400">The button is always <b>“Send WhatsApp message”</b> — tapping it opens a chat with your number, and the lead lands in Live Chat with the ad stamped on their profile.</p>
+          <p className="text-[11px] text-slate-400">Button is always <b>“Send WhatsApp message”</b> → opens a chat with your number; the lead lands in Live Chat stamped with this ad.</p>
         </>}
 
-        {step === 4 && <>
+        {step === 5 && <>
           <div className="bg-canvas rounded-control p-3 space-y-1 text-xs">
-            <p><b className="text-ink-900">{name}</b> · {sym}{budget}/day</p>
-            <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax}{interests.length ? ` · interests: ${interests.map(i => i.name).join(", ")}` : " · broad audience"}</p>
+            <p><b className="text-ink-900">{name}</b></p>
+            <p className="text-slate-500">🎯 {OBJECTIVES.find(o => o.key === objective)?.label} · {budgetLevel === "campaign" ? "CBO" : "ABO"} · {sym}{budget} {budgetType === "lifetime" ? `total until ${endDate || "—"}` : "/day"} · {BID_STRATEGIES.find(b => b.key === bidStrategy)?.label}</p>
+            <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax} · {gender}{interests.length ? ` · ${interests.map(i => i.name).join(", ")}` : ""}{advantage ? " · Advantage+" : ""}</p>
             <p className="text-slate-500">🖼 {imageHash ? imageName : "no image"} · “{headline}”</p>
             <p className="text-slate-500 line-clamp-2">{primaryText}</p>
           </div>
           <label className="flex items-start gap-2 text-xs text-ink-700 cursor-pointer">
             <input type="checkbox" className="accent-brand-700 mt-0.5" checked={activate} onChange={e => setActivate(e.target.checked)} />
-            <span><b>Launch live immediately.</b> Unchecked (recommended): everything is created <b>PAUSED</b> so you can preview the ad first, then hit Resume when ready.</span>
+            <span><b>Launch live immediately.</b> Unchecked (recommended): created <b>PAUSED</b> so you can preview first, then Resume.</span>
           </label>
         </>}
 
@@ -3999,7 +4093,7 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
 
         <div className="flex items-center justify-between pt-1">
           <button onClick={() => step > 1 ? setStep(step - 1) : onClose()} className="px-3 py-2 text-xs font-bold text-ink-600 hover:text-ink-900">{step > 1 ? "← Back" : "Cancel"}</button>
-          {step < 4
+          {step < TOTAL
             ? <button disabled={!canNext} onClick={() => setStep(step + 1)} className="px-4 py-2 rounded-control bg-brand-700 text-white text-xs font-bold disabled:opacity-50">Continue →</button>
             : <button disabled={creating || !hasPage} onClick={create} className="px-4 py-2 rounded-control bg-brand-700 text-white text-xs font-bold disabled:opacity-50 flex items-center gap-1.5">
                 {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Megaphone className="w-4 h-4" />} {activate ? "Create & go live" : "Create (paused)"}

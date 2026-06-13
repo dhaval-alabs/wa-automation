@@ -302,17 +302,37 @@ export async function adPreview(adId: string): Promise<{ ok: boolean; html?: str
 // ── Create a complete Click-to-WhatsApp campaign ──────────────────────────────
 // campaign → ad set (WhatsApp destination, targeting) → creative → ad.
 // Created PAUSED unless activate=true, so nothing spends by accident.
+export type AdObjective = "OUTCOME_ENGAGEMENT" | "OUTCOME_TRAFFIC" | "OUTCOME_SALES" | "OUTCOME_LEADS" | "OUTCOME_AWARENESS";
+export type BidStrategy = "LOWEST_COST_WITHOUT_CAP" | "COST_CAP" | "LOWEST_COST_WITH_BID_CAP";
+
+// Optimization goal that pairs safely with a WhatsApp-destination ad set, by objective.
+const OBJECTIVE_OPT_GOAL: Record<AdObjective, string> = {
+  OUTCOME_ENGAGEMENT: "CONVERSATIONS",
+  OUTCOME_SALES: "CONVERSATIONS",
+  OUTCOME_LEADS: "CONVERSATIONS",
+  OUTCOME_TRAFFIC: "LINK_CLICKS",
+  OUTCOME_AWARENESS: "REACH",
+};
+
 export interface CtwaInput {
   accountId: string;
   pageId: string;
   name: string;
-  dailyBudget: number;                 // major units (e.g. ₹500)
+  objective: AdObjective;
+  budgetLevel: "campaign" | "adset";   // CBO (campaign) vs ABO (ad set)
+  budgetType: "daily" | "lifetime";
+  budget: number;                      // major units (e.g. ₹500)
+  endTime?: string | null;             // required for lifetime (ISO)
+  bidStrategy: BidStrategy;
+  bidAmount?: number | null;           // major units — for COST_CAP / bid cap
   targeting: {
-    countries: string[];               // country keys e.g. ["IN"]
+    countries: string[];
     cities: { key: string; name?: string }[];
     regions: { key: string; name?: string }[];
     ageMin: number; ageMax: number;
+    genders: number[];                 // [] = all, [1]=men, [2]=women
     interests: { id: string; name: string }[];
+    advantageAudience: boolean;        // let Meta expand beyond the defined audience
   };
   creative: { imageHash?: string | null; primaryText: string; headline: string };
   activate: boolean;
@@ -320,11 +340,20 @@ export interface CtwaInput {
 
 export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolean; campaignId?: string; adId?: string; error?: string; stage?: string }> {
   const status = input.activate ? "ACTIVE" : "PAUSED";
+  const minor = (major: number) => String(Math.round(major * 100));
+  const budgetField = input.budgetType === "lifetime" ? "lifetime_budget" : "daily_budget";
+  const cbo = input.budgetLevel === "campaign";
 
-  const camp = await graphPost(`act_${input.accountId}/campaigns`, {
-    name: input.name, objective: "OUTCOME_ENGAGEMENT", status,
+  // Campaign — holds the budget + bid strategy under CBO (Advantage campaign budget).
+  const campParams: Record<string, string> = {
+    name: input.name, objective: input.objective, status,
     special_ad_categories: "[]", buying_type: "AUCTION",
-  });
+  };
+  if (cbo) {
+    campParams[budgetField] = minor(input.budget);
+    campParams.bid_strategy = input.bidStrategy;
+  }
+  const camp = await graphPost(`act_${input.accountId}/campaigns`, campParams);
   if (!camp.ok) return { ok: false, error: camp.error, stage: "campaign" };
   const campaignId = camp.data?.id as string;
 
@@ -337,17 +366,29 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
     geo_locations: Object.keys(geo).length ? geo : { countries: ["IN"] },
     age_min: Math.max(18, t.ageMin || 18),
     age_max: Math.min(65, t.ageMax || 65),
+    ...(t.genders.length ? { genders: t.genders } : {}),
     ...(t.interests.length ? { flexible_spec: [{ interests: t.interests.map(i => ({ id: i.id, name: i.name })) }] } : {}),
+    targeting_automation: { advantage_audience: t.advantageAudience ? 1 : 0 },
   };
 
-  const adset = await graphPost(`act_${input.accountId}/adsets`, {
+  const adsetParams: Record<string, string> = {
     name: `${input.name} — ad set`, campaign_id: campaignId, status,
-    daily_budget: String(Math.round(input.dailyBudget * 100)),
-    billing_event: "IMPRESSIONS", optimization_goal: "CONVERSATIONS",
-    destination_type: "WHATSAPP", bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+    billing_event: "IMPRESSIONS",
+    optimization_goal: OBJECTIVE_OPT_GOAL[input.objective],
+    destination_type: "WHATSAPP",
     promoted_object: JSON.stringify({ page_id: input.pageId }),
     targeting: JSON.stringify(targeting),
-  });
+  };
+  if (!cbo) {                                   // ABO — budget + strategy on the ad set
+    adsetParams[budgetField] = minor(input.budget);
+    adsetParams.bid_strategy = input.bidStrategy;
+  }
+  if (input.bidStrategy !== "LOWEST_COST_WITHOUT_CAP" && input.bidAmount) adsetParams.bid_amount = minor(input.bidAmount);
+  if (input.budgetType === "lifetime") {
+    adsetParams.start_time = new Date().toISOString();
+    if (input.endTime) adsetParams.end_time = input.endTime;
+  }
+  const adset = await graphPost(`act_${input.accountId}/adsets`, adsetParams);
   if (!adset.ok) return { ok: false, campaignId, error: adset.error, stage: "ad set" };
 
   const creative = await graphPost(`act_${input.accountId}/adcreatives`, {

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
-import { getAdsAccountId, getAdsPageId, createCtwaCampaign, type CtwaInput } from "@/lib/ads";
+import { getAdsAccountId, getAdsPageId, createCtwaCampaign, type CtwaInput, type AdObjective, type BidStrategy } from "@/lib/ads";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +11,9 @@ export const maxDuration = 60;
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: {
-    name?: string; dailyBudget?: number; activate?: boolean;
+    name?: string; budget?: number; activate?: boolean;
+    objective?: AdObjective; budgetLevel?: "campaign" | "adset"; budgetType?: "daily" | "lifetime";
+    endTime?: string | null; bidStrategy?: BidStrategy; bidAmount?: number | null;
     targeting?: CtwaInput["targeting"];
     creative?: CtwaInput["creative"];
   };
@@ -21,20 +23,29 @@ export async function POST(req: Request) {
   if (!accountId) return NextResponse.json({ error: "Connect an ad account first" }, { status: 400 });
   if (!pageId) return NextResponse.json({ error: "Set your Facebook Page ID first (Meta Ads → settings)" }, { status: 400 });
   if (!body.name?.trim()) return NextResponse.json({ error: "Give the campaign a name" }, { status: 400 });
-  if (!body.dailyBudget || body.dailyBudget <= 0) return NextResponse.json({ error: "Set a daily budget" }, { status: 400 });
+  if (!body.budget || body.budget <= 0) return NextResponse.json({ error: "Set a budget" }, { status: 400 });
+  if (body.budgetType === "lifetime" && !body.endTime) return NextResponse.json({ error: "Lifetime budgets need an end date" }, { status: 400 });
   if (!body.creative?.primaryText?.trim() || !body.creative?.headline?.trim()) return NextResponse.json({ error: "Write the ad text and headline" }, { status: 400 });
 
   const r = await createCtwaCampaign({
     accountId, pageId,
     name: body.name.trim(),
-    dailyBudget: body.dailyBudget,
+    objective: body.objective ?? "OUTCOME_ENGAGEMENT",
+    budgetLevel: body.budgetLevel === "campaign" ? "campaign" : "adset",
+    budgetType: body.budgetType === "lifetime" ? "lifetime" : "daily",
+    budget: body.budget,
+    endTime: body.endTime ?? null,
+    bidStrategy: body.bidStrategy ?? "LOWEST_COST_WITHOUT_CAP",
+    bidAmount: body.bidAmount ?? null,
     targeting: {
       countries: body.targeting?.countries ?? [],
       cities: body.targeting?.cities ?? [],
       regions: body.targeting?.regions ?? [],
       ageMin: body.targeting?.ageMin ?? 18,
       ageMax: body.targeting?.ageMax ?? 65,
+      genders: body.targeting?.genders ?? [],
       interests: body.targeting?.interests ?? [],
+      advantageAudience: body.targeting?.advantageAudience ?? false,
     },
     creative: body.creative,
     activate: body.activate === true,
