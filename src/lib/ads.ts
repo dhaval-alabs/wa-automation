@@ -350,6 +350,25 @@ export async function uploadAdImage(accountId: string, bytes: ArrayBuffer, filen
   }
 }
 
+// Resolve uploaded image hashes back to Meta-hosted URLs (for draft previews).
+export async function getAdImageUrls(accountId: string, hashes: string[]): Promise<Record<string, string>> {
+  const clean = hashes.filter(Boolean);
+  if (!clean.length) return {};
+  const r = await graphGet(`act_${accountId}/adimages`, { hashes: JSON.stringify(clean), fields: "hash,url,permalink_url" });
+  const out: Record<string, string> = {};
+  for (const img of ((r.data?.data as Record<string, unknown>[]) ?? [])) {
+    const h = img.hash as string; const u = (img.url ?? img.permalink_url) as string | undefined;
+    if (h && u) out[h] = u;
+  }
+  return out;
+}
+
+// Resolve an uploaded video to its thumbnail (for draft previews).
+export async function getAdVideoThumb(videoId: string): Promise<string | null> {
+  const r = await graphGet(videoId, { fields: "picture" });
+  return r.ok ? ((r.data?.picture as string) ?? null) : null;
+}
+
 // ── Video upload → video_id for video creatives ──────────────────────────────
 export async function uploadAdVideo(accountId: string, bytes: ArrayBuffer, filename: string): Promise<{ ok: boolean; videoId?: string; error?: string }> {
   const token = adsToken();
@@ -408,8 +427,10 @@ export interface CtwaInput {
   endTime?: string | null;             // required for lifetime (ISO)
   bidStrategy: BidStrategy;
   bidAmount?: number | null;           // major units — for COST_CAP / bid cap
+  optimizationGoal?: string;           // performance goal override (else recommended per destination)
   placements: "advantage" | "manual";
   publisherPlatforms: string[];        // manual only: facebook, instagram, messenger, audience_network
+  positions?: Record<string, string[]>;// manual only: per-platform positions, e.g. { facebook: ["feed","facebook_reels"], instagram: ["stream","story","reels"] }
   targeting: {
     countries: string[];
     cities: { key: string; name?: string; radius?: number }[];   // radius in km (Meta: 17–80)
@@ -440,7 +461,7 @@ export interface CtwaInput {
 
 // Build the Meta targeting_spec from our targeting + placement inputs.
 // Shared by campaign creation and the audience-size estimate.
-type TargetingInput = Pick<CtwaInput, "targeting" | "placements" | "publisherPlatforms">;
+type TargetingInput = Pick<CtwaInput, "targeting" | "placements" | "publisherPlatforms" | "positions">;
 function buildTargetingSpec(input: TargetingInput): Record<string, unknown> {
   const t = input.targeting;
   const geo: Record<string, unknown> = {};
@@ -470,13 +491,20 @@ function buildTargetingSpec(input: TargetingInput): Record<string, unknown> {
     ...(t.locales?.length ? { locales: t.locales } : {}),
     ...(t.customAudiences?.length ? { custom_audiences: t.customAudiences } : {}),
     ...(t.excludedCustomAudiences?.length ? { excluded_custom_audiences: t.excludedCustomAudiences } : {}),
-    ...(input.placements === "manual" && input.publisherPlatforms?.length ? { publisher_platforms: input.publisherPlatforms } : {}),
+    ...(input.placements === "manual" && input.publisherPlatforms?.length ? {
+      publisher_platforms: input.publisherPlatforms,
+      // Per-platform positions (Feed/Stories/Reels…) — only for enabled platforms.
+      ...(input.positions?.facebook?.length && input.publisherPlatforms.includes("facebook") ? { facebook_positions: input.positions.facebook } : {}),
+      ...(input.positions?.instagram?.length && input.publisherPlatforms.includes("instagram") ? { instagram_positions: input.positions.instagram } : {}),
+      ...(input.positions?.messenger?.length && input.publisherPlatforms.includes("messenger") ? { messenger_positions: input.positions.messenger } : {}),
+      ...(input.positions?.audience_network?.length && input.publisherPlatforms.includes("audience_network") ? { audience_network_positions: input.positions.audience_network } : {}),
+    } : {}),
     targeting_automation: { advantage_audience: useAdvantage ? 1 : 0 },
   };
 }
 
 // ── Audience size estimate — Meta's delivery_estimate from a targeting spec. ──
-export type AudienceEstimateInput = TargetingInput & { accountId: string } & Pick<CtwaInput, "conversionLocation" | "websiteUrl" | "pixelId" | "conversionEvent" | "leadFormId" | "ctaType" | "pageId" | "objective">;
+export type AudienceEstimateInput = TargetingInput & { accountId: string } & Pick<CtwaInput, "conversionLocation" | "websiteUrl" | "pixelId" | "conversionEvent" | "leadFormId" | "ctaType" | "pageId" | "objective" | "optimizationGoal">;
 export async function estimateAudience(input: AudienceEstimateInput): Promise<{ ok: boolean; lower?: number; upper?: number; ready?: boolean; error?: string }> {
   const targetingSpec = buildTargetingSpec(input);
   const { optimizationGoal } = resolveCtwaDestination(input);
@@ -494,7 +522,7 @@ export async function estimateAudience(input: AudienceEstimateInput): Promise<{ 
 
 // Conversion location → ad-set destination + the creative's link & call-to-action.
 // Shared by campaign creation and live preview so both render identically.
-type DestinationInput = Pick<CtwaInput, "conversionLocation" | "websiteUrl" | "pixelId" | "conversionEvent" | "leadFormId" | "ctaType" | "pageId" | "objective">;
+type DestinationInput = Pick<CtwaInput, "conversionLocation" | "websiteUrl" | "pixelId" | "conversionEvent" | "leadFormId" | "ctaType" | "pageId" | "objective" | "optimizationGoal">;
 function resolveCtwaDestination(input: DestinationInput): {
   link: string; callToAction: Record<string, unknown>;
   destinationType: string | null; optimizationGoal: string; promotedObject: Record<string, unknown> | null;
@@ -525,6 +553,17 @@ function resolveCtwaDestination(input: DestinationInput): {
     link = input.websiteUrl || "https://fb.com/";
     callToAction = { type: "SIGN_UP", value: { lead_gen_form_id: input.leadFormId } };
     promotedObject = { page_id: input.pageId };
+  }
+
+  // Performance-goal override. Pixel conversions stay tied to the pixel; every
+  // other goal (link clicks / reach / impressions / landing-page views) drops
+  // the pixel promoted_object so the ad set is valid.
+  if (input.optimizationGoal && input.optimizationGoal !== optimizationGoal) {
+    optimizationGoal = input.optimizationGoal;
+    if (loc === "WEBSITE") {
+      promotedObject = (optimizationGoal === "OFFSITE_CONVERSIONS" && input.pixelId && input.conversionEvent)
+        ? { pixel_id: input.pixelId, custom_event_type: input.conversionEvent } : null;
+    }
   }
   return { link, callToAction, destinationType, optimizationGoal, promotedObject };
 }

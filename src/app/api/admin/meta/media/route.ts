@@ -1,9 +1,24 @@
 import { NextResponse } from "next/server";
 import { requireRoleAdmin } from "@/lib/auth";
-import { getAdsAccountId, uploadAdImage, uploadAdVideo } from "@/lib/ads";
+import { getAdsAccountId, uploadAdImage, uploadAdVideo, getAdImageUrls, getAdVideoThumb } from "@/lib/ads";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
+
+// GET ?hashes=h1,h2  → { urls: { hash: url } }   (resolve image hashes for previews)
+// GET ?videoId=x     → { thumb }                 (resolve a video thumbnail)
+// Used when a draft is reopened — the local upload preview blob is gone, but the
+// hash/video_id persist, so we fetch Meta's hosted URLs to re-render the preview.
+export async function GET(req: Request) {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  const accountId = await getAdsAccountId();
+  if (!accountId) return NextResponse.json({ error: "Connect an ad account first" }, { status: 400 });
+  const url = new URL(req.url);
+  const videoId = url.searchParams.get("videoId");
+  if (videoId) return NextResponse.json({ thumb: await getAdVideoThumb(videoId).catch(() => null) });
+  const hashes = (url.searchParams.get("hashes") ?? "").split(",").map(s => s.trim()).filter(Boolean);
+  return NextResponse.json({ urls: await getAdImageUrls(accountId, hashes).catch(() => ({})) });
+}
 
 // POST multipart { file } — upload media to the ad account.
 // Video files (type video/* or .mp4/.mov) → advideos, returns videoId.

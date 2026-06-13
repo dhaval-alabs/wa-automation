@@ -13,7 +13,8 @@ export async function POST(req: Request) {
     objective?: AdObjective;
     conversionLocation?: "WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTANT_FORM";
     websiteUrl?: string | null; pixelId?: string | null; conversionEvent?: string | null; leadFormId?: string | null; ctaType?: string | null;
-    placements?: "advantage" | "manual"; publisherPlatforms?: string[];
+    optimizationGoal?: string | null;
+    placements?: "advantage" | "manual"; publisherPlatforms?: string[]; positions?: Record<string, string[]>;
     targeting?: CtwaInput["targeting"];
   };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -28,8 +29,10 @@ export async function POST(req: Request) {
     conversionLocation: body.conversionLocation ?? "WHATSAPP",
     websiteUrl: body.websiteUrl ?? null, pixelId: body.pixelId ?? null, conversionEvent: body.conversionEvent ?? null,
     leadFormId: body.leadFormId ?? null, ctaType: body.ctaType ?? null,
+    optimizationGoal: body.optimizationGoal ?? undefined,
     placements: body.placements === "manual" ? "manual" : "advantage",
     publisherPlatforms: Array.isArray(body.publisherPlatforms) ? body.publisherPlatforms : [],
+    positions: body.positions ?? {},
     targeting: body.targeting,
   });
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });

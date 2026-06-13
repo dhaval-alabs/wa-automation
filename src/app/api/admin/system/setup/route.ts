@@ -18,6 +18,7 @@ const MIGRATIONS = [
   { id: "0015", title: "Team member roles / titles", file: "0015_team_title.sql", table: "wa_users", column: "title" },
   { id: "0016", title: "Automated ad rules", file: "0016_ad_rules.sql", table: "wa_ad_rules" },
   { id: "0017", title: "Connect flows to ad campaigns", file: "0017_ad_flow_triggers.sql", table: "wa_ad_flow_triggers" },
+  { id: "0018", title: "Ad drafts + portal-campaign tracking", file: "0018_ads_drafts_source.sql", table: "wa_ad_drafts" },
 ] as const;
 
 // PostgREST returns 42P01 (undefined_table) / 42703 (undefined_column) when a

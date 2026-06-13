@@ -3505,7 +3505,9 @@ type AdsData = {
   error: string | null;
   campaigns: { id: string; name: string; effectiveStatus: string; objective: string; dailyBudget: number | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }[];
   attribution: { adId: string; headline: string; contacts: number; leads: number }[];
+  portalCampaignIds?: string[];
 };
+type AdDraftSummary = { id: string; name: string; updatedAt: string };
 type AdsDrill = {
   adsets: { id: string; name: string; effectiveStatus: string; dailyBudget: number | null; optimizationGoal: string; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }[];
   ads: { id: string; name: string; effectiveStatus: string; thumbnailUrl: string | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }[];
@@ -3520,10 +3522,26 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [budgetEdit, setBudgetEdit] = useState<{ id: string; value: string } | null>(null);
   const [isAdmin, setIsAdmin] = useState(true);
   const [building, setBuilding] = useState(false);
+  const [resumeDraft, setResumeDraft] = useState<{ id: string; data: Record<string, unknown> } | null>(null);
+  const [drafts, setDrafts] = useState<AdDraftSummary[]>([]);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "paused">("all");
   const [detail, setDetail] = useState<{ level: "campaign" | "adset" | "ad"; id: string; name: string } | null>(null);
   const [pageInput, setPageInput] = useState("");
   const [blocked, setBlocked] = useState(false);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
+
+  const loadDrafts = useCallback(() => { fetch("/api/admin/meta/drafts").then(r => r.json()).then(d => setDrafts(d.drafts ?? [])).catch(() => {}); }, []);
+  useEffect(() => { loadDrafts(); }, [loadDrafts]);
+
+  async function openDraft(id: string) {
+    const d = await fetch(`/api/admin/meta/drafts?id=${id}`).then(r => r.json()).catch(() => null);
+    if (d?.draft) { setResumeDraft({ id: d.draft.id, data: d.draft.data ?? {} }); setBuilding(true); }
+  }
+  async function deleteDraft(id: string) {
+    await fetch(`/api/admin/meta/drafts?id=${id}`, { method: "DELETE" }).catch(() => {});
+    loadDrafts();
+  }
+  function newAd() { setResumeDraft(null); setBuilding(true); }
 
   const load = useCallback(() => {
     fetch(`/api/admin/meta?preset=${preset}`).then(r => r.json()).then(d => { setData(d); setBlocked(false); }).catch(() => setBlocked(true));
@@ -3553,6 +3571,13 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   const cur = data?.account?.currency ?? "";
   const money = (n: number) => `${cur === "INR" ? "₹" : cur ? cur + " " : ""}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  const timeAgo = (iso: string) => {
+    const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  };
   const totals = (data?.campaigns ?? []).reduce(
     (t, c) => ({ spend: t.spend + c.spend, impressions: t.impressions + c.impressions, clicks: t.clicks + c.clicks, conversations: t.conversations + c.conversations }),
     { spend: 0, impressions: 0, clicks: 0, conversations: 0 },
@@ -3560,6 +3585,54 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const leadsTotal = (data?.attribution ?? []).reduce((n, a) => n + a.leads, 0);
   const statusPill = (s: string) =>
     s === "ACTIVE" ? "bg-brand-100 text-brand-700" : s === "PAUSED" ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-700";
+
+  const campaignCard = (c: AdsData["campaigns"][number]) => (
+    <div key={c.id} className="bg-white rounded-card border border-line p-4 space-y-2.5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-ink-900 truncate">{c.name}</p>
+          <p className="text-[11px] text-slate-400">{c.objective.toLowerCase().replace(/_/g, " ")}</p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${statusPill(c.effectiveStatus)}`}>{c.effectiveStatus}</span>
+          {isAdmin && (c.effectiveStatus === "ACTIVE"
+            ? <button disabled={busy === c.id} onClick={() => act(c.id, "pause")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50">Pause</button>
+            : c.effectiveStatus === "PAUSED" && <button disabled={busy === c.id} onClick={() => act(c.id, "resume")} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Resume</button>)}
+          {isAdmin && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={() => { if (confirm(`Duplicate "${c.name}"? The copy is created PAUSED.`)) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
+          <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="px-3 py-1 rounded-lg bg-ink-950 text-white text-[11px] font-bold">Open</button>
+        </div>
+      </div>
+      <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="w-full grid grid-cols-4 gap-2 text-center">
+        {[
+          ["Spend", money(c.spend)], ["CPC", c.cpc ? money(c.cpc) : "—"],
+          ["CTR", c.ctr ? `${Number(c.ctr).toFixed(2)}%` : "—"], ["Chats", c.conversations.toLocaleString()],
+        ].map(([l, v]) => (
+          <div key={l} className="bg-canvas rounded-control py-1.5 hover:bg-brand-50">
+            <p className="text-sm font-bold text-ink-900">{v}</p>
+            <p className="text-[10px] text-slate-400 font-semibold">{l}</p>
+          </div>
+        ))}
+      </button>
+      {isAdmin && (
+        <div className="flex items-center gap-2 text-[11px] text-slate-500">
+          Daily budget:
+          {budgetEdit?.id === c.id ? (
+            <>
+              <input className="border border-line rounded-control px-2 py-1 w-24 text-xs" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: c.id, value: e.target.value })}
+                onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(c.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} />
+              <button disabled={busy === c.id || !(Number(budgetEdit.value) > 0)} onClick={() => act(c.id, "budget", Number(budgetEdit.value))} className="font-bold text-brand-700 disabled:opacity-50">Save</button>
+              <button onClick={() => setBudgetEdit(null)} className="text-slate-400 font-bold">cancel</button>
+            </>
+          ) : (
+            <>
+              <b className="text-ink-900">{c.dailyBudget != null ? `${money(c.dailyBudget)}/day` : "set at ad-set level"}</b>
+              {c.dailyBudget != null && <button onClick={() => setBudgetEdit({ id: c.id, value: String(c.dailyBudget) })} className="font-bold text-brand-700 hover:underline">change</button>}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   // ── Request blocked client-side (almost always an ad blocker) ──
   if (blocked) {
@@ -3636,7 +3709,10 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   // ── Full-page ad builder (replaces the dashboard while creating) ──
   if (building) {
-    return <CreateAdBuilder currency={cur} hasPage={!!data?.pageId} onClose={() => setBuilding(false)} onCreated={() => { setBuilding(false); setData(null); load(); }} />;
+    return <CreateAdBuilder currency={cur} hasPage={!!data?.pageId}
+      draftId={resumeDraft?.id ?? null} draftData={resumeDraft?.data ?? null}
+      onClose={() => { setBuilding(false); loadDrafts(); }}
+      onCreated={() => { setBuilding(false); setData(null); load(); loadDrafts(); }} />;
   }
 
   // ── Connected dashboard ──
@@ -3653,7 +3729,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <button key={k} onClick={() => { setPreset(k); setData(null); }} className={`px-3 py-1.5 rounded-full text-xs font-bold ${preset === k ? "bg-ink-950 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
           ))}
           <button onClick={() => { setData(null); load(); }} className="p-2 rounded-control border border-line text-ink-600 hover:bg-canvas"><RefreshCw className="w-3.5 h-3.5" /></button>
-          {isAdmin && <button onClick={() => setBuilding(true)} className={btnPrimary}><Plus className="w-4 h-4" /> Create ad</button>}
+          {isAdmin && <button onClick={newAd} className={btnPrimary}><Plus className="w-4 h-4" /> Create ad</button>}
         </div>
       </div>
 
@@ -3686,57 +3762,69 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
         ))}
       </div>
 
-      <section className="space-y-2">
-        <p className="text-xs font-bold text-slate-400 uppercase">Campaigns — click any card for full analytics</p>
-        {data.campaigns.map(c => (
-          <div key={c.id} className="bg-white rounded-card border border-line p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-ink-900 truncate">{c.name}</p>
-                <p className="text-[11px] text-slate-400">{c.objective.toLowerCase().replace(/_/g, " ")}</p>
+      {/* Drafts — auto-saved, never live until you launch them */}
+      {drafts.length > 0 && (
+        <section className="space-y-2">
+          <p className="text-xs font-bold text-slate-400 uppercase">Drafts — saved, not running</p>
+          <div className="bg-white rounded-card border border-line divide-y divide-line">
+            {drafts.map(dr => (
+              <div key={dr.id} className="flex items-center gap-3 px-4 py-2.5">
+                <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-ink-900 truncate">{dr.name}</p>
+                  <p className="text-[11px] text-slate-400">Last edited {timeAgo(dr.updatedAt)}</p>
+                </div>
+                <button onClick={() => openDraft(dr.id)} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold">Continue</button>
+                <button onClick={() => { if (confirm(`Delete draft "${dr.name}"?`)) deleteDraft(dr.id); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-slate-500 hover:text-red-600 hover:border-red-200"><Trash2 className="w-3 h-3" /></button>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${statusPill(c.effectiveStatus)}`}>{c.effectiveStatus}</span>
-                {isAdmin && (c.effectiveStatus === "ACTIVE"
-                  ? <button disabled={busy === c.id} onClick={() => act(c.id, "pause")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50">Pause</button>
-                  : c.effectiveStatus === "PAUSED" && <button disabled={busy === c.id} onClick={() => act(c.id, "resume")} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Resume</button>)}
-                {isAdmin && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={() => { if (confirm(`Duplicate "${c.name}"? The copy is created PAUSED.`)) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
-                <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="px-3 py-1 rounded-lg bg-ink-950 text-white text-[11px] font-bold">Open</button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(() => {
+        const portalIds = new Set(data.portalCampaignIds ?? []);
+        const byStatus = (c: AdsData["campaigns"][number]) =>
+          statusFilter === "all" ? true : statusFilter === "active" ? c.effectiveStatus === "ACTIVE" : c.effectiveStatus !== "ACTIVE";
+        const visible = data.campaigns.filter(byStatus);
+        const portalCamps = visible.filter(c => portalIds.has(c.id));
+        const metaCamps = visible.filter(c => !portalIds.has(c.id));
+        const activeCount = data.campaigns.filter(c => c.effectiveStatus === "ACTIVE").length;
+        const pausedCount = data.campaigns.length - activeCount;
+        return (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="text-xs font-bold text-slate-400 uppercase">Campaigns — click any card for full analytics</p>
+              <div className="flex gap-1">
+                {([["all", `All ${data.campaigns.length}`], ["active", `Active ${activeCount}`], ["paused", `Paused ${pausedCount}`]] as const).map(([k, label]) => (
+                  <button key={k} onClick={() => setStatusFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${statusFilter === k ? "bg-ink-950 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
+                ))}
               </div>
             </div>
-            <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="w-full grid grid-cols-4 gap-2 text-center">
-              {[
-                ["Spend", money(c.spend)], ["CPC", c.cpc ? money(c.cpc) : "—"],
-                ["CTR", c.ctr ? `${Number(c.ctr).toFixed(2)}%` : "—"], ["Chats", c.conversations.toLocaleString()],
-              ].map(([l, v]) => (
-                <div key={l} className="bg-canvas rounded-control py-1.5 hover:bg-brand-50">
-                  <p className="text-sm font-bold text-ink-900">{v}</p>
-                  <p className="text-[10px] text-slate-400 font-semibold">{l}</p>
-                </div>
-              ))}
-            </button>
-            {isAdmin && (
-              <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                Daily budget:
-                {budgetEdit?.id === c.id ? (
-                  <>
-                    <input className="border border-line rounded-control px-2 py-1 w-24 text-xs" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: c.id, value: e.target.value })}
-                      onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(c.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} />
-                    <button disabled={busy === c.id || !(Number(budgetEdit.value) > 0)} onClick={() => act(c.id, "budget", Number(budgetEdit.value))} className="font-bold text-brand-700 disabled:opacity-50">Save</button>
-                    <button onClick={() => setBudgetEdit(null)} className="text-slate-400 font-bold">cancel</button>
-                  </>
-                ) : (
-                  <>
-                    <b className="text-ink-900">{c.dailyBudget != null ? `${money(c.dailyBudget)}/day` : "set at ad-set level"}</b>
-                    {c.dailyBudget != null && <button onClick={() => setBudgetEdit({ id: c.id, value: String(c.dailyBudget) })} className="font-bold text-brand-700 hover:underline">change</button>}
-                  </>
+
+            {data.campaigns.length === 0 ? (
+              <p className="text-center text-slate-400 text-sm py-8 bg-white rounded-card border border-line">No campaigns yet — hit <b>Create ad</b> to build one here, or create one in Ads Manager and it appears with live numbers.</p>
+            ) : visible.length === 0 ? (
+              <p className="text-center text-slate-400 text-sm py-6 bg-white rounded-card border border-line">No {statusFilter} campaigns.</p>
+            ) : (
+              <div className="space-y-4">
+                {portalCamps.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold text-brand-700 flex items-center gap-1.5"><Megaphone className="w-3.5 h-3.5" /> Created in this portal · {portalCamps.length}</p>
+                    {portalCamps.map(campaignCard)}
+                  </div>
+                )}
+                {metaCamps.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5"><Globe className="w-3.5 h-3.5" /> From Meta Ads Manager · {metaCamps.length}</p>
+                    {metaCamps.map(campaignCard)}
+                  </div>
                 )}
               </div>
             )}
-          </div>
-        ))}
-        {data.campaigns.length === 0 && <p className="text-center text-slate-400 text-sm py-8 bg-white rounded-card border border-line">No campaigns in this ad account yet — create your first one in Ads Manager and it appears here with live numbers.</p>}
-      </section>
+          </section>
+        );
+      })()}
 
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
         <div className="flex items-center justify-between">
@@ -3983,6 +4071,14 @@ const SPECIAL_CATS: [string, string][] = [
   ["FINANCIAL_PRODUCTS_SERVICES", "Financial products & services"], ["ISSUES_ELECTIONS_POLITICS", "Social issues, elections or politics"],
 ];
 const AD_PLATFORMS: [string, string][] = [["facebook", "Facebook"], ["instagram", "Instagram"], ["messenger", "Messenger"], ["audience_network", "Audience Network"]];
+// Placement positions per platform (Meta facebook_positions / instagram_positions / …).
+const PLATFORM_POSITIONS: Record<string, [string, string][]> = {
+  facebook: [["feed", "Feed"], ["facebook_reels", "Reels"], ["story", "Stories"], ["video_feeds", "Video feeds"], ["marketplace", "Marketplace"], ["instream_video", "In-stream video"], ["right_hand_column", "Right column"], ["search", "Search"]],
+  instagram: [["stream", "Feed"], ["story", "Stories"], ["reels", "Reels"], ["explore", "Explore"], ["profile_feed", "Profile feed"]],
+  messenger: [["messenger_home", "Inbox"], ["story", "Stories"]],
+  audience_network: [["classic", "Native & banner"], ["rewarded_video", "Rewarded video"]],
+};
+const allPositions = (platform: string) => (PLATFORM_POSITIONS[platform] ?? []).map(([v]) => v);
 const CONVERSION_LOCATIONS: { key: "WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTANT_FORM"; label: string; hint: string }[] = [
   { key: "WHATSAPP", label: "WhatsApp", hint: "Chat opens with your number" },
   { key: "WEBSITE", label: "Website", hint: "Send people to your site / landing page" },
@@ -3991,12 +4087,23 @@ const CONVERSION_LOCATIONS: { key: "WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTA
 ];
 const WEB_CTAS: [string, string][] = [["LEARN_MORE", "Learn more"], ["SIGN_UP", "Sign up"], ["APPLY_NOW", "Apply now"], ["GET_OFFER", "Get offer"], ["BOOK_TRAVEL", "Book now"], ["DOWNLOAD", "Download"], ["SHOP_NOW", "Shop now"], ["CONTACT_US", "Contact us"], ["SUBSCRIBE", "Subscribe"]];
 const PIXEL_EVENTS: [string, string][] = [["LEAD", "Lead"], ["COMPLETE_REGISTRATION", "Complete registration"], ["PURCHASE", "Purchase"], ["ADD_TO_CART", "Add to cart"], ["INITIATED_CHECKOUT", "Initiated checkout"], ["CONTACT", "Contact"], ["SUBMIT_APPLICATION", "Submit application"], ["SCHEDULE", "Schedule"], ["VIEW_CONTENT", "View content"]];
+// Performance goals (optimization_goal) Meta allows per conversion location.
+// First entry is the recommended default.
+const PERF_GOALS = (destination: string, hasPixel: boolean): [string, string][] => {
+  if (destination === "WHATSAPP" || destination === "MESSENGER")
+    return [["CONVERSATIONS", "Maximise conversations"], ["LINK_CLICKS", "Maximise link clicks"], ["REACH", "Maximise reach"], ["IMPRESSIONS", "Maximise impressions"]];
+  if (destination === "INSTANT_FORM")
+    return [["LEAD_GENERATION", "Maximise leads"]];
+  const base: [string, string][] = [["LANDING_PAGE_VIEWS", "Maximise landing-page views"], ["LINK_CLICKS", "Maximise link clicks"], ["REACH", "Maximise reach"], ["IMPRESSIONS", "Maximise impressions"]];
+  return hasPixel ? [["OFFSITE_CONVERSIONS", "Maximise conversions"], ...base] : base;
+};
 
-function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void }) {
+function CreateAdBuilder({ currency, hasPage, onClose, onCreated, draftId: initialDraftId, draftData }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void; draftId?: string | null; draftData?: Record<string, unknown> | null }) {
   const TOTAL = 5;
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
   const [objective, setObjective] = useState<typeof OBJECTIVES[number]["key"]>("OUTCOME_ENGAGEMENT");
+  const [optGoal, setOptGoal] = useState("");
   const [destination, setDestination] = useState<"WHATSAPP" | "MESSENGER" | "WEBSITE" | "INSTANT_FORM">("WHATSAPP");
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [pixelId, setPixelId] = useState("");
@@ -4025,6 +4132,17 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   const [advantage, setAdvantage] = useState(true);
   const [placements, setPlacements] = useState<"advantage" | "manual">("advantage");
   const [platforms, setPlatforms] = useState<string[]>(["facebook", "instagram"]);
+  const [positions, setPositions] = useState<Record<string, string[]>>({ facebook: allPositions("facebook"), instagram: allPositions("instagram") });
+  const togglePlatform = (k: string) => setPlatforms(p => {
+    if (p.includes(k)) { setPositions(pos => { const n = { ...pos }; delete n[k]; return n; }); return p.filter(x => x !== k); }
+    setPositions(pos => ({ ...pos, [k]: allPositions(k) }));      // enable → all positions on by default
+    return [...p, k];
+  });
+  const togglePosition = (platform: string, value: string) => setPositions(pos => {
+    const cur = pos[platform] ?? allPositions(platform);
+    const next = cur.includes(value) ? cur.filter(v => v !== value) : [...cur, value];
+    return { ...pos, [platform]: next.length ? next : cur };   // keep at least one
+  });
   const [customAudiences, setCustomAudiences] = useState<{ id: string; name: string; count: number | null }[]>([]);
   const [includeAuds, setIncludeAuds] = useState<string[]>([]);
   const [excludeAuds, setExcludeAuds] = useState<string[]>([]);
@@ -4060,6 +4178,72 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   useEffect(() => { fetch("/api/admin/meta/audiences").then(r => r.json()).then(d => { setCustomAudiences(d.audiences ?? []); setPixels(d.pixels ?? []); setLeadForms(d.leadForms ?? []); }).catch(() => {}); }, []);
   useEffect(() => { fetch("/api/admin/flows").then(r => r.json()).then(d => setFlows((d.flows ?? []).filter((f: { active: boolean }) => f.active))).catch(() => {}); }, []);
   const toIso = (d: string, end = false) => d ? new Date(`${d}T${end ? "23:59" : "00:00"}:00`).toISOString() : null;
+
+  // ── Draft auto-save ── snapshot the whole form so a refresh never loses work
+  // (and never launches the ad — drafts only become live when you hit Create).
+  const [draftId, setDraftId] = useState<string | null>(initialDraftId ?? null);
+  const restoredRef = useRef(false);
+  // Restore a resumed draft once on mount.
+  useEffect(() => {
+    if (restoredRef.current || !draftData) return;
+    restoredRef.current = true;
+    const d = draftData as Record<string, unknown>;
+    const S = <T,>(v: unknown, set: (x: T) => void) => { if (v !== undefined && v !== null) set(v as T); };
+    S(d.step, setStep);
+    S(d.name, setName); S(d.objective, setObjective); S(d.optGoal, setOptGoal); S(d.destination, setDestination); S(d.websiteUrl, setWebsiteUrl);
+    S(d.pixelId, setPixelId); S(d.conversionEvent, setConversionEvent); S(d.leadFormId, setLeadFormId); S(d.ctaType, setCtaType);
+    S(d.specialCats, setSpecialCats); S(d.budgetLevel, setBudgetLevel); S(d.budgetType, setBudgetType); S(d.budget, setBudget);
+    S(d.startDate, setStartDate); S(d.endDate, setEndDate); S(d.bidStrategy, setBidStrategy); S(d.bidAmount, setBidAmount);
+    S(d.locations, setLocations); S(d.interests, setInterests); S(d.languages, setLanguages); S(d.ageMin, setAgeMin); S(d.ageMax, setAgeMax);
+    S(d.gender, setGender); S(d.advantage, setAdvantage); S(d.placements, setPlacements); S(d.platforms, setPlatforms); S(d.positions, setPositions);
+    S(d.includeAuds, setIncludeAuds); S(d.excludeAuds, setExcludeAuds); S(d.primaryText, setPrimaryText); S(d.headline, setHeadline);
+    S(d.description, setDescription); S(d.urlTags, setUrlTags); S(d.creativeFormat, setCreativeFormat); S(d.imageHash, setImageHash);
+    S(d.imageName, setImageName); S(d.videoId, setVideoId); S(d.videoName, setVideoName); S(d.flowId, setFlowId); S(d.flowScope, setFlowScope);
+    const draftCards = Array.isArray(d.cards) ? d.cards as { imageHash: string | null; imageName: string; headline: string; description: string }[] : [];
+    if (draftCards.length) setCards(draftCards.map(c => ({ ...c, imagePreview: null })));
+    // The upload preview blob is gone on reopen — re-fetch Meta-hosted URLs from
+    // the saved hashes so the restored image(s) show again.
+    void (async () => {
+      const hashes = [d.imageHash as string | undefined, ...draftCards.map(c => c.imageHash ?? undefined)].filter(Boolean) as string[];
+      if (hashes.length) {
+        const res = await fetch(`/api/admin/meta/media?hashes=${hashes.join(",")}`).then(r => r.json()).catch(() => null);
+        const urls: Record<string, string> = res?.urls ?? {};
+        if (d.imageHash && urls[d.imageHash as string]) setImagePreview(urls[d.imageHash as string]);
+        if (draftCards.length) setCards(cs => cs.map((c, i) => { const h = draftCards[i]?.imageHash; return h && urls[h] ? { ...c, imagePreview: urls[h] } : c; }));
+      }
+      if (d.videoId) {
+        const res = await fetch(`/api/admin/meta/media?videoId=${d.videoId}`).then(r => r.json()).catch(() => null);
+        if (res?.thumb) setVideoPreview(res.thumb as string);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const serialize = (): Record<string, unknown> => ({
+    step,
+    name, objective, optGoal, destination, websiteUrl, pixelId, conversionEvent, leadFormId, ctaType, specialCats,
+    budgetLevel, budgetType, budget, startDate, endDate, bidStrategy, bidAmount,
+    locations, interests, languages, ageMin, ageMax, gender, advantage, placements, platforms, positions, includeAuds, excludeAuds,
+    primaryText, headline, description, urlTags, creativeFormat, imageHash, imageName, videoId, videoName,
+    cards: cards.map(c => ({ imageHash: c.imageHash, imageName: c.imageName, headline: c.headline, description: c.description })),
+    flowId, flowScope,
+  });
+
+  // Debounced auto-save once there's something worth keeping.
+  useEffect(() => {
+    if (creating) return;
+    const hasContent = name.trim() || headline.trim() || primaryText.trim() || imageHash || videoId;
+    if (!hasContent) return;
+    const t = setTimeout(async () => {
+      const d = await fetch("/api/admin/meta/drafts", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: draftId, name: name.trim() || "Untitled ad", data: serialize() }),
+      }).then(r => r.json()).catch(() => null);
+      if (d?.id && !draftId) setDraftId(d.id);
+    }, 1500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, name, objective, optGoal, destination, websiteUrl, pixelId, conversionEvent, leadFormId, ctaType, specialCats, budgetLevel, budgetType, budget, startDate, endDate, bidStrategy, bidAmount, locations, interests, languages, ageMin, ageMax, gender, advantage, placements, platforms, positions, includeAuds, excludeAuds, primaryText, headline, description, urlTags, creativeFormat, imageHash, imageName, videoId, videoName, cards, flowId, flowScope]);
 
   async function uploadImage(f: File) {
     setUploading(true); setErr(null);
@@ -4105,7 +4289,9 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
           budgetLevel, budgetType, budget: Number(budget),
           startTime: toIso(startDate), endTime: toIso(endDate, true),
           bidStrategy, bidAmount: bidNeedsAmount ? Number(bidAmount) : null,
+          optimizationGoal: effectiveGoal,
           placements, publisherPlatforms: platforms, activate,
+          positions: placements === "manual" ? Object.fromEntries(platforms.map(p => [p, positions[p]?.length ? positions[p] : allPositions(p)])) : {},
           targeting: {
             countries: locations.filter(l => l.kind === "country").map(l => l.countryCode!).filter(Boolean),
             customLocations: locations.filter(l => l.kind === "radius").map(l => ({ lat: l.lat!, lng: l.lng!, radius: l.radius ?? 10, name: l.name })),
@@ -4126,8 +4312,10 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
           flowId: destination === "WHATSAPP" && flowId ? flowId : null, flowScope,
         }),
       }).then(r => r.json());
-      if (d.success) onCreated();
-      else setErr(d.error || "Creation failed");
+      if (d.success) {
+        if (draftId) await fetch(`/api/admin/meta/drafts?id=${draftId}`, { method: "DELETE" }).catch(() => {});
+        onCreated();
+      } else setErr(d.error || "Creation failed");
     } finally { setCreating(false); }
   }
 
@@ -4172,7 +4360,9 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
           body: JSON.stringify({
             objective, conversionLocation: destination,
             websiteUrl: websiteUrl.trim() || null, pixelId: pixelId || null, conversionEvent: conversionEvent || null, leadFormId: leadFormId || null, ctaType,
+            optimizationGoal: effectiveGoal,
             placements, publisherPlatforms: platforms,
+            positions: placements === "manual" ? Object.fromEntries(platforms.map(p => [p, positions[p]?.length ? positions[p] : allPositions(p)])) : {},
             targeting: {
               countries: locations.filter(l => l.kind === "country").map(l => l.countryCode!).filter(Boolean),
               customLocations: locations.filter(l => l.kind === "radius").map(l => ({ lat: l.lat!, lng: l.lng!, radius: l.radius ?? 10, name: l.name })),
@@ -4192,7 +4382,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
     }, 700);
     return () => clearTimeout(handle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, locations, interests, languages, ageMin, ageMax, gender, advantage, includeAuds, excludeAuds, placements, platforms, objective, destination]);
+  }, [step, locations, interests, languages, ageMin, ageMax, gender, advantage, includeAuds, excludeAuds, placements, platforms, positions, objective, optGoal, pixelId, destination]);
 
   const canNext =
     step === 1 ? name.trim().length > 0
@@ -4206,11 +4396,13 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   const field = "space-y-1";
   const lbl = "text-[11px] font-bold text-ink-700";
 
-  const perfGoal =
-    destination === "WHATSAPP" || destination === "MESSENGER" ? "Maximise conversations"
-    : destination === "INSTANT_FORM" ? "Maximise leads"
-    : destination === "WEBSITE" && pixelId ? `Maximise conversions · ${PIXEL_EVENTS.find(e => e[0] === conversionEvent)?.[1]}`
-    : "Maximise landing-page views";
+  // Performance goal — selectable; valid options depend on the conversion location.
+  const goalOpts = PERF_GOALS(destination, !!pixelId);
+  const effectiveGoal = optGoal && goalOpts.some(o => o[0] === optGoal) ? optGoal : goalOpts[0][0];
+  const perfGoal = (() => {
+    const base = goalOpts.find(o => o[0] === effectiveGoal)?.[1] ?? goalOpts[0][1];
+    return effectiveGoal === "OFFSITE_CONVERSIONS" ? `${base} · ${PIXEL_EVENTS.find(e => e[0] === conversionEvent)?.[1]}` : base;
+  })();
   const ctaLabel =
     destination === "WHATSAPP" ? "Send WhatsApp message"
     : destination === "MESSENGER" ? "Send message"
@@ -4301,9 +4493,15 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
                   </select>}
             </div>
           )}
-          <div className="bg-canvas rounded-control px-3 py-2 flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500">Performance goal</span>
-            <span className="text-xs font-bold text-ink-900">{perfGoal}</span>
+          <div className={field}>
+            <p className={lbl}>Performance goal <span className="font-normal text-slate-400">(what Meta optimises delivery for)</span></p>
+            {goalOpts.length > 1 ? (
+              <select className={`${inp} w-full`} value={effectiveGoal} onChange={e => setOptGoal(e.target.value)}>
+                {goalOpts.map(([v, l], i) => <option key={v} value={v}>{l}{i === 0 ? " — recommended" : ""}</option>)}
+              </select>
+            ) : (
+              <div className="bg-canvas rounded-control px-3 py-2 text-xs font-bold text-ink-900">{perfGoal}</div>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className={field}>
@@ -4394,8 +4592,42 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
             <input type="checkbox" className="accent-brand-700 mt-0.5" checked={advantage} onChange={e => setAdvantage(e.target.checked)} />
             <span><b>Advantage+ audience</b> — let Meta find more people beyond your selections when it improves results. Recommended; your locations/age act as a guide. (Off automatically if you include a custom audience below.)</span>
           </label>
+
+          <div className={field}>
+            <p className={lbl}>Placements <span className="font-normal text-slate-400">(where your ad shows)</span></p>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => setPlacements("advantage")} className={`text-left rounded-control border p-2.5 ${placements === "advantage" ? "border-brand-500 bg-brand-50" : "border-line"}`}><p className="text-xs font-bold text-ink-900">Advantage+ (auto)</p><p className="text-[10px] text-slate-500">Meta picks best spots (recommended)</p></button>
+              <button onClick={() => setPlacements("manual")} className={`text-left rounded-control border p-2.5 ${placements === "manual" ? "border-brand-500 bg-brand-50" : "border-line"}`}><p className="text-xs font-bold text-ink-900">Manual</p><p className="text-[10px] text-slate-500">Pick platforms &amp; positions yourself</p></button>
+            </div>
+            {placements === "manual" && (
+              <div className="mt-1.5 space-y-2.5">
+                <div>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Platforms</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {AD_PLATFORMS.map(([k, l]) => (
+                      <button key={k} onClick={() => togglePlatform(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${platforms.includes(k) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-500"}`}>{l}</button>
+                    ))}
+                  </div>
+                </div>
+                {/* Per-platform positions — Feed / Stories / Reels / … */}
+                {AD_PLATFORMS.filter(([k]) => platforms.includes(k)).map(([k, l]) => (
+                  <div key={k} className="rounded-control border border-line p-2">
+                    <p className="text-[10px] font-bold text-ink-700 mb-1">{l} placements</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PLATFORM_POSITIONS[k].map(([val, label]) => {
+                        const on = (positions[k] ?? allPositions(k)).includes(val);
+                        return <button key={val} onClick={() => togglePosition(k, val)} className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${on ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-400"}`}>{label}</button>;
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {platforms.length === 0 && <p className="text-[11px] text-amber-600">Pick at least one platform.</p>}
+              </div>
+            )}
+          </div>
+
           <details className="rounded-control border border-line px-3 py-2">
-            <summary className="text-xs font-bold text-slate-500 cursor-pointer select-none">Advanced — custom audiences, languages, placements</summary>
+            <summary className="text-xs font-bold text-slate-500 cursor-pointer select-none">Advanced — custom audiences &amp; languages</summary>
             <div className="pt-2 space-y-3">
               {customAudiences.length > 0 && <>
                 <div className={field}>
@@ -4418,20 +4650,6 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
               <div className={field}>
                 <p className={lbl}>Languages <span className="font-normal text-slate-400">(optional — empty = all)</span></p>
                 <TargetPicker kind="locale" picked={languages} onPick={x => setLanguages(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setLanguages(g => g.filter(x => x.key !== k))} placeholder="Search languages — e.g. English, Hindi…" />
-              </div>
-              <div className={field}>
-                <p className={lbl}>Placements</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button onClick={() => setPlacements("advantage")} className={`text-left rounded-control border p-2.5 ${placements === "advantage" ? "border-brand-500 bg-brand-50" : "border-line"}`}><p className="text-xs font-bold text-ink-900">Advantage+ (auto)</p><p className="text-[10px] text-slate-500">Meta picks best spots (recommended)</p></button>
-                  <button onClick={() => setPlacements("manual")} className={`text-left rounded-control border p-2.5 ${placements === "manual" ? "border-brand-500 bg-brand-50" : "border-line"}`}><p className="text-xs font-bold text-ink-900">Manual</p><p className="text-[10px] text-slate-500">Choose platforms yourself</p></button>
-                </div>
-                {placements === "manual" && (
-                  <div className="flex flex-wrap gap-1.5 mt-1.5">
-                    {AD_PLATFORMS.map(([k, l]) => (
-                      <button key={k} onClick={() => setPlatforms(p => p.includes(k) ? p.filter(x => x !== k) : [...p, k])} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${platforms.includes(k) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-500"}`}>{l}</button>
-                    ))}
-                  </div>
-                )}
               </div>
             </div>
           </details>
@@ -4688,10 +4906,16 @@ function AdMockPreview({ placement, setPlacement, format = "single", imageUrl, v
     );
   }
   // Otherwise: instant hand-drawn mock (renders live as you type, before media uploads).
+  // A freshly-uploaded video is a blob: URL (playable); a reopened draft only has
+  // Meta's thumbnail (an http image), so render that as an image instead.
+  const videoIsBlob = !!videoUrl && videoUrl.startsWith("blob:");
   // The media block shown inside feed previews — image, video, or carousel strip.
   const media = format === "video"
     ? (videoUrl
-        ? <video src={videoUrl} className="w-full aspect-square object-cover bg-black" autoPlay muted loop playsInline />
+        ? (videoIsBlob
+            ? <video src={videoUrl} className="w-full aspect-square object-cover bg-black" autoPlay muted loop playsInline />
+            // eslint-disable-next-line @next/next/no-img-element
+            : <img src={videoUrl} alt="" className="w-full aspect-square object-cover bg-black" />)
         : <div className="w-full aspect-square bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-slate-400 text-xs">Your video appears here</div>)
     : format === "carousel"
     ? <div className="flex gap-1.5 overflow-x-auto p-1.5 bg-canvas snap-x">
@@ -4733,7 +4957,10 @@ function AdMockPreview({ placement, setPlacement, format = "single", imageUrl, v
         /* ── Instagram Reels ── */
         <div className="relative mx-auto w-[210px] h-[373px] rounded-xl overflow-hidden bg-ink-950">
           {storyMedia
-            ? <video src={videoUrl!} className="absolute inset-0 w-full h-full object-cover" autoPlay muted loop playsInline />
+            ? (videoIsBlob
+              ? <video src={videoUrl!} className="absolute inset-0 w-full h-full object-cover" autoPlay muted loop playsInline />
+              // eslint-disable-next-line @next/next/no-img-element
+              : <img src={videoUrl!} alt="" className="absolute inset-0 w-full h-full object-cover" />)
             : vBg
             // eslint-disable-next-line @next/next/no-img-element
             ? <img src={vBg as string} alt="" className="absolute inset-0 w-full h-full object-cover" />
@@ -4758,7 +4985,10 @@ function AdMockPreview({ placement, setPlacement, format = "single", imageUrl, v
         /* ── Instagram Story ── */
         <div className="relative mx-auto w-[210px] h-[373px] rounded-xl overflow-hidden bg-ink-950">
           {storyMedia
-            ? <video src={videoUrl!} className="absolute inset-0 w-full h-full object-cover" autoPlay muted loop playsInline />
+            ? (videoIsBlob
+              ? <video src={videoUrl!} className="absolute inset-0 w-full h-full object-cover" autoPlay muted loop playsInline />
+              // eslint-disable-next-line @next/next/no-img-element
+              : <img src={videoUrl!} alt="" className="absolute inset-0 w-full h-full object-cover" />)
             : (format === "carousel" ? cards[0]?.imageUrl : imageUrl)
             // eslint-disable-next-line @next/next/no-img-element
             ? <img src={(format === "carousel" ? cards[0]?.imageUrl : imageUrl) as string} alt="" className="absolute inset-0 w-full h-full object-cover" />

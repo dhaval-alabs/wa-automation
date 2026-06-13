@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getAdsAccountId, getAdsPageId, createCtwaCampaign, type CtwaInput, type AdObjective, type BidStrategy } from "@/lib/ads";
 import { setFlowTrigger } from "@/lib/adflow";
+import { recordPortalCampaign } from "@/lib/adsmeta";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,8 @@ export async function POST(req: Request) {
     websiteUrl?: string | null; pixelId?: string | null; conversionEvent?: string | null; leadFormId?: string | null; ctaType?: string | null;
     budgetLevel?: "campaign" | "adset"; budgetType?: "daily" | "lifetime";
     startTime?: string | null; endTime?: string | null; bidStrategy?: BidStrategy; bidAmount?: number | null;
-    placements?: "advantage" | "manual"; publisherPlatforms?: string[];
+    optimizationGoal?: string | null;
+    placements?: "advantage" | "manual"; publisherPlatforms?: string[]; positions?: Record<string, string[]>;
     targeting?: CtwaInput["targeting"];
     creative?: CtwaInput["creative"] & { cards?: { imageHash?: string | null; headline: string; description?: string; link?: string }[] };
     flowId?: string | null; flowScope?: "campaign" | "ad";
@@ -60,8 +62,10 @@ export async function POST(req: Request) {
     endTime: body.endTime ?? null,
     bidStrategy: body.bidStrategy ?? "LOWEST_COST_WITHOUT_CAP",
     bidAmount: body.bidAmount ?? null,
+    optimizationGoal: body.optimizationGoal ?? undefined,
     placements: body.placements === "manual" ? "manual" : "advantage",
     publisherPlatforms: Array.isArray(body.publisherPlatforms) ? body.publisherPlatforms : [],
+    positions: body.positions ?? {},
     targeting: {
       countries: body.targeting?.countries ?? [],
       cities: body.targeting?.cities ?? [],
@@ -86,6 +90,9 @@ export async function POST(req: Request) {
   });
 
   if (!r.ok) return NextResponse.json({ error: `Failed at the ${r.stage}: ${r.error}`, campaignId: r.campaignId ?? null }, { status: 502 });
+
+  // Remember this was created from the portal (vs. directly in Ads Manager).
+  if (r.campaignId) await recordPortalCampaign(r.campaignId, body.name?.trim());
 
   // Auto-start a chatbot flow for leads from this ad — campaign default or this ad.
   if (body.flowId) {

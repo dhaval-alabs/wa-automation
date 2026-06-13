@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getAdsAccountId, setAdsAccountId, getAdsPageId, setAdsPageId, getAdAccount, listAdCampaigns, adAttribution, type DatePreset } from "@/lib/ads";
+import { listPortalCampaignIds } from "@/lib/adsmeta";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -15,10 +16,11 @@ export async function GET(req: Request) {
   const [accountId, pageId] = await Promise.all([getAdsAccountId(), getAdsPageId()]);
   if (!accountId) return NextResponse.json({ connected: false, accountId: "", pageId });
 
-  const [acct, camps, attribution] = await Promise.all([
+  const [acct, camps, attribution, portalIds] = await Promise.all([
     getAdAccount(accountId),
     listAdCampaigns(accountId, preset),
     adAttribution().catch(() => []),
+    listPortalCampaignIds().catch(() => []),
   ]);
 
   return NextResponse.json({
@@ -29,6 +31,7 @@ export async function GET(req: Request) {
     error: acct.ok ? (camps.ok ? null : camps.error) : acct.error,
     campaigns: camps.campaigns,
     attribution,
+    portalCampaignIds: portalIds,
   });
 }
 
