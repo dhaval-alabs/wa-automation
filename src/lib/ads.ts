@@ -260,16 +260,26 @@ export async function adCampaignIndex(accountId: string): Promise<Map<string, st
 }
 
 // ── Targeting search (live, as the user types in the wizard) ──────────────────
-export async function searchTargeting(kind: "geo" | "interest", q: string): Promise<{ key: string; name: string; type?: string; audience?: number }[]> {
-  const params: Record<string, string> = kind === "geo"
-    ? { type: "adgeolocation", q, location_types: JSON.stringify(["country", "city", "region"]), limit: "8" }
+export async function searchTargeting(kind: "geo" | "interest" | "locale", q: string): Promise<{ key: string; name: string; type?: string; audience?: number }[]> {
+  const params: Record<string, string> =
+    kind === "geo" ? { type: "adgeolocation", q, location_types: JSON.stringify(["country", "city", "region"]), limit: "8" }
+    : kind === "locale" ? { type: "adlocale", q, limit: "8" }
     : { type: "adinterest", q, limit: "8" };
   const r = await graphGet("search", params);
   return (((r.data?.data as Record<string, unknown>[]) ?? [])).map(x => ({
-    key: (x.key ?? x.id) as string,
+    key: String(x.key ?? x.id),
     name: x.name as string,
     type: (x.type as string) ?? kind,
     audience: x.audience_size_upper_bound ? Number(x.audience_size_upper_bound) : undefined,
+  }));
+}
+
+// Saved/custom audiences on the account — for include/exclude (retargeting & suppression).
+export async function listCustomAudiences(accountId: string): Promise<{ id: string; name: string; count: number | null }[]> {
+  const r = await graphGet(`act_${accountId}/customaudiences`, { fields: "id,name,approximate_count_lower_bound", limit: "100" });
+  return (((r.data?.data as Record<string, unknown>[]) ?? [])).map(a => ({
+    id: a.id as string, name: a.name as string,
+    count: a.approximate_count_lower_bound != null ? Number(a.approximate_count_lower_bound) : null,
   }));
 }
 
@@ -319,12 +329,17 @@ export interface CtwaInput {
   pageId: string;
   name: string;
   objective: AdObjective;
+  specialAdCategories: string[];       // [] | ["CREDIT"] | ["EMPLOYMENT"] | ["HOUSING"] | ["ISSUES_ELECTIONS_POLITICS"] | ["FINANCIAL_PRODUCTS_SERVICES"]
+  destinationType: "WHATSAPP" | "MESSENGER";
   budgetLevel: "campaign" | "adset";   // CBO (campaign) vs ABO (ad set)
   budgetType: "daily" | "lifetime";
   budget: number;                      // major units (e.g. ₹500)
+  startTime?: string | null;           // optional schedule start (ISO)
   endTime?: string | null;             // required for lifetime (ISO)
   bidStrategy: BidStrategy;
   bidAmount?: number | null;           // major units — for COST_CAP / bid cap
+  placements: "advantage" | "manual";
+  publisherPlatforms: string[];        // manual only: facebook, instagram, messenger, audience_network
   targeting: {
     countries: string[];
     cities: { key: string; name?: string }[];
@@ -332,9 +347,12 @@ export interface CtwaInput {
     ageMin: number; ageMax: number;
     genders: number[];                 // [] = all, [1]=men, [2]=women
     interests: { id: string; name: string }[];
+    locales: number[];                 // language ids ([] = all)
+    customAudiences: { id: string }[];        // include (retargeting)
+    excludedCustomAudiences: { id: string }[];// exclude (suppression)
     advantageAudience: boolean;        // let Meta expand beyond the defined audience
   };
-  creative: { imageHash?: string | null; primaryText: string; headline: string };
+  creative: { imageHash?: string | null; primaryText: string; headline: string; description?: string; urlTags?: string };
   activate: boolean;
 }
 
@@ -347,7 +365,7 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
   // Campaign — holds the budget + bid strategy under CBO (Advantage campaign budget).
   const campParams: Record<string, string> = {
     name: input.name, objective: input.objective, status,
-    special_ad_categories: "[]", buying_type: "AUCTION",
+    special_ad_categories: JSON.stringify(input.specialAdCategories ?? []), buying_type: "AUCTION",
   };
   if (cbo) {
     campParams[budgetField] = minor(input.budget);
@@ -362,20 +380,29 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
   if (t.countries.length) geo.countries = t.countries;
   if (t.cities.length) geo.cities = t.cities.map(c => ({ key: c.key }));
   if (t.regions.length) geo.regions = t.regions.map(r => ({ key: r.key }));
+  // Include custom audiences → turn off Advantage+ expansion (they conflict).
+  const useAdvantage = t.advantageAudience && t.customAudiences.length === 0;
   const targeting: Record<string, unknown> = {
     geo_locations: Object.keys(geo).length ? geo : { countries: ["IN"] },
     age_min: Math.max(18, t.ageMin || 18),
     age_max: Math.min(65, t.ageMax || 65),
     ...(t.genders.length ? { genders: t.genders } : {}),
     ...(t.interests.length ? { flexible_spec: [{ interests: t.interests.map(i => ({ id: i.id, name: i.name })) }] } : {}),
-    targeting_automation: { advantage_audience: t.advantageAudience ? 1 : 0 },
+    ...(t.locales.length ? { locales: t.locales } : {}),
+    ...(t.customAudiences.length ? { custom_audiences: t.customAudiences } : {}),
+    ...(t.excludedCustomAudiences.length ? { excluded_custom_audiences: t.excludedCustomAudiences } : {}),
+    ...(input.placements === "manual" && input.publisherPlatforms.length ? { publisher_platforms: input.publisherPlatforms } : {}),
+    targeting_automation: { advantage_audience: useAdvantage ? 1 : 0 },
   };
+
+  const ctaType = input.destinationType === "MESSENGER" ? "MESSAGE_PAGE" : "WHATSAPP_MESSAGE";
+  const appDest = input.destinationType === "MESSENGER" ? "MESSENGER" : "WHATSAPP";
 
   const adsetParams: Record<string, string> = {
     name: `${input.name} — ad set`, campaign_id: campaignId, status,
     billing_event: "IMPRESSIONS",
     optimization_goal: OBJECTIVE_OPT_GOAL[input.objective],
-    destination_type: "WHATSAPP",
+    destination_type: input.destinationType,
     promoted_object: JSON.stringify({ page_id: input.pageId }),
     targeting: JSON.stringify(targeting),
   };
@@ -385,7 +412,10 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
   }
   if (input.bidStrategy !== "LOWEST_COST_WITHOUT_CAP" && input.bidAmount) adsetParams.bid_amount = minor(input.bidAmount);
   if (input.budgetType === "lifetime") {
-    adsetParams.start_time = new Date().toISOString();
+    adsetParams.start_time = input.startTime || new Date().toISOString();
+    if (input.endTime) adsetParams.end_time = input.endTime;
+  } else {                                      // daily — optional schedule
+    if (input.startTime) adsetParams.start_time = input.startTime;
     if (input.endTime) adsetParams.end_time = input.endTime;
   }
   const adset = await graphPost(`act_${input.accountId}/adsets`, adsetParams);
@@ -393,14 +423,16 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
 
   const creative = await graphPost(`act_${input.accountId}/adcreatives`, {
     name: `${input.name} — creative`,
+    ...(input.creative.urlTags ? { url_tags: input.creative.urlTags } : {}),
     object_story_spec: JSON.stringify({
       page_id: input.pageId,
       link_data: {
         message: input.creative.primaryText,
         name: input.creative.headline,
+        ...(input.creative.description ? { description: input.creative.description } : {}),
         ...(input.creative.imageHash ? { image_hash: input.creative.imageHash } : {}),
         link: "https://api.whatsapp.com/send",
-        call_to_action: { type: "WHATSAPP_MESSAGE", value: { app_destination: "WHATSAPP" } },
+        call_to_action: { type: ctaType, value: { app_destination: appDest } },
       },
     }),
   });

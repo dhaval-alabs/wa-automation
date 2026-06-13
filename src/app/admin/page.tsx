@@ -3822,7 +3822,7 @@ function AdsRail({ leads, chats, spend }: { leads: number; chats: number; spend:
 // Search-as-you-type picker for geo / interest targeting (create-ad wizard).
 type TargetItem = { key: string; name: string; type?: string; audience?: number };
 
-function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "geo" | "interest"; picked: TargetItem[]; onPick: (x: TargetItem) => void; onRemove: (key: string) => void; placeholder: string }) {
+function TargetPicker({ kind, picked, onPick, onRemove, placeholder }: { kind: "geo" | "interest" | "locale"; picked: TargetItem[]; onPick: (x: TargetItem) => void; onRemove: (key: string) => void; placeholder: string }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<TargetItem[]>([]);
   useEffect(() => {
@@ -3873,26 +3873,42 @@ const BID_STRATEGIES: { key: "LOWEST_COST_WITHOUT_CAP" | "COST_CAP" | "LOWEST_CO
   { key: "COST_CAP", label: "Cost per result goal", hint: "Meta keeps your average cost per result around a target", needsAmount: true },
   { key: "LOWEST_COST_WITH_BID_CAP", label: "Bid cap", hint: "Hard limit on what you bid in each auction (advanced)", needsAmount: true },
 ];
+const SPECIAL_CATS: [string, string][] = [
+  ["CREDIT", "Credit"], ["EMPLOYMENT", "Employment"], ["HOUSING", "Housing"],
+  ["FINANCIAL_PRODUCTS_SERVICES", "Financial products & services"], ["ISSUES_ELECTIONS_POLITICS", "Social issues, elections or politics"],
+];
+const AD_PLATFORMS: [string, string][] = [["facebook", "Facebook"], ["instagram", "Instagram"], ["messenger", "Messenger"], ["audience_network", "Audience Network"]];
 
 function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: string; hasPage: boolean; onClose: () => void; onCreated: () => void }) {
   const TOTAL = 5;
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
   const [objective, setObjective] = useState<typeof OBJECTIVES[number]["key"]>("OUTCOME_ENGAGEMENT");
+  const [destination, setDestination] = useState<"WHATSAPP" | "MESSENGER">("WHATSAPP");
+  const [specialCats, setSpecialCats] = useState<string[]>([]);
   const [budgetLevel, setBudgetLevel] = useState<"adset" | "campaign">("adset");
   const [budgetType, setBudgetType] = useState<"daily" | "lifetime">("daily");
   const [budget, setBudget] = useState("500");
+  const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [bidStrategy, setBidStrategy] = useState<typeof BID_STRATEGIES[number]["key"]>("LOWEST_COST_WITHOUT_CAP");
   const [bidAmount, setBidAmount] = useState("");
   const [geo, setGeo] = useState<TargetItem[]>([{ key: "IN", name: "India", type: "country" }]);
   const [interests, setInterests] = useState<TargetItem[]>([]);
+  const [languages, setLanguages] = useState<TargetItem[]>([]);
   const [ageMin, setAgeMin] = useState(18);
   const [ageMax, setAgeMax] = useState(55);
   const [gender, setGender] = useState<"all" | "men" | "women">("all");
   const [advantage, setAdvantage] = useState(true);
+  const [placements, setPlacements] = useState<"advantage" | "manual">("advantage");
+  const [platforms, setPlatforms] = useState<string[]>(["facebook", "instagram"]);
+  const [customAudiences, setCustomAudiences] = useState<{ id: string; name: string; count: number | null }[]>([]);
+  const [includeAuds, setIncludeAuds] = useState<string[]>([]);
+  const [excludeAuds, setExcludeAuds] = useState<string[]>([]);
   const [primaryText, setPrimaryText] = useState("");
   const [headline, setHeadline] = useState("");
+  const [description, setDescription] = useState("");
+  const [urlTags, setUrlTags] = useState("");
   const [imageHash, setImageHash] = useState<string | null>(null);
   const [imageName, setImageName] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -3901,6 +3917,8 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
   const [err, setErr] = useState<string | null>(null);
   const sym = currency === "INR" ? "₹" : currency ? currency + " " : "";
   const bidNeedsAmount = BID_STRATEGIES.find(b => b.key === bidStrategy)?.needsAmount ?? false;
+  useEffect(() => { fetch("/api/admin/meta/audiences").then(r => r.json()).then(d => setCustomAudiences(d.audiences ?? [])).catch(() => {}); }, []);
+  const toIso = (d: string, end = false) => d ? new Date(`${d}T${end ? "23:59" : "00:00"}:00`).toISOString() : null;
 
   async function uploadImage(f: File) {
     setUploading(true); setErr(null);
@@ -3917,9 +3935,11 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
       const d = await fetch("/api/admin/meta/create", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(), objective, budgetLevel, budgetType, budget: Number(budget),
-          endTime: budgetType === "lifetime" && endDate ? new Date(`${endDate}T23:59:00`).toISOString() : null,
-          bidStrategy, bidAmount: bidNeedsAmount ? Number(bidAmount) : null, activate,
+          name: name.trim(), objective, destinationType: destination, specialAdCategories: specialCats,
+          budgetLevel, budgetType, budget: Number(budget),
+          startTime: toIso(startDate), endTime: toIso(endDate, true),
+          bidStrategy, bidAmount: bidNeedsAmount ? Number(bidAmount) : null,
+          placements, publisherPlatforms: platforms, activate,
           targeting: {
             countries: geo.filter(g => g.type === "country").map(g => g.key),
             cities: geo.filter(g => g.type === "city").map(g => ({ key: g.key, name: g.name })),
@@ -3927,9 +3947,12 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
             ageMin, ageMax,
             genders: gender === "men" ? [1] : gender === "women" ? [2] : [],
             interests: interests.map(i => ({ id: i.key, name: i.name })),
+            locales: languages.map(l => Number(l.key)).filter(Boolean),
+            customAudiences: includeAuds.map(id => ({ id })),
+            excludedCustomAudiences: excludeAuds.map(id => ({ id })),
             advantageAudience: advantage,
           },
-          creative: { imageHash, primaryText: primaryText.trim(), headline: headline.trim() },
+          creative: { imageHash, primaryText: primaryText.trim(), headline: headline.trim(), description: description.trim(), urlTags: urlTags.trim() },
         }),
       }).then(r => r.json());
       if (d.success) onCreated();
@@ -3981,6 +4004,17 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
               ))}
             </div>
           </div>
+          <div className={field}>
+            <p className={lbl}>Where do conversations happen?</p>
+            <div className="grid grid-cols-2 gap-2">
+              {([["WHATSAPP", "WhatsApp", "Chat opens with your number"], ["MESSENGER", "Messenger", "Chat opens in Messenger"]] as [string, string, string][]).map(([k, l, h]) => (
+                <button key={k} onClick={() => setDestination(k as "WHATSAPP" | "MESSENGER")} className={`text-left rounded-control border p-2.5 ${destination === k ? "border-brand-500 bg-brand-50" : "border-line hover:border-slate-300"}`}>
+                  <p className="text-xs font-bold text-ink-900">{l}</p>
+                  <p className="text-[10px] text-slate-500">{h}</p>
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <div className={field}>
               <p className={lbl}>Budget control</p>
@@ -4020,6 +4054,23 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
               <input className={`${inp} w-40 mt-1`} type="number" min="1" placeholder={`${sym}target per result`} value={bidAmount} onChange={e => setBidAmount(e.target.value)} />
             )}
           </div>
+          <details className="rounded-control border border-line px-3 py-2">
+            <summary className="text-xs font-bold text-slate-500 cursor-pointer select-none">Advanced — schedule &amp; special ad categories</summary>
+            <div className="pt-2 space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <div className={field}><p className={lbl}>Start date <span className="font-normal text-slate-400">(optional)</span></p><input className={`${inp} w-full`} type="date" value={startDate} onChange={e => setStartDate(e.target.value)} /></div>
+                {budgetType !== "lifetime" && <div className={field}><p className={lbl}>End date <span className="font-normal text-slate-400">(optional)</span></p><input className={`${inp} w-full`} type="date" value={endDate} onChange={e => setEndDate(e.target.value)} /></div>}
+              </div>
+              <div className={field}>
+                <p className={lbl}>Special ad categories <span className="font-normal text-slate-400">(declare if applicable — avoids rejection)</span></p>
+                <div className="flex flex-wrap gap-1.5">
+                  {SPECIAL_CATS.map(([k, l]) => (
+                    <button key={k} onClick={() => setSpecialCats(c => c.includes(k) ? c.filter(x => x !== k) : [...c, k])} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${specialCats.includes(k) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-500"}`}>{l}</button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </details>
         </>}
 
         {step === 3 && <>
@@ -4051,8 +4102,49 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
           </div>
           <label className="flex items-start gap-2 text-[11px] text-ink-700 cursor-pointer bg-canvas rounded-control p-2.5">
             <input type="checkbox" className="accent-brand-700 mt-0.5" checked={advantage} onChange={e => setAdvantage(e.target.checked)} />
-            <span><b>Advantage+ audience</b> — let Meta find more people beyond your selections when it improves results. Recommended; your locations/age act as a guide.</span>
+            <span><b>Advantage+ audience</b> — let Meta find more people beyond your selections when it improves results. Recommended; your locations/age act as a guide. (Off automatically if you include a custom audience below.)</span>
           </label>
+          <details className="rounded-control border border-line px-3 py-2">
+            <summary className="text-xs font-bold text-slate-500 cursor-pointer select-none">Advanced — custom audiences, languages, placements</summary>
+            <div className="pt-2 space-y-3">
+              {customAudiences.length > 0 && <>
+                <div className={field}>
+                  <p className={lbl}>Retarget — include people in</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {customAudiences.map(a => (
+                      <button key={a.id} onClick={() => { setIncludeAuds(s => s.includes(a.id) ? s.filter(x => x !== a.id) : [...s, a.id]); setExcludeAuds(s => s.filter(x => x !== a.id)); }} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${includeAuds.includes(a.id) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-500"}`}>{a.name}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className={field}>
+                  <p className={lbl}>Suppress — exclude people in</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {customAudiences.map(a => (
+                      <button key={a.id} onClick={() => { setExcludeAuds(s => s.includes(a.id) ? s.filter(x => x !== a.id) : [...s, a.id]); setIncludeAuds(s => s.filter(x => x !== a.id)); }} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${excludeAuds.includes(a.id) ? "border-red-300 bg-red-50 text-red-600" : "border-line text-slate-500"}`}>{a.name}</button>
+                    ))}
+                  </div>
+                </div>
+              </>}
+              <div className={field}>
+                <p className={lbl}>Languages <span className="font-normal text-slate-400">(optional — empty = all)</span></p>
+                <TargetPicker kind="locale" picked={languages} onPick={x => setLanguages(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setLanguages(g => g.filter(x => x.key !== k))} placeholder="Search languages — e.g. English, Hindi…" />
+              </div>
+              <div className={field}>
+                <p className={lbl}>Placements</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button onClick={() => setPlacements("advantage")} className={`text-left rounded-control border p-2.5 ${placements === "advantage" ? "border-brand-500 bg-brand-50" : "border-line"}`}><p className="text-xs font-bold text-ink-900">Advantage+ (auto)</p><p className="text-[10px] text-slate-500">Meta picks best spots (recommended)</p></button>
+                  <button onClick={() => setPlacements("manual")} className={`text-left rounded-control border p-2.5 ${placements === "manual" ? "border-brand-500 bg-brand-50" : "border-line"}`}><p className="text-xs font-bold text-ink-900">Manual</p><p className="text-[10px] text-slate-500">Choose platforms yourself</p></button>
+                </div>
+                {placements === "manual" && (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {AD_PLATFORMS.map(([k, l]) => (
+                      <button key={k} onClick={() => setPlatforms(p => p.includes(k) ? p.filter(x => x !== k) : [...p, k])} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${platforms.includes(k) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-500"}`}>{l}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </details>
         </>}
 
         {step === 4 && <>
@@ -4072,15 +4164,28 @@ function CreateAdWizard({ currency, hasPage, onClose, onCreated }: { currency: s
             <p className={lbl}>Headline — bold line next to the button</p>
             <input className={`${inp} w-full`} placeholder="e.g. Talk to a course counsellor" value={headline} onChange={e => setHeadline(e.target.value)} />
           </div>
-          <p className="text-[11px] text-slate-400">Button is always <b>“Send WhatsApp message”</b> → opens a chat with your number; the lead lands in Live Chat stamped with this ad.</p>
+          <p className="text-[11px] text-slate-400">Button is <b>{destination === "MESSENGER" ? "“Send message”" : "“Send WhatsApp message”"}</b> → opens a chat; the lead lands in Live Chat stamped with this ad.</p>
+          <details className="rounded-control border border-line px-3 py-2">
+            <summary className="text-xs font-bold text-slate-500 cursor-pointer select-none">Advanced — description &amp; tracking</summary>
+            <div className="pt-2 space-y-2">
+              <div className={field}>
+                <p className={lbl}>Description <span className="font-normal text-slate-400">(small text under the headline)</span></p>
+                <input className={`${inp} w-full`} placeholder="e.g. Free 90-min session · limited seats" value={description} onChange={e => setDescription(e.target.value)} />
+              </div>
+              <div className={field}>
+                <p className={lbl}>URL tracking parameters <span className="font-normal text-slate-400">(UTM — for your analytics)</span></p>
+                <input className={`${inp} w-full font-mono text-xs`} placeholder="utm_source=meta&utm_medium=paid&utm_campaign=ds_june" value={urlTags} onChange={e => setUrlTags(e.target.value)} />
+              </div>
+            </div>
+          </details>
         </>}
 
         {step === 5 && <>
           <div className="bg-canvas rounded-control p-3 space-y-1 text-xs">
-            <p><b className="text-ink-900">{name}</b></p>
+            <p><b className="text-ink-900">{name}</b> · {destination === "MESSENGER" ? "Messenger" : "WhatsApp"}{specialCats.length ? ` · ${specialCats.length} special category` : ""}</p>
             <p className="text-slate-500">🎯 {OBJECTIVES.find(o => o.key === objective)?.label} · {budgetLevel === "campaign" ? "CBO" : "ABO"} · {sym}{budget} {budgetType === "lifetime" ? `total until ${endDate || "—"}` : "/day"} · {BID_STRATEGIES.find(b => b.key === bidStrategy)?.label}</p>
-            <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax} · {gender}{interests.length ? ` · ${interests.map(i => i.name).join(", ")}` : ""}{advantage ? " · Advantage+" : ""}</p>
-            <p className="text-slate-500">🖼 {imageHash ? imageName : "no image"} · “{headline}”</p>
+            <p className="text-slate-500">📍 {geo.map(g => g.name).join(", ") || "—"} · age {ageMin}–{ageMax} · {gender}{interests.length ? ` · ${interests.map(i => i.name).join(", ")}` : ""}{languages.length ? ` · ${languages.map(l => l.name).join(", ")}` : ""}{includeAuds.length ? ` · +${includeAuds.length} audience` : ""}{excludeAuds.length ? ` · −${excludeAuds.length} excluded` : ""}{advantage && !includeAuds.length ? " · Advantage+" : ""} · {placements === "manual" ? platforms.join(", ") : "auto placements"}</p>
+            <p className="text-slate-500">🖼 {imageHash ? imageName : "no image"} · “{headline}”{description ? ` · ${description}` : ""}</p>
             <p className="text-slate-500 line-clamp-2">{primaryText}</p>
           </div>
           <label className="flex items-start gap-2 text-xs text-ink-700 cursor-pointer">

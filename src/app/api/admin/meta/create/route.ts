@@ -12,8 +12,10 @@ export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: {
     name?: string; budget?: number; activate?: boolean;
-    objective?: AdObjective; budgetLevel?: "campaign" | "adset"; budgetType?: "daily" | "lifetime";
-    endTime?: string | null; bidStrategy?: BidStrategy; bidAmount?: number | null;
+    objective?: AdObjective; specialAdCategories?: string[]; destinationType?: "WHATSAPP" | "MESSENGER";
+    budgetLevel?: "campaign" | "adset"; budgetType?: "daily" | "lifetime";
+    startTime?: string | null; endTime?: string | null; bidStrategy?: BidStrategy; bidAmount?: number | null;
+    placements?: "advantage" | "manual"; publisherPlatforms?: string[];
     targeting?: CtwaInput["targeting"];
     creative?: CtwaInput["creative"];
   };
@@ -31,12 +33,17 @@ export async function POST(req: Request) {
     accountId, pageId,
     name: body.name.trim(),
     objective: body.objective ?? "OUTCOME_ENGAGEMENT",
+    specialAdCategories: Array.isArray(body.specialAdCategories) ? body.specialAdCategories : [],
+    destinationType: body.destinationType === "MESSENGER" ? "MESSENGER" : "WHATSAPP",
     budgetLevel: body.budgetLevel === "campaign" ? "campaign" : "adset",
     budgetType: body.budgetType === "lifetime" ? "lifetime" : "daily",
     budget: body.budget,
+    startTime: body.startTime ?? null,
     endTime: body.endTime ?? null,
     bidStrategy: body.bidStrategy ?? "LOWEST_COST_WITHOUT_CAP",
     bidAmount: body.bidAmount ?? null,
+    placements: body.placements === "manual" ? "manual" : "advantage",
+    publisherPlatforms: Array.isArray(body.publisherPlatforms) ? body.publisherPlatforms : [],
     targeting: {
       countries: body.targeting?.countries ?? [],
       cities: body.targeting?.cities ?? [],
@@ -45,6 +52,9 @@ export async function POST(req: Request) {
       ageMax: body.targeting?.ageMax ?? 65,
       genders: body.targeting?.genders ?? [],
       interests: body.targeting?.interests ?? [],
+      locales: body.targeting?.locales ?? [],
+      customAudiences: body.targeting?.customAudiences ?? [],
+      excludedCustomAudiences: body.targeting?.excludedCustomAudiences ?? [],
       advantageAudience: body.targeting?.advantageAudience ?? false,
     },
     creative: body.creative,
