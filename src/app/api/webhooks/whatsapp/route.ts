@@ -13,6 +13,7 @@ import { pushWaActivity } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
+import { resolveFlowIdForAd } from "@/lib/adflow";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
@@ -159,10 +160,15 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
       }
     } catch (e) { console.error("[webhook] welcome/away", conv.id, e); }
 
-    // Chatbot flows take precedence: keyword triggers and in-progress sessions.
+    // Chatbot flows take precedence: an ad-bound flow (CTWA lead from a campaign
+    // with a flow attached), then keyword triggers and in-progress sessions.
     // Off-script messages fall through to the AI (smarter than a dead-end).
+    let adFlowId: string | undefined;
+    if (referral?.source_id) {
+      adFlowId = (await resolveFlowIdForAd(String(referral.source_id)).catch(() => null)) ?? undefined;
+    }
     let flowHandled = false;
-    try { flowHandled = await handleFlowMessage(conv.id, from, text, { channel }); }
+    try { flowHandled = await handleFlowMessage(conv.id, from, text, { channel, adFlowId }); }
     catch (e) { console.error("[webhook] flow", conv.id, e); }
 
     if (!flowHandled && process.env.LLM_BOT_ENABLED !== "false") {

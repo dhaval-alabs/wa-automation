@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getAdsAccountId, getAdsPageId, createCtwaCampaign, type CtwaInput, type AdObjective, type BidStrategy } from "@/lib/ads";
+import { setFlowTrigger } from "@/lib/adflow";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,7 @@ export async function POST(req: Request) {
     placements?: "advantage" | "manual"; publisherPlatforms?: string[];
     targeting?: CtwaInput["targeting"];
     creative?: CtwaInput["creative"] & { cards?: { imageHash?: string | null; headline: string; description?: string; link?: string }[] };
+    flowId?: string | null; flowScope?: "campaign" | "ad";
   };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -84,6 +86,14 @@ export async function POST(req: Request) {
   });
 
   if (!r.ok) return NextResponse.json({ error: `Failed at the ${r.stage}: ${r.error}`, campaignId: r.campaignId ?? null }, { status: 502 });
+
+  // Auto-start a chatbot flow for leads from this ad — campaign default or this ad.
+  if (body.flowId) {
+    const scope = body.flowScope === "ad" ? "ad" : "campaign";
+    const refId = scope === "ad" ? r.adId : r.campaignId;
+    if (refId) await setFlowTrigger({ flowId: body.flowId, scope, refId, label: body.name?.trim() }).catch(() => {});
+  }
+
   logActivity(await currentUser(), "ads.create", `${body.name} (${body.activate ? "live" : "paused"})`);
   return NextResponse.json({ success: true, campaignId: r.campaignId, adId: r.adId });
 }

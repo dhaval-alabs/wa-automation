@@ -394,7 +394,7 @@ type Issue = { nodeId: string | null; msg: string };
 function validateGraph(nodes: Node[], edges: Edge[], keywords: string, active: boolean): Issue[] {
   const issues: Issue[] = [];
   const out = (id: string, handle?: string) => edges.some(e => e.source === id && (handle === undefined || e.sourceHandle === handle));
-  if (active && !keywords.trim()) issues.push({ nodeId: null, msg: "This flow is switched ON but has no trigger keywords — customers can never start it. Add keywords in the top bar (e.g. hi, hello)." });
+  if (active && !keywords.trim()) issues.push({ nodeId: null, msg: "This flow is ON but has no trigger keywords. Add keywords in the top bar (e.g. hi, hello) — or bind it to a Meta ad via “Ad triggers” so leads from that campaign start it automatically." });
   const start = nodes.find(n => n.type === "start");
   if (start && !out(start.id)) issues.push({ nodeId: start.id, msg: "Connect the Start block to your first message — drag from its dot to the next block." });
   for (const n of nodes) {
@@ -436,6 +436,94 @@ function validateGraph(nodes: Node[], edges: Edge[], keywords: string, active: b
 }
 
 // ── Editor ────────────────────────────────────────────────────────────────────
+// ── Bind this flow to Meta Ads campaigns / ads ────────────────────────────────
+// A CTWA lead from a bound campaign (or ad) auto-starts this flow on their first
+// message — no keyword needed. Ad-level binding overrides the campaign default.
+type AdTrigger = { scope: "ad" | "campaign"; refId: string; label: string | null };
+function AdTriggersPanel({ flowId, onClose }: { flowId: string; onClose: () => void }) {
+  const [triggers, setTriggers] = useState<AdTrigger[]>([]);
+  const [campaigns, setCampaigns] = useState<{ id: string; name: string }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [scope, setScope] = useState<"campaign" | "ad">("campaign");
+  const [campaignId, setCampaignId] = useState("");
+  const [ads, setAds] = useState<{ id: string; name: string }[]>([]);
+  const [adId, setAdId] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const reload = useCallback(() => {
+    setLoading(true);
+    fetch(`/api/admin/flow-triggers?flowId=${flowId}`).then(r => r.json()).then(d => {
+      setTriggers(d.triggers ?? []); setCampaigns(d.campaigns ?? []);
+    }).catch(() => {}).finally(() => setLoading(false));
+  }, [flowId]);
+  useEffect(reload, [reload]);
+  useEffect(() => {
+    if (scope !== "ad" || !campaignId) { setAds([]); return; }
+    fetch(`/api/admin/flow-triggers?ads=${campaignId}`).then(r => r.json()).then(d => setAds(d.ads ?? [])).catch(() => {});
+  }, [scope, campaignId]);
+
+  const campName = (id: string) => campaigns.find(c => c.id === id)?.name ?? id;
+  async function add() {
+    const refId = scope === "campaign" ? campaignId : adId;
+    if (!refId) return;
+    setBusy(true);
+    const label = scope === "campaign" ? campName(campaignId) : `${campName(campaignId)} › ${ads.find(a => a.id === adId)?.name ?? adId}`;
+    await fetch("/api/admin/flow-triggers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flowId, scope, refId, label }) }).catch(() => {});
+    setAdId(""); setBusy(false); reload();
+  }
+  async function remove(t: AdTrigger) {
+    await fetch("/api/admin/flow-triggers", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope: t.scope, refId: t.refId }) }).catch(() => {});
+    reload();
+  }
+
+  return (
+    <div className="absolute right-0 top-9 w-96 bg-white rounded-control border border-line shadow-float p-3 space-y-3 z-30">
+      <div className="flex items-center justify-between">
+        <p className="text-[11px] font-bold text-ink-400 uppercase">Auto-start from a Meta ad</p>
+        <button onClick={onClose} className="text-ink-400 hover:text-ink-900"><X className="w-3.5 h-3.5" /></button>
+      </div>
+      <p className="text-[11px] text-ink-500 leading-snug">Leads who message from a bound campaign (or specific ad) start this flow on their first message — no keyword needed. An ad binding overrides its campaign.</p>
+
+      {loading ? <div className="py-4 flex justify-center"><Loader2 className="w-4 h-4 animate-spin text-ink-400" /></div> : (
+        <>
+          {triggers.length > 0 && (
+            <div className="space-y-1">
+              {triggers.map(t => (
+                <div key={`${t.scope}:${t.refId}`} className="flex items-center gap-2 px-2.5 py-1.5 rounded-control bg-canvas">
+                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${t.scope === "ad" ? "bg-ink-950 text-white" : "bg-brand-100 text-brand-700"}`}>{t.scope === "ad" ? "AD" : "CAMPAIGN"}</span>
+                  <span className="text-xs text-ink-800 flex-1 truncate" title={t.refId}>{t.label || t.refId}</span>
+                  <button onClick={() => remove(t)} className="text-ink-400 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="border-t border-line pt-2.5 space-y-2">
+            <div className="flex gap-1.5">
+              {(["campaign", "ad"] as const).map(k => (
+                <button key={k} onClick={() => setScope(k)} className={`flex-1 px-2 py-1 rounded-control border text-[11px] font-bold ${scope === k ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-ink-400"}`}>{k === "campaign" ? "Whole campaign" : "Specific ad"}</button>
+              ))}
+            </div>
+            <select className={inp} value={campaignId} onChange={e => { setCampaignId(e.target.value); setAdId(""); }}>
+              <option value="">{campaigns.length ? "Pick a campaign…" : "No campaigns found"}</option>
+              {campaigns.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            {scope === "ad" && campaignId && (
+              <select className={inp} value={adId} onChange={e => setAdId(e.target.value)}>
+                <option value="">{ads.length ? "Pick an ad…" : "Loading ads…"}</option>
+                {ads.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            )}
+            <button onClick={add} disabled={busy || (scope === "campaign" ? !campaignId : !adId)} className="w-full px-3 py-1.5 rounded-control bg-brand-700 text-white text-xs font-bold disabled:opacity-50 flex items-center justify-center gap-1.5">
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null} Bind this flow
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Editor({ flowId }: { flowId: string }) {
   const router = useRouter();
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -451,6 +539,7 @@ function Editor({ flowId }: { flowId: string }) {
   const [search, setSearch] = useState("");
   const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set());
   const [showIssues, setShowIssues] = useState(false);
+  const [showAdTriggers, setShowAdTriggers] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [simLog, setSimLog] = useState<{ who: "you" | "flow"; text: string; options?: string[] }[]>([]);
   const [simInput, setSimInput] = useState("");
@@ -578,6 +667,10 @@ function Editor({ flowId }: { flowId: string }) {
             )}
           </div>
         )}
+        <div className="relative">
+          <button onClick={() => setShowAdTriggers(v => !v)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-control border border-line text-ink-600 hover:bg-canvas text-xs font-bold"><Flag className="w-3.5 h-3.5" /> Ad triggers</button>
+          {showAdTriggers && <AdTriggersPanel flowId={flowId} onClose={() => setShowAdTriggers(false)} />}
+        </div>
         <button onClick={() => setActive(a => !a)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${active ? "bg-brand-100 text-brand-700" : "bg-canvas text-ink-400"}`}>{active ? "● Active" : "○ Inactive"}</button>
         <button onClick={() => setSimOpen(s => !s)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-control text-xs font-bold border transition-colors ${simOpen ? "border-ink-950 bg-ink-950 text-white" : "border-line text-ink-600 hover:bg-canvas"}`}><FlaskConical className="w-3.5 h-3.5" /> Test</button>
         <button onClick={save} disabled={saving} className="flex items-center gap-1.5 px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60 transition-colors">

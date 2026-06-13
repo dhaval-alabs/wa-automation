@@ -336,7 +336,7 @@ export async function handleFlowMessage(
   convKey: string,
   phone: string,
   text: string,
-  opts: { sender?: FlowSender; onlyFlowId?: string; allowInactive?: boolean; channel?: Channel } = {},
+  opts: { sender?: FlowSender; onlyFlowId?: string; allowInactive?: boolean; channel?: Channel; adFlowId?: string } = {},
 ): Promise<boolean> {
   const send = opts.sender ?? realSender(convKey, phone, opts.channel);
   const isReal = !opts.sender;
@@ -400,7 +400,20 @@ export async function handleFlowMessage(
     return false;
   }
 
-  // 2. No session — does this message trigger a flow? Flows scoped to a
+  // 2a. No session, but the lead came from an ad bound to a flow → start it.
+  // The CTWA referral only arrives on the first inbound, so this fires once,
+  // and takes precedence over keywords (the first message is rarely a keyword).
+  if (opts.adFlowId && !opts.onlyFlowId) {
+    const flow = await getFlow(opts.adFlowId);
+    if (flow && (flow.active || opts.allowInactive) && (!flow.channelId || !opts.channel || flow.channelId === opts.channel.id)) {
+      const start = flow.graph.nodes.find(n => n.type === "start");
+      const consumed = await runFrom(flow, start ? nextNode(flow.graph, start.id) : undefined, convKey, phone, send, isReal);
+      if (isReal && consumed) await claimReply(convKey).catch(() => undefined);
+      if (consumed) return true;
+    }
+  }
+
+  // 2b. No session — does this message trigger a flow? Flows scoped to a
   // specific number only fire on that number (null channelId = every number).
   const flows = (opts.onlyFlowId
     ? [await getFlow(opts.onlyFlowId)].filter((f): f is Flow => !!f && (opts.allowInactive || f.active))

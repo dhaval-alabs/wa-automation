@@ -100,6 +100,11 @@ export default function Admin() {
               </div>
             </div>
           )}
+          {me?.role !== "member" && (
+            <a href="/admin/setup" className="w-full flex items-center gap-3 h-9 px-3 rounded-full text-[12px] font-medium text-ink-400 hover:bg-canvas hover:text-ink-700 transition-colors" title="Internal setup & diagnostics">
+              <Settings className="w-4 h-4" /> System setup
+            </a>
+          )}
           <button onClick={logout} className="w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-ink-600 hover:bg-red-50 hover:text-red-600 transition-colors">
             <LogOut className="w-[18px] h-[18px]" /> Log out
           </button>
@@ -183,7 +188,6 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [s, setS] = useState<SystemStatus | null>(null);
   useEffect(() => { fetch("/api/admin/system/status").then(r => r.json()).then(setS).catch(() => undefined); }, []);
 
-  const stepOrder = ["database", "ai", "knowledge", "whatsapp", "webhook", "crm"];
   const guide: { icon: React.ReactNode; title: string; text: string; cta: string; tab: Tab }[] = [
     { icon: <Database className="w-5 h-5" />, title: "1 · Teach the AI", text: "Upload your business docs (PDF, text, website URL) so the assistant can answer customer questions.", cta: "Add knowledge", tab: "assistant" },
     { icon: <FlaskConical className="w-5 h-5" />, title: "2 · Test it", text: "Ask the assistant questions in the test box — no WhatsApp needed. See whether the answer came from FAQ, cache, or AI.", cta: "Test assistant", tab: "assistant" },
@@ -198,34 +202,6 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
         <h2 className="text-xl font-bold">Welcome 👋</h2>
         <p className="text-sm text-slate-500 mt-1">This platform sends WhatsApp broadcasts, and an AI assistant answers replies automatically using your knowledge base. Humans take over anytime from Live Chat.</p>
       </div>
-
-      {/* Setup checklist */}
-      <section className="bg-white border border-line rounded-2xl p-5">
-        <div className="flex items-center justify-between mb-1">
-          <h3 className="font-bold text-sm">Setup checklist</h3>
-          {s && (
-            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${s.live ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>
-              {s.live ? "All systems live" : `${s.completed}/${s.totalRequired} complete`}
-            </span>
-          )}
-        </div>
-        <p className="text-xs text-slate-400 mb-3">Each item turns green when configured — fix instructions are shown inline. Full details in SETUP.md.</p>
-        {!s ? <Loader2 className="w-5 h-5 animate-spin text-slate-300" /> : (
-          <ul className="space-y-2">
-            {stepOrder.map(k => s.steps[k] && (
-              <li key={k} className="flex items-start gap-3">
-                {s.steps[k].ok
-                  ? <CircleCheck className="w-5 h-5 text-brand-500 shrink-0 mt-0.5" />
-                  : <CircleDashed className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />}
-                <div>
-                  <p className="text-sm font-semibold">{s.steps[k].label}</p>
-                  <p className="text-xs text-slate-500">{s.steps[k].detail}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
 
       {/* At a glance */}
       {s && (
@@ -3987,6 +3963,9 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   const [bidAmount, setBidAmount] = useState("");
   const [geo, setGeo] = useState<TargetItem[]>([{ key: "IN", name: "India", type: "country" }]);
   const [pins, setPins] = useState<Pin[]>([]);
+  const [flows, setFlows] = useState<{ id: string; name: string; active: boolean }[]>([]);
+  const [flowId, setFlowId] = useState("");
+  const [flowScope, setFlowScope] = useState<"campaign" | "ad">("campaign");
   const [interests, setInterests] = useState<TargetItem[]>([]);
   const [languages, setLanguages] = useState<TargetItem[]>([]);
   const [ageMin, setAgeMin] = useState(18);
@@ -4028,6 +4007,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
   const sym = currency === "INR" ? "₹" : currency ? currency + " " : "";
   const bidNeedsAmount = BID_STRATEGIES.find(b => b.key === bidStrategy)?.needsAmount ?? false;
   useEffect(() => { fetch("/api/admin/meta/audiences").then(r => r.json()).then(d => { setCustomAudiences(d.audiences ?? []); setPixels(d.pixels ?? []); setLeadForms(d.leadForms ?? []); }).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/flows").then(r => r.json()).then(d => setFlows((d.flows ?? []).filter((f: { active: boolean }) => f.active))).catch(() => {}); }, []);
   const toIso = (d: string, end = false) => d ? new Date(`${d}T${end ? "23:59" : "00:00"}:00`).toISOString() : null;
 
   async function uploadImage(f: File) {
@@ -4099,6 +4079,7 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
             cards: creativeFormat === "carousel" ? cards.map(c => ({ imageHash: c.imageHash, headline: c.headline.trim(), description: c.description.trim() })) : undefined,
             primaryText: primaryText.trim(), headline: headline.trim(), description: description.trim(), urlTags: urlTags.trim(),
           },
+          flowId: destination === "WHATSAPP" && flowId ? flowId : null, flowScope,
         }),
       }).then(r => r.json());
       if (d.success) onCreated();
@@ -4538,6 +4519,26 @@ function CreateAdBuilder({ currency, hasPage, onClose, onCreated }: { currency: 
             <p className="text-slate-500">🖼 {creativeFormat === "video" ? (videoId ? `Video · ${videoName}` : "no video") : creativeFormat === "carousel" ? `Carousel · ${cards.filter(c => c.imageHash).length}/${cards.length} cards ready` : (imageHash ? imageName : "no image")} · “{headline}”{description ? ` · ${description}` : ""}</p>
             <p className="text-slate-500 line-clamp-2">{primaryText}</p>
           </div>
+
+          {destination === "WHATSAPP" && (
+            <div className="rounded-control border border-line p-3 space-y-2">
+              <p className={lbl}>🤖 Auto-start a chatbot flow <span className="font-normal text-slate-400">(optional)</span></p>
+              <p className="text-[11px] text-slate-500">When a lead messages from this ad, run a flow automatically — no keyword needed. Off-script replies still fall through to the AI.</p>
+              <select className={`${inp} w-full`} value={flowId} onChange={e => setFlowId(e.target.value)}>
+                <option value="">No flow — AI / keyword handles it</option>
+                {flows.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select>
+              {flows.length === 0 && <p className="text-[11px] text-slate-400">No active flows yet — build one in Chatbot Flows, then come back.</p>}
+              {flowId && (
+                <div className="flex gap-2">
+                  {([["campaign", "Whole campaign"], ["ad", "Just this ad"]] as const).map(([k, l]) => (
+                    <button key={k} type="button" onClick={() => setFlowScope(k)} className={`flex-1 px-2.5 py-1.5 rounded-control border text-[11px] font-bold ${flowScope === k ? "border-brand-500 bg-brand-50 text-brand-700" : "border-line text-slate-500"}`}>{l}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <label className="flex items-start gap-2 text-xs text-ink-700 cursor-pointer">
             <input type="checkbox" className="accent-brand-700 mt-0.5" checked={activate} onChange={e => setActivate(e.target.checked)} />
             <span><b>Launch live immediately.</b> Unchecked (recommended): created <b>PAUSED</b> so you can preview first, then Resume.</span>

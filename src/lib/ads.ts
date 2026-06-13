@@ -298,6 +298,12 @@ export async function geocodePlaces(q: string): Promise<{ name: string; context:
   } catch { return []; }
 }
 
+// The campaign an ad belongs to — used to resolve campaign-level flow triggers.
+export async function getAdCampaignId(adId: string): Promise<string | null> {
+  const r = await graphGet(adId, { fields: "campaign_id" });
+  return r.ok ? ((r.data?.campaign_id as string) ?? null) : null;
+}
+
 // Conversion pixels/datasets on the account — for website-conversion optimisation.
 export async function listPixels(accountId: string): Promise<{ id: string; name: string }[]> {
   const r = await graphGet(`act_${accountId}/adspixels`, { fields: "id,name", limit: "50" });
