@@ -3530,8 +3530,8 @@ type AdsData = {
   attribution: { adId: string; headline: string; contacts: number; leads: number }[];
 };
 type AdsDrill = {
-  adsets: { id: string; name: string; effectiveStatus: string; dailyBudget: number | null; optimizationGoal: string; spend: number; clicks: number; cpc: number; conversations: number }[];
-  ads: { id: string; name: string; effectiveStatus: string; thumbnailUrl: string | null; spend: number; clicks: number; cpc: number; conversations: number }[];
+  adsets: { id: string; name: string; effectiveStatus: string; dailyBudget: number | null; optimizationGoal: string; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }[];
+  ads: { id: string; name: string; effectiveStatus: string; thumbnailUrl: string | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }[];
 };
 
 function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
@@ -3603,6 +3603,57 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const leadsTotal = (data?.attribution ?? []).reduce((n, a) => n + a.leads, 0);
   const statusPill = (s: string) =>
     s === "ACTIVE" ? "bg-brand-100 text-brand-700" : s === "PAUSED" ? "bg-slate-100 text-slate-500" : "bg-amber-100 text-amber-700";
+
+  // One scannable row for an ad set or ad: name + status + actions on top,
+  // a spend-share bar, then labeled funnel tiles ending in cost-per-result.
+  type DrillNode = { id: string; name: string; effectiveStatus: string; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number; thumbnailUrl?: string | null; dailyBudget?: number | null; optimizationGoal?: string };
+  function nodeRow(n: DrillNode, kind: "adset" | "ad", maxSpend: number) {
+    const costPerResult = n.conversations > 0 ? { label: "per chat", value: money(n.spend / n.conversations) }
+      : n.clicks > 0 ? { label: "per click", value: money(n.spend / n.clicks) }
+      : { label: "no results", value: "—" };
+    // Money spent with nothing to show for it → quietly flag for review.
+    const wasteful = n.effectiveStatus === "ACTIVE" && n.spend > 100 && n.conversations === 0 && n.clicks === 0;
+    const tile = (label: string, value: React.ReactNode, strong?: boolean) => (
+      <div className="text-center">
+        <p className={`text-xs font-bold ${strong ? "text-ink-900" : "text-ink-700"}`}>{value}</p>
+        <p className="text-[9px] text-slate-400 font-semibold uppercase tracking-wide">{label}</p>
+      </div>
+    );
+    return (
+      <div key={n.id} className={`rounded-control border px-3 py-2.5 ${wasteful ? "border-amber-200 bg-amber-50/40" : "border-line bg-white"}`}>
+        <div className="flex items-center gap-2">
+          {kind === "ad" && (n.thumbnailUrl
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={n.thumbnailUrl} alt="" className="w-7 h-7 rounded object-cover shrink-0" />
+            : <div className="w-7 h-7 rounded bg-canvas shrink-0" />)}
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-ink-900 truncate">{n.name}</p>
+            {kind === "adset" && <p className="text-[10px] text-slate-400 truncate">{n.optimizationGoal}{n.dailyBudget != null ? ` · ${money(n.dailyBudget)}/day` : ""}</p>}
+          </div>
+          {wasteful && <span className="text-[9px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full shrink-0">REVIEW</span>}
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusPill(n.effectiveStatus)}`}>{n.effectiveStatus}</span>
+          {kind === "ad" && <button onClick={() => showPreview(n.id)} className="text-[11px] font-bold text-brand-700 hover:underline shrink-0">Preview</button>}
+          {kind === "adset" && isAdmin && (budgetEdit?.id === n.id
+            ? <span className="flex items-center gap-1 shrink-0">
+                <input className="border border-line rounded-control px-1.5 py-0.5 w-16 text-xs bg-white" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: n.id, value: e.target.value })}
+                  onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(n.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} />
+                <button disabled={busy === n.id} onClick={() => Number(budgetEdit.value) > 0 && act(n.id, "budget", Number(budgetEdit.value))} className="text-[11px] font-bold text-brand-700">Save</button>
+              </span>
+            : n.dailyBudget != null && <button onClick={() => setBudgetEdit({ id: n.id, value: String(n.dailyBudget) })} className="text-[11px] font-bold text-brand-700 hover:underline shrink-0">budget</button>)}
+          {isAdmin && <button disabled={busy === n.id} onClick={() => act(n.id, n.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="text-[11px] font-bold text-ink-600 hover:text-brand-700 shrink-0">{n.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
+        </div>
+        {/* spend-share bar */}
+        <div className="h-1 rounded-full bg-canvas overflow-hidden my-2"><div className="h-full rounded-full bg-brand-400" style={{ width: `${maxSpend > 0 ? Math.max(3, (n.spend / maxSpend) * 100) : 0}%` }} /></div>
+        <div className="grid grid-cols-5 gap-1">
+          {tile("spend", money(n.spend), true)}
+          {tile("clicks", n.clicks.toLocaleString())}
+          {tile("CTR", n.ctr ? `${Number(n.ctr).toFixed(1)}%` : "—")}
+          {tile("chats", n.conversations.toLocaleString())}
+          {tile(costPerResult.label, costPerResult.value, true)}
+        </div>
+      </div>
+    );
+  }
 
   // ── Request blocked client-side (almost always an ad blocker) ──
   if (blocked) {
@@ -3769,46 +3820,21 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
             )}
 
             {expanded === c.id && (
-              <div className="border-t border-line pt-2.5 space-y-2.5">
-                {!drill ? railLoading : <>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Ad sets — audience &amp; budget</p>
-                  {drill.adsets.map(s => (
-                    <div key={s.id} className="flex items-center gap-2 bg-canvas rounded-control px-3 py-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-ink-900 truncate">{s.name}</p>
-                        <p className="text-[10px] text-slate-400">{s.optimizationGoal} · {money(s.spend)} spent · {s.conversations} chats{s.cpc ? ` · CPC ${money(s.cpc)}` : ""}</p>
-                      </div>
-                      {budgetEdit?.id === s.id ? (
-                        <span className="flex items-center gap-1.5 shrink-0">
-                          <input className="border border-line rounded-control px-2 py-1 w-20 text-xs bg-white" autoFocus value={budgetEdit.value} onChange={e => setBudgetEdit({ id: s.id, value: e.target.value })}
-                            onKeyDown={e => { if (e.key === "Enter" && Number(budgetEdit.value) > 0) act(s.id, "budget", Number(budgetEdit.value)); if (e.key === "Escape") setBudgetEdit(null); }} />
-                          <button disabled={busy === s.id} onClick={() => Number(budgetEdit.value) > 0 && act(s.id, "budget", Number(budgetEdit.value))} className="text-[11px] font-bold text-brand-700">Save</button>
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-slate-500 shrink-0">{s.dailyBudget != null ? <>{money(s.dailyBudget)}/day {isAdmin && <button onClick={() => setBudgetEdit({ id: s.id, value: String(s.dailyBudget) })} className="font-bold text-brand-700 hover:underline">change</button>}</> : "—"}</span>
-                      )}
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusPill(s.effectiveStatus)}`}>{s.effectiveStatus}</span>
-                      {isAdmin && <button disabled={busy === s.id} onClick={() => act(s.id, s.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="text-[11px] font-bold text-ink-600 hover:text-brand-700 shrink-0">{s.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
-                    </div>
-                  ))}
-                  {drill.adsets.length === 0 && <p className="text-[11px] text-slate-400">No ad sets.</p>}
-
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Ads — creatives</p>
-                  {drill.ads.map(a => (
-                    <div key={a.id} className="flex items-center gap-2 bg-canvas rounded-control px-3 py-2">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      {a.thumbnailUrl ? <img src={a.thumbnailUrl} alt="" className="w-8 h-8 rounded object-cover shrink-0" /> : <div className="w-8 h-8 rounded bg-line shrink-0" />}
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-ink-900 truncate">{a.name}</p>
-                        <p className="text-[10px] text-slate-400">{money(a.spend)} spent · {a.clicks} clicks · {a.conversations} chats</p>
-                      </div>
-                      <button onClick={() => showPreview(a.id)} className="text-[11px] font-bold text-brand-700 hover:underline shrink-0">Preview</button>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${statusPill(a.effectiveStatus)}`}>{a.effectiveStatus}</span>
-                      {isAdmin && <button disabled={busy === a.id} onClick={() => act(a.id, a.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="text-[11px] font-bold text-ink-600 hover:text-brand-700 shrink-0">{a.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
-                    </div>
-                  ))}
-                  {drill.ads.length === 0 && <p className="text-[11px] text-slate-400">No ads.</p>}
-                </>}
+              <div className="border-t border-line pt-2.5 space-y-2">
+                {!drill ? railLoading : (() => {
+                  const sets = [...drill.adsets].sort((a, b) => b.spend - a.spend);
+                  const ads = [...drill.ads].sort((a, b) => b.spend - a.spend);
+                  const maxSetSpend = Math.max(0, ...sets.map(s => s.spend));
+                  const maxAdSpend = Math.max(0, ...ads.map(a => a.spend));
+                  return <>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase">Ad sets — audience &amp; budget · most spend first</p>
+                    {sets.map(s => nodeRow(s, "adset", maxSetSpend))}
+                    {sets.length === 0 && <p className="text-[11px] text-slate-400">No ad sets.</p>}
+                    <p className="text-[10px] font-bold text-slate-400 uppercase pt-1">Ads — creatives · most spend first</p>
+                    {ads.map(a => nodeRow(a, "ad", maxAdSpend))}
+                    {ads.length === 0 && <p className="text-[11px] text-slate-400">No ads.</p>}
+                  </>;
+                })()}
               </div>
             )}
           </div>

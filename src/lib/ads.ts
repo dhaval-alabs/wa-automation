@@ -144,8 +144,8 @@ function insightsOf(row: Record<string, unknown>) {
   };
 }
 
-export interface AdSetRow { id: string; name: string; effectiveStatus: string; dailyBudget: number | null; optimizationGoal: string; spend: number; impressions: number; clicks: number; cpc: number; conversations: number }
-export interface AdRow { id: string; name: string; effectiveStatus: string; thumbnailUrl: string | null; spend: number; impressions: number; clicks: number; cpc: number; conversations: number }
+export interface AdSetRow { id: string; name: string; effectiveStatus: string; dailyBudget: number | null; optimizationGoal: string; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }
+export interface AdRow { id: string; name: string; effectiveStatus: string; thumbnailUrl: string | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number }
 
 export async function listAdSets(campaignId: string, preset: DatePreset): Promise<{ ok: boolean; adsets: AdSetRow[]; error?: string }> {
   const r = await graphGet(`${campaignId}/adsets`, {
