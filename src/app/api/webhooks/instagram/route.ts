@@ -9,6 +9,7 @@ import {
 import { generateReply } from "@/lib/llm";
 import { sendIgMessage, sendPrivateReply, within24hWindow, type IgCreds } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll } from "@/lib/sequences";
+import { handleFlowMessage } from "@/lib/flowengine";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 
@@ -91,6 +92,11 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   }
 
   if (!conv.botEnabled) return;
+
+  // Chatbot flows (platform='instagram') run first; AI is the fallback.
+  const flowHandled = await handleFlowMessage(conv.id, senderId, text, { channel }).catch(() => false);
+  if (flowHandled) return;
+
   if (!within24hWindow(new Date().toISOString())) return;
 
   const history = await getConvHistory(conv.id, 20);
