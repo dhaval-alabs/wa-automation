@@ -33,7 +33,8 @@ export interface FlowEdge { id: string; source: string; sourceHandle?: string | 
 export interface FlowGraph { nodes: FlowNode[]; edges: FlowEdge[] }
 export interface Flow {
   id: string; name: string; active: boolean; triggerKeywords: string[];
-  channelId: string | null;     // scope to one WhatsApp number (null = every number)
+  platform: "whatsapp" | "instagram";   // which channel kind this flow runs on
+  channelId: string | null;     // scope to one number/account (null = every one of that platform)
   graph: FlowGraph; createdAt: string; updatedAt: string;
 }
 
@@ -46,6 +47,7 @@ function mapFlow(r: Record<string, unknown>): Flow {
   return {
     id: r.id as string, name: r.name as string, active: (r.active as boolean) ?? false,
     triggerKeywords: (r.trigger_keywords as string[]) ?? [],
+    platform: (r.platform as Flow["platform"]) ?? "whatsapp",
     channelId: (r.channel_id as string | null) ?? null,
     graph: (r.graph as FlowGraph) ?? { nodes: [], edges: [] },
     createdAt: r.created_at as string, updatedAt: r.updated_at as string,
@@ -72,17 +74,18 @@ export async function createFlow(name: string): Promise<Flow> {
   return mapFlow(data as Record<string, unknown>);
 }
 
-export async function updateFlow(id: string, p: Partial<{ name: string; active: boolean; triggerKeywords: string[]; channelId: string | null; graph: FlowGraph }>): Promise<void> {
+export async function updateFlow(id: string, p: Partial<{ name: string; active: boolean; triggerKeywords: string[]; platform: "whatsapp" | "instagram"; channelId: string | null; graph: FlowGraph }>): Promise<void> {
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (p.name !== undefined) patch.name = p.name;
   if (p.active !== undefined) patch.active = p.active;
   if (p.triggerKeywords !== undefined) patch.trigger_keywords = p.triggerKeywords.map(k => norm(k)).filter(Boolean);
+  if (p.platform !== undefined) patch.platform = p.platform;
   if (p.channelId !== undefined) patch.channel_id = p.channelId;
   if (p.graph !== undefined) patch.graph = p.graph;
   let { error } = await db().from("wa_flows").update(patch).eq("id", id);
-  // channel_id column missing (migration 0013 not applied) — save the rest.
-  if (error && "channel_id" in patch) {
-    delete patch.channel_id;
+  // Optional columns missing (migration not applied) — save the rest.
+  if (error && ("channel_id" in patch || "platform" in patch)) {
+    delete patch.channel_id; delete patch.platform;
     ({ error } = await db().from("wa_flows").update(patch).eq("id", id));
   }
   if (error) throw error;
