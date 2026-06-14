@@ -59,6 +59,21 @@ export async function createSequence(p: { name: string; channelId?: string | nul
   return mapSeq(data as Record<string, unknown>);
 }
 
+export async function updateSequence(id: string, p: Partial<{ name: string; channelId: string | null; platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind; triggerValue: string | null; active: boolean }>): Promise<void> {
+  const row: Record<string, unknown> = {};
+  if (p.name !== undefined) row.name = p.name.trim();
+  if (p.channelId !== undefined) row.channel_id = p.channelId;
+  if (p.platform !== undefined) row.platform = p.platform;
+  if (p.triggerKind !== undefined) row.trigger_kind = p.triggerKind;
+  if (p.triggerValue !== undefined) row.trigger_value = p.triggerValue;
+  if (p.active !== undefined) row.active = p.active;
+  if (Object.keys(row).length) { const { error } = await db().from("wa_sequences").update(row).eq("id", id); if (error) throw error; }
+}
+
+export async function deleteSequence(id: string): Promise<void> {
+  await db().from("wa_sequences").delete().eq("id", id);   // steps + enrollments cascade
+}
+
 export async function setSequenceSteps(sequenceId: string, steps: { delayMinutes: number; action: SequenceStepAction }[]): Promise<void> {
   await db().from("wa_sequence_steps").delete().eq("sequence_id", sequenceId);
   if (!steps.length) return;
