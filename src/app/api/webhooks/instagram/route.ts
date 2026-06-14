@@ -8,6 +8,7 @@ import {
 } from "@/lib/store";
 import { generateReply } from "@/lib/llm";
 import { sendIgMessage, sendPrivateReply, within24hWindow, type IgCreds } from "@/lib/instagram";
+import { getSequenceByTrigger, enroll } from "@/lib/sequences";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 
@@ -76,6 +77,18 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   const conv = await getOrCreateConversation(senderId, "", channel.id, "instagram");
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, source: "inbound" });
   await touchInbound(conv.id, text);   // opens / refreshes the 24-hour window
+
+  // Story-reply automation: a reply to one of our stories carries reply_to.story.
+  // If a story_reply sequence is configured (optionally keyword-gated), enroll
+  // the sender and let the drip drive — no double AI reply.
+  const repliedToStory = !!(msg?.reply_to as Record<string, unknown> | undefined)?.story;
+  if (repliedToStory) {
+    const seq = await getSequenceByTrigger("story_reply");
+    if (seq && (!seq.triggerValue || text.toLowerCase().includes(seq.triggerValue.toLowerCase()))) {
+      await enroll(seq.id, { phone: senderId, platform: "instagram", conversationId: conv.id });
+      return;
+    }
+  }
 
   if (!conv.botEnabled) return;
   if (!within24hWindow(new Date().toISOString())) return;
