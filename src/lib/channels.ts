@@ -12,9 +12,14 @@ export interface ChannelCreds {
   appId?: string | null;
 }
 
+export type ChannelKind = "whatsapp" | "instagram";
+
 export interface Channel extends ChannelCreds {
   id: string;
+  kind: ChannelKind;
   name: string;
+  igUserId: string | null;    // IG professional account id (Messaging API), null for WA
+  pageId: string | null;      // connected Facebook Page id (IG)
   agentId: string | null;     // default AI persona for conversations on this number
   active: boolean;
   isDefault: boolean;
@@ -24,10 +29,13 @@ export interface Channel extends ChannelCreds {
 function mapChannel(r: Record<string, unknown>): Channel {
   return {
     id: r.id as string,
+    kind: ((r.kind as ChannelKind) ?? "whatsapp"),
     name: r.name as string,
     token: r.access_token as string,
-    phoneId: r.phone_number_id as string,
-    wabaId: r.waba_id as string,
+    phoneId: (r.phone_number_id as string) ?? "",
+    wabaId: (r.waba_id as string) ?? "",
+    igUserId: (r.ig_user_id as string | null) ?? null,
+    pageId: (r.page_id as string | null) ?? null,
     appId: (r.app_id as string | null) ?? null,
     agentId: (r.agent_id as string | null) ?? null,
     active: (r.active as boolean) ?? true,
@@ -60,6 +68,15 @@ export async function getChannelByPhoneNumberId(phoneNumberId: string): Promise<
   } catch { return null; }
 }
 
+// Inbound IG routing: the webhook entry id is the IG professional account id.
+export async function getChannelByIgId(igUserId: string): Promise<Channel | null> {
+  if (!igUserId) return null;
+  try {
+    const { data } = await db().from("wa_channels").select("*").eq("ig_user_id", igUserId).maybeSingle();
+    return data ? mapChannel(data as Record<string, unknown>) : null;
+  } catch { return null; }
+}
+
 // The channel used when a send doesn't specify one: the explicit default, else
 // the first active channel, else null (= env credentials).
 export async function getDefaultChannel(): Promise<Channel | null> {
@@ -87,6 +104,30 @@ export async function saveChannel(input: Partial<Channel> & { name: string; phon
     is_default: input.isDefault ?? false,
   };
   // Only one default at a time.
+  if (row.is_default) await db().from("wa_channels").update({ is_default: false }).eq("is_default", true);
+  const q = input.id
+    ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
+    : db().from("wa_channels").insert(row).select().single();
+  const { data, error } = await q;
+  if (error) throw error;
+  return mapChannel(data as Record<string, unknown>);
+}
+
+// Save an Instagram channel (no phone/WABA; IG account id + page instead).
+export async function saveInstagramChannel(input: {
+  id?: string; name: string; igUserId: string; pageId?: string | null;
+  token: string; agentId?: string | null; active?: boolean; isDefault?: boolean;
+}): Promise<Channel> {
+  const row = {
+    kind: "instagram",
+    name: input.name.trim(),
+    ig_user_id: input.igUserId.trim(),
+    page_id: input.pageId?.trim() || null,
+    access_token: input.token.trim(),
+    agent_id: input.agentId || null,
+    active: input.active ?? true,
+    is_default: input.isDefault ?? false,
+  };
   if (row.is_default) await db().from("wa_channels").update({ is_default: false }).eq("is_default", true);
   const q = input.id
     ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
