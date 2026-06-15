@@ -1,10 +1,10 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
-import crypto from "crypto";
+import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import { getChannelByIgId, type Channel } from "@/lib/channels";
 import {
   getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory,
-  addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, touchOutbound, type Conversation,
+  addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, touchOutbound, claimWebhookEvent, type Conversation,
 } from "@/lib/store";
 import { generateReply } from "@/lib/llm";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, type IgCreds, type IgButton } from "@/lib/instagram";
@@ -27,8 +27,8 @@ export async function GET(req: Request) {
   const mode = url.searchParams.get("hub.mode");
   const token = url.searchParams.get("hub.verify_token");
   const challenge = url.searchParams.get("hub.challenge");
-  const ok = token === process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN
-          || token === process.env.META_WA_WEBHOOK_VERIFY_TOKEN;
+  const ok = constEq(token ?? "", process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN)
+          || constEq(token ?? "", process.env.META_WA_WEBHOOK_VERIFY_TOKEN);
   if (mode === "subscribe" && ok) {
     return new NextResponse(challenge ?? "", { status: 200 });
   }
@@ -40,14 +40,9 @@ export async function GET(req: Request) {
 // the Facebook/WhatsApp app secret); falls back to the WA secret if unset.
 export async function POST(req: Request) {
   const raw = await req.text();
-  const sig = req.headers.get("x-hub-signature-256") ?? "";
   const secret = process.env.INSTAGRAM_APP_SECRET || process.env.META_WA_WEBHOOK_SECRET;
-  if (secret) {
-    const expected = "sha256=" + crypto.createHmac("sha256", secret).update(raw).digest("hex");
-    const a = Buffer.from(sig), b = Buffer.from(expected);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      return new NextResponse("Invalid signature", { status: 401 });
-    }
+  if (!verifyMetaSignature(raw, req.headers.get("x-hub-signature-256"), secret)) {
+    return new NextResponse("Invalid signature", { status: 401 });
   }
 
   try {
@@ -85,6 +80,12 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   const msg = ev.message as Record<string, unknown> | undefined;
   const text = (msg?.text as string) ?? "";
   if (!senderId || !text.trim() || (msg?.is_echo as boolean)) return;
+
+  // Idempotency: Meta redelivers IG messaging events on timeout/non-2xx.
+  // Claim the message id (mid) so a redelivery can't double-fire AI replies,
+  // sends or sequence enrollment.
+  const mid = String(msg?.mid ?? "");
+  if (mid && !(await claimWebhookEvent(`ig:${mid}`))) return;
 
   if (OPTOUT_RE.test(text)) { await addOptout(senderId, "ig stop"); return; }
   if ((await optoutSet()).has(senderId.slice(-10))) return;

@@ -522,6 +522,18 @@ export async function messageLogged(metaId: string): Promise<boolean> {
   return (count ?? 0) > 0;
 }
 
+// Atomically claim a webhook event by a unique key. Returns true only for the
+// FIRST caller to see this key; concurrent/duplicate deliveries get false and
+// must skip all side effects (AI reply, sends, orders, enrollment). Degrades to
+// true (process) if the dedup table is missing, so an unapplied migration never
+// drops live messages.
+export async function claimWebhookEvent(key: string): Promise<boolean> {
+  const { error } = await db().from("wa_webhook_dedup").insert({ key });
+  if (!error) return true;
+  if (error.code === "23505") return false;   // already claimed (unique violation)
+  return true;                                 // table missing / other → don't drop
+}
+
 export async function setConversationStatus(id: string, status: ConvStatus): Promise<void> {
   await db().from("wa_conversations").update({ status }).eq("id", id);
 }

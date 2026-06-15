@@ -24,6 +24,7 @@ import {
   addContactTag,
 } from "./store";
 import { recordFormSent, markFormAbandoned } from "./formresponses";
+import { safeFetch } from "./ssrf";
 
 // Options whose label reads like a human-handoff request — used to auto-escalate
 // when such a button is left unconnected in the builder (instead of dead-ending).
@@ -315,7 +316,8 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         const url = str(d.url);
         if (isReal && /^https?:\/\//.test(url)) {
           const contact = await getContactByPhone(phone).catch(() => null);
-          void fetch(url, {
+          // SSRF guard (safeFetch) — tenant-supplied URL must resolve to a public host.
+          void safeFetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
