@@ -26,11 +26,12 @@ export async function GET(req: Request) {
 }
 
 // POST — IG messaging + comment events. Verifies X-Hub-Signature-256 with the
-// app secret (same Meta app as WhatsApp).
+// INSTAGRAM app secret (Instagram-login has its own app id/secret, distinct from
+// the Facebook/WhatsApp app secret); falls back to the WA secret if unset.
 export async function POST(req: Request) {
   const raw = await req.text();
   const sig = req.headers.get("x-hub-signature-256") ?? "";
-  const secret = process.env.META_WA_WEBHOOK_SECRET;
+  const secret = process.env.INSTAGRAM_APP_SECRET || process.env.META_WA_WEBHOOK_SECRET;
   if (secret) {
     const expected = "sha256=" + crypto.createHmac("sha256", secret).update(raw).digest("hex");
     const a = Buffer.from(sig), b = Buffer.from(expected);
