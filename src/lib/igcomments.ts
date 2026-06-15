@@ -129,7 +129,7 @@ export async function matchCommentRule(text: string, mediaId: string | null, cha
 
 // Idempotency guard: returns true the FIRST time a comment is seen, false on
 // redeliveries — so a comment can never trigger two DMs.
-export async function claimComment(commentId: string, ruleId: string): Promise<boolean> {
+export async function claimComment(commentId: string, ruleId: string | null): Promise<boolean> {
   const { error } = await db().from("wa_ig_comment_log").insert({ comment_id: commentId, rule_id: ruleId });
   if (error) return false; // unique violation = already handled
   return true;
