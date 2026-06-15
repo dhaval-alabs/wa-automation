@@ -13,16 +13,33 @@
 //   5. RATE PACING — soft cap per IG account to avoid spam/abuse flags.
 //   6. Opt-out handled upstream (STOP) like WhatsApp.
 //
-// Requires the IG professional account id + an access token with
-// instagram_manage_messages (on the same Meta app as WhatsApp).
+// Flavor: "Instagram API with Instagram login" (business login). Sends go to
+// graph.instagram.com with an Instagram user access token carrying
+// instagram_business_manage_messages / instagram_business_manage_comments.
+// The IG professional account id (e.g. 17841436962872471) is the channel's
+// igUserId and matches entry.id on inbound webhooks.
 
-const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
+const GRAPH = `https://graph.instagram.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
 const WINDOW_MS = 24 * 60 * 60 * 1000;     // 24-hour standard messaging window
 const MAX_PER_HOUR = 200;                  // conservative per-account pacing
 
 export interface IgCreds {
   igUserId: string;   // IG professional account id
-  token: string;      // access token with instagram_manage_messages
+  token: string;      // Instagram user access token (instagram_business_manage_messages)
+}
+
+// Instagram-login long-lived tokens expire in ~60 days but can be refreshed
+// (when ≥24h old) to reset the clock. Returns the new token + lifetime so a
+// cron can persist it before expiry.
+export async function refreshIgToken(token: string): Promise<{ ok: boolean; token?: string; expiresInSec?: number; error?: string }> {
+  try {
+    const r = await fetch(`https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`, { cache: "no-store" });
+    const j = await r.json();
+    if (!r.ok || !j.access_token) return { ok: false, error: j.error?.message || `Token refresh failed (${r.status})` };
+    return { ok: true, token: j.access_token as string, expiresInSec: j.expires_in as number };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Token refresh error" };
+  }
 }
 
 export interface IgSendResult {
