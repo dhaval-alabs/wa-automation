@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { getChannelByIgId, type Channel } from "@/lib/channels";
 import {
   getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory,
-  addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, type Conversation,
+  addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, touchOutbound, type Conversation,
 } from "@/lib/store";
 import { generateReply } from "@/lib/llm";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, type IgCreds, type IgButton } from "@/lib/instagram";
@@ -92,7 +92,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   let conv = await getOrCreateConversation(senderId, "", channel.id, "instagram");
   // Webhooks only carry the IGSID. Resolve the @handle once (while still
   // unnamed) so Live Chat shows a real profile instead of the raw id.
-  if (!conv.name) {
+  if (!conv.name || !conv.avatarUrl) {
     const prof = await getIgProfile(credsOf(channel), senderId);
     const display = prof.username ? `@${prof.username}` : prof.name;
     if (display) conv = await getOrCreateConversation(senderId, display, channel.id, "instagram");
@@ -155,6 +155,7 @@ async function aiRespond(channel: Channel, conv: Conversation, userText: string,
   if (!(await deliver(r.reply))) return;
   // Tag comment replies so Live Chat shows them as comment replies, not DMs.
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body: commentId ? `[comment] ${r.reply}` : r.reply, source: "bot" });
+  await touchOutbound(conv.id, r.reply);   // AI handled it → clear "awaiting your reply"
   if (commentId) await incAiReplies(conv.id, conv.aiReplyCount);
 }
 
@@ -177,7 +178,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   if (!rule) {
     if (!(await claimComment(commentId, null))) return;
     let conv = await getOrCreateConversation(fromId, "", channel.id, "instagram");
-    if (!conv.name) {
+    if (!conv.name || !conv.avatarUrl) {
       const prof = await getIgProfile(credsOf(channel), fromId);
       const display = prof.username ? `@${prof.username}` : prof.name;
       if (display) conv = await getOrCreateConversation(fromId, display, channel.id, "instagram");
