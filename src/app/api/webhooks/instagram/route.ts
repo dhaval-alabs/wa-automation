@@ -13,13 +13,17 @@ import { handleFlowMessage } from "@/lib/flowengine";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 
-// GET — Meta webhook verification handshake (shared verify token with WhatsApp).
+// GET — Meta webhook verification handshake. Accepts a dedicated Instagram
+// verify token (INSTAGRAM_WEBHOOK_VERIFY_TOKEN) and falls back to the WhatsApp
+// one, so IG can use a different token without re-verifying WhatsApp.
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const mode = url.searchParams.get("hub.mode");
   const token = url.searchParams.get("hub.verify_token");
   const challenge = url.searchParams.get("hub.challenge");
-  if (mode === "subscribe" && token === process.env.META_WA_WEBHOOK_VERIFY_TOKEN) {
+  const ok = token === process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN
+          || token === process.env.META_WA_WEBHOOK_VERIFY_TOKEN;
+  if (mode === "subscribe" && ok) {
     return new NextResponse(challenge ?? "", { status: 200 });
   }
   return new NextResponse("Forbidden", { status: 403 });
