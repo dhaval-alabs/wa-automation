@@ -4,14 +4,17 @@ import crypto from "crypto";
 import { getChannelByIgId, type Channel } from "@/lib/channels";
 import {
   getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory,
-  addOptout, optoutSet, getSetting,
+  addOptout, optoutSet,
 } from "@/lib/store";
 import { generateReply } from "@/lib/llm";
-import { sendIgMessage, sendPrivateReply, within24hWindow, type IgCreds } from "@/lib/instagram";
+import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, type IgCreds, type IgButton } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll } from "@/lib/sequences";
 import { handleFlowMessage } from "@/lib/flowengine";
+import { matchCommentRule, claimComment, bumpRuleMatch, getCommentRule, setFollowGate, getFollowGate, clearFollowGate, type IgCommentRule } from "@/lib/igcomments";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
+// A user replying to a follow-gate prompt to confirm they followed.
+const CONFIRM_RE = /\b(follow(ed)?|done|finished|ok(ay)?|got\s?it|✅)\b/i;
 
 // GET — Meta webhook verification handshake. Accepts a dedicated Instagram
 // verify token (INSTAGRAM_WEBHOOK_VERIFY_TOKEN) and falls back to the WhatsApp
@@ -52,7 +55,10 @@ export async function POST(req: Request) {
       if (!channel || !channel.active) continue;
 
       for (const ev of (entry.messaging as Record<string, unknown>[]) ?? []) {
-        try { await handleMessage(channel, ev); } catch (e) { console.error("[ig webhook] message", e); }
+        try {
+          if (ev.postback) await handlePostback(channel, ev);
+          else await handleMessage(channel, ev);
+        } catch (e) { console.error("[ig webhook] message", e); }
       }
       for (const change of (entry.changes as Record<string, unknown>[]) ?? []) {
         if (change.field !== "comments") continue;
@@ -80,9 +86,21 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   if (OPTOUT_RE.test(text)) { await addOptout(senderId, "ig stop"); return; }
   if ((await optoutSet()).has(senderId.slice(-10))) return;
 
-  const conv = await getOrCreateConversation(senderId, "", channel.id, "instagram");
+  let conv = await getOrCreateConversation(senderId, "", channel.id, "instagram");
+  // Webhooks only carry the IGSID. Resolve the @handle once (while still
+  // unnamed) so Live Chat shows a real profile instead of the raw id.
+  if (!conv.name) {
+    const prof = await getIgProfile(credsOf(channel), senderId);
+    const display = prof.username ? `@${prof.username}` : prof.name;
+    if (display) conv = await getOrCreateConversation(senderId, display, channel.id, "instagram");
+  }
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, source: "inbound" });
   await touchInbound(conv.id, text);   // opens / refreshes the 24-hour window
+
+  // Follow-gate: if this user is waiting to unlock a reward, a confirmation
+  // message ("done" / "followed") re-checks their follow and delivers (or re-prompts).
+  const gate = await getFollowGate(senderId);
+  if (gate && CONFIRM_RE.test(text)) { await resolveFollowGate(channel, senderId, gate.ruleId); return; }
 
   // Story-reply automation: a reply to one of our stories carries reply_to.story.
   // If a story_reply sequence is configured (optionally keyword-gated), enroll
@@ -113,19 +131,90 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   }
 }
 
-// Comment → optional ONE-TIME private reply, only when a keyword rule is enabled.
-// Never auto-replies to every comment (spam risk). The comment is the opt-in;
-// the private reply is a single block (Meta rule).
+// Comment → ManyChat-style automation. Matches the comment against the saved
+// rules (per-post + keyword), then sends ONE private DM (the comment is the
+// opt-in; Meta allows a single private reply per comment) with an optional link
+// button, plus an optional public reply. Most comments match nothing → no DM.
 async function handleComment(channel: Channel, value: Record<string, unknown>) {
   const commentId = String(value.id ?? "");
   const text = String(value.text ?? "");
   const fromId = String((value.from as Record<string, unknown>)?.id ?? "");
+  const mediaId = String((value.media as Record<string, unknown>)?.id ?? "") || null;
   if (!commentId || !text) return;
-  if (fromId && channel.igUserId && fromId === channel.igUserId) return;
+  if (fromId && channel.igUserId && fromId === channel.igUserId) return;   // never reply to ourselves
 
-  const rule = await getSetting<{ enabled?: boolean; keyword?: string; message?: string }>("ig_comment_dm", {});
-  if (!rule?.enabled || !rule.message) return;
-  if (rule.keyword && !text.toLowerCase().includes(rule.keyword.toLowerCase())) return;
+  const rule = await matchCommentRule(text, mediaId, channel.id);
+  if (!rule) return;
 
-  await sendPrivateReply(credsOf(channel), commentId, rule.message);
+  // Idempotency: claim the comment so a webhook redelivery can't double-DM.
+  if (!(await claimComment(commentId, rule.id))) return;
+
+  const creds = credsOf(channel);
+  let sent;
+  if (rule.requireFollow && (await getFollowStatus(creds, fromId)) !== true) {
+    // Not a confirmed follower → send the follow prompt and hold the reward.
+    sent = await sendPrivateReply(creds, commentId, followPromptText(rule), await followButtons(channel, rule));
+    if (sent.ok) await setFollowGate(fromId, rule.id, channel.id);
+  } else {
+    // Already following (or no gate) → deliver the reward now.
+    sent = await sendPrivateReply(creds, commentId, rule.dmMessage, rewardButtons(rule));
+  }
+  if (!sent.ok) { console.warn("[ig webhook] comment DM blocked:", sent.blockedBy, sent.error); return; }
+
+  await bumpRuleMatch(rule.id, rule.matchCount);
+  if (rule.publicReply) {
+    await replyToComment(creds, commentId, rule.publicReply).catch(e => console.error("[ig webhook] public reply", e));
+  }
+}
+
+// Postback button taps (e.g. "I've followed ✅") arrive as messaging events.
+async function handlePostback(channel: Channel, ev: Record<string, unknown>) {
+  const senderId = String((ev.sender as Record<string, unknown>)?.id ?? "");
+  const payload = String((ev.postback as Record<string, unknown>)?.payload ?? "");
+  if (!senderId) return;
+  if (payload.startsWith("FOLLOWCHK:")) {
+    await resolveFollowGate(channel, senderId, payload.slice("FOLLOWCHK:".length));
+  }
+}
+
+// Re-check follow and either deliver the held reward or re-prompt. When Meta
+// can't verify the follow (null, pre-App-Review), we trust the user's tap so
+// genuine followers aren't blocked.
+async function resolveFollowGate(channel: Channel, igsid: string, ruleId: string) {
+  const rule = await getCommentRule(ruleId);
+  if (!rule) { await clearFollowGate(igsid); return; }
+  const creds = credsOf(channel);
+  const follows = await getFollowStatus(creds, igsid);
+  const now = new Date().toISOString();
+  if (follows === false) {
+    // Still clearly not following → nudge again with the same buttons.
+    await sendIgButtons(creds, igsid, "I don't see a follow yet 👀 — tap Visit profile, hit Follow, then tap “I've followed”.", await followButtons(channel, rule), { lastInboundAt: now });
+    return;
+  }
+  // Confirmed follower (or unverifiable) → deliver the reward, close the gate.
+  const buttons = rewardButtons(rule);
+  const sent = buttons.length
+    ? await sendIgButtons(creds, igsid, rule.dmMessage, buttons, { lastInboundAt: now })
+    : await sendIgMessage(creds, igsid, rule.dmMessage, { lastInboundAt: now });
+  if (sent.ok) { await clearFollowGate(igsid); await bumpRuleMatch(rule.id, rule.matchCount); }
+  else console.warn("[ig webhook] reward blocked:", sent.blockedBy, sent.error);
+}
+
+// Reward link button (empty when the rule has no link).
+function rewardButtons(rule: IgCommentRule): IgButton[] {
+  return rule.buttonUrl ? [{ type: "web_url", url: rule.buttonUrl, title: (rule.buttonLabel || "Open link").slice(0, 20) }] : [];
+}
+
+function followPromptText(rule: IgCommentRule): string {
+  return rule.followPrompt?.trim() || "Almost there! Follow us first, then tap “I've followed” to get your link 🎁";
+}
+
+// Follow prompt buttons: Visit profile (to the business' IG) + a postback to
+// re-check the follow. The profile link is resolved from the business username.
+async function followButtons(channel: Channel, rule: IgCommentRule): Promise<IgButton[]> {
+  const buttons: IgButton[] = [];
+  const me = await getIgProfile(credsOf(channel), channel.igUserId ?? "");
+  if (me.username) buttons.push({ type: "web_url", url: `https://instagram.com/${me.username}`, title: "Visit profile" });
+  buttons.push({ type: "postback", title: "I've followed ✅", payload: `FOLLOWCHK:${rule.id}` });
+  return buttons;
 }
