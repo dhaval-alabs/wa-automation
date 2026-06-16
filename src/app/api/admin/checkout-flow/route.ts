@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { buildCheckoutFlowJson, createWaForm, publishWaForm } from "@/lib/waforms";
 import { credsFor, getDefaultChannel } from "@/lib/channels";
+import { getSetting, setSetting } from "@/lib/store";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
@@ -17,11 +18,20 @@ export async function POST(req: Request) {
   try { body = await req.json().catch(() => ({})); } catch { body = {}; }
 
   const channel = (await credsFor(body.channelId)) ?? (await getDefaultChannel()) ?? undefined;
+  // One checkout flow per number is enough, so reuse it: Meta rejects duplicate
+  // flow NAMES within a WABA, so a fixed "Checkout" fails on the 2nd click.
+  // Reuse the stored id when present; otherwise create with a unique name.
+  const key = `checkout_flow_id:${body.channelId ?? "default"}`;
   try {
-    const created = await createWaForm((body.name?.trim() || "Checkout"), buildCheckoutFlowJson(), channel ?? undefined);
+    const existing = await getSetting<string>(key, "");
+    if (existing) return NextResponse.json({ success: true, id: existing, published: true, reused: true });
+    // Unique per request (ms + random) so even rapid double-clicks never collide.
+    const name = `${body.name?.trim() || "Checkout"} ${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const created = await createWaForm(name, buildCheckoutFlowJson(), channel ?? undefined);
     if (created.error) return NextResponse.json({ error: created.error }, { status: 502 });
     if (!created.id) return NextResponse.json({ error: "Flow not created" }, { status: 502 });
     const pub = await publishWaForm(created.id, channel ?? undefined);
+    await setSetting(key, created.id).catch(e => console.error("[checkout] persist id failed:", e));
     logActivity(await currentUser(), "checkout.create", created.id);
     return NextResponse.json({ success: true, id: created.id, published: pub.success, validationErrors: created.validationErrors ?? [], publishError: pub.error });
   } catch (err) {
