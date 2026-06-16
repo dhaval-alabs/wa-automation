@@ -1,6 +1,7 @@
 import { GoogleGenAI, type Content } from "@google/genai";
 import { retrieve } from "./kb";
 import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEnabled } from "./aihub";
+import { getContactByPhone, setContactAttributes, updateContactProfile } from "./store";
 
 const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash";
 
@@ -31,7 +32,7 @@ function genai(): GoogleGenAI {
 
 // System prompt assembly: active AI Hub agent persona/constraints/product info
 // (falling back to BOT_SYSTEM_PROMPT env, then a safe default) + RAG context.
-function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean): string {
+function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean, profile = ""): string {
   const persona = agent?.persona?.trim() || process.env.BOT_SYSTEM_PROMPT?.trim() || [
     "You are a helpful WhatsApp assistant for a business.",
     "Reply in a warm, concise, professional tone suited to WhatsApp — short paragraphs, no markdown headings.",
@@ -40,6 +41,11 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
   const parts = [persona];
   if (agent?.constraintsText?.trim()) parts.push(`--- Constraints ---\n${agent.constraintsText.trim()}`);
   if (agent?.productInfo?.trim()) parts.push(`--- Product & service information ---\n${agent.productInfo.trim()}`);
+  if (profile.trim()) parts.push([
+    "--- Who you're talking to (remembered from earlier) ---",
+    profile.trim(),
+    "Greet returning customers by name and use these details. NEVER ask for information you already have here.",
+  ].join("\n"));
   parts.push([
     "--- Grounding rules ---",
     "Answer factual questions ONLY using the Business context below. Do not invent facts, prices, policies, or availability.",
@@ -59,6 +65,44 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
   ].join("\n"));
   parts.push(`--- Business context ---\n${context || "(no relevant context found)"}`);
   return parts.join("\n\n");
+}
+
+// ── Built-in customer memory ────────────────────────────────────────────────
+// A tool the model can call whenever the customer reveals who they are, so we
+// persist it to the contact and recognise them in any future conversation.
+const MEMORY_FN = "remember_customer";
+const MEMORY_DECL: { name: string; description: string; parameters: Record<string, unknown> } = {
+  name: MEMORY_FN,
+  description: "Save personal details the customer shares — their name, email, city, or what they're interested in — so you remember them next time. Call this AS SOON AS the customer tells you any of these, then continue the conversation normally.",
+  parameters: {
+    type: "OBJECT",
+    properties: {
+      name: { type: "STRING", description: "The customer's name" },
+      email: { type: "STRING", description: "The customer's email address" },
+      city: { type: "STRING", description: "The customer's city or location" },
+      interest: { type: "STRING", description: "What the customer is interested in (course, product, topic)" },
+    },
+  },
+};
+
+async function rememberCustomer(phone: string, args: Record<string, unknown>): Promise<void> {
+  const s = (v: unknown) => (typeof v === "string" ? v.trim().slice(0, 200) : "");
+  const name = s(args.name), email = s(args.email), city = s(args.city), interest = s(args.interest);
+  if (name || email) await updateContactProfile(phone, { ...(name ? { name } : {}), ...(email ? { email } : {}) }).catch(() => undefined);
+  const attrs: Record<string, string> = {};
+  if (city) attrs.city = city;
+  if (interest) attrs.interest = interest;
+  if (Object.keys(attrs).length) await setContactAttributes(phone, attrs).catch(() => undefined);
+}
+
+// Compact "what we already know" block for the system prompt.
+function knownProfile(contact: { name?: string | null; email?: string | null; attributes?: Record<string, string> } | null): string {
+  if (!contact) return "";
+  const lines: string[] = [];
+  if (contact.name?.trim()) lines.push(`Name: ${contact.name.trim()}`);
+  if (contact.email?.trim()) lines.push(`Email: ${contact.email.trim()}`);
+  for (const [k, v] of Object.entries(contact.attributes ?? {})) if (v?.trim()) lines.push(`${k}: ${v.trim()}`);
+  return lines.join("\n");
 }
 
 export interface ReplyResult {
@@ -81,7 +125,11 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
     resolveAgent(agentId).catch(() => null),
     listFunctions(true).catch(() => [] as Awaited<ReturnType<typeof listFunctions>>),
   ]);
-  const tools = toGeminiTools(functions);
+  // Offer configured AI functions + a built-in "remember" tool so the model can
+  // persist the customer's name/details. `functions` stays the configured list
+  // (the no-context guard below keys off it, not the built-in tool).
+  const configured = toGeminiTools(functions);
+  const tools = { functionDeclarations: [...(configured?.functionDeclarations ?? []), MEMORY_DECL] };
 
   // Retrieve business context for the latest question.
   let chunks: { content: string; similarity: number }[] = [];
@@ -99,6 +147,11 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
     return { reply: SOFT_FALLBACK, escalate: false, reason: "no relevant context", usedChunks: 0 };
   }
 
+  // What we already know about this person — injected so the AI recognises
+  // returning customers and never re-asks for details already on file.
+  const contact = phone ? await getContactByPhone(phone).catch(() => null) : null;
+  const profile = knownProfile(contact);
+
   const context = relevant.map((c, i) => `[${i + 1}] ${c.content}`).join("\n\n");
   const contents: Content[] = history.map(m => ({
     role: m.role === "assistant" ? "model" : "user",
@@ -107,7 +160,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
 
   const model = agent?.model?.trim() || CHAT_MODEL;
   const config = {
-    systemInstruction: systemPrompt(context, agent, !!tools),
+    systemInstruction: systemPrompt(context, agent, !!tools, profile),
     maxOutputTokens: 1024,
     // Chat replies don't need extended reasoning — disabling "thinking" cuts
     // seconds off every response (Gemini 2.5 thinks by default).
@@ -128,6 +181,12 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
         contents.push({ role: "model", parts: calls.map(c => ({ functionCall: { name: c.name, args: c.args } })) });
         const responses = [];
         for (const c of calls) {
+          if (c.name === MEMORY_FN) {
+            if (phone) await rememberCustomer(phone, (c.args ?? {}) as Record<string, unknown>);
+            executed.push(MEMORY_FN);
+            responses.push({ functionResponse: { name: c.name ?? "", response: { status: "saved" } } });
+            continue;
+          }
           const fn = functions.find(f => f.name === c.name);
           const result = fn
             ? await executeAiFunction(fn, (c.args ?? {}) as Record<string, unknown>, phone)
