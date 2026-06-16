@@ -84,6 +84,11 @@ function mapContact(r: Record<string, unknown>): Contact {
 }
 
 // ── Contacts ──────────────────────────────────────────────────────────────────
+// Two numbers are the same person if one is a suffix of the other (a local
+// "8368904146" vs its country-coded "918368904146"). Numbers that merely share
+// 10 trailing digits but neither is a suffix of the other are kept separate.
+const samePerson = (a: string, b: string) => a === b || a.endsWith(b) || b.endsWith(a);
+
 export async function upsertContacts(
   rows: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[],
   source = "import",
@@ -92,13 +97,65 @@ export async function upsertContacts(
     .map(r => ({ phone: digits(r.phone), name: (r.name ?? "").trim(), email: r.email?.trim() || null, tags: r.tags ?? [], attributes: r.attributes ?? {}, status: "active", source }))
     .filter(r => r.phone.length >= 10);
   if (clean.length === 0) return { inserted: 0, skipped: rows.length };
-  const { data, error } = await db()
-    .from("contacts")
-    .upsert(clean, { onConflict: "phone", ignoreDuplicates: true })
-    .select("id");
-  if (error) throw error;
-  const inserted = data?.length ?? 0;
-  return { inserted, skipped: rows.length - inserted };
+
+  // Collapse country-code variants of the SAME person within this batch — the
+  // longest (country-coded) number wins so sends/conversations stay consistent.
+  const batch: typeof clean = [];
+  for (const r of clean) {
+    const hit = batch.find(b => samePerson(b.phone, r.phone));
+    if (hit) {
+      if (r.phone.length > hit.phone.length) hit.phone = r.phone;
+      hit.tags = [...new Set([...hit.tags, ...r.tags])];
+      hit.attributes = { ...r.attributes, ...hit.attributes };
+      hit.name = hit.name || r.name; hit.email = hit.email || r.email;
+    } else batch.push({ ...r });
+  }
+
+  try {
+    // Reconcile against existing contacts that share a last-10 (country code may
+    // differ). Merge the same-person variants into one country-coded contact.
+    const keys = [...new Set(batch.map(r => r.phone.slice(-10)))];
+    const { data: ex, error: exErr } = await db().from("contacts").select("id,phone,name,email,tags,attributes")
+      .or(keys.map(k => `phone.like.*${k}`).join(","));
+    if (exErr) throw exErr;
+    type Row = { id: string; phone: string; name: string | null; email: string | null; tags: string[] | null; attributes: Record<string, string> | null };
+    const byKey = new Map<string, Row[]>();
+    for (const e of (ex ?? []) as Row[]) { const k = digits(e.phone).slice(-10); const a = byKey.get(k) ?? []; a.push(e); byKey.set(k, a); }
+
+    let inserted = 0;
+    const toInsert: typeof clean = [];
+    for (const r of batch) {
+      const candidates = (byKey.get(r.phone.slice(-10)) ?? []).filter(e => samePerson(digits(e.phone), r.phone));
+      if (!candidates.length) { toInsert.push(r); continue; }
+      // Keep the longest existing as canonical; only collapse rows that are the
+      // same person as it (so a coincidental different-country number is left alone).
+      const primary = [...candidates].sort((a, b) => digits(b.phone).length - digits(a.phone).length)[0];
+      const cluster = candidates.filter(c => samePerson(digits(c.phone), digits(primary.phone)));
+      const phone = [r.phone, ...cluster.map(c => digits(c.phone))].sort((a, b) => b.length - a.length)[0];
+      const tags = [...new Set([...cluster.flatMap(c => c.tags ?? []), ...r.tags])];
+      const attributes = Object.assign({}, r.attributes, ...cluster.map(c => c.attributes ?? {}));
+      await db().from("contacts").update({ phone, tags, attributes, name: primary.name || r.name, email: primary.email || r.email }).eq("id", primary.id);
+      for (const dup of cluster.filter(c => c.id !== primary.id)) {
+        try {
+          await db().from("wa_conversations").update({ contact_id: primary.id }).eq("contact_id", dup.id);
+          await db().from("contacts").delete().eq("id", dup.id);
+        } catch { /* leave the duplicate row if repoint/delete fails */ }
+      }
+    }
+    if (toInsert.length) {
+      const { data, error } = await db().from("contacts").upsert(toInsert, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+      if (error) throw error;
+      inserted = data?.length ?? 0;
+    }
+    return { inserted, skipped: rows.length - inserted };
+  } catch (err) {
+    // Dedup failed (e.g. an oversized lookup) — fall back to a plain upsert so
+    // the import still lands; the unique phone constraint dedups exact matches.
+    console.error("[contacts] dedup failed, plain upsert:", err);
+    const { data, error } = await db().from("contacts").upsert(batch, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+    if (error) throw error;
+    return { inserted: data?.length ?? 0, skipped: rows.length - (data?.length ?? 0) };
+  }
 }
 
 export interface ContactAttrFilter { key: string; op: "is" | "is_not" | "contains"; value: string }
