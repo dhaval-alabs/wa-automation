@@ -726,6 +726,12 @@ export async function deleteDocument(id: string): Promise<void> {
   await db().from("kb_documents").delete().eq("id", id);   // chunks cascade
 }
 
+// Set/clear a document's topic tag (used as a flow's primary knowledge).
+export async function setDocTag(id: string, tag: string | null): Promise<void> {
+  const { error } = await db().from("kb_documents").update({ tag }).eq("id", id);
+  if (error) throw error;
+}
+
 // Record a document's content hash + sync time after a (re-)crawl. Best-effort:
 // if the 0032 columns aren't migrated yet the update simply errors out unused.
 export async function setDocSync(id: string, contentHash: string): Promise<void> {
