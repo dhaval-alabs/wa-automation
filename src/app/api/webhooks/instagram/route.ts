@@ -3,10 +3,10 @@ import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import { getChannelByIgId, type Channel } from "@/lib/channels";
 import {
-  getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory, getContactByPhone,
+  getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory, getContactByPhone, setConversationLeadPhone,
   addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, setConversationComment, touchOutbound, claimWebhookEvent, type Conversation,
 } from "@/lib/store";
-import { pushIgActivity, phoneFromAttributes } from "@/lib/leadsquared";
+import { pushIgActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { generateReply } from "@/lib/llm";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
@@ -81,8 +81,7 @@ function credsOf(channel: Channel): IgCreds {
 async function syncIgToLsq(conv: Conversation, body: string, direction: "inbound" | "outbound", via: "lead" | "bot" | "agent") {
   try {
     const handle = conv.name && conv.name.startsWith("@") ? conv.name : null;
-    const contact = await getContactByPhone(conv.phone).catch(() => null);
-    const phone = phoneFromAttributes(contact?.attributes);
+    const phone = conv.leadPhone || phoneFromAttributes((await getContactByPhone(conv.phone).catch(() => null))?.attributes);
     if (!phone && !handle) return;
     await pushIgActivity({ igUserId: conv.phone, handle, phone, direction, body, via });
   } catch { /* CRM sync must never break IG handling */ }
@@ -116,6 +115,12 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   if (conv.isComment) await setConversationComment(conv.id, false);   // a real DM → move to Chats
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, source: "inbound" });
   await touchInbound(conv.id, text);   // opens / refreshes the 24-hour window
+  // Capture a phone the lead shares (IG has no number of its own) so the chat can
+  // be matched to a CRM lead by phone, now and on later messages.
+  if (!conv.leadPhone) {
+    const shared = extractPhone(text);
+    if (shared) { await setConversationLeadPhone(conv.id, shared).catch(() => undefined); conv = { ...conv, leadPhone: shared }; }
+  }
   after(() => syncIgToLsq(conv, text, "inbound", "lead"));   // mirror to LeadSquared timeline
 
   // Follow-gate: if this user is waiting to unlock a reward, a confirmation
@@ -174,7 +179,9 @@ async function aiRespond(channel: Channel, conv: Conversation, userText: string,
   if (!commentId) await sendTypingOn(creds, conv.phone);
 
   const history = await getConvHistory(conv.id, 20);
-  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, "") })), conv.phone, channel.agentId);
+  // On DMs where we still have no phone for this IG lead, let the AI ask for it once.
+  const askPhone = !commentId && !conv.leadPhone;
+  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, "") })), conv.phone, channel.agentId, null, askPhone);
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
   if (!(await deliver(r.reply))) return;
