@@ -308,6 +308,55 @@ export async function generateSalesBrief(context: string): Promise<SalesBrief> {
   };
 }
 
+// ── Executive brief ───────────────────────────────────────────────────────────
+// A CEO-level read of the whole platform from its metrics (this week vs last):
+// overall health, what's working, what's lacking, and prioritized next steps.
+export interface ExecutiveBrief {
+  health: "strong" | "steady" | "at-risk";
+  headline: string;
+  working: string[];
+  lacking: string[];
+  steps: { action: string; why: string }[];
+}
+
+export async function generateExecutiveBrief(context: string): Promise<ExecutiveBrief> {
+  const prompt =
+    `You are a sharp growth/operations advisor briefing the CEO of a business that runs customer ` +
+    `messaging on WhatsApp + Instagram (broadcasts, chatbot flows, drip sequences, an AI assistant, and a CRM). ` +
+    `Read the metrics below (this week vs last week + current totals) and give a holistic, decision-ready brief.\n\n` +
+    `Rules:\n` +
+    `- Be specific and grounded ONLY in the numbers given. Cite the actual figures/percentages.\n` +
+    `- "health": "strong" (growing + healthy rates), "steady" (flat/ok), or "at-risk" (declining volume, ` +
+    `poor delivery/read, rising opt-outs/failures/escalations, or a backlog awaiting reply).\n` +
+    `- "headline": one punchy sentence summarising the state of the business this week.\n` +
+    `- "working": 2-4 concrete bright spots (with numbers).\n` +
+    `- "lacking": 2-4 weak/declining areas that need attention (with numbers).\n` +
+    `- "steps": 2-5 prioritised, concrete actions. Each is {action, why} — the action is a specific thing to ` +
+    `do in THIS platform (e.g. "re-engage the 320 contacts who read but never replied with a follow-up drip"), ` +
+    `the why ties to a metric. Order by impact.\n` +
+    `Return ONLY JSON: {"health","headline","working":[],"lacking":[],"steps":[{"action","why"}]}.`;
+
+  const res = await genai().models.generateContent({
+    model: CHAT_MODEL,
+    contents: [{ role: "user", parts: [{ text: `${prompt}\n\n--- METRICS ---\n${context}` }] }],
+    config: { responseMimeType: "application/json", maxOutputTokens: 1536, thinkingConfig: { thinkingBudget: 0 } },
+  });
+
+  const raw = (res.text ?? "").trim().replace(/^```json\s*|\s*```$/g, "");
+  let p: Partial<ExecutiveBrief> = {};
+  try { p = JSON.parse(raw) as Partial<ExecutiveBrief>; } catch { /* defaults below */ }
+  const arr = (v: unknown) => (Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean) : []);
+  return {
+    health: p.health === "strong" || p.health === "at-risk" ? p.health : "steady",
+    headline: (p.headline ?? "").toString().trim() || "Not enough data yet to assess this week.",
+    working: arr(p.working).slice(0, 4),
+    lacking: arr(p.lacking).slice(0, 4),
+    steps: Array.isArray(p.steps)
+      ? p.steps.map(s => ({ action: String(s?.action ?? "").trim(), why: String(s?.why ?? "").trim() })).filter(s => s.action).slice(0, 5)
+      : [],
+  };
+}
+
 // One-shot text transform for agent assist (tone change, translate, fix, etc).
 export async function transformText(instruction: string, text: string): Promise<string> {
   const res = await genai().models.generateContent({

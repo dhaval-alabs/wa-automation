@@ -1,0 +1,39 @@
+import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth";
+import { getAnalytics } from "@/lib/store";
+import { generateExecutiveBrief } from "@/lib/llm";
+
+export const dynamic = "force-dynamic";
+
+const rate = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
+
+// POST — an AI CEO brief from this-week-vs-last platform metrics.
+export async function POST() {
+  if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const a = await getAnalytics();
+  const sum = (rows: typeof a.daily) => rows.reduce((s, d) => ({ sent: s.sent + d.sent, delivered: s.delivered + d.delivered, read: s.read + d.read, failed: s.failed + d.failed }), { sent: 0, delivered: 0, read: 0, failed: 0 });
+  const prev = sum(a.daily.slice(0, 7));   // days 1-7
+  const cur = sum(a.daily.slice(7));        // days 8-14 (this week)
+  const deltaPct = prev.sent > 0 ? Math.round(((cur.sent - prev.sent) / prev.sent) * 100) : (cur.sent > 0 ? 100 : 0);
+  const optOutRate = rate(a.contacts.optedOut, a.contacts.active + a.contacts.optedOut);
+  const escalationRate = rate(a.conversations.escalated, a.conversations.total);
+
+  const lines = [
+    `Active contacts: ${a.contacts.active} (opted out: ${a.contacts.optedOut}, opt-out rate ${optOutRate}%)`,
+    `Messages sent — this week: ${cur.sent}, last week: ${prev.sent} (${deltaPct >= 0 ? "+" : ""}${deltaPct}% WoW)`,
+    `This week delivery rate ${rate(cur.delivered, cur.sent)}%, read rate ${rate(cur.read, cur.sent)}%, failures ${cur.failed} (${rate(cur.failed, cur.sent + cur.failed)}%)`,
+    `Last week delivery rate ${rate(prev.delivered, prev.sent)}%, read rate ${rate(prev.read, prev.sent)}%, failures ${prev.failed}`,
+    `Conversations: ${a.conversations.total} total, ${a.conversations.active} active, ${a.conversations.escalated} escalated (${escalationRate}%), ${a.conversations.needsReply} awaiting a reply`,
+    `Campaigns: ${a.campaigns.total} broadcasts, ${a.campaigns.automations} automations`,
+    `Knowledge base: ${a.kb.ready}/${a.kb.documents} documents ready`,
+  ].join("\n");
+
+  try {
+    const brief = await generateExecutiveBrief(lines);
+    return NextResponse.json({ brief, metrics: { cur, prev, deltaPct, optOutRate, escalationRate } });
+  } catch (err) {
+    const msg = err instanceof Error && /GEMINI_API_KEY/.test(err.message) ? "AI isn't configured (GEMINI_API_KEY missing)." : "Could not generate the brief — try again.";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
