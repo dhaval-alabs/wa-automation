@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 import { GoogleGenAI } from "@google/genai";
-import { replaceChunks, setDocStatus, setDocSync, listSyncableUrlDocs, matchChunks, type KbSourceType, type KbDocument } from "./store";
+import { replaceChunks, setDocStatus, setDocSync, listSyncableUrlDocs, matchChunks, matchChunksByTag, type KbSourceType, type KbDocument } from "./store";
 import { errorMessage } from "./errors";
 import { safeFetch } from "./ssrf";
 
@@ -207,8 +207,26 @@ export async function refreshDueUrlDocuments(opts: { olderThanHours?: number; ma
   return { checked: docs.length, updated, unchanged, failed };
 }
 
-// Retrieve top-k business-doc chunks relevant to a query.
-export async function retrieve(query: string, k = 6): Promise<{ content: string; similarity: number }[]> {
+// Retrieve top-k business-doc chunks relevant to a query. When primaryTag is set
+// (a flow's masterclass etc.), strongly-matching tagged chunks lead; the rest of
+// the slots fall back to the general KB — so on-topic questions are answered from
+// the masterclass and off-topic ones still get an answer from the default KB.
+export async function retrieve(query: string, k = 6, primaryTag?: string | null): Promise<{ content: string; similarity: number }[]> {
   const emb = await embedQuery(query);
-  return matchChunks(emb, k);
+  if (!primaryTag) return matchChunks(emb, k);
+  const PRIMARY_FLOOR = 0.5;   // below this, the tagged docs don't really cover the question → fall back
+  const [tagged, general] = await Promise.all([
+    matchChunksByTag(emb, k, primaryTag).catch(() => []),
+    matchChunks(emb, k),
+  ]);
+  const lead = tagged.filter(c => c.similarity >= PRIMARY_FLOOR);
+  const out: { content: string; similarity: number }[] = [];
+  const seen = new Set<string>();
+  for (const c of [...lead, ...general]) {
+    if (out.length >= k) break;
+    if (seen.has(c.content)) continue;
+    seen.add(c.content);
+    out.push({ content: c.content, similarity: c.similarity });
+  }
+  return out;
 }
