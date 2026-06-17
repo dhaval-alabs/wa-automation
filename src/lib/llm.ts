@@ -4,6 +4,10 @@ import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEn
 import { getContactByPhone, setContactAttributes, updateContactProfile } from "./store";
 
 const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash";
+// Sales/exec briefs and other one-shot summaries run on the faster, cheaper
+// "lite" model — they don't need full-flash reasoning and this roughly halves
+// the wait the user sees while a brief generates.
+const BRIEF_MODEL = process.env.GEMINI_BRIEF_MODEL || "gemini-2.5-flash-lite";
 
 // Below this cosine similarity, retrieved context is treated as irrelevant.
 const MIN_SIMILARITY = 0.45;
@@ -288,7 +292,7 @@ export async function generateSalesBrief(context: string): Promise<SalesBrief> {
     `Return ONLY JSON: {"temperature","summary","interestedIn","intent","objections","nextStep","talkingPoints":[]}.`;
 
   const res = await genai().models.generateContent({
-    model: CHAT_MODEL,
+    model: BRIEF_MODEL,
     contents: [{ role: "user", parts: [{ text: `${prompt}\n\n--- LEAD CONTEXT ---\n${context}` }] }],
     config: { responseMimeType: "application/json", maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
   });
@@ -337,7 +341,7 @@ export async function generateExecutiveBrief(context: string): Promise<Executive
     `Return ONLY JSON: {"health","headline","working":[],"lacking":[],"steps":[{"action","why"}]}.`;
 
   const res = await genai().models.generateContent({
-    model: CHAT_MODEL,
+    model: BRIEF_MODEL,
     contents: [{ role: "user", parts: [{ text: `${prompt}\n\n--- METRICS ---\n${context}` }] }],
     config: { responseMimeType: "application/json", maxOutputTokens: 1536, thinkingConfig: { thinkingBudget: 0 } },
   });
