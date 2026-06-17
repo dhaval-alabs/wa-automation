@@ -71,7 +71,7 @@ async function generateContentResilient(params: GenParams, tries = 4, perTryMs =
 
 // System prompt assembly: active AI Hub agent persona/constraints/product info
 // (falling back to BOT_SYSTEM_PROMPT env, then a safe default) + RAG context.
-function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean, profile = "", askPhone = false): string {
+function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean, profile = "", askPhone = false, haveNumber = false): string {
   const persona = agent?.persona?.trim() || process.env.BOT_SYSTEM_PROMPT?.trim() || [
     "You are a helpful WhatsApp assistant for a business.",
     "Reply in a warm, concise, professional tone suited to WhatsApp — short paragraphs, no markdown headings.",
@@ -105,6 +105,10 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
   if (askPhone) parts.push([
     "--- Capture contact ---",
     "You don't have this person's phone number yet. If they show interest (ask about courses, fees, enrolment, a callback, or details), politely ask once for their WhatsApp number so the team can share details or call back — e.g. \"Could you share your WhatsApp number so our team can send you the details?\" Ask at most once and never pressure them; if they decline, carry on helpfully.",
+  ].join("\n"));
+  else if (haveNumber) parts.push([
+    "--- Contact (already known) ---",
+    "This is a WhatsApp chat, so you ALREADY have this person's phone number — it is the number they are messaging from. NEVER ask them for their phone, mobile, or WhatsApp number, and never ask them to \"share their number\" for a callback or to receive details — the team can already reach them right here. (You may still collect other details like name, city, or course interest if useful.)",
   ].join("\n"));
   parts.push(`--- Business context ---\n${context || "(no relevant context found)"}`);
   return parts.join("\n\n");
@@ -204,7 +208,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
 
   const model = agent?.model?.trim() || CHAT_MODEL;
   const config = {
-    systemInstruction: systemPrompt(context, agent, !!tools, profile, askPhone),
+    systemInstruction: systemPrompt(context, agent, !!tools, profile, askPhone, !!phone && !askPhone),
     maxOutputTokens: 1024,
     // Chat replies don't need extended reasoning — disabling "thinking" cuts
     // seconds off every response (Gemini 2.5 thinks by default).
