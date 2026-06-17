@@ -1,11 +1,12 @@
 export const maxDuration = 60;
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import { getChannelByIgId, type Channel } from "@/lib/channels";
 import {
-  getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory,
+  getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory, getContactByPhone,
   addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, setConversationComment, touchOutbound, claimWebhookEvent, type Conversation,
 } from "@/lib/store";
+import { pushIgActivity, phoneFromAttributes } from "@/lib/leadsquared";
 import { generateReply } from "@/lib/llm";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
@@ -74,6 +75,19 @@ function credsOf(channel: Channel): IgCreds {
   return { igUserId: channel.igUserId ?? "", token: channel.token };
 }
 
+// Mirror an Instagram message to the lead's LeadSquared timeline. IG users have
+// no phone, so we match by a phone they've shared (saved as a contact attribute)
+// first, then by @handle (needs LSQ_IG_HANDLE_FIELD). Best-effort — never blocks.
+async function syncIgToLsq(conv: Conversation, body: string, direction: "inbound" | "outbound", via: "lead" | "bot" | "agent") {
+  try {
+    const handle = conv.name && conv.name.startsWith("@") ? conv.name : null;
+    const contact = await getContactByPhone(conv.phone).catch(() => null);
+    const phone = phoneFromAttributes(contact?.attributes);
+    if (!phone && !handle) return;
+    await pushIgActivity({ igUserId: conv.phone, handle, phone, direction, body, via });
+  } catch { /* CRM sync must never break IG handling */ }
+}
+
 // Inbound DM → conversation + grounded in-window AI reply.
 async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   const senderId = String((ev.sender as Record<string, unknown>)?.id ?? "");
@@ -102,6 +116,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   if (conv.isComment) await setConversationComment(conv.id, false);   // a real DM → move to Chats
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, source: "inbound" });
   await touchInbound(conv.id, text);   // opens / refreshes the 24-hour window
+  after(() => syncIgToLsq(conv, text, "inbound", "lead"));   // mirror to LeadSquared timeline
 
   // Follow-gate: if this user is waiting to unlock a reward, a confirmation
   // message ("done" / "followed") re-checks their follow and delivers (or re-prompts).
@@ -163,9 +178,11 @@ async function aiRespond(channel: Channel, conv: Conversation, userText: string,
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
   if (!(await deliver(r.reply))) return;
+  const replyBody = r.reply;
   // Tag comment replies so Live Chat shows them as comment replies, not DMs.
-  await appendConvMessage({ conversationId: conv.id, role: "assistant", body: commentId ? `[comment] ${r.reply}` : r.reply, source: "bot" });
-  await touchOutbound(conv.id, r.reply);   // AI handled it → clear "awaiting your reply"
+  await appendConvMessage({ conversationId: conv.id, role: "assistant", body: commentId ? `[comment] ${replyBody}` : replyBody, source: "bot" });
+  await touchOutbound(conv.id, replyBody);   // AI handled it → clear "awaiting your reply"
+  if (!commentId) after(() => syncIgToLsq(conv, replyBody, "outbound", "bot"));   // DM AI replies → LeadSquared
   if (commentId) await incAiReplies(conv.id, conv.aiReplyCount);
 }
 
