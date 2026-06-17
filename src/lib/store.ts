@@ -601,6 +601,15 @@ export async function getConversationByPhone(phone: string): Promise<Conversatio
   return data ? mapConversation(data as Record<string, unknown>) : null;
 }
 
+// An Instagram conversation linked to a real phone the lead shared (lead_phone).
+// Lets the CRM panel show the IG thread for a lead identified by phone.
+export async function getIgConversationByLeadPhone(phone: string): Promise<Conversation | null> {
+  const { data } = await db().from("wa_conversations").select("*")
+    .eq("platform", "instagram").eq("lead_phone", digits(phone))
+    .order("last_inbound_at", { ascending: false }).limit(1).maybeSingle();
+  return data ? mapConversation(data as Record<string, unknown>) : null;
+}
+
 export async function getConversation(id: string): Promise<Conversation | null> {
   const { data } = await db().from("wa_conversations").select("*").eq("id", id).maybeSingle();
   return data ? mapConversation(data as Record<string, unknown>) : null;
