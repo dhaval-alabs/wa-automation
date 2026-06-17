@@ -38,7 +38,10 @@ export async function POST() {
     const brief = await generateExecutiveBrief(lines);
     return NextResponse.json({ brief, metrics: { cur, prev, deltaPct, optOutRate, escalationRate } });
   } catch (err) {
-    const msg = err instanceof Error && /GEMINI_API_KEY/.test(err.message) ? "AI isn't configured (GEMINI_API_KEY missing)." : "Could not generate the brief — try again.";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    const m = err instanceof Error ? err.message : "";
+    const msg = /GEMINI_API_KEY/.test(m) ? "AI isn't configured (GEMINI_API_KEY missing)."
+      : /AI_BUSY/.test(m) ? "AI is busy right now (model overloaded) — tap Generate to try again."
+      : "Could not generate the brief — try again.";
+    return NextResponse.json({ error: msg }, { status: /AI_BUSY/.test(m) ? 503 : 500 });
   }
 }

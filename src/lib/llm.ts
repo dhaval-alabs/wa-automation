@@ -34,6 +34,36 @@ function genai(): GoogleGenAI {
   return client;
 }
 
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+// Gemini's shared-capacity tiers intermittently return 503 "high demand" (and
+// can be slow to first token). The SDK retries 503s internally with no cap, so
+// a brief request can spin for a very long time — that's the "still loading"
+// the user sees. Wrap each call so it: (1) retries transient failures a few
+// times (they fail fast), and (2) hard-caps each attempt so it can NEVER hang
+// the UI. On give-up we throw AI_BUSY, which routes turn into a retryable msg.
+type GenParams = Parameters<GoogleGenAI["models"]["generateContent"]>[0];
+const TRANSIENT = /\b(429|500|503)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|high demand|deadline|timed out|timeout|AI_TIMEOUT|fetch failed|ECONNRESET|ETIMEDOUT/i;
+
+async function generateContentResilient(params: GenParams, tries = 4, perTryMs = 24000) {
+  for (let attempt = 0; attempt < tries; attempt++) {
+    try {
+      const p = genai().models.generateContent(params);
+      p.catch(() => {}); // swallow if it loses the timeout race (avoids unhandled rejection)
+      return await Promise.race([
+        p,
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("AI_TIMEOUT")), perTryMs)),
+      ]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/GEMINI_API_KEY/.test(msg)) throw err;                 // config error — don't retry
+      if (!TRANSIENT.test(msg) || attempt === tries - 1) break;  // non-transient, or last try
+      await sleep(500 * (attempt + 1));                          // 0.5s, 1s, 1.5s backoff
+    }
+  }
+  throw new Error("AI_BUSY"); // exhausted retries / timed out — UI shows a retryable message
+}
+
 // System prompt assembly: active AI Hub agent persona/constraints/product info
 // (falling back to BOT_SYSTEM_PROMPT env, then a safe default) + RAG context.
 function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean, profile = "", askPhone = false): string {
@@ -291,7 +321,7 @@ export async function generateSalesBrief(context: string): Promise<SalesBrief> {
     `- "talkingPoints": 2-4 short bullet phrases to open or steer the call.\n` +
     `Return ONLY JSON: {"temperature","summary","interestedIn","intent","objections","nextStep","talkingPoints":[]}.`;
 
-  const res = await genai().models.generateContent({
+  const res = await generateContentResilient({
     model: BRIEF_MODEL,
     contents: [{ role: "user", parts: [{ text: `${prompt}\n\n--- LEAD CONTEXT ---\n${context}` }] }],
     config: { responseMimeType: "application/json", maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
@@ -340,7 +370,7 @@ export async function generateExecutiveBrief(context: string): Promise<Executive
     `the why ties to a metric. Order by impact.\n` +
     `Return ONLY JSON: {"health","headline","working":[],"lacking":[],"steps":[{"action","why"}]}.`;
 
-  const res = await genai().models.generateContent({
+  const res = await generateContentResilient({
     model: BRIEF_MODEL,
     contents: [{ role: "user", parts: [{ text: `${prompt}\n\n--- METRICS ---\n${context}` }] }],
     config: { responseMimeType: "application/json", maxOutputTokens: 1536, thinkingConfig: { thinkingBudget: 0 } },
