@@ -250,10 +250,12 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   const configured = toGeminiTools(functions);
   const tools = { functionDeclarations: [...(configured?.functionDeclarations ?? []), MEMORY_DECL] };
 
-  // Retrieve business context for the latest question.
+  // Retrieve business context for the latest question. k=8 gives the model enough
+  // material to synthesise an answer that spans several documents (fees in one,
+  // schedule in another) rather than a thin single-chunk summary.
   let chunks: { content: string; similarity: number }[] = [];
   try {
-    chunks = await retrieve(lastUser.body, 6, primaryKbTag);
+    chunks = await retrieve(lastUser.body, 8, primaryKbTag);
   } catch (err) {
     console.error("[llm] retrieve failed:", err);
   }
