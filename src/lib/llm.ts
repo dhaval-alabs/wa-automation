@@ -69,6 +69,24 @@ async function generateContentResilient(params: GenParams, tries = 4, perTryMs =
   throw new Error("AI_BUSY"); // exhausted retries / timed out — UI shows a retryable message
 }
 
+// Lightweight validator for flow `ask` nodes set to validate a city/place. Uses
+// the cheap model for a yes/no classification. Best-effort: on any error it
+// returns true (accept) so an AI hiccup never traps a customer mid-flow.
+export async function looksLikeCity(text: string): Promise<boolean> {
+  const t = (text || "").trim();
+  if (t.length < 2 || t.length > 60) return false;
+  try {
+    const res = await generateContentResilient({
+      model: BRIEF_MODEL,
+      contents: [{ role: "user", parts: [{ text: `Is "${t}" a real city, town, or place name (anywhere in the world)? Answer with only "yes" or "no".` }] }],
+      config: { temperature: 0, maxOutputTokens: 5, thinkingConfig: { thinkingBudget: 0 } },
+    }, 2, 8000);
+    return /\byes\b/i.test((res.text ?? "").trim());
+  } catch {
+    return true;
+  }
+}
+
 // System prompt assembly: active AI Hub agent persona/constraints/product info
 // (falling back to BOT_SYSTEM_PROMPT env, then a safe default) + RAG context.
 function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean, profile = "", askPhone = false, haveNumber = false): string {
