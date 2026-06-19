@@ -3,6 +3,7 @@
 // not applied) the META_WA_* env credentials are used — so single-number
 // setups keep working with zero configuration.
 
+import { randomBytes } from "crypto";
 import { db } from "./supabase";
 
 export interface ChannelCreds {
@@ -12,18 +13,21 @@ export interface ChannelCreds {
   appId?: string | null;
 }
 
-export type ChannelKind = "whatsapp" | "instagram";
+export type ChannelKind = "whatsapp" | "instagram" | "messenger" | "webchat";
 
 export interface Channel extends ChannelCreds {
   id: string;
   kind: ChannelKind;
   name: string;
   igUserId: string | null;    // IG professional account id (Messaging API), null for WA
-  pageId: string | null;      // connected Facebook Page id (IG)
+  pageId: string | null;      // connected Facebook Page id (IG / Messenger)
   agentId: string | null;     // default AI persona for conversations on this number
   active: boolean;
   isDefault: boolean;
   createdAt: string;
+  // Web-chat widget (kind="webchat"): public embed key + CORS origin allowlist.
+  siteKey: string | null;
+  allowedOrigins: string[];
 }
 
 function mapChannel(r: Record<string, unknown>): Channel {
@@ -41,6 +45,8 @@ function mapChannel(r: Record<string, unknown>): Channel {
     active: (r.active as boolean) ?? true,
     isDefault: (r.is_default as boolean) ?? false,
     createdAt: r.created_at as string,
+    siteKey: (r.site_key as string | null) ?? null,
+    allowedOrigins: (r.allowed_origins as string[] | null) ?? [],
   };
 }
 
@@ -73,6 +79,26 @@ export async function getChannelByIgId(igUserId: string): Promise<Channel | null
   if (!igUserId) return null;
   try {
     const { data } = await db().from("wa_channels").select("*").eq("ig_user_id", igUserId).maybeSingle();
+    return data ? mapChannel(data as Record<string, unknown>) : null;
+  } catch { return null; }
+}
+
+// Inbound Messenger routing: the page webhook's entry.id is the Facebook Page id.
+// Filtered by kind so it never matches an Instagram channel that has the same
+// linked Page (IG channels also store page_id).
+export async function getChannelByPageId(pageId: string): Promise<Channel | null> {
+  if (!pageId) return null;
+  try {
+    const { data } = await db().from("wa_channels").select("*").eq("page_id", pageId).eq("kind", "messenger").maybeSingle();
+    return data ? mapChannel(data as Record<string, unknown>) : null;
+  } catch { return null; }
+}
+
+// Inbound web-chat routing: the widget carries its public site key.
+export async function getChannelBySiteKey(siteKey: string): Promise<Channel | null> {
+  if (!siteKey) return null;
+  try {
+    const { data } = await db().from("wa_channels").select("*").eq("site_key", siteKey).eq("kind", "webchat").maybeSingle();
     return data ? mapChannel(data as Record<string, unknown>) : null;
   } catch { return null; }
 }
@@ -129,6 +155,54 @@ export async function saveInstagramChannel(input: {
     is_default: input.isDefault ?? false,
   };
   if (row.is_default) await db().from("wa_channels").update({ is_default: false }).eq("is_default", true);
+  const q = input.id
+    ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
+    : db().from("wa_channels").insert(row).select().single();
+  const { data, error } = await q;
+  if (error) throw error;
+  return mapChannel(data as Record<string, unknown>);
+}
+
+// Save a Facebook Messenger channel (Page id + Page access token; no WABA/IG).
+export async function saveMessengerChannel(input: {
+  id?: string; name: string; pageId: string;
+  token: string; agentId?: string | null; active?: boolean; isDefault?: boolean;
+}): Promise<Channel> {
+  const row = {
+    kind: "messenger",
+    name: input.name.trim(),
+    page_id: input.pageId.trim(),
+    access_token: input.token.trim(),
+    agent_id: input.agentId || null,
+    active: input.active ?? true,
+    is_default: input.isDefault ?? false,
+  };
+  if (row.is_default) await db().from("wa_channels").update({ is_default: false }).eq("is_default", true);
+  const q = input.id
+    ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
+    : db().from("wa_channels").insert(row).select().single();
+  const { data, error } = await q;
+  if (error) throw error;
+  return mapChannel(data as Record<string, unknown>);
+}
+
+// Save a website web-chat channel. A public site_key is minted once on create
+// (used in the embed script + to route inbound). allowedOrigins is the CORS
+// allowlist (empty = allow any origin). No external creds / token.
+export async function saveWebchatChannel(input: {
+  id?: string; name: string; allowedOrigins?: string[];
+  agentId?: string | null; active?: boolean;
+}): Promise<Channel> {
+  const origins = (input.allowedOrigins ?? []).map(o => o.trim().replace(/\/$/, "")).filter(Boolean);
+  const row: Record<string, unknown> = {
+    kind: "webchat",
+    name: input.name.trim(),
+    allowed_origins: origins,
+    agent_id: input.agentId || null,
+    active: input.active ?? true,
+  };
+  // Mint a stable public key once, on create only.
+  if (!input.id) row.site_key = `wc_${randomBytes(16).toString("hex")}`;
   const q = input.id
     ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
     : db().from("wa_channels").insert(row).select().single();

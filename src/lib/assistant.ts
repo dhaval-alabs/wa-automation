@@ -63,6 +63,10 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   // steps aside. We only skip when the bot is explicitly off for this chat, or the
   // chat is paused.
   if (process.env.LLM_BOT_ENABLED === "false") return { outcome: "skipped", detail: "bot disabled" };
+  // This is the WhatsApp reply pipeline. Instagram, Messenger and web-chat each
+  // reply through their own webhook/endpoint, so the cron (which sweeps every
+  // platform) must never send a WhatsApp message to a non-WhatsApp chat.
+  if (conv.platform !== "whatsapp") return { outcome: "skipped", detail: `platform ${conv.platform}` };
   if (!conv.botEnabled || conv.status === "paused") return { outcome: "skipped", detail: `bot off / ${conv.status}` };
 
   // 24h customer-service window — free-form text only allowed within it.

@@ -480,6 +480,9 @@ export async function markScheduled(id: string, status: "sent" | "skipped" | "fa
 
 // ── Conversations (two-way / AI assistant) ────────────────────────────────────
 export type ConvStatus = "active" | "paused" | "escalated";
+// The channel a conversation arrived on. messenger = Facebook Page DMs;
+// webchat = the website widget (visitor id, no phone).
+export type ConvPlatform = "whatsapp" | "instagram" | "messenger" | "webchat";
 
 export interface Conversation {
   id: string;
@@ -498,7 +501,7 @@ export interface Conversation {
   agentId: string | null;
   primaryKbTag: string | null;  // scope AI knowledge to a flow's tagged docs (masterclass etc.)
   aiReplyCount: number;         // AI auto-replies sent so far (capped before human handoff)
-  platform: "whatsapp" | "instagram";   // which channel this chat arrived on
+  platform: ConvPlatform;   // which channel this chat arrived on
   avatarUrl: string | null;     // profile image (Instagram); null for WhatsApp
   isComment: boolean;           // originated from an IG comment (AI reply flow), not a DM
   channelId: string | null;     // which WhatsApp number this chat lives on
@@ -534,7 +537,7 @@ function mapConversation(r: Record<string, unknown>): Conversation {
     agentId: (r.agent_id as string | null) ?? null,
     primaryKbTag: (r.primary_kb_tag as string | null) ?? null,
     aiReplyCount: (r.ai_reply_count as number) ?? 0,
-    platform: (r.platform as "whatsapp" | "instagram") ?? "whatsapp",
+    platform: (r.platform as ConvPlatform) ?? "whatsapp",
     avatarUrl: (r.avatar_url as string | null) ?? null,
     isComment: (r.is_comment as boolean) ?? false,
     channelId: (r.channel_id as string | null) ?? null,
@@ -572,9 +575,10 @@ export async function escalateConversation(conversationId: string): Promise<void
 
 // Find-or-create by phone. Keeps the latest name if provided; stamps the
 // channel (receiving number) on create or when it was unknown.
-export async function getOrCreateConversation(phone: string, name?: string, channelId?: string | null, platform: "whatsapp" | "instagram" = "whatsapp"): Promise<Conversation> {
-  // IG uses non-numeric IGSIDs, so only digit-normalize WhatsApp identifiers.
-  const p = platform === "instagram" ? phone.trim() : digits(phone);
+export async function getOrCreateConversation(phone: string, name?: string, channelId?: string | null, platform: ConvPlatform = "whatsapp"): Promise<Conversation> {
+  // Only WhatsApp identifiers are phone numbers; IG IGSIDs, Messenger PSIDs and
+  // web-chat visitor ids (web:<uuid>) are opaque — keep them verbatim.
+  const p = platform === "whatsapp" ? digits(phone) : phone.trim();
   const existing = await db().from("wa_conversations").select("*").eq("phone", p).maybeSingle();
   if (existing.data) {
     const row = existing.data as Record<string, unknown>;
@@ -604,6 +608,13 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
 // empty conversations just because an agent opened the tab.
 export async function getConversationByPhone(phone: string): Promise<Conversation | null> {
   const { data } = await db().from("wa_conversations").select("*").eq("phone", digits(phone)).maybeSingle();
+  return data ? mapConversation(data as Record<string, unknown>) : null;
+}
+
+// Exact (un-normalized) lookup — for non-phone identifiers like a web-chat
+// visitor's web:<uuid> key. Read-only; never creates.
+export async function getConversationByExactPhone(phone: string): Promise<Conversation | null> {
+  const { data } = await db().from("wa_conversations").select("*").eq("phone", phone.trim()).maybeSingle();
   return data ? mapConversation(data as Record<string, unknown>) : null;
 }
 
@@ -658,6 +669,25 @@ export async function getConvHistory(conversationId: string, limit = 20): Promis
   if (error && (error as { code?: string }).code === "42703") ({ data } = await fetchRows("id, role, body, source, created_at"));
   const rows = data.reverse();
   return rows.map(r => ({
+    id: r.id as string, role: r.role as "user" | "assistant", body: r.body as string,
+    source: (r.source as ConvMessage["source"]) ?? "bot", createdAt: r.created_at as string,
+    mediaUrl: (r.media_url as string | null) ?? null, mediaType: (r.media_type as string | null) ?? null,
+  }));
+}
+
+// Messages newer than a timestamp (oldest-first) — drives the web-chat widget's
+// poll so it can fetch only agent/AI replies it hasn't seen yet. `since` null →
+// the whole thread.
+export async function getConvMessagesSince(conversationId: string, since: string | null): Promise<ConvMessage[]> {
+  const fetchRows = async (cols: string) => {
+    let q = db().from("wa_conv_messages").select(cols).eq("conversation_id", conversationId);
+    if (since) q = q.gt("created_at", since);
+    const { data, error } = await q.order("created_at", { ascending: true }).limit(50);
+    return { data: (data ?? []) as unknown as Record<string, unknown>[], error };
+  };
+  let { data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type");
+  if (error && (error as { code?: string }).code === "42703") ({ data } = await fetchRows("id, role, body, source, created_at"));
+  return data.map(r => ({
     id: r.id as string, role: r.role as "user" | "assistant", body: r.body as string,
     source: (r.source as ConvMessage["source"]) ?? "bot", createdAt: r.created_at as string,
     mediaUrl: (r.media_url as string | null) ?? null, mediaType: (r.media_type as string | null) ?? null,
