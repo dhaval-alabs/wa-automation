@@ -8,7 +8,8 @@ import {
 } from "@/lib/store";
 import { pushIgActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { generateReply } from "@/lib/llm";
-import { transcribeRemoteAudio } from "@/lib/voice";
+import { downloadRemoteAudio, transcribeAudio } from "@/lib/voice";
+import { uploadAudio } from "@/lib/supabase";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -93,13 +94,21 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   const senderId = String((ev.sender as Record<string, unknown>)?.id ?? "");
   const msg = ev.message as Record<string, unknown> | undefined;
   let text = (msg?.text as string) ?? "";
-  // Inbound voice/audio DM → transcribe (Gemini) so it's answered like text.
+  let mediaUrl: string | null = null;     // inbound voice note, re-hosted for Live Chat playback
+  let mediaType: string | null = null;
+  // Inbound voice/audio DM → transcribe (Gemini) so it's answered like text, and
+  // re-host the clip so the agent can replay it in Live Chat.
   if (!text.trim() && senderId && !(msg?.is_echo as boolean)) {
     const atts = (msg?.attachments as { type?: string; payload?: { url?: string } }[]) ?? [];
     const audioUrl = atts.find(a => a.type === "audio")?.payload?.url;
     if (audioUrl) {
-      const t = await transcribeRemoteAudio(audioUrl);
-      if (t) text = t;
+      const audio = await downloadRemoteAudio(audioUrl);
+      if (audio) {
+        const t = await transcribeAudio(audio);
+        if (t) text = t;
+        mediaUrl = await uploadAudio(audio.data, audio.mimeType);
+        mediaType = mediaUrl ? audio.mimeType : null;
+      }
     }
   }
   if (!senderId || !text.trim() || (msg?.is_echo as boolean)) return;
@@ -123,7 +132,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
     if (prof.profilePic && !conv.avatarUrl) await setConversationAvatar(conv.id, prof.profilePic).catch(() => undefined);
   }
   if (conv.isComment) await setConversationComment(conv.id, false);   // a real DM → move to Chats
-  await appendConvMessage({ conversationId: conv.id, role: "user", body: text, source: "inbound" });
+  await appendConvMessage({ conversationId: conv.id, role: "user", body: text, source: "inbound", mediaUrl, mediaType });
   await touchInbound(conv.id, text);   // opens / refreshes the 24-hour window
   // Capture a phone the lead shares (IG has no number of its own) so the chat can
   // be matched to a CRM lead by phone, now and on later messages.
