@@ -1,0 +1,61 @@
+// Voice AI (inbound) — transcribe customer voice notes so the bot understands and
+// answers them like typed messages. Uses the platform Gemini key (same one that
+// powers replies), which understands audio natively — no extra service or key.
+//
+// Best-effort and never throws into the message path: a failed transcription just
+// returns null so the webhook can ask the customer to type instead.
+//
+// (Voice REPLIES — the bot speaking back — need a text-to-speech provider such as
+// OpenAI and aren't built here yet; this is the inbound half.)
+
+import { GoogleGenAI } from "@google/genai";
+import { errorMessage } from "./errors";
+
+const TRANSCRIBE_MODEL = "gemini-2.5-flash";   // audio-capable + cheap
+
+let client: GoogleGenAI | null = null;
+function genai(): GoogleGenAI {
+  if (!client) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error("GEMINI_API_KEY not configured");
+    client = new GoogleGenAI({ apiKey });
+  }
+  return client;
+}
+
+export interface InboundAudio { data: Buffer; mimeType: string }
+
+// "audio/ogg; codecs=opus" → "audio/ogg" (Gemini wants the bare mime type).
+function baseMime(m: string): string { return (m || "").split(";")[0].trim().toLowerCase(); }
+
+// Transcribe an inbound voice note to text. Returns null on any failure.
+export async function transcribeAudio(audio: InboundAudio): Promise<string | null> {
+  try {
+    const res = await genai().models.generateContent({
+      model: TRANSCRIBE_MODEL,
+      contents: [{ role: "user", parts: [
+        { inlineData: { mimeType: baseMime(audio.mimeType), data: audio.data.toString("base64") } },
+        { text: "Transcribe this voice message verbatim. Return ONLY the transcript text, no quotes or commentary. If there is no intelligible speech, return an empty string." },
+      ] }],
+      config: { temperature: 0, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
+    });
+    return ((res.text ?? "").trim()) || null;
+  } catch (err) {
+    console.error("[voice] transcription failed:", errorMessage(err));
+    return null;
+  }
+}
+
+// Transcribe a remote audio file by URL (Instagram delivers a CDN URL, not bytes).
+export async function transcribeRemoteAudio(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return null;
+    const data = Buffer.from(await res.arrayBuffer());
+    if (data.length > 25 * 1024 * 1024) return null;
+    return transcribeAudio({ data, mimeType: res.headers.get("content-type") || "audio/mp4" });
+  } catch (err) {
+    console.error("[voice] remote transcription failed:", errorMessage(err));
+    return null;
+  }
+}

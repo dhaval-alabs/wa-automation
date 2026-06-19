@@ -8,6 +8,7 @@ import {
 } from "@/lib/store";
 import { pushIgActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { generateReply } from "@/lib/llm";
+import { transcribeRemoteAudio } from "@/lib/voice";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -91,7 +92,16 @@ async function syncIgToLsq(conv: Conversation, body: string, direction: "inbound
 async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   const senderId = String((ev.sender as Record<string, unknown>)?.id ?? "");
   const msg = ev.message as Record<string, unknown> | undefined;
-  const text = (msg?.text as string) ?? "";
+  let text = (msg?.text as string) ?? "";
+  // Inbound voice/audio DM → transcribe (Gemini) so it's answered like text.
+  if (!text.trim() && senderId && !(msg?.is_echo as boolean)) {
+    const atts = (msg?.attachments as { type?: string; payload?: { url?: string } }[]) ?? [];
+    const audioUrl = atts.find(a => a.type === "audio")?.payload?.url;
+    if (audioUrl) {
+      const t = await transcribeRemoteAudio(audioUrl);
+      if (t) text = t;
+    }
+  }
   if (!senderId || !text.trim() || (msg?.is_echo as boolean)) return;
 
   // Idempotency: Meta redelivers IG messaging events on timeout/non-2xx.
