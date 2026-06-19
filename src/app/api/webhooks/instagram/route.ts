@@ -8,8 +8,8 @@ import {
 } from "@/lib/store";
 import { pushIgActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { generateReply } from "@/lib/llm";
-import { downloadRemoteAudio, transcribeAudio } from "@/lib/voice";
-import { uploadAudio } from "@/lib/supabase";
+import { downloadRemoteMedia, transcribeAudio } from "@/lib/voice";
+import { uploadAudio, uploadMedia } from "@/lib/supabase";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -94,24 +94,31 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   const senderId = String((ev.sender as Record<string, unknown>)?.id ?? "");
   const msg = ev.message as Record<string, unknown> | undefined;
   let text = (msg?.text as string) ?? "";
-  let mediaUrl: string | null = null;     // inbound voice note, re-hosted for Live Chat playback
+  let mediaUrl: string | null = null;     // inbound media (voice/image/video), re-hosted for Live Chat
   let mediaType: string | null = null;
-  // Inbound voice/audio DM → transcribe (Gemini) so it's answered like text, and
-  // re-host the clip so the agent can replay it in Live Chat.
+  // Inbound media DM → re-host so it shows in Live Chat. Voice notes are also
+  // transcribed (Gemini) so they're answered like text; images/videos are stored
+  // for display only (an agent replies manually).
   if (!text.trim() && senderId && !(msg?.is_echo as boolean)) {
     const atts = (msg?.attachments as { type?: string; payload?: { url?: string } }[]) ?? [];
-    const audioUrl = atts.find(a => a.type === "audio")?.payload?.url;
-    if (audioUrl) {
-      const audio = await downloadRemoteAudio(audioUrl);
-      if (audio) {
-        const t = await transcribeAudio(audio);
-        if (t) text = t;
-        mediaUrl = await uploadAudio(audio.data, audio.mimeType);
-        mediaType = mediaUrl ? audio.mimeType : null;
+    const att = atts.find(a => a.type === "audio" || a.type === "image" || a.type === "video");
+    const url = att?.payload?.url;
+    if (url && att) {
+      const media = await downloadRemoteMedia(url);
+      if (media) {
+        if (att.type === "audio") {
+          const t = await transcribeAudio(media);
+          if (t) text = t;
+          mediaUrl = await uploadAudio(media.data, media.mimeType);
+        } else {
+          mediaUrl = await uploadMedia(media.data, media.mimeType);
+        }
+        mediaType = mediaUrl ? media.mimeType : null;
       }
     }
   }
-  if (!senderId || !text.trim() || (msg?.is_echo as boolean)) return;
+  // Ignore echoes; drop only truly empty events (no text AND no media).
+  if (!senderId || (msg?.is_echo as boolean) || (!text.trim() && !mediaUrl)) return;
 
   // Idempotency: Meta redelivers IG messaging events on timeout/non-2xx.
   // Claim the message id (mid) so a redelivery can't double-fire AI replies,
@@ -133,7 +140,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   }
   if (conv.isComment) await setConversationComment(conv.id, false);   // a real DM → move to Chats
   await appendConvMessage({ conversationId: conv.id, role: "user", body: text, source: "inbound", mediaUrl, mediaType });
-  await touchInbound(conv.id, text);   // opens / refreshes the 24-hour window
+  await touchInbound(conv.id, text || (mediaType?.startsWith("video/") ? "🎥 Video" : "📷 Photo"));   // opens / refreshes the 24-hour window
   // Capture a phone the lead shares (IG has no number of its own) so the chat can
   // be matched to a CRM lead by phone, now and on later messages.
   if (!conv.leadPhone) {
