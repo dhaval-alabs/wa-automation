@@ -96,6 +96,7 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
   ].filter(Boolean).join("\n"));
   parts.push([
     "--- WhatsApp formatting (always) ---",
+    "• ALWAYS reply in the SAME language and script the customer is using — Hindi → Hindi (Devanagari), Hinglish → Hinglish, English → English, and likewise for any other language. Never switch them to another language, and never go quiet or refuse just because a message isn't in English. If the Business context is in English, translate the relevant facts into the customer's language.",
     "• Keep replies under ~120 words, in short 1–2 line paragraphs.",
     "• When listing 2+ items (courses, steps, options), put each on its own line starting with the • character. Use *asterisks* to bold key terms like course names or prices.",
     "• When the Business context contains a relevant URL (course page, brochure, contact), include it as a bare link on its own line — never markdown [text](url).",
@@ -266,7 +267,12 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
     const executed: string[] = [];
 
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-      const res = await genai().models.generateContent({ model, contents, config });
+      // Resilient call: the raw SDK retries 503s with NO cap, so an overloaded
+      // Gemini could spin past the function's time limit → the reply job dies
+      // mid-flight, nothing is sent, and (needs_reply already cleared) the cron
+      // never retries — a permanently silent chat. Bound each attempt so on
+      // give-up we throw and fall through to FALLBACK_REPLY instead of hanging.
+      const res = await generateContentResilient({ model, contents, config }, 2, 24000);
 
       // Function-calling round: execute each call, feed results back, continue.
       const calls = res.functionCalls ?? [];
