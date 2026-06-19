@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, MessagesSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip } from "lucide-react";
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
@@ -19,7 +19,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
       { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
       { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
       { key: "instagram", label: "Instagram", icon: <Instagram className="w-[18px] h-[18px]" /> },
-      { key: "facebook", label: "Facebook", icon: <MessagesSquare className="w-[18px] h-[18px]" /> },
+      { key: "facebook", label: "Facebook", icon: <Facebook className="w-[18px] h-[18px]" /> },
       { key: "webchat", label: "Web Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     ],
   },
@@ -1156,7 +1156,7 @@ function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
               <button key={k} onClick={() => setPlatform(k)} className={`flex-1 min-w-[68px] px-2 py-1.5 rounded-[7px] text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${platform === k ? "bg-white shadow-sm text-ink-900" : "text-ink-400 hover:text-ink-600"}`}>
                 {k === "whatsapp" && <MessageCircle className="w-3 h-3 text-green-600" />}
                 {k === "instagram" && <Instagram className="w-3 h-3 text-pink-600" />}
-                {k === "messenger" && <MessagesSquare className="w-3 h-3 text-blue-600" />}
+                {k === "messenger" && <Facebook className="w-3 h-3 text-blue-600" />}
                 {k === "webchat" && <MessageSquare className="w-3 h-3 text-brand-700" />}
                 {label} <span className="opacity-60">{n}</span>
               </button>
@@ -1177,7 +1177,7 @@ function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <ConvAvatar url={c.avatarUrl} label={c.name || c.phone} size={36} />
                 <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white border border-line flex items-center justify-center" title={c.platform === "instagram" ? "Instagram" : c.platform === "messenger" ? "Facebook Messenger" : c.platform === "webchat" ? "Website chat" : "WhatsApp"}>
                   {c.platform === "instagram" ? <Instagram className="w-2.5 h-2.5 text-pink-600" />
-                    : c.platform === "messenger" ? <MessagesSquare className="w-2.5 h-2.5 text-blue-600" />
+                    : c.platform === "messenger" ? <Facebook className="w-2.5 h-2.5 text-blue-600" />
                     : c.platform === "webchat" ? <MessageSquare className="w-2.5 h-2.5 text-brand-700" />
                     : <MessageCircle className="w-2.5 h-2.5 text-green-600" />}
                 </span>
@@ -7227,7 +7227,7 @@ function MessengerCard() {
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1.5"><MessagesSquare className="w-3.5 h-3.5 text-blue-600" /> Facebook Messenger</p>
+          <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1.5"><Facebook className="w-3.5 h-3.5 text-blue-600" /> Facebook Messenger</p>
           <p className="text-xs text-slate-500 mt-0.5">Connect a Facebook Page to auto-reply to Messenger DMs with your AI — within Meta&apos;s rules (24-hour window, no cold messages). Page DMs land in the same Live Chat inbox.</p>
         </div>
         <button onClick={() => { setForm({ ...EMPTY_FB_PAGE }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-white border border-line hover:bg-canvas text-ink-700 text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add Page</button>
@@ -7235,7 +7235,7 @@ function MessengerCard() {
 
       {pages.map(c => (
         <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0"><MessagesSquare className="w-4 h-4" /></div>
+          <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0"><Facebook className="w-4 h-4" /></div>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink-900 truncate">{c.name}{c.isDefault && <span className="text-[10px] font-bold text-brand-700"> · DEFAULT</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
             <p className="text-[11px] text-ink-400 font-mono truncate">page {c.pageId}</p>
@@ -7390,7 +7390,7 @@ function FacebookTab() {
   return (
     <div className="max-w-3xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><MessagesSquare className="w-5 h-5 text-blue-600" /> Facebook Messenger</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Facebook className="w-5 h-5 text-blue-600" /> Facebook Messenger</h2>
         <p className="text-sm text-slate-500">Auto-reply to Facebook Page DMs with your AI — all within Meta&apos;s rules (24-hour window, no cold messages). Page DMs land in the same Live Chat inbox.</p>
       </div>
 
