@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, MessagesSquare, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip } from "lucide-react";
 
-type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
+type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "campaigns" | "optouts" | "settings";
 
 const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
   {
@@ -19,6 +19,8 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
       { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
       { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
       { key: "instagram", label: "Instagram", icon: <Instagram className="w-[18px] h-[18px]" /> },
+      { key: "facebook", label: "Facebook", icon: <MessagesSquare className="w-[18px] h-[18px]" /> },
+      { key: "webchat", label: "Web Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     ],
   },
   {
@@ -43,7 +45,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   },
 ];
 const TAB_TITLES: Record<Tab, string> = {
-  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
+  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
   contacts: "Contacts", campaigns: "History", optouts: "Opt-outs", settings: "Settings",
@@ -134,6 +136,8 @@ export default function Admin() {
           {tab === "broadcast" && <BroadcastTab goTo={setTab} />}
           {tab === "ads" && <AdsTab goTo={setTab} />}
           {tab === "instagram" && <InstagramTab />}
+          {tab === "facebook" && <FacebookTab />}
+          {tab === "webchat" && <WebchatTab />}
           {tab === "assistant" && <AssistantTab goTo={setTab} />}
           {tab === "flows" && <FlowsTab />}
           {tab === "sequences" && <SequencesTab />}
@@ -1079,7 +1083,7 @@ function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
-  const [platform, setPlatform] = useState<"all" | "whatsapp" | "instagram">("all");
+  const [platform, setPlatform] = useState<"all" | "whatsapp" | "instagram" | "messenger" | "webchat">("all");
   const [view, setView] = useState<"chats" | "comments">("chats");
   const [search, setSearch] = useState("");
 
@@ -1094,7 +1098,7 @@ function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
   }, [load]);
 
   const q = search.trim().toLowerCase();
-  const onPlatform = (c: Conversation, p: "whatsapp" | "instagram") => (c.platform ?? "whatsapp") === p;
+  const onPlatform = (c: Conversation, p: "whatsapp" | "instagram" | "messenger" | "webchat") => (c.platform ?? "whatsapp") === p;
   // Split comment threads (IG comment → AI reply) from real DM chats.
   const chatsCount = convos.filter(c => !c.isComment).length;
   const commentsCount = convos.filter(c => !!c.isComment).length;
@@ -1105,6 +1109,8 @@ function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
     .filter(c => !q || (c.name ?? "").toLowerCase().includes(q) || c.phone.includes(q));
   const waCount = inView.filter(c => onPlatform(c, "whatsapp")).length;
   const igCount = inView.filter(c => onPlatform(c, "instagram")).length;
+  const fbCount = inView.filter(c => onPlatform(c, "messenger")).length;
+  const wcCount = inView.filter(c => onPlatform(c, "webchat")).length;
 
   const timeAgo = (iso: string | null) => {
     if (!iso) return "";
@@ -1137,11 +1143,21 @@ function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
           </div>
           {/* Platform toggle — only for Chats; comments are Instagram-only. */}
           {view === "chats" && (
-          <div className="flex gap-1 p-0.5 bg-canvas rounded-control">
-            {([["all", "All", inView.length], ["whatsapp", "WhatsApp", waCount], ["instagram", "Instagram", igCount]] as const).map(([k, label, n]) => (
-              <button key={k} onClick={() => setPlatform(k)} className={`flex-1 px-2 py-1.5 rounded-[7px] text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${platform === k ? "bg-white shadow-sm text-ink-900" : "text-ink-400 hover:text-ink-600"}`}>
+          <div className="flex flex-wrap gap-1 p-0.5 bg-canvas rounded-control">
+            {([
+              ["all", "All", inView.length],
+              ["whatsapp", "WhatsApp", waCount],
+              ["instagram", "Instagram", igCount],
+              // Facebook + Web chat appear once there are conversations on them, so
+              // the row stays tidy until those channels are in use.
+              ...(fbCount > 0 ? [["messenger", "Facebook", fbCount] as const] : []),
+              ...(wcCount > 0 ? [["webchat", "Web chat", wcCount] as const] : []),
+            ] as const).map(([k, label, n]) => (
+              <button key={k} onClick={() => setPlatform(k)} className={`flex-1 min-w-[68px] px-2 py-1.5 rounded-[7px] text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${platform === k ? "bg-white shadow-sm text-ink-900" : "text-ink-400 hover:text-ink-600"}`}>
                 {k === "whatsapp" && <MessageCircle className="w-3 h-3 text-green-600" />}
                 {k === "instagram" && <Instagram className="w-3 h-3 text-pink-600" />}
+                {k === "messenger" && <MessagesSquare className="w-3 h-3 text-blue-600" />}
+                {k === "webchat" && <MessageSquare className="w-3 h-3 text-brand-700" />}
                 {label} <span className="opacity-60">{n}</span>
               </button>
             ))}
@@ -7341,6 +7357,53 @@ function WebchatCard() {
   );
 }
 
+// Facebook Messenger — first-class channel page (mirrors the Instagram tab).
+function FacebookTab() {
+  return (
+    <div className="max-w-3xl space-y-5">
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><MessagesSquare className="w-5 h-5 text-blue-600" /> Facebook Messenger</h2>
+        <p className="text-sm text-slate-500">Auto-reply to Facebook Page DMs with your AI — all within Meta&apos;s rules (24-hour window, no cold messages). Page DMs land in the same Live Chat inbox.</p>
+      </div>
+
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase">Before you connect</p>
+        <ol className="space-y-2 text-sm text-ink-700">
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">1</span><span>A <b>Facebook Page</b> you manage (the same Meta app you use for WhatsApp/Instagram).</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">2</span><span>On your Meta app, add the <code className="font-mono text-[12px]">pages_messaging</code> permission and subscribe the <b>messenger</b> webhook to <code className="font-mono text-[12px]">/api/webhooks/messenger</code> (field: <i>messages</i>) using your existing verify token.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">3</span><span>Grab two things to paste below: the <b>Facebook Page ID</b> and a <b>Page access token</b> with <code className="font-mono text-[12px]">pages_messaging</code>.</span></li>
+        </ol>
+        <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Heads-up on Meta&apos;s rules (enforced automatically): you can only message someone within <b>24 hours</b> of their last message, and never cold-message. Staying inside these keeps the Page safe from blocks.</p>
+      </section>
+
+      <MessengerCard />
+    </div>
+  );
+}
+
+// Website web-chat widget — first-class channel page.
+function WebchatTab() {
+  return (
+    <div className="max-w-3xl space-y-5">
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><MessageSquare className="w-5 h-5 text-brand-600" /> Website Web Chat</h2>
+        <p className="text-sm text-slate-500">Add a live-chat bubble to your website with one line of code. Visitor chats land in the same Live Chat inbox and your AI replies instantly — no Meta setup needed.</p>
+      </div>
+
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase">How it works</p>
+        <ol className="space-y-2 text-sm text-ink-700">
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">1</span><span>Create a widget below and (optionally) lock it to your website&apos;s domains.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">2</span><span>Copy the one-line <code className="font-mono text-[12px]">&lt;script&gt;</code> snippet and paste it into your site&apos;s HTML (before <code className="font-mono text-[12px]">&lt;/body&gt;</code>).</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">3</span><span>A chat bubble appears on your site. Messages flow into Live Chat and the AI answers instantly; your team can take over anytime.</span></li>
+        </ol>
+      </section>
+
+      <WebchatCard />
+    </div>
+  );
+}
+
 function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
@@ -7395,8 +7458,6 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </div>
 
       {isAdmin && <ChannelsManager />}
-      {isAdmin && <MessengerCard />}
-      {isAdmin && <WebchatCard />}
       {isAdmin && <TeamManager />}
       {isAdmin && <ActivityLog />}
 
