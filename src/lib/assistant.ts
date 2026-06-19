@@ -56,9 +56,14 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   const conv = await getConversation(conversationId);
   if (!conv) return { outcome: "skipped", detail: "no conversation" };
 
-  // Gating: global kill switch, per-conversation toggle, status, and bot ownership.
+  // Gating: global kill switch + the per-conversation bot toggle.
+  // NOTE: an "escalated" chat is NO LONGER silenced. Escalation only FLAGS the chat
+  // for a human; the bot keeps answering so the customer is never left waiting. The
+  // moment a human replies (Team Inbox / CRM), bot_enabled flips off and the bot
+  // steps aside. We only skip when the bot is explicitly off for this chat, or the
+  // chat is paused.
   if (process.env.LLM_BOT_ENABLED === "false") return { outcome: "skipped", detail: "bot disabled" };
-  if (!conv.botEnabled || conv.status !== "active") return { outcome: "skipped", detail: `status ${conv.status}` };
+  if (!conv.botEnabled || conv.status === "paused") return { outcome: "skipped", detail: `bot off / ${conv.status}` };
 
   // 24h customer-service window — free-form text only allowed within it.
   if (!conv.lastInboundAt || Date.now() - new Date(conv.lastInboundAt).getTime() > WINDOW_MS) {
@@ -85,7 +90,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // FAQ/cache/AI layers. So "Talk to agent" always reaches a human instead of
     // being answered by a cached reply or restarting the qualification flow.
     if (HUMAN_REQUEST_RE.test(lastUserMsg)) {
-      const handoff = "Connecting you with our team — someone will reply here shortly. 🙌";
+      const handoff = "I've flagged this for our team — someone will follow up with you here. In the meantime, I'm happy to keep helping with any questions! 🙌";
       const sent = await sendText(conv.phone, handoff, channel);
       await setConversationStatus(conversationId, "escalated");
       if (sent.id) {
@@ -137,7 +142,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     if (result.escalate || !result.reply) {
       await setConversationStatus(conversationId, "escalated");
       // A function handoff supplies its own reply text; otherwise use the default.
-      const handoff = result.reply ?? "Thanks for reaching out — I'm connecting you with a team member who'll reply shortly.";
+      const handoff = result.reply ?? "Thanks for reaching out — I've flagged this for our team to follow up. Meanwhile, I'm happy to keep helping — what would you like to know?";
       const sent = await sendText(conv.phone, handoff, channel);
       if (sent.id) {
         await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot" });
