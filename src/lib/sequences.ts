@@ -129,6 +129,15 @@ export async function stopEnrollment(sequenceId: string, phone: string): Promise
     .eq("sequence_id", sequenceId).eq("phone", phone);
 }
 
+// Is this contact currently being driven by a drip? Used to suppress the welcome
+// + AI auto-reply while a sequence owns the conversation, so they don't collide
+// (the drip drives until it completes/stops, then the AI resumes).
+export async function hasActiveEnrollment(phone: string): Promise<boolean> {
+  if (!phone) return false;
+  const { data } = await db().from("wa_sequence_enrollments").select("id").eq("phone", phone).eq("status", "active").limit(1);
+  return (data?.length ?? 0) > 0;
+}
+
 // Recent enrollments (joined with the sequence name) for the admin monitor — so
 // you can SEE who's in a drip, what step they're on, when the next step fires,
 // and any send error. The visibility that makes "is it working?" answerable.

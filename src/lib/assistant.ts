@@ -12,6 +12,7 @@ import { embedQuery } from "./kb";
 import { setConversationAgent } from "./store";
 import { getChannel, type Channel } from "./channels";
 import { getDailyCap } from "./quota";
+import { hasActiveEnrollment } from "./sequences";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -74,10 +75,12 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     return { outcome: "skipped", detail: "outside 24h window" };
   }
 
-  // Opt-out suppression + daily cap (parallel — independent reads).
-  const [optouts, sentToday, dailyCap] = await Promise.all([optoutSet(), dailySentCount(), getDailyCap()]);
+  // Opt-out suppression + daily cap + active-drip check (parallel reads).
+  const [optouts, sentToday, dailyCap, inSequence] = await Promise.all([optoutSet(), dailySentCount(), getDailyCap(), hasActiveEnrollment(conv.phone)]);
   if (optouts.has(last10(conv.phone))) return { outcome: "skipped", detail: "opted out" };
   if (sentToday >= dailyCap) return { outcome: "skipped", detail: "daily cap reached" };
+  // A sequence is driving this contact → let the drip own the thread, no AI reply.
+  if (inSequence) return { outcome: "skipped", detail: "in active sequence" };
 
   // Claim — only one runner proceeds.
   if (!(await claimReply(conversationId))) return { outcome: "skipped", detail: "already claimed" };
