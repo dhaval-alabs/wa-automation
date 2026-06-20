@@ -324,7 +324,7 @@ function RailBar({ label, pct, count, color }: { label: string; pct: number; cou
 const railLoading = <Loader2 className="w-4 h-4 animate-spin text-slate-300" />;
 
 // Home: inbox pulse, 14-day delivery funnel, audience health, quick actions.
-function HomeRail({ goTo }: { goTo: (t: Tab) => void }) {
+function HomeRail({ goTo }: { goTo: GoTo }) {
   const a = useAnalytics();
   const t = a?.messaging.totals;
   const pct = (n: number) => t && t.sent ? Math.round((n / t.sent) * 100) : 0;
@@ -332,9 +332,9 @@ function HomeRail({ goTo }: { goTo: (t: Tab) => void }) {
     <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
       <RailCard title="Inbox pulse" action="Live Chat" onAction={() => goTo("livechat")}>
         {!a ? railLoading : <>
-          <StatRow label="Awaiting your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat")} />
-          <StatRow label="Escalated to humans" value={a.conversations.escalated} tone={a.conversations.escalated > 0 ? "bad" : undefined} onClick={() => goTo("livechat")} />
-          <StatRow label="Active conversations" value={a.conversations.active} />
+          <StatRow label="Awaiting your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat", { filter: "needs_reply" })} />
+          <StatRow label="Escalated to humans" value={a.conversations.escalated} tone={a.conversations.escalated > 0 ? "bad" : undefined} onClick={() => goTo("livechat", { filter: "escalated" })} />
+          <StatRow label="Active conversations" value={a.conversations.active} onClick={() => goTo("livechat", { filter: "all" })} />
         </>}
       </RailCard>
       <RailCard title="Delivery — last 14 days" action="Analytics" onAction={() => goTo("analytics")}>
@@ -452,7 +452,7 @@ type RouterStatsData = {
   faqEntries?: number;
 };
 
-function KnowledgeRail({ goTo }: { goTo: (t: Tab) => void }) {
+function KnowledgeRail({ goTo }: { goTo: GoTo }) {
   const a = useAnalytics();
   const [rs, setRs] = useState<RouterStatsData | null>(null);
   const [agents, setAgents] = useState<{ id: string; name: string; active: boolean }[] | null>(null);
@@ -485,7 +485,7 @@ function KnowledgeRail({ goTo }: { goTo: (t: Tab) => void }) {
       </RailCard>
       <RailCard title="Conversations" action="Live Chat" onAction={() => goTo("livechat")}>
         {!a ? railLoading : <>
-          <StatRow label="Awaiting your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat")} />
+          <StatRow label="Awaiting your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat", { filter: "needs_reply" })} />
           <StatRow label="Escalated" value={a.conversations.escalated} tone={a.conversations.escalated > 0 ? "bad" : undefined} onClick={() => goTo("livechat")} />
           <StatRow label="Total" value={a.conversations.total} />
         </>}
