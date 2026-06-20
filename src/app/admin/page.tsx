@@ -7,6 +7,17 @@ import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Tr
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
 
+// A deep-link "intent" carried alongside a tab switch, so Home stat cards, the
+// Sales Pipeline, and Contacts can open Live Chat already focused on a specific
+// person and/or a filter. LiveChatTab consumes it once, then it's cleared.
+type ChatIntent = {
+  openPhone?: string;                                                              // open this person's chat once it loads
+  filter?: "all" | "needs_reply" | "escalated" | "bot_off";                        // pre-apply a status filter
+  platform?: "all" | "whatsapp" | "instagram" | "messenger" | "webchat";          // pre-apply a channel filter
+  view?: "chats" | "comments";
+};
+type GoTo = (t: Tab, intent?: ChatIntent) => void;
+
 const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
   {
     group: "Main Menu",
@@ -55,6 +66,11 @@ const TAB_TITLES: Record<Tab, string> = {
 export default function Admin() {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("home");
+  // A pending deep-link for Live Chat (set by Home cards / Pipeline / Contacts,
+  // consumed by LiveChatTab on arrival). goTo switches tab and carries it along.
+  const [chatIntent, setChatIntent] = useState<ChatIntent | null>(null);
+  const goTo = useCallback<GoTo>((t, intent) => { setChatIntent(intent ?? null); setTab(t); }, []);
+  const clearChatIntent = useCallback(() => setChatIntent(null), []);
   const [me, setMe] = useState<{ email: string; name: string; role: string } | null>(null);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setMe(d.user ?? null)).catch(() => {}); }, []);
 
@@ -86,7 +102,7 @@ export default function Admin() {
                 {g.items.map(n => {
                   const active = tab === n.key;
                   return (
-                    <button key={n.key} onClick={() => setTab(n.key)}
+                    <button key={n.key} onClick={() => goTo(n.key)}
                       className={`w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left transition-colors ${active ? "bg-ink-950 text-white" : "text-ink-600 hover:bg-canvas"}`}>
                       {n.icon}{n.label}
                     </button>
@@ -132,27 +148,27 @@ export default function Admin() {
         </header>
 
         <main className="flex-1 p-6 overflow-x-hidden">
-          {tab === "home" && <HomeTab goTo={setTab} />}
-          {tab === "livechat" && <LiveChatTab goTo={setTab} />}
-          {tab === "broadcast" && <BroadcastTab goTo={setTab} />}
-          {tab === "ads" && <AdsTab goTo={setTab} />}
+          {tab === "home" && <HomeTab goTo={goTo} />}
+          {tab === "livechat" && <LiveChatTab goTo={goTo} intent={chatIntent} clearIntent={clearChatIntent} />}
+          {tab === "broadcast" && <BroadcastTab goTo={goTo} />}
+          {tab === "ads" && <AdsTab goTo={goTo} />}
           {tab === "instagram" && <InstagramTab />}
           {tab === "facebook" && <FacebookTab />}
           {tab === "webchat" && <WebchatTab />}
-          {tab === "assistant" && <AssistantTab goTo={setTab} />}
+          {tab === "assistant" && <AssistantTab goTo={goTo} />}
           {tab === "flows" && <FlowsTab />}
           {tab === "sequences" && <SequencesTab />}
           {tab === "catalog" && <CatalogTab />}
           {tab === "growth" && <GrowthTab />}
-          {tab === "aihub" && <AiHubTab goTo={setTab} />}
+          {tab === "aihub" && <AiHubTab goTo={goTo} />}
           {tab === "templates" && <TemplatesTab />}
-          {tab === "forms" && <FormsTab goTo={setTab} />}
+          {tab === "forms" && <FormsTab goTo={goTo} />}
           {tab === "analytics" && <AnalyticsTab />}
-          {tab === "contacts" && <ContactsTab goTo={setTab} />}
-          {tab === "pipeline" && <PipelineTab goTo={setTab} />}
-          {tab === "campaigns" && <CampaignsTab goTo={setTab} />}
+          {tab === "contacts" && <ContactsTab goTo={goTo} />}
+          {tab === "pipeline" && <PipelineTab goTo={goTo} />}
+          {tab === "campaigns" && <CampaignsTab goTo={goTo} />}
           {tab === "optouts" && <OptoutsTab />}
-          {tab === "settings" && <SettingsTab goTo={setTab} />}
+          {tab === "settings" && <SettingsTab goTo={goTo} />}
         </main>
       </div>
     </div>
@@ -200,7 +216,7 @@ interface SystemStatus {
   counts: { contacts: number; kbDocuments: number; conversations: number; needsAttention: number };
 }
 
-function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
+function HomeTab({ goTo }: { goTo: GoTo }) {
   const [s, setS] = useState<SystemStatus | null>(null);
   useEffect(() => { fetch("/api/admin/system/status").then(r => r.json()).then(setS).catch(() => undefined); }, []);
 
@@ -222,13 +238,15 @@ function HomeTab({ goTo }: { goTo: (t: Tab) => void }) {
       {/* At a glance */}
       {s && (
         <div className="grid grid-cols-4 gap-3">
-          {[
-            { label: "Contacts", value: s.counts.contacts, tab: "contacts" as Tab },
-            { label: "Knowledge docs", value: s.counts.kbDocuments, tab: "assistant" as Tab },
-            { label: "Conversations", value: s.counts.conversations, tab: "livechat" as Tab },
-            { label: "Need attention", value: s.counts.needsAttention, tab: "livechat" as Tab },
-          ].map(c => (
-            <button key={c.label} onClick={() => goTo(c.tab)} className="bg-white border border-line rounded-2xl p-4 text-left hover:border-brand-500">
+          {([
+            { label: "Contacts", value: s.counts.contacts, tab: "contacts" },
+            { label: "Knowledge docs", value: s.counts.kbDocuments, tab: "assistant" },
+            { label: "Conversations", value: s.counts.conversations, tab: "livechat" },
+            // "Need attention" counts escalated chats — open Live Chat already
+            // filtered to exactly that set.
+            { label: "Need attention", value: s.counts.needsAttention, tab: "livechat", intent: { filter: "escalated" } },
+          ] as { label: string; value: number; tab: Tab; intent?: ChatIntent }[]).map(c => (
+            <button key={c.label} onClick={() => goTo(c.tab, c.intent)} className="bg-white border border-line rounded-2xl p-4 text-left hover:border-brand-500">
               <p className={`text-2xl font-extrabold ${c.label === "Need attention" && c.value > 0 ? "text-red-500" : ""}`}>{c.value}</p>
               <p className="text-xs text-slate-500 font-medium">{c.label}</p>
             </button>
@@ -1083,13 +1101,14 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
 type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; mediaUrl?: string | null; mediaType?: string | null };
 
 // ── Live Chat: 3-pane chat workspace (list / thread / contact info) ──────────
-function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
+function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIntent | null; clearIntent: () => void }) {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
   const [platform, setPlatform] = useState<"all" | "whatsapp" | "instagram" | "messenger" | "webchat">("all");
   const [view, setView] = useState<"chats" | "comments">("chats");
   const [search, setSearch] = useState("");
+  const [pendingPhone, setPendingPhone] = useState<string | null>(null);   // deep-link: open this person once loaded
 
   const load = useCallback(() => {
     fetch("/api/admin/conversations").then(r => r.ok ? r.json() : { conversations: [] })
@@ -1100,6 +1119,24 @@ function LiveChatTab({ goTo }: { goTo: (t: Tab) => void }) {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
     return () => clearInterval(t);
   }, [load]);
+
+  // Apply a deep-link intent on arrival (Home cards / Pipeline / Contacts).
+  // Opening a specific person clears any filter so their chat can't be hidden.
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.openPhone) { setPendingPhone(intent.openPhone); setView("chats"); setPlatform("all"); setFilter("all"); }
+    else { if (intent.view) setView(intent.view); if (intent.platform) setPlatform(intent.platform); if (intent.filter) setFilter(intent.filter); }
+    clearIntent();
+  }, [intent, clearIntent]);
+
+  // Once conversations are loaded, open the deep-linked person (match by number).
+  useEffect(() => {
+    if (!pendingPhone || convos.length === 0) return;
+    const norm = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
+    const match = convos.find(c => norm(c.phone) === norm(pendingPhone));
+    if (match) setSelected(match.id);
+    setPendingPhone(null);   // resolved (found or not) — stop retrying on each refresh
+  }, [pendingPhone, convos]);
 
   const q = search.trim().toLowerCase();
   const onPlatform = (c: Conversation, p: "whatsapp" | "instagram" | "messenger" | "webchat") => (c.platform ?? "whatsapp") === p;
@@ -3022,7 +3059,7 @@ type LeadProfile = {
   clicks: { url: string; clicks: number; at: string | null }[];
 };
 
-function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; onClose: () => void; onChanged: () => void; goTo: (t: Tab) => void }) {
+function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; onClose: () => void; onChanged: () => void; goTo: GoTo }) {
   const [p, setP] = useState<LeadProfile | null>(null);
   const [busy, setBusy] = useState(false);
   const [tagInput, setTagInput] = useState("");
@@ -3131,7 +3168,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
 
             {/* Actions */}
             <div className="flex gap-2">
-              <button onClick={() => { onClose(); goTo("livechat"); }} className="flex-1 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center justify-center gap-1.5"><MessageSquare className="w-3.5 h-3.5" /> Open chat</button>
+              <button onClick={() => { onClose(); goTo("livechat", { openPhone: phone }); }} className="flex-1 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center justify-center gap-1.5"><MessageSquare className="w-3.5 h-3.5" /> Open chat</button>
               <button disabled={busy} onClick={toggleOptout} className={`flex-1 px-3 py-2 rounded-control border text-xs font-bold ${c.status === "active" ? "border-red-200 text-red-600 hover:bg-red-50" : "border-brand-200 text-brand-700 hover:bg-brand-50"}`}>
                 {c.status === "active" ? "Opt out" : "Re-subscribe"}
               </button>
@@ -3258,7 +3295,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <p className={sectionTitle}>Conversation</p>
-                {p?.conversation && <button onClick={() => { onClose(); goTo("livechat"); }} className="text-[11px] font-bold text-brand-700 hover:underline">Open in Live Chat →</button>}
+                {p?.conversation && <button onClick={() => { onClose(); goTo("livechat", { openPhone: phone }); }} className="text-[11px] font-bold text-brand-700 hover:underline">Open in Live Chat →</button>}
               </div>
               {!p?.conversation ? <p className="text-xs text-slate-400">No conversation yet — they haven&apos;t messaged you, or you haven&apos;t broadcast to them.</p> : (
                 <>
@@ -7049,7 +7086,7 @@ function AddLeadBox({ onPick, onClose }: { onPick: (contactId: string) => void; 
   );
 }
 
-function PipelineTab({ goTo }: { goTo: (t: Tab) => void }) {
+function PipelineTab({ goTo }: { goTo: GoTo }) {
   const [stages, setStages] = useState<PStage[]>([]);
   const [cards, setCards] = useState<PCard[]>([]);
   const [loading, setLoading] = useState(true);
@@ -7132,7 +7169,7 @@ function PipelineTab({ goTo }: { goTo: (t: Tab) => void }) {
                         <select className={`${inp} !py-1 text-[11px] flex-1`} value={c.stageId} onChange={e => move(c.contactId, e.target.value)} title="Move to stage">
                           {stages.map(st => <option key={st.id} value={st.id}>{st.name}</option>)}
                         </select>
-                        <button onClick={() => goTo("livechat")} className="p-1 rounded-control border border-line text-ink-500 hover:bg-canvas shrink-0" title="Open in Live Chat"><ExternalLink className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => goTo("livechat", { openPhone: c.phone })} className="p-1 rounded-control border border-line text-ink-500 hover:bg-canvas shrink-0" title="Open in Live Chat"><ExternalLink className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
                   ))}
