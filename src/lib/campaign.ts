@@ -5,10 +5,9 @@ import {
 } from "./store";
 import { sendCampaign, getCreds } from "./whatsapp";
 import { credsFor } from "./channels";
+import { getDailyCap } from "./quota";
 
 const CHUNK = Math.max(1, parseInt(process.env.WA_SEND_CHUNK ?? "80", 10));
-
-function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
 
 export interface DrainResult { sentNow: number; queuedRemaining: number; status: Campaign["status"] }
 
@@ -18,7 +17,8 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   const campaign = await getCampaign(campaignId);
   if (!campaign) return { sentNow: 0, queuedRemaining: 0, status: "failed" };
 
-  const headroom = Math.max(0, dailyLimit() - (await dailySentCount()));
+  const cap = await getDailyCap();
+  const headroom = Math.max(0, cap - (await dailySentCount()));
   const claim = Math.min(maxToSend, headroom);
   let sentNow = 0;
   const errs: string[] = [];
@@ -52,7 +52,7 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
     counts.failed > 0 ? "failed" : "sent";
 
   const errorSummary = queuedRemaining > 0
-    ? (headroom <= 0 ? `Daily limit (${dailyLimit()}) reached — ${queuedRemaining} queued, resumes after reset.` : `${queuedRemaining} queued — sending in the background.`)
+    ? (headroom <= 0 ? `Daily limit (${cap}) reached — ${queuedRemaining} queued, resumes after reset.` : `${queuedRemaining} queued — sending in the background.`)
     : (counts.failed > 0 ? (errs.slice(0, 3).join(" | ") || `${counts.failed} failed`) : null);
 
   await updateCampaign(campaignId, {

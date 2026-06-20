@@ -2,6 +2,7 @@ import { db } from "./supabase";
 import { createCampaign, getContactByPhone, dailySentCount, type Contact } from "./store";
 import { sendCampaign } from "./whatsapp";
 import { credsFor } from "./channels";
+import { getDailyCap } from "./quota";
 
 // ── API broadcasting rules engine ─────────────────────────────────────────────
 // One generic inbound event (name + phone + free-form data) fans out through
@@ -255,8 +256,6 @@ export async function processEvent(params: {
 
 // ── Drain (called from the cron) ─────────────────────────────────────────────
 
-function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
-
 export async function drainRuleSends(max = 100): Promise<{ sent: number; failed: number; skipped: number }> {
   const out = { sent: 0, failed: 0, skipped: 0 };
   let due: Record<string, unknown>[] = [];
@@ -268,7 +267,7 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
   } catch { return out; }   // table missing → nothing to do
   if (!due.length) return out;
 
-  const headroom = Math.max(0, dailyLimit() - (await dailySentCount().catch(() => 0)));
+  const headroom = Math.max(0, (await getDailyCap()) - (await dailySentCount().catch(() => 0)));
   const ruleCache = new Map<string, ApiRule | null>();
 
   for (const row of due) {

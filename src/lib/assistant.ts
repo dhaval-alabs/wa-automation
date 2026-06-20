@@ -11,9 +11,9 @@ import { isAutoRouteEnabled, pickAgentForQuery } from "./aihub";
 import { embedQuery } from "./kb";
 import { setConversationAgent } from "./store";
 import { getChannel, type Channel } from "./channels";
+import { getDailyCap } from "./quota";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
-function dailyLimit(): number { return parseInt(process.env.WA_DAILY_LIMIT ?? "900", 10); }
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
 export type RespondOutcome = "sent" | "escalated" | "skipped" | "failed";
@@ -75,9 +75,9 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   }
 
   // Opt-out suppression + daily cap (parallel — independent reads).
-  const [optouts, sentToday] = await Promise.all([optoutSet(), dailySentCount()]);
+  const [optouts, sentToday, dailyCap] = await Promise.all([optoutSet(), dailySentCount(), getDailyCap()]);
   if (optouts.has(last10(conv.phone))) return { outcome: "skipped", detail: "opted out" };
-  if (sentToday >= dailyLimit()) return { outcome: "skipped", detail: "daily cap reached" };
+  if (sentToday >= dailyCap) return { outcome: "skipped", detail: "daily cap reached" };
 
   // Claim — only one runner proceeds.
   if (!(await claimReply(conversationId))) return { outcome: "skipped", detail: "already claimed" };

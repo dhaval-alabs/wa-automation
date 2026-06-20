@@ -356,7 +356,7 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
   const a = useAnalytics();
   const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
   const [camps, setCamps] = useState<{ id: string; name?: string | null; templateName: string; status: string; sentCount: number; totalRecipients: number }[] | null>(null);
-  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; displayPhone: string | null; metaError: string | null } | null>(null);
+  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; displayPhone: string | null; metaError: string | null } | null>(null);
   useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, []);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCamps((d.campaigns ?? []).slice(0, 4))).catch(() => setCamps([])); }, []);
   useEffect(() => { fetch("/api/admin/broadcast/limits").then(r => r.json()).then(setLimits).catch(() => {}); }, []);
@@ -378,7 +378,9 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
             : limits.metaError ? "unavailable" : (quality ?? "—")
           } />
           {limits.metaError && <p className="text-[11px] text-amber-600">Meta status check failed — {limits.metaError.length > 60 ? "Meta API unreachable right now (likely their outage)." : limits.metaError}</p>}
-          <p className="text-[11px] text-slate-400">When the cap is reached, remaining sends queue and resume automatically after midnight. The cap protects your Meta tier and quality rating.</p>
+          <p className="text-[11px] text-slate-400">{limits.capSource === "meta" && limits.metaTierCap
+            ? <>Cap = <b>{limits.safetyPct}%</b> of your Meta tier ({limits.metaTierCap.toLocaleString()}/day) — kept low for safety, and it rises automatically as Meta lifts your tier.</>
+            : <>Meta tier unavailable, so using the safe fallback cap. When the cap is reached, sends queue and resume after midnight.</>}</p>
         </>}
       </RailCard>
       <RailCard title="Sending health" action="Analytics" onAction={() => goTo("analytics")}>
@@ -3337,7 +3339,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [quota, setQuota] = useState<{ sentToday: number } | null>(null);
 
-  const dailyLimit = parseInt(process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900", 10);
+  // Starts from the build-time hint, then syncs to the live Meta-derived cap.
+  const [dailyCap, setDailyCap] = useState(parseInt(process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900", 10));
 
   const load = useCallback(() => {
     const params = new URLSearchParams({ search, offset: String(offset), limit: String(perPage) });
@@ -3354,6 +3357,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, perPage, applied]);
   useEffect(() => {
     fetch("/api/admin/analytics").then(r => r.json()).then(d => { if (d?.messaging) setQuota({ sentToday: d.messaging.sentToday ?? 0 }); }).catch(() => {});
+    fetch("/api/admin/broadcast/limits").then(r => r.json()).then(d => { if (typeof d?.dailyCap === "number") setDailyCap(d.dailyCap); }).catch(() => {});
   }, []);
 
   const visible = statusFilter === "all" ? contacts : contacts.filter(c => c.status === statusFilter);
@@ -3431,8 +3435,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-400">({total.toLocaleString()})</span></h2>
         <div className="flex items-center gap-4 text-xs text-slate-500">
-          <span>Daily quota <span className="ml-1 px-2 py-0.5 rounded-full bg-brand-green/15 text-brand-dark font-bold">{dailyLimit.toLocaleString()}/24h</span></span>
-          {quota && <span>Remaining today <b className="text-brand-dark">{Math.max(0, dailyLimit - quota.sentToday).toLocaleString()}</b></span>}
+          <span>Daily quota <span className="ml-1 px-2 py-0.5 rounded-full bg-brand-green/15 text-brand-dark font-bold">{dailyCap.toLocaleString()}/24h</span></span>
+          {quota && <span>Remaining today <b className="text-brand-dark">{Math.max(0, dailyCap - quota.sentToday).toLocaleString()}</b></span>}
         </div>
       </div>
 
