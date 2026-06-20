@@ -28,6 +28,20 @@ export interface InboundAudio { data: Buffer; mimeType: string }
 // "audio/ogg; codecs=opus" → "audio/ogg" (Gemini wants the bare mime type).
 function baseMime(m: string): string { return (m || "").split(";")[0].trim().toLowerCase(); }
 
+// Maps an inbound media MIME type to the type Gemini can natively SEE in a chat
+// turn — images, PDFs, and (short) videos. Audio is handled via transcription,
+// not vision; non-PDF documents (docx, xlsx…) aren't supported as inline data,
+// so they return null and fall back to text. Returns the cleaned MIME or null.
+export function visionInlineMime(mime?: string | null): string | null {
+  const m = baseMime(mime || "");
+  if (!m) return null;
+  if (m === "image/jpg") return "image/jpeg";
+  if (m.startsWith("image/")) return m;
+  if (m.startsWith("video/")) return m;
+  if (m === "application/pdf") return m;
+  return null;
+}
+
 // Transcribe an inbound voice note to text. Returns null on any failure.
 export async function transcribeAudio(audio: InboundAudio): Promise<string | null> {
   try {

@@ -13,6 +13,7 @@ import { setConversationAgent } from "./store";
 import { getChannel, type Channel } from "./channels";
 import { getDailyCap } from "./quota";
 import { hasActiveEnrollment } from "./sequences";
+import { visionInlineMime } from "./voice";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -91,7 +92,13 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // Reply from the number this conversation lives on (env creds when unset),
     // and prefer that number's default AI persona when the chat has no pin.
     const channel: Channel | undefined = conv.channelId ? (await getChannel(conv.channelId)) ?? undefined : undefined;
-    const lastUserMsg = [...history].reverse().find(m => m.role === "user")?.body ?? "";
+    const lastUser = [...history].reverse().find(m => m.role === "user");
+    const lastUserMsg = lastUser?.body ?? "";
+    // When the newest message is a file the AI can SEE (image / PDF / video),
+    // bypass the text-only Knowledge Router (FAQ + semantic cache) — the answer
+    // depends on the file's contents, so it must go straight to the multimodal
+    // model, and must never be served from (or written to) the text cache.
+    const lastHasMedia = !!lastUser?.mediaUrl && !!visionInlineMime(lastUser.mediaType);
 
     // ── Explicit human-handoff request → route straight to a person, BEFORE the
     // FAQ/cache/AI layers. So "Talk to agent" always reaches a human instead of
@@ -129,7 +136,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     } catch (e) { console.error("[assistant] auto-route:", e); }
 
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
-    if (lastUserMsg) {
+    if (lastUserMsg && !lastHasMedia) {
       const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
@@ -164,8 +171,9 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     await appendConvMessage({ conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot" });
     await touchOutbound(conversationId, result.reply);
     void pushWaActivity({ phone: conv.phone, direction: "outbound", body: result.reply, via: "bot" });
-    // Warm the semantic cache so the next similar question skips RAG.
-    if (lastUserMsg) recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding });
+    // Warm the semantic cache so the next similar question skips RAG. Skipped for
+    // media messages — the answer is about the file, not reusable by its caption.
+    if (lastUserMsg && !lastHasMedia) recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding });
     return { outcome: "sent" };
   } catch (err) {
     await reflagReply(conversationId);

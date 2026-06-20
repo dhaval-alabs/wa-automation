@@ -1,5 +1,6 @@
-import { GoogleGenAI, type Content } from "@google/genai";
+import { GoogleGenAI, type Content, type Part } from "@google/genai";
 import { retrieve } from "./kb";
+import { downloadRemoteMedia, visionInlineMime } from "./voice";
 import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEnabled } from "./aihub";
 import { getContactByPhone, setContactAttributes, updateContactProfile } from "./store";
 
@@ -235,9 +236,22 @@ function stripLeadingName(text: string, agentName?: string | null): string {
 // the user's latest message. `phone` enables function-calling attribute capture.
 // `agentId` pins a specific agent (conversation routing); null → active agent.
 // `primaryKbTag` scopes RAG to a flow's tagged docs first, falling back to the rest.
-export async function generateReply(history: { role: "user" | "assistant"; body: string }[], phone?: string, agentId?: string | null, primaryKbTag?: string | null, askPhone = false): Promise<ReplyResult> {
+export async function generateReply(history: { role: "user" | "assistant"; body: string; mediaUrl?: string | null; mediaType?: string | null }[], phone?: string, agentId?: string | null, primaryKbTag?: string | null, askPhone = false): Promise<ReplyResult> {
   const lastUser = [...history].reverse().find(m => m.role === "user");
   if (!lastUser) return { reply: null, escalate: true, reason: "no user message", usedChunks: 0 };
+
+  // ── Inbound media (image / PDF / short video) → let the model SEE it. ──
+  // Find the newest customer turns that carry a file Gemini can look at. This is
+  // cheap (no network yet) so its result can gate the no-context fallback below;
+  // the actual bytes are fetched later, only if we proceed to the model.
+  const MEDIA_MAX = 4, MEDIA_BUDGET = 16 * 1024 * 1024;
+  const mediaTurns: { idx: number; mime: string; url: string }[] = [];
+  for (let i = history.length - 1; i >= 0 && mediaTurns.length < MEDIA_MAX; i--) {
+    if (history[i].role !== "user" || !history[i].mediaUrl) continue;
+    const mime = visionInlineMime(history[i].mediaType);
+    if (mime) mediaTurns.push({ idx: i, mime, url: history[i].mediaUrl! });
+  }
+  const hasVisionMedia = mediaTurns.length > 0;
 
   // Agent persona + function tools (both optional — defaults preserve old behavior).
   const [agent, functions] = await Promise.all([
@@ -264,7 +278,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   // No relevant knowledge AND no agent/tools to carry the conversation → don't
   // hand off to a human (that frustrated users on greetings); keep the chat open
   // with a soft prompt for more detail.
-  if (relevant.length === 0 && !agent && functions.length === 0) {
+  if (relevant.length === 0 && !agent && functions.length === 0 && !hasVisionMedia) {
     return { reply: SOFT_FALLBACK, escalate: false, reason: "no relevant context", usedChunks: 0 };
   }
 
@@ -274,14 +288,45 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   const profile = knownProfile(contact);
 
   const context = relevant.map((c, i) => `[${i + 1}] ${c.content}`).join("\n\n");
-  const contents: Content[] = history.map(m => ({
-    role: m.role === "assistant" ? "model" : "user",
-    parts: [{ text: m.body }],
-  }));
+
+  // Pull the inline bytes for the media turns we found (parallel, budget-capped),
+  // re-hosted URL → base64. A failed/oversized fetch just drops that file — the
+  // turn still carries its text, so the chat never breaks over a heavy attachment.
+  const inlineByIdx = new Map<number, { mimeType: string; data: string }>();
+  if (hasVisionMedia) {
+    const dls = await Promise.all(mediaTurns.map(async t => {
+      const dl = await downloadRemoteMedia(t.url).catch(() => null);
+      return dl ? { idx: t.idx, mime: t.mime, data: dl.data } : null;
+    }));
+    let used = 0;
+    for (const f of dls) {
+      if (!f || used + f.data.length > MEDIA_BUDGET) continue;
+      used += f.data.length;
+      inlineByIdx.set(f.idx, { mimeType: f.mime, data: f.data.toString("base64") });
+    }
+  }
+  const sawMedia = inlineByIdx.size > 0;
+
+  const contents: Content[] = history.map((m, i) => {
+    const parts: Part[] = [];
+    const inline = inlineByIdx.get(i);
+    if (inline) parts.push({ inlineData: inline });
+    // A media-only turn carries a "[image message]" placeholder. Once the model
+    // can see the file, swap it for a clear instruction; otherwise keep the real
+    // text (a caption or a typed message).
+    const placeholder = /^\[(image|video|document|sticker) message\]$/.test(m.body.trim());
+    const body = inline && placeholder ? "(The customer sent the attached file with no caption — look at it and respond.)" : m.body;
+    if (body) parts.push({ text: body });
+    if (!parts.length) parts.push({ text: m.body || "" });
+    return { role: m.role === "assistant" ? "model" : "user", parts };
+  });
 
   const model = agent?.model?.trim() || CHAT_MODEL;
+  const baseSystem = systemPrompt(context, agent, !!tools, profile, askPhone, !!phone && !askPhone);
   const config = {
-    systemInstruction: systemPrompt(context, agent, !!tools, profile, askPhone, !!phone && !askPhone),
+    systemInstruction: sawMedia
+      ? baseSystem + "\n\nThe customer has attached one or more files (image, PDF, or video). Examine the attached file(s) and answer about what you actually see in them. Never say you cannot open, view, or access files."
+      : baseSystem,
     maxOutputTokens: 1024,
     // Chat replies don't need extended reasoning — disabling "thinking" cuts
     // seconds off every response (Gemini 2.5 thinks by default).
@@ -299,7 +344,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
       // mid-flight, nothing is sent, and (needs_reply already cleared) the cron
       // never retries — a permanently silent chat. Bound each attempt so on
       // give-up we throw and fall through to FALLBACK_REPLY instead of hanging.
-      const res = await generateContentResilient({ model, contents, config }, 2, 24000);
+      const res = await generateContentResilient({ model, contents, config }, 2, sawMedia ? 60000 : 24000);
 
       // Function-calling round: execute each call, feed results back, continue.
       const calls = res.functionCalls ?? [];
