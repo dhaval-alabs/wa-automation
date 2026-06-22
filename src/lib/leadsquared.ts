@@ -21,10 +21,12 @@ export function lsqConfigured(): boolean {
   return Boolean(accessKey && secretKey && host && Number.isFinite(activityCode));
 }
 
-// New inbound contacts become LSQ leads automatically only when this is on —
-// off by default so we never spam the CRM (or its lead-creation automations).
+// New inbound contacts become LSQ leads automatically (so a first-time WhatsApp
+// lead actually lands in the CRM). Set LSQ_AUTOCREATE_LEADS to a falsey value
+// (0/false/no/off) to disable — e.g. to stop unknown numbers from triggering the
+// CRM's lead-creation automations.
 function autoCreateLeads(): boolean {
-  return /^(1|true|yes|on)$/i.test(process.env.LSQ_AUTOCREATE_LEADS ?? "");
+  return !/^(0|false|no|off)$/i.test((process.env.LSQ_AUTOCREATE_LEADS ?? "").trim());
 }
 
 // Creates (or updates, via LSQ's dedup) a lead from a phone + optional name.
@@ -110,7 +112,11 @@ async function findLeadId(phone: string): Promise<string | null> {
   const { accessKey, secretKey, host } = cfg();
   const digits = (phone || "").replace(/\D/g, "");
   if (!digits) return null;
-  for (const candidate of [`+${digits}`, digits]) {
+  // Try E.164 (+<cc><num>) and bare digits, plus the last-10 form so a lead stored
+  // WITHOUT a country code (common for Indian numbers) still matches the WhatsApp
+  // sender id (e.g. 91XXXXXXXXXX vs a lead saved as XXXXXXXXXX).
+  const last10 = digits.length > 10 ? digits.slice(-10) : "";
+  for (const candidate of [`+${digits}`, digits, ...(last10 ? [`+${last10}`, last10] : [])]) {
     const url = `${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent(candidate)}`;
     const res = await fetch(url);
     if (!res.ok) continue;
@@ -305,11 +311,14 @@ export async function pushWaActivity(p: {
     const arrow = p.direction === "inbound" ? "⬅️ Lead" : "➡️ " + (p.via === "bot" ? "AI Assistant" : p.via === "crm" ? "Sales (CRM)" : "Agent");
     const note = `${arrow}: ${p.body}`.slice(0, 1800);
 
-    await fetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+    const res = await fetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ RelatedProspectId: leadId, ActivityEvent: activityCode, ActivityNote: note }),
     });
+    // Don't let a rejected push vanish — a wrong activity code / expired key / bad
+    // region host would otherwise fail silently and look like "nothing synced".
+    if (!res.ok) console.error(`[leadsquared] activity push HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
   } catch (err) {
     console.error("[leadsquared] activity push failed:", errorMessage(err));
   }
