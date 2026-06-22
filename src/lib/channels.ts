@@ -226,6 +226,10 @@ export async function saveWebchatChannel(input: {
   const row: Record<string, unknown> = {
     kind: "webchat",
     name: input.name.trim(),
+    // A website widget has no Meta token, but wa_channels.access_token is NOT NULL
+    // (only phone_number_id/waba_id were made nullable in 0019). Store an empty
+    // string so the insert succeeds without depending on a schema change.
+    access_token: "",
     allowed_origins: origins,
     agent_id: input.agentId || null,
     active: input.active ?? true,
