@@ -10,7 +10,7 @@
 import { db } from "./supabase";
 import { getChannel } from "./channels";
 import { sendText, sendTemplateSingle, sendMedia } from "./whatsapp";
-import { sendIgMessage } from "./instagram";
+import { sendIgMessage, within24hWindow } from "./instagram";
 import { getConversationByPhone } from "./store";
 
 export type SequenceTriggerKind =
@@ -192,9 +192,21 @@ async function executeStep(seq: Sequence, enr: Record<string, unknown>, step: Se
   }
 
   // WhatsApp — channel (Channel) is assignable to ChannelCreds; undefined → env default.
-  if (a.type === "text" && a.text) { const r = await sendText(phone, a.text, channel); return { ok: !r.error, error: r.error }; }
+  // Templates are always allowed (Meta-approved, no window). Free-form text/media
+  // may only be sent INSIDE the 24h customer-service window — sequences are
+  // time-delayed and routinely fire after it closes (the inactivity 24h nudge
+  // especially), so we gate exactly like flowengine/assistant or we risk a
+  // closed-window send (a top Meta ban trigger).
   if (a.type === "template" && a.templateName) { const r = await sendTemplateSingle(phone, a.templateName, a.languageCode ?? "en_US", a.params ?? [], channel); return { ok: !r.error, error: r.error }; }
-  if (a.type === "media" && a.url) { const r = await sendMedia(phone, a.mediaKind ?? "image", a.url, a.caption, channel); return { ok: !r.error, error: r.error }; }
+  if (a.type === "text" || a.type === "media") {
+    const conv = await getConversationByPhone(phone);
+    if (!within24hWindow(conv?.lastInboundAt ?? null)) {
+      // Skip (don't fail) so the sequence keeps advancing; record why for the UI.
+      return { ok: false, error: "Skipped: outside 24h window — use an approved template for this step" };
+    }
+    if (a.type === "text" && a.text) { const r = await sendText(phone, a.text, channel); return { ok: !r.error, error: r.error }; }
+    if (a.type === "media" && a.url) { const r = await sendMedia(phone, a.mediaKind ?? "image", a.url, a.caption, channel); return { ok: !r.error, error: r.error }; }
+  }
   return { ok: true };   // empty/unknown step → no-op, just advance
 }
 
@@ -227,6 +239,18 @@ export async function drainSequences(max = 100): Promise<number> {
       const idx = (enr.current_step as number) ?? 0;
       const step = steps[idx];
       if (!step) { await db().from("wa_sequence_enrollments").update({ status: "completed", updated_at: new Date().toISOString() }).eq("id", enr.id as string); continue; }
+
+      // Atomic claim before sending: compare-and-swap this row out of the due set —
+      // only the runner that still sees the exact next_run_at we read wins. Stops two
+      // overlapping cron ticks (the 1-min pinger + GitHub */5, which can run at once)
+      // from both executing the same step and double-sending the nudge. A crash after
+      // the claim leaves a short lease so the row retries once it expires, not wedges.
+      const lease = new Date(Date.now() + 5 * 60_000).toISOString();
+      const claimed = await db().from("wa_sequence_enrollments")
+        .update({ next_run_at: lease })
+        .eq("id", enr.id as string).eq("status", "active").eq("next_run_at", enr.next_run_at as string)
+        .select("id");
+      if (!claimed.data?.length) continue;   // another tick already claimed this step
 
       const res = await executeStep(seq, enr, step);
 
