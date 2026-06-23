@@ -137,7 +137,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
     if (lastUserMsg && !lastHasMedia) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding, contactName: conv.name });
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: conv.primaryKbTag });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
         const sent = await sendSmart(conv.phone, routed.answer, channel);
@@ -173,7 +173,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     void pushWaActivity({ phone: conv.phone, direction: "outbound", body: result.reply, via: "bot" });
     // Warm the semantic cache so the next similar question skips RAG. Skipped for
     // media messages — the answer is about the file, not reusable by its caption.
-    if (lastUserMsg && !lastHasMedia) recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding, contactName: conv.name });
+    if (lastUserMsg && !lastHasMedia) recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: conv.primaryKbTag });
     return { outcome: "sent" };
   } catch (err) {
     await reflagReply(conversationId);
