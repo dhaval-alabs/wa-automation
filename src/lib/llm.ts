@@ -4,11 +4,18 @@ import { downloadRemoteMedia, visionInlineMime } from "./voice";
 import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEnabled } from "./aihub";
 import { getContactByPhone, setContactAttributes, updateContactProfile } from "./store";
 
-const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash";
+const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-3.5-flash";
 // Sales/exec briefs and other one-shot summaries run on the faster, cheaper
 // "lite" model — they don't need full-flash reasoning and this roughly halves
 // the wait the user sees while a brief generates.
 const BRIEF_MODEL = process.env.GEMINI_BRIEF_MODEL || "gemini-2.5-flash-lite";
+// How hard the model may THINK on a live customer reply. -1 = dynamic: it reasons
+// only as much as the message needs — ~0 on a greeting, deeper on a course
+// comparison or "which program fits my background". 0 disables thinking entirely
+// (fastest, least intelligent — the old behaviour). Gemini 3.5 Flash thinks fast,
+// so dynamic is the best intelligence/latency balance. Set
+// GEMINI_CHAT_THINKING_BUDGET=0 to revert, or a positive integer to cap it.
+const CHAT_THINKING_BUDGET = Number(process.env.GEMINI_CHAT_THINKING_BUDGET ?? "-1");
 
 // Below this cosine similarity, retrieved context is treated as irrelevant.
 const MIN_SIMILARITY = 0.45;
@@ -294,6 +301,26 @@ export function stripLeadingName(text: string, agentName?: string | null): strin
   return out || text;
 }
 
+// Build the text we EMBED for RAG retrieval. A clear, standalone question is used
+// as-is. But a short / context-dependent follow-up — "what about the fees?", "and
+// the duration?", "tell me more", "yes that one" — carries no topic on its own, so
+// embedding it alone lands the search nowhere and the model answers with no
+// grounding (the classic "thin reply"). For those we fuse the message with the
+// last couple of USER turns so the embedding actually lands on the right course/
+// section. We anchor on prior *user* turns only (never the bot's own words) so the
+// query stays the customer's intent.
+function retrievalQuery(history: { role: "user" | "assistant"; body: string }[]): string {
+  const userTurns = history.filter(m => m.role === "user" && m.body?.trim());
+  const last = userTurns[userTurns.length - 1]?.body.trim() ?? "";
+  if (!last) return "";
+  const words = last.split(/\s+/).filter(Boolean).length;
+  const followUpish = words <= 4
+    || /^(and|also|what about|how about|tell me more|more|elaborate|explain|details?|cost|price|fees?|duration|timing|ok(ay)?|yes|sure|that|this|it)\b/i.test(last);
+  if (!followUpish) return last;
+  const prior = userTurns.slice(0, -1).slice(-2).map(m => m.body.trim());
+  return [...prior, last].join(" ").slice(0, 500);
+}
+
 // Generates a grounded reply from conversation history. `history` must end with
 // the user's latest message. `phone` enables function-calling attribute capture.
 // `agentId` pins a specific agent (conversation routing); null → active agent.
@@ -331,7 +358,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   // schedule in another) rather than a thin single-chunk summary.
   let chunks: { content: string; similarity: number }[] = [];
   try {
-    chunks = await retrieve(lastUser.body, 8, primaryKbTag);
+    chunks = await retrieve(retrievalQuery(history), 8, primaryKbTag);
   } catch (err) {
     console.error("[llm] retrieve failed:", err);
   }
@@ -389,9 +416,10 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
       ? baseSystem + "\n\nThe customer has attached one or more files (image, PDF, or video). Examine the attached file(s) and answer about what you actually see in them. Never say you cannot open, view, or access files."
       : baseSystem,
     maxOutputTokens: 1024,
-    // Chat replies don't need extended reasoning — disabling "thinking" cuts
-    // seconds off every response (Gemini 2.5 thinks by default).
-    thinkingConfig: { thinkingBudget: 0 },
+    // Dynamic thinking: the model spends reasoning only when the message needs it
+    // (a greeting ≈ 0, a course comparison more). Tunable via env — set
+    // GEMINI_CHAT_THINKING_BUDGET=0 to fully disable for the lowest latency.
+    thinkingConfig: { thinkingBudget: CHAT_THINKING_BUDGET },
     ...(tools ? { tools: [tools] } : {}),
   };
 
