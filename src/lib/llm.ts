@@ -15,7 +15,13 @@ const BRIEF_MODEL = process.env.GEMINI_BRIEF_MODEL || "gemini-2.5-flash-lite";
 // (fastest, least intelligent — the old behaviour). Gemini 3.5 Flash thinks fast,
 // so dynamic is the best intelligence/latency balance. Set
 // GEMINI_CHAT_THINKING_BUDGET=0 to revert, or a positive integer to cap it.
-const CHAT_THINKING_BUDGET = Number(process.env.GEMINI_CHAT_THINKING_BUDGET ?? "-1");
+// Parse defensively: a present-but-empty or non-numeric value must fall back to
+// -1, never silently become 0 (Number("") === 0) or forward NaN into the API.
+const CHAT_THINKING_BUDGET = (() => {
+  const raw = process.env.GEMINI_CHAT_THINKING_BUDGET?.trim();
+  const n = raw ? Number(raw) : -1;
+  return Number.isFinite(n) ? n : -1;
+})();
 
 // Below this cosine similarity, retrieved context is treated as irrelevant.
 const MIN_SIMILARITY = 0.45;
@@ -309,16 +315,23 @@ export function stripLeadingName(text: string, agentName?: string | null): strin
 // last couple of USER turns so the embedding actually lands on the right course/
 // section. We anchor on prior *user* turns only (never the bot's own words) so the
 // query stays the customer's intent.
-function retrievalQuery(history: { role: "user" | "assistant"; body: string }[]): string {
+// A message is anaphoric/elliptical — it leans on the prior turn for its subject —
+// when it OPENS with a back-reference ("and the duration?", "what about
+// placements", "tell me more", "that one") or is a BARE aspect word with no
+// subject of its own ("fees?", "duration", "placements?"). We fuse ONLY these
+// with the single prior user turn. A self-contained question — even a short one
+// like "Python course fees?" — carries its own subject and must retrieve on its
+// own terms, so we must NOT fuse it (that would drift it toward the prior topic).
+const FOLLOWUP_OPENER = /^(?:and|also|but|what about|how about|what if|tell me more|tell me|more|elaborate|go on|continue|that one|that|this|it|they|them|those|same|again|ok(?:ay)?|yes|yeah|yep|sure|cool)\b/i;
+const BARE_ASPECT = /^(?:cost|costs|price|pricing|fees?|fee structure|duration|timing|timings|placements?|syllabus|curriculum|eligibility|scope|salary|certificate|certification|emi|discount|scholarship|details?|info|more info)\s*\??$/i;
+
+export function retrievalQuery(history: { role: "user" | "assistant"; body: string }[]): string {
   const userTurns = history.filter(m => m.role === "user" && m.body?.trim());
   const last = userTurns[userTurns.length - 1]?.body.trim() ?? "";
   if (!last) return "";
-  const words = last.split(/\s+/).filter(Boolean).length;
-  const followUpish = words <= 4
-    || /^(and|also|what about|how about|tell me more|more|elaborate|explain|details?|cost|price|fees?|duration|timing|ok(ay)?|yes|sure|that|this|it)\b/i.test(last);
-  if (!followUpish) return last;
-  const prior = userTurns.slice(0, -1).slice(-2).map(m => m.body.trim());
-  return [...prior, last].join(" ").slice(0, 500);
+  if (!FOLLOWUP_OPENER.test(last) && !BARE_ASPECT.test(last)) return last;   // self-contained → on its own terms
+  const prev = userTurns[userTurns.length - 2]?.body.trim();
+  return prev ? `${prev} ${last}`.slice(0, 400) : last;
 }
 
 // Generates a grounded reply from conversation history. `history` must end with
