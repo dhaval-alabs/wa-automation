@@ -921,6 +921,21 @@ export async function matchChunksByTag(queryEmbedding: number[], k: number, tag:
   return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, similarity: r.similarity as number }));
 }
 
+// Keyword (full-text) search over chunks. Returns [] if the 0047 function isn't
+// applied yet — retrieval then degrades cleanly to vector-only.
+export async function matchChunksText(queryText: string, k = 6): Promise<{ content: string; documentId: string; rank: number }[]> {
+  const { data, error } = await db().rpc("match_kb_chunks_text", { query_text: queryText, match_count: k });
+  if (error) return [];
+  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, rank: r.rank as number }));
+}
+
+// Tag-scoped keyword search (mirror of matchChunksByTag). [] if 0047 not applied.
+export async function matchChunksTextByTag(queryText: string, k: number, tag: string): Promise<{ content: string; documentId: string; rank: number }[]> {
+  const { data, error } = await db().rpc("match_kb_chunks_text_by_tag", { query_text: queryText, match_count: k, doc_tag: tag });
+  if (error) return [];
+  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, rank: r.rank as number }));
+}
+
 // ── Analytics ─────────────────────────────────────────────────────────────────
 export interface Analytics {
   contacts: { active: number; optedOut: number; new14d: number };
