@@ -15,7 +15,7 @@ import { getConversationByPhone } from "./store";
 
 export type SequenceTriggerKind =
   | "manual" | "keyword" | "tag_added" | "opt_in" | "story_reply"
-  | "comment" | "cart_abandoned" | "order_placed" | "ad_referral";
+  | "comment" | "cart_abandoned" | "order_placed" | "ad_referral" | "inactivity";
 
 export interface SequenceStepAction {
   type: "text" | "template" | "media";
@@ -138,6 +138,19 @@ export async function hasActiveEnrollment(phone: string): Promise<boolean> {
   return (data?.length ?? 0) > 0;
 }
 
+// Like hasActiveEnrollment, but EXCLUDES inactivity re-engagement nudges. A
+// returning lead who is mid-nudge must still get an immediate AI reply (the nudge
+// is then stopped by the next drain via the reply guard) — only a "real" drip
+// (keyword/cart/etc.) should own the thread and suppress the AI.
+export async function hasActiveDripEnrollment(phone: string): Promise<boolean> {
+  if (!phone) return false;
+  const { data } = await db().from("wa_sequence_enrollments").select("sequence_id").eq("phone", phone).eq("status", "active");
+  const ids = [...new Set((data ?? []).map(r => (r as Record<string, unknown>).sequence_id as string))];
+  if (!ids.length) return false;
+  const { data: seqs } = await db().from("wa_sequences").select("id").in("id", ids).neq("trigger_kind", "inactivity");
+  return (seqs?.length ?? 0) > 0;
+}
+
 // Recent enrollments (joined with the sequence name) for the admin monitor — so
 // you can SEE who's in a drip, what step they're on, when the next step fires,
 // and any send error. The visibility that makes "is it working?" answerable.
@@ -197,6 +210,19 @@ export async function drainSequences(max = 100): Promise<number> {
     try {
       const seq = await getSequence(enr.sequence_id as string);
       if (!seq || !seq.active) { await db().from("wa_sequence_enrollments").update({ status: "stopped" }).eq("id", enr.id as string); continue; }
+      // Inactivity re-engagement nudges must STOP the moment the lead replies or a
+      // human takes over — never keep nudging someone who came back or is being
+      // handled by a person. (Other sequence kinds run to completion as designed.)
+      if (seq.triggerKind === "inactivity") {
+        const conv = await getConversationByPhone(enr.phone as string).catch(() => null);
+        const exUpdated = enr.updated_at as string | null;
+        const repliedSince = !!conv?.lastInboundAt && !!exUpdated && new Date(conv.lastInboundAt) > new Date(exUpdated);
+        const humanTookOver = !!conv && (conv.botEnabled === false || conv.status !== "active");
+        if (repliedSince || humanTookOver) {
+          await db().from("wa_sequence_enrollments").update({ status: "stopped", updated_at: new Date().toISOString() }).eq("id", enr.id as string);
+          continue;
+        }
+      }
       const steps = await getSequenceSteps(seq.id);
       const idx = (enr.current_step as number) ?? 0;
       const step = steps[idx];
@@ -215,4 +241,49 @@ export async function drainSequences(max = 100): Promise<number> {
     }
   }
   return processed;
+}
+
+// Inactivity re-engagement — enroll conversations that have gone quiet (the bot
+// sent the last message and the lead never replied) into the "inactivity"
+// sequence, so a staged nudge (e.g. 10 min → 3 h → 24 h) can win them back.
+// The sequence's triggerValue is the minutes of silence before the FIRST step;
+// each later step then waits its own delayMinutes. Nudges stop automatically on
+// reply or human takeover (see drainSequences). NOTE: any step that can land
+// >24 h after the lead's last inbound MUST be a WhatsApp template (action.type
+// 'template') — free session text is rejected outside the 24-hour window.
+export async function drainInactiveLeads(max = 100): Promise<number> {
+  const seq = await getSequenceByTrigger("inactivity");
+  if (!seq) return 0;   // no inactivity sequence configured → nothing to do
+  const idleMinutes = Math.max(1, parseInt(seq.triggerValue ?? "", 10) || 10);
+  const cutoff = new Date(Date.now() - idleMinutes * 60_000).toISOString();
+  const { data } = await db().from("wa_conversations")
+    .select("id, phone, platform, last_inbound_at, last_outbound_at")
+    .eq("status", "active").eq("bot_enabled", true).eq("platform", seq.platform)
+    .not("last_outbound_at", "is", null).lte("last_outbound_at", cutoff)
+    .limit(max);
+
+  let started = 0;
+  for (const c of (data ?? []) as Record<string, unknown>[]) {
+    const phone = c.phone as string;
+    if (!phone) continue;
+    const li = c.last_inbound_at as string | null;
+    const lo = c.last_outbound_at as string | null;
+    // Only chats genuinely awaiting a reply (the bot spoke last).
+    if (!lo || (li && new Date(li) >= new Date(lo))) continue;
+    // Don't collide with an active drip (this or any other sequence).
+    if (await hasActiveEnrollment(phone)) continue;
+    // Don't re-nudge the same silent stretch: if we already ran this sequence for
+    // them and they haven't replied since, skip (otherwise nudges would loop).
+    const { data: ex } = await db().from("wa_sequence_enrollments")
+      .select("updated_at").eq("sequence_id", seq.id).eq("phone", phone).maybeSingle();
+    if (ex) {
+      const exUpdated = (ex as Record<string, unknown>).updated_at as string | null;
+      if (!li || !exUpdated || new Date(li) <= new Date(exUpdated)) continue;
+    }
+    try {
+      await enroll(seq.id, { phone, platform: (c.platform as "whatsapp" | "instagram") ?? seq.platform, conversationId: (c.id as string) ?? null });
+      started++;
+    } catch (e) { console.error("[sequences] inactivity enroll", e); }
+  }
+  return started;
 }

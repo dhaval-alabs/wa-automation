@@ -12,7 +12,7 @@ import { embedQuery } from "./kb";
 import { setConversationAgent } from "./store";
 import { getChannel, type Channel } from "./channels";
 import { getDailyCap } from "./quota";
-import { hasActiveEnrollment } from "./sequences";
+import { hasActiveDripEnrollment } from "./sequences";
 import { visionInlineMime } from "./voice";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -77,7 +77,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   }
 
   // Opt-out suppression + daily cap + active-drip check (parallel reads).
-  const [optouts, sentToday, dailyCap, inSequence] = await Promise.all([optoutSet(), dailySentCount(), getDailyCap(), hasActiveEnrollment(conv.phone)]);
+  const [optouts, sentToday, dailyCap, inSequence] = await Promise.all([optoutSet(), dailySentCount(), getDailyCap(), hasActiveDripEnrollment(conv.phone)]);
   if (optouts.has(last10(conv.phone))) return { outcome: "skipped", detail: "opted out" };
   if (sentToday >= dailyCap) return { outcome: "skipped", detail: "daily cap reached" };
   // A sequence is driving this contact → let the drip own the thread, no AI reply.
