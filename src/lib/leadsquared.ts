@@ -324,10 +324,47 @@ export async function pushWaActivity(p: {
   }
 }
 
-// Instagram version of pushWaActivity. IG users have no phone, so the lead is
-// resolved by a known phone first (one shared in chat / captured by a flow), then
-// by Instagram handle (needs LSQ_IG_HANDLE_FIELD). Marks the note as Instagram so
-// the timeline distinguishes channels. Never throws.
+// Generic CRM timeline push for the no-native-phone channels (Instagram /
+// Messenger / Web chat). The lead is resolved by a known phone first (one shared
+// in chat or captured by a flow), then by handle (Instagram, needs
+// LSQ_IG_HANDLE_FIELD). The note is labelled with the channel so the timeline
+// distinguishes them. Never throws — CRM sync must not break message handling —
+// and LOGS push failures so a wrong activity code / key / host is visible instead
+// of silently doing nothing.
+export async function pushChatActivity(p: {
+  phone?: string | null;
+  handle?: string | null;
+  direction: "inbound" | "outbound";
+  body: string;
+  via?: "lead" | "bot" | "agent";
+  channel: string;                 // "Instagram" | "Messenger" | "Web chat"
+}): Promise<void> {
+  if (!lsqConfigured()) return;
+  try {
+    let leadId: string | null = null;
+    if (p.phone) leadId = await findLeadId(p.phone);
+    if (!leadId && p.handle) leadId = await findLeadIdByHandle(p.handle);
+    // New inbound lead who shared a phone + auto-create on → create, then attach.
+    if (!leadId && p.phone && p.direction === "inbound" && autoCreateLeads()) leadId = await createOrUpdateLead({ phone: p.phone, name: p.handle ?? undefined, source: p.channel });
+    if (!leadId) return; // can't match this contact to a CRM lead — skip
+
+    const who = p.via === "bot" ? "AI Assistant" : p.via === "agent" ? "Agent" : "Sales";
+    const arrow = p.direction === "inbound" ? `⬅️ Lead (${p.channel})` : `➡️ ${who} (${p.channel})`;
+    const note = `${arrow}: ${p.body}`.slice(0, 1800);
+
+    const { accessKey, secretKey, host, activityCode } = cfg();
+    const res = await fetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ RelatedProspectId: leadId, ActivityEvent: activityCode, ActivityNote: note }),
+    });
+    if (!res.ok) console.error(`[leadsquared] ${p.channel} activity push HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
+  } catch (err) {
+    console.error(`[leadsquared] ${p.channel} activity push failed:`, errorMessage(err));
+  }
+}
+
+// Instagram convenience wrapper — kept for existing callers.
 export async function pushIgActivity(p: {
   igUserId: string;
   handle?: string | null;
@@ -336,27 +373,25 @@ export async function pushIgActivity(p: {
   body: string;
   via?: "lead" | "bot" | "agent";
 }): Promise<void> {
-  if (!lsqConfigured()) return;
+  return pushChatActivity({ phone: p.phone, handle: p.handle, direction: p.direction, body: p.body, via: p.via, channel: "Instagram" });
+}
+
+// Live connectivity probe — validates the credentials + region host actually
+// WORK (not just that the env vars are present), so a wrong key / wrong region
+// host / expired token shows up on the setup page instead of failing silently.
+// The activity CODE can't be checked without a write, but push failures are
+// logged (see pushWaActivity / pushChatActivity).
+export async function lsqHealthCheck(): Promise<{ ok: boolean; detail: string }> {
+  if (!lsqConfigured()) return { ok: false, detail: "Not configured — set LSQ_ACCESS_KEY, LSQ_SECRET_KEY, LSQ_API_HOST and LSQ_ACTIVITY_CODE." };
   try {
-    let leadId: string | null = null;
-    if (p.phone) leadId = await findLeadId(p.phone);
-    if (!leadId && p.handle) leadId = await findLeadIdByHandle(p.handle);
-    // New inbound IG lead who shared a phone + auto-create on → create, then attach.
-    if (!leadId && p.phone && p.direction === "inbound" && autoCreateLeads()) leadId = await createOrUpdateLead({ phone: p.phone, name: p.handle ?? undefined, source: "Instagram" });
-    if (!leadId) return; // can't match this IG user to a CRM lead — skip
-
-    const arrow = p.direction === "inbound"
-      ? "⬅️ Lead (Instagram)"
-      : "➡️ " + (p.via === "bot" ? "AI Assistant" : "Agent") + " (Instagram)";
-    const note = `${arrow}: ${p.body}`.slice(0, 1800);
-
-    const { accessKey, secretKey, host, activityCode } = cfg();
-    await fetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ RelatedProspectId: leadId, ActivityEvent: activityCode, ActivityNote: note }),
-    });
+    const { accessKey, secretKey, host } = cfg();
+    // Harmless authenticated read: a dummy number returns 200 (+ []) when the keys
+    // and host are valid, 401/403 when they're not.
+    const res = await fetch(`${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent("+910000000000")}`, { signal: AbortSignal.timeout(6000) });
+    if (res.ok) return { ok: true, detail: "Connected — timeline sync active." };
+    const body = (await res.text().catch(() => "")).slice(0, 160);
+    return { ok: false, detail: `LeadSquared rejected the request (HTTP ${res.status}) — check the access/secret keys and the region host (LSQ_API_HOST). ${body}`.trim() };
   } catch (err) {
-    console.error("[leadsquared] IG activity push failed:", errorMessage(err));
+    return { ok: false, detail: `Couldn't reach LeadSquared — verify LSQ_API_HOST region. ${errorMessage(err)}` };
   }
 }

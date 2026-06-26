@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { countContacts, listDocuments, listConversations } from "@/lib/store";
-import { lsqConfigured } from "@/lib/leadsquared";
+import { lsqHealthCheck } from "@/lib/leadsquared";
 import { routerEnabled } from "@/lib/router";
 import { faqCount } from "@/lib/router/faq";
 
@@ -12,10 +12,11 @@ const isReal = (v: string | undefined) => Boolean(v && v !== "test" && v !== "te
 // Home tab checklist so a new user can see exactly what works and what's left.
 export async function GET() {
   // Light health probes — each independent, none may throw the whole route.
-  const [dbOk, kbDocs, convs] = await Promise.all([
+  const [dbOk, kbDocs, convs, lsq] = await Promise.all([
     countContacts().then(n => ({ ok: true, contacts: n })).catch(() => ({ ok: false, contacts: 0 })),
     listDocuments().catch(() => []),
     listConversations({ limit: 200 }).catch(() => []),
+    lsqHealthCheck().catch(() => ({ ok: false, detail: "LeadSquared health check failed." })),
   ]);
 
   const readyDocs = kbDocs.filter(d => d.status === "ready");
@@ -50,9 +51,9 @@ export async function GET() {
         : "Set META_WA_WEBHOOK_SECRET + VERIFY_TOKEN, then register the URL in Meta",
     },
     crm: {
-      ok: lsqConfigured(),
+      ok: lsq.ok,
       label: "LeadSquared CRM (optional)",
-      detail: lsqConfigured() ? "Timeline sync active" : "Optional — set LSQ_* keys to sync chats to the CRM",
+      detail: lsq.detail,
     },
   };
 
