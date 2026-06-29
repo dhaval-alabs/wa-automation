@@ -98,7 +98,7 @@ function isLowStakes(text: string): boolean {
 }
 
 let client: GoogleGenAI | null = null;
-function genai(): GoogleGenAI {
+export function genai(): GoogleGenAI {
   if (!client) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error("GEMINI_API_KEY not configured");
@@ -106,6 +106,9 @@ function genai(): GoogleGenAI {
   }
   return client;
 }
+
+// The cheap "lite" model — used for one-shot briefs and the async grounding auditor.
+export const AUDIT_MODEL = BRIEF_MODEL;
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 

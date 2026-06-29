@@ -7,6 +7,7 @@ import { sendText, sendCtaUrl } from "./whatsapp";
 import type { ChannelCreds } from "./channels";
 import { pushWaActivity } from "./leadsquared";
 import { routeMessage, recordRagAnswer } from "./router";
+import { auditReply } from "./guard/audit";
 import { isAutoRouteEnabled, pickAgentForQuery } from "./aihub";
 import { embedQuery } from "./kb";
 import { setConversationAgent } from "./store";
@@ -168,12 +169,31 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     const sent = await sendSmart(conv.phone, result.reply, channel);
     if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
-    await appendConvMessage({ conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot" });
+    // Persist the reply WITH its grounding telemetry (coverage band + what the
+    // firewall stripped/deferred) so KB gaps are visible after the fact.
+    const saved = await appendConvMessage({
+      conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot",
+      coverageBand: result.coverageBand, topSim: result.topSim,
+      groundingDeferred: result.groundingActions?.some(a => a.disposition === "defer"),
+      groundingStripped: result.groundingActions,
+    });
     await touchOutbound(conversationId, result.reply);
     void pushWaActivity({ phone: conv.phone, direction: "outbound", body: result.reply, via: "bot" });
-    // Warm the semantic cache so the next similar question skips RAG. Skipped for
-    // media messages — the answer is about the file, not reusable by its caption.
-    if (lastUserMsg && !lastHasMedia) recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: conv.primaryKbTag });
+    // Async semantic grounding audit — the reply is ALREADY sent, so this is off
+    // the customer's hot path (adds zero reply latency; it only delays this
+    // fire-and-forget worker, which already runs after the response). Catches
+    // claims the deterministic firewall can't, and gates the cache so a flagged
+    // answer never gets reused. The whole conversation is unaffected on any error.
+    if (lastUserMsg && !lastHasMedia) {
+      const verdict = await auditReply({
+        conversationId, messageId: saved?.id, question: lastUserMsg, reply: result.reply,
+        context: result.context ?? "", chunkSims: result.chunkSims, coverageBand: result.coverageBand,
+        topSim: result.topSim, sanitizerActions: result.groundingActions,
+      }).catch(() => null);
+      if (!verdict || verdict.shouldCache) {
+        recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: conv.primaryKbTag });
+      }
+    }
     return { outcome: "sent" };
   } catch (err) {
     await reflagReply(conversationId);
