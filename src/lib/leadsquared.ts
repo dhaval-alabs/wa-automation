@@ -59,6 +59,41 @@ export async function createOrUpdateLead(p: { phone: string; name?: string; sour
   }
 }
 
+// Push a lead's flow/AI-CAPTURED profile fields (email, city) onto the matching
+// LSQ lead — the missing half of the sync: we created leads from phone only and
+// posted activity notes, but never wrote the email the qualification flow
+// collected, so CTWA/PPC leads landed with a blank Email. Updates the EXISTING
+// lead BY ID via Lead.Update, so the Source / Owner / ProspectStage set by the PPC
+// integration are preserved (never overwritten with "WhatsApp"). Only creates a
+// lead when none exists yet and auto-create is on. Fire-and-forget; never throws.
+export async function syncLeadProfile(p: { phone: string; email?: string | null; city?: string | null; name?: string | null }): Promise<void> {
+  if (!lsqConfigured()) return;
+  try {
+    const email = (p.email || "").trim();
+    const city = (p.city || "").trim();
+    const name = (p.name || "").trim();
+    const fields: { Attribute: string; Value: string }[] = [];
+    if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fields.push({ Attribute: "EmailAddress", Value: email });
+    if (city) fields.push({ Attribute: "mx_City", Value: city });
+    if (!fields.length) return;   // nothing CRM-relevant to write
+
+    const { accessKey, secretKey, host } = cfg();
+    const leadId = await findLeadId(p.phone);
+    if (leadId) {
+      // Update ONLY the captured fields — leaves Source/Owner/stage/name intact.
+      const res = await fetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields),
+      });
+      if (!res.ok) console.error(`[leadsquared] profile update HTTP ${res.status} (lead ${leadId}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
+    } else if (autoCreateLeads()) {
+      // No lead yet (e.g. email shared before any message synced) → create it whole.
+      await createOrUpdateLead({ phone: p.phone, name: name || undefined, source: "WhatsApp", fields });
+    }
+  } catch (err) {
+    console.error("[leadsquared] profile sync failed:", errorMessage(err));
+  }
+}
+
 // Returns the lead's ProspectID by phone, creating it first only if auto-create
 // is enabled. Used by the panel's "add to CRM" action.
 export async function ensureLead(phone: string, name?: string, source?: string): Promise<string | null> {

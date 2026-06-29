@@ -18,7 +18,7 @@ import { transcribeAudio } from "@/lib/voice";
 import { uploadAudio, uploadMedia } from "@/lib/supabase";
 import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { respondToConversation } from "@/lib/assistant";
-import { pushWaActivity } from "@/lib/leadsquared";
+import { pushWaActivity, syncLeadProfile } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -178,6 +178,11 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   const answers = formAnswers(m);
   if (answers && Object.keys(answers).length) {
     await setContactAttributes(from, answers).catch(() => undefined);
+    // Mirror a form-captured email/city onto the LSQ lead (same gap the ask-node
+    // path had — without this the form's email never reached the CRM).
+    const pick = (re: RegExp) => { for (const [k, v] of Object.entries(answers)) if (re.test(k) && String(v).trim()) return String(v).trim(); return undefined; };
+    const fEmail = pick(/email/i), fCity = pick(/city/i);
+    if (fEmail || fCity) void syncLeadProfile({ phone: from, email: fEmail, city: fCity, name: profileName });
   }
 
   const conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
