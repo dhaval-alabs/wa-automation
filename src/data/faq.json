@@ -408,16 +408,22 @@
   {
     "id": 28,
     "category": "Support",
-    "question": "Who are the instructors at AnalytixLabs?",
-    "shortAnswer": "ALabs instructors are industry practitioners with years of hands-on experience in analytics roles.",
-    "detailedAnswer": "AnalytixLabs instructors are practitioners first — they bring years of hands-on experience from real analytics roles in the industry. The faculty has real industry tenure and brings practical, real-world knowledge to the classroom. They go deep on the 'why' behind concepts, not just the 'how,' ensuring students understand the reasoning behind techniques. This practitioner-led approach ensures the training is directly applicable to real-world job scenarios.",
-    "intentKeywords": ["instructors", "faculty", "teachers", "trainers", "experts"],
-    "synonyms": ["teachers", "trainers", "professors", "mentors", "faculty"],
+    "question": "Who are the instructors / faculty / trainers at AnalytixLabs?",
+    "shortAnswer": "Our trainers are accomplished industry professionals with deep real-world expertise and a passion for mentoring. Learn more about our faculty here: https://www.analytixlabs.co.in/about-faculty/",
+    "detailedAnswer": "Our trainers are accomplished industry professionals with extensive real-world experience in their respective domains. They combine deep practical expertise with a passion for teaching, delivering hands-on, industry-relevant learning while providing dedicated mentorship to help students build the skills and confidence needed to succeed.\n\nFor more information about our faculty, including their industry experience and expertise, please visit: https://www.analytixlabs.co.in/about-faculty/",
+    "intentKeywords": ["instructors", "faculty", "teachers", "trainers", "trainer", "instructor", "mentors", "mentor", "experts", "professors"],
+    "synonyms": ["teachers", "trainers", "professors", "mentors", "faculty", "instructors", "tutors"],
     "alternativePhrasings": [
       "Who teaches at ALabs?",
+      "Who are the trainers?",
+      "Tell me about the trainers",
+      "Trainer details",
+      "Faculty details",
+      "Who will teach me?",
       "What is the faculty background at AnalytixLabs?",
       "Are the instructors industry professionals?",
-      "Tell me about ALabs faculty"
+      "Tell me about ALabs faculty",
+      "Who are the instructors for the Data Science course?"
     ]
   },
   {
