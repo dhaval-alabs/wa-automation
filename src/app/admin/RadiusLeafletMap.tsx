@@ -1,38 +1,55 @@
 "use client";
 
-// Clean, labelled coverage map for radius targeting. Real Leaflet map with CARTO
-// Voyager tiles (crisp street/area labels), a true geodesic radius circle, and a
-// centre pin. Auto-fits to the circle so you always see the covered area + what's
-// just outside it. Loaded client-only (Leaflet needs `window`).
+// Clean, labelled coverage map for radius targeting. ONE real Leaflet map that
+// draws every selected radius area as its own colour-coded circle + centre pin,
+// so overlaps between areas are obvious at a glance. CARTO Voyager tiles (crisp
+// street/area labels), true geodesic circles, auto-fit to frame every area.
+// Loaded client-only (Leaflet needs `window`).
 
-import { MapContainer, TileLayer, Circle, CircleMarker, useMap } from "react-leaflet";
-import { useEffect } from "react";
+import { MapContainer, TileLayer, Circle, CircleMarker, Tooltip, useMap } from "react-leaflet";
+import { Fragment, useEffect } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-// Pan/zoom the map to frame the circle (with a little breathing room) whenever
-// the point or radius changes.
-function FitToRadius({ lat, lng, radius }: { lat: number; lng: number; radius: number }) {
+export type RadiusPoint = { lat: number; lng: number; radius: number; name: string; color?: string };
+
+// Pan/zoom so every circle is in frame (with a little breathing room). Re-fits
+// only when the set of points or their radii actually change.
+function FitToAll({ points }: { points: RadiusPoint[] }) {
   const map = useMap();
+  const sig = points.map(p => `${p.lat},${p.lng},${p.radius}`).join("|");
   useEffect(() => {
-    const bounds = L.latLng(lat, lng).toBounds(radius * 2 * 1000 * 1.3); // diameter + 30% margin
-    map.fitBounds(bounds, { animate: true, padding: [8, 8] });
-  }, [lat, lng, radius, map]);
+    if (!points.length) return;
+    const bounds = L.latLngBounds([]);
+    for (const p of points) bounds.extend(L.latLng(p.lat, p.lng).toBounds(p.radius * 2 * 1000 * 1.3)); // diameter + 30% margin
+    if (bounds.isValid()) map.fitBounds(bounds, { animate: true, padding: [12, 12] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, map]);
   return null;
 }
 
-export default function RadiusLeafletMap({ lat, lng, radius }: { lat: number; lng: number; radius: number }) {
+export default function RadiusLeafletMap({ points }: { points: RadiusPoint[] }) {
+  const center: [number, number] = points.length ? [points[0].lat, points[0].lng] : [20.5937, 78.9629]; // India fallback
   return (
-    <MapContainer center={[lat, lng]} zoom={11} scrollWheelZoom={false} className="w-full h-full" zoomControl>
+    <MapContainer center={center} zoom={10} scrollWheelZoom={false} className="w-full h-full" zoomControl>
       <TileLayer
         url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
         subdomains={["a", "b", "c", "d"]}
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
         maxZoom={19}
       />
-      <Circle center={[lat, lng]} radius={radius * 1000} pathOptions={{ color: "#059669", weight: 2, fillColor: "#10b981", fillOpacity: 0.12 }} />
-      <CircleMarker center={[lat, lng]} radius={5} pathOptions={{ color: "#ffffff", weight: 2, fillColor: "#047857", fillOpacity: 1 }} />
-      <FitToRadius lat={lat} lng={lng} radius={radius} />
+      {points.map((p, i) => {
+        const color = p.color ?? "#059669";
+        return (
+          <Fragment key={i}>
+            <Circle center={[p.lat, p.lng]} radius={p.radius * 1000} pathOptions={{ color, weight: 2, fillColor: color, fillOpacity: 0.12 }} />
+            <CircleMarker center={[p.lat, p.lng]} radius={5} pathOptions={{ color: "#ffffff", weight: 2, fillColor: color, fillOpacity: 1 }}>
+              <Tooltip permanent direction="top" offset={[0, -4]} opacity={1}>{p.name}</Tooltip>
+            </CircleMarker>
+          </Fragment>
+        );
+      })}
+      <FitToAll points={points} />
     </MapContainer>
   );
 }
