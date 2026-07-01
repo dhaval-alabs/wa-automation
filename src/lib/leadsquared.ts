@@ -66,28 +66,36 @@ export async function createOrUpdateLead(p: { phone: string; name?: string; sour
 // lead BY ID via Lead.Update, so the Source / Owner / ProspectStage set by the PPC
 // integration are preserved (never overwritten with "WhatsApp"). Only creates a
 // lead when none exists yet and auto-create is on. Fire-and-forget; never throws.
-export async function syncLeadProfile(p: { phone: string; email?: string | null; city?: string | null; name?: string | null }): Promise<void> {
+export async function syncLeadProfile(p: { phone?: string | null; handle?: string | null; email?: string | null; city?: string | null; name?: string | null }): Promise<void> {
   if (!lsqConfigured()) return;
   try {
     const email = (p.email || "").trim();
     const city = (p.city || "").trim();
     const name = (p.name || "").trim();
+    const phone = (p.phone || "").trim();
+    const handle = (p.handle || "").replace(/^@+/, "").trim();
+    const waField = (process.env.LSQ_WA_HANDLE_FIELD ?? "").trim();
     const fields: { Attribute: string; Value: string }[] = [];
     if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fields.push({ Attribute: "EmailAddress", Value: email });
     if (city) fields.push({ Attribute: "mx_City", Value: city });
+    // Persist the WhatsApp @handle onto the lead so future handle-only inbound
+    // (hidden number) still resolves to this lead — the CRM dedupes by handle.
+    if (handle && waField) fields.push({ Attribute: waField, Value: handle });
     if (!fields.length) return;   // nothing CRM-relevant to write
 
     const { accessKey, secretKey, host } = cfg();
-    const leadId = await findLeadId(p.phone);
+    // Resolve by phone first; fall back to the @handle when the number is unknown.
+    let leadId = phone ? await findLeadId(phone) : null;
+    if (!leadId && handle && waField) leadId = await findLeadIdByHandle(handle, waField);
     if (leadId) {
       // Update ONLY the captured fields — leaves Source/Owner/stage/name intact.
       const res = await fetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields),
       });
       if (!res.ok) console.error(`[leadsquared] profile update HTTP ${res.status} (lead ${leadId}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
-    } else if (autoCreateLeads()) {
+    } else if (autoCreateLeads() && phone) {
       // No lead yet (e.g. email shared before any message synced) → create it whole.
-      await createOrUpdateLead({ phone: p.phone, name: name || undefined, source: "WhatsApp", fields });
+      await createOrUpdateLead({ phone, name: name || undefined, source: "WhatsApp", fields });
     }
   } catch (err) {
     console.error("[leadsquared] profile sync failed:", errorMessage(err));
@@ -165,9 +173,8 @@ async function findLeadId(phone: string): Promise<string | null> {
 // store the handle in a lead field whose schema name is set in LSQ_IG_HANDLE_FIELD
 // (e.g. mx_Instagram). Tries the bare handle and the @-prefixed form. Returns null
 // when the field isn't configured or no lead matches.
-async function findLeadIdByHandle(handle: string): Promise<string | null> {
+async function findLeadIdByHandle(handle: string, field: string = (process.env.LSQ_IG_HANDLE_FIELD ?? "").trim()): Promise<string | null> {
   const { accessKey, secretKey, host } = cfg();
-  const field = (process.env.LSQ_IG_HANDLE_FIELD ?? "").trim();
   const h = (handle || "").replace(/^@/, "").trim();
   if (!field || !h) return null;
   for (const value of [h, `@${h}`]) {
