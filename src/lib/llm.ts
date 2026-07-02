@@ -2,7 +2,7 @@ import { GoogleGenAI, type Content, type Part } from "@google/genai";
 import { retrieve } from "./kb";
 import { downloadRemoteMedia, visionInlineMime } from "./voice";
 import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEnabled } from "./aihub";
-import { getContactByPhone, setContactAttributes, updateContactProfile } from "./store";
+import { getContactByPhone, setContactAttributes, updateContactProfile, setConversationName } from "./store";
 import { readBehavior, behaviorBlock } from "./behavior";
 import { syncLeadProfile } from "./leadsquared";
 import { sanitizeOutbound, PUBLIC_CONTACT_EMAIL, type GroundingAction } from "./guard/sanitize";
@@ -323,6 +323,9 @@ async function rememberCustomer(phone: string, args: Record<string, unknown>, ct
   if (name && (ctx.existingName ?? "").trim()) name = "";
 
   if (name || email) await updateContactProfile(phone, { ...(name ? { name } : {}), ...(email ? { email } : {}) }).catch(() => undefined);
+  // Show the real name in the portal instead of "Website visitor" (web/IG/FB have
+  // no contact record keyed by their opaque id, so updateContactProfile can't).
+  if (name) await setConversationName(phone, name).catch(() => undefined);
   const attrs: Record<string, string> = {};
   if (city) attrs.city = city;
   if (interest) attrs.interest = interest;
