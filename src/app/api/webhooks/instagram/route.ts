@@ -3,7 +3,7 @@ import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import { getChannelByIgId, type Channel } from "@/lib/channels";
 import {
-  getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory, getContactByPhone, setConversationLeadPhone,
+  getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory, getContactByPhone, setConversationLeadPhone, landCapturedLead,
   addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, setConversationComment, touchOutbound, claimWebhookEvent, type Conversation,
 } from "@/lib/store";
 import { pushIgActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
@@ -149,7 +149,13 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   // be matched to a CRM lead by phone, now and on later messages.
   if (!conv.leadPhone) {
     const shared = extractPhone(text);
-    if (shared) { await setConversationLeadPhone(conv.id, shared).catch(() => undefined); conv = { ...conv, leadPhone: shared }; }
+    if (shared) {
+      await setConversationLeadPhone(conv.id, shared).catch(() => undefined);
+      conv = { ...conv, leadPhone: shared };
+      // New number → a Contacts row tagged instagram; a returning lead → their
+      // existing contact gains the tag and this chat picks up their known name.
+      await landCapturedLead(conv.phone, shared, "instagram");
+    }
   }
   after(() => syncIgToLsq(conv, text, "inbound", "lead"));   // mirror to LeadSquared timeline
 
