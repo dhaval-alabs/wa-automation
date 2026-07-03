@@ -1020,7 +1020,7 @@ function ImageUpload({ onUploaded }: { onUploaded: (url: string) => void }) {
 
 // ── AI Assistant ───────────────────────────────────────────────────────────────
 type KbDoc = { id: string; title: string; sourceType: "pdf" | "docx" | "text" | "url"; status: "processing" | "ready" | "failed"; chunkCount: number; error?: string | null; createdAt: string; lastSyncedAt?: string | null; tag?: string | null };
-type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; channelId?: string | null; platform?: "whatsapp" | "instagram" | "messenger" | "webchat"; avatarUrl?: string | null; isComment?: boolean };
+type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; channelId?: string | null; platform?: "whatsapp" | "instagram" | "messenger" | "webchat"; avatarUrl?: string | null; isComment?: boolean; leadPhone?: string | null };
 
 // Avatar that shows the profile image when available, falling back to the
 // initial if there's no image or it fails to load (IG image URLs can expire).
@@ -1435,12 +1435,16 @@ function ChatView({ id, onChanged, goTo }: { id: string; onChanged: () => void; 
     return () => clearInterval(t);
   }, [load]);
   // Contact card (tags + attributes collected by flows/forms/AI functions).
+  // Web-chat/IG conversations are keyed by an opaque id, not a phone — their
+  // contact record lives under the CAPTURED number (lead_phone), so look that
+  // up first; WhatsApp chats keep using their own number.
   useEffect(() => {
-    if (!conv?.phone) return;
-    fetch(`/api/admin/contacts?search=${encodeURIComponent(conv.phone)}&limit=1`).then(r => r.json())
+    const key = conv?.leadPhone || conv?.phone;
+    if (!key) return;
+    fetch(`/api/admin/contacts?search=${encodeURIComponent(key)}&limit=1`).then(r => r.json())
       .then(d => { const c = (d.contacts ?? [])[0]; setContact(c ? { email: c.email, tags: c.tags ?? [], attributes: c.attributes ?? {} } : null); })
       .catch(() => {});
-  }, [conv?.phone]);
+  }, [conv?.phone, conv?.leadPhone]);
   // Stick to the bottom when new messages arrive (jump on first paint).
   useEffect(() => {
     if (messages.length !== prevCount.current) {
@@ -1787,7 +1791,7 @@ function ChatView({ id, onChanged, goTo }: { id: string; onChanged: () => void; 
           )}
         </div>
       </aside>
-      {showProfile && conv?.phone && <ContactProfile phone={conv.phone} onClose={() => setShowProfile(false)} onChanged={() => { load(); onChanged(); }} goTo={goTo} />}
+      {showProfile && conv?.phone && <ContactProfile phone={conv.leadPhone || conv.phone} onClose={() => setShowProfile(false)} onChanged={() => { load(); onChanged(); }} goTo={goTo} />}
     </>
   );
 }

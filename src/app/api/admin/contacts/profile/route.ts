@@ -16,9 +16,11 @@ export async function GET(req: Request) {
   // Conversation summary (newest if several). Fetched first so Instagram chats
   // — which have NO contact row (keyed by IGSID, see store.getOrCreateConversation)
   // — can still render a profile instead of a 404 that spins the drawer forever.
+  // Matched by the phone slot OR lead_phone, so a web-chat/IG conversation
+  // (opaque key + captured number) resolves from its captured number too.
   const { data: convRow } = await db().from("wa_conversations")
     .select("id, status, bot_enabled, assigned_to, labels, agent_id, last_inbound_at, last_outbound_at, name, platform, lead_phone, created_at")
-    .eq("phone", digits).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    .or(`phone.eq.${digits},lead_phone.eq.${digits}`).order("created_at", { ascending: false }).limit(1).maybeSingle();
 
   let contact = await getContactByPhone(digits);
   if (!contact) {
