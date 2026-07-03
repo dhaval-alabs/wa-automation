@@ -25,6 +25,7 @@ import { sendIgMessage } from "./instagram";
 import { sendFbMessage } from "./messenger";
 import { pushWaActivity } from "./leadsquared";
 import { hasActiveEnrollment } from "./sequences";
+import { isAiEnabled } from "./messaging-settings";
 
 // A margin under 24h so a send never RACES the window closing between this check
 // and the actual API call (mirrors drainFlowReminders' 23.5h guard).
@@ -34,6 +35,7 @@ const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 export async function drainAiFollowups(max = 50): Promise<number> {
   if (process.env.AI_FOLLOWUP_ENABLED === "false") return 0;
   if (process.env.LLM_BOT_ENABLED === "false") return 0;   // global kill switch
+  if (!(await isAiEnabled())) return 0;                    // Settings → AI auto-replies OFF
   const delayMinutes = Math.max(5, parseInt(process.env.AI_FOLLOWUP_DELAY_MINUTES ?? "", 10) || 60);
   const maxAttempts  = Math.max(1, parseInt(process.env.AI_FOLLOWUP_MAX_ATTEMPTS  ?? "", 10) || 1);
 

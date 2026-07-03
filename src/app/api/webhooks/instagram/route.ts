@@ -8,6 +8,7 @@ import {
 } from "@/lib/store";
 import { pushIgActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { generateReply } from "@/lib/llm";
+import { isAiEnabled } from "@/lib/messaging-settings";
 import { downloadRemoteMedia, transcribeAudio } from "@/lib/voice";
 import { uploadAudio, uploadMedia } from "@/lib/supabase";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within24hWindow, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
@@ -187,6 +188,8 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
 // message and escalates the conversation to the portal (Live Chat, needs human).
 // `commentId` set → first contact is the one-time private reply + a public reply.
 async function aiRespond(channel: Channel, conv: Conversation, userText: string, commentId?: string) {
+  // Global AI switch (Settings → AI auto-replies) — a human turned the AI off.
+  if (!(await isAiEnabled())) return;
   const creds = credsOf(channel);
   const now = new Date().toISOString();
   // Comment-triggered AI replies PUBLICLY under the comment (never a DM).

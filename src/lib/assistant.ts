@@ -3,6 +3,7 @@ import {
   claimReply, reflagReply, optoutSet, dailySentCount,
 } from "./store";
 import { generateReply } from "./llm";
+import { isAiEnabled } from "./messaging-settings";
 import { sendText, sendCtaUrl } from "./whatsapp";
 import type { ChannelCreds } from "./channels";
 import { pushWaActivity } from "./leadsquared";
@@ -66,6 +67,8 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   // steps aside. We only skip when the bot is explicitly off for this chat, or the
   // chat is paused.
   if (process.env.LLM_BOT_ENABLED === "false") return { outcome: "skipped", detail: "bot disabled" };
+  // Global AI switch (Settings → AI auto-replies) — a human turned the AI off.
+  if (!(await isAiEnabled())) return { outcome: "skipped", detail: "AI replies switched off" };
   // This is the WhatsApp reply pipeline. Instagram, Messenger and web-chat each
   // reply through their own webhook/endpoint, so the cron (which sweeps every
   // platform) must never send a WhatsApp message to a non-WhatsApp chat.

@@ -20,7 +20,7 @@ import { uploadAudio, uploadMedia } from "@/lib/supabase";
 import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { respondToConversation } from "@/lib/assistant";
 import { pushWaActivity, syncLeadProfile } from "@/lib/leadsquared";
-import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours } from "@/lib/messaging-settings";
+import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
 import { recordFormSubmitted } from "@/lib/formresponses";
@@ -292,7 +292,9 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
       } catch (e) { console.error("[webhook] keyword sequence", conv.id, e); }
     }
 
-    if (!flowHandled && !sequenceTriggered && !inSequence && process.env.LLM_BOT_ENABLED !== "false") {
+    // isAiEnabled: the global AI switch — checked here too (not just inside
+    // respondToConversation) so we never flash "typing…" with the AI off.
+    if (!flowHandled && !sequenceTriggered && !inSequence && process.env.LLM_BOT_ENABLED !== "false" && (await isAiEnabled())) {
       await sendTypingIndicator(id, channel);   // "typing…" while the AI composes
       try { await respondToConversation(conv.id); }
       catch (e) { console.error("[webhook] respond", conv.id, e); }

@@ -1,6 +1,18 @@
 // Welcome + away message settings — shared by the settings API and the webhook.
 
-import { getSetting } from "./store";
+import { getSetting, setSetting } from "./store";
+
+// ── AI auto-replies master switch ─────────────────────────────────────────────
+// ONE global toggle that silences the AI assistant everywhere — WhatsApp,
+// Instagram, Messenger, web chat AND the AI follow-up nudges. Chatbot flows,
+// welcome/away messages and human agents keep working. Default ON. Only a human
+// flips this (the AI/system never disables itself).
+export async function isAiEnabled(): Promise<boolean> {
+  return (await getSetting<{ enabled?: boolean }>("ai_replies", {})).enabled !== false;
+}
+export async function setAiEnabled(enabled: boolean): Promise<void> {
+  await setSetting("ai_replies", { enabled: enabled === true });
+}
 
 export interface WelcomeSetting { enabled: boolean; text: string }
 export interface AwaySetting {
