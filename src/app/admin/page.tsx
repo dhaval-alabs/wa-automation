@@ -8619,10 +8619,10 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <div>
             <p className="text-xs font-bold text-slate-400 uppercase">Off-script nudge</p>
             <p className="text-xs text-slate-500 mt-0.5">
-              When a chatbot flow is showing buttons or a menu and the person types something else, the bot replies with
-              one of these lines to guide them back — a different variation each time, up to 3 per menu — instead of staying
-              silent. When AI auto-replies are ON, real questions go to the AI instead; with the AI off, every off-script
-              message gets a nudge.
+              When a chatbot flow is showing buttons, a menu, or a WhatsApp form and the person types something else, the
+              bot replies with one of these lines to guide them back — a different variation each time, up to 3 per step —
+              instead of staying silent. When AI auto-replies are ON, real questions go to the AI instead; with the AI off,
+              every off-script message gets a nudge.
             </p>
           </div>
           {nudgeOn === null ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : (
