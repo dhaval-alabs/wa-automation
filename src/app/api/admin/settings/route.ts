@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { setSetting } from "@/lib/store";
-import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, type WelcomeSetting, type AwaySetting } from "@/lib/messaging-settings";
+import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, getFlowNudge, setFlowNudge, type WelcomeSetting, type AwaySetting, type FlowNudgeSetting } from "@/lib/messaging-settings";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -10,16 +10,16 @@ export const dynamic = "force-dynamic";
 // GET — messaging settings (AI master switch + welcome + away/working hours).
 export async function GET() {
   try {
-    const [welcome, away, aiEnabled] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled()]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled } });
+    const [welcome, away, aiEnabled, flowNudge] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge()]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
 }
 
-// POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...} }
+// POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...}, flowNudge?: {...} }
 export async function POST(req: Request) {
-  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting> };
+  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting> };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
     // Global AI switch — a deliberate human action (logged below), never automated.
@@ -35,9 +35,16 @@ export async function POST(req: Request) {
       merged.endHour = Math.min(24, Math.max(0, Math.round(merged.endHour)));
       await setSetting("away", merged);
     }
-    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.welcome && "welcome", body.away && "away"].filter(Boolean).join(" + "));
-    const [welcome, away, aiEnabled] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled()]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled } });
+    if (body.flowNudge) {
+      const current = await getFlowNudge();
+      await setFlowNudge({
+        enabled: typeof body.flowNudge.enabled === "boolean" ? body.flowNudge.enabled : current.enabled,
+        variations: Array.isArray(body.flowNudge.variations) ? body.flowNudge.variations : current.variations,
+      });
+    }
+    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.welcome && "welcome", body.away && "away", body.flowNudge && "flow nudge"].filter(Boolean).join(" + "));
+    const [welcome, away, aiEnabled, flowNudge] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge()]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
