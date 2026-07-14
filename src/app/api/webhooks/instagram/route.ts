@@ -1,7 +1,7 @@
 export const maxDuration = 180;   // inline transcription + LLM reply — match WhatsApp so a slow turn isn't killed
 import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
-import { getChannelByIgId, type Channel } from "@/lib/channels";
+import { getChannelByIgId, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
 import {
   getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory, getContactByPhone, setConversationLeadPhone, landCapturedLead,
   addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, setConversationComment, touchOutbound, claimWebhookEvent, type Conversation,
@@ -219,7 +219,9 @@ async function aiRespond(channel: Channel, conv: Conversation, userText: string,
   const history = await getConvHistory(conv.id, 20);
   // On DMs where we still have no phone for this IG lead, let the AI ask for it once.
   const askPhone = !commentId && !conv.leadPhone;
-  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, channel.agentId, null, askPhone);
+  // Conversation pin / flow-stamped KB tag → this IG account's persona +
+  // allocated KB → global (used to hardcode a null KB scope and skip the pin).
+  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), askPhone);
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
   if (!(await deliver(r.reply))) return;

@@ -9,10 +9,10 @@ export const dynamic = "force-dynamic";
 const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` : "••••");
 
 // POST — create/update a Facebook Messenger channel. Leave token blank on edit to
-// keep the current one. Body: { id?, name, pageId, token?, agentId?, active?, isDefault? }
+// keep the current one. Body: { id?, name, pageId, token?, agentId?, kbTag?, active?, isDefault? }
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { id?: string; name?: string; pageId?: string; token?: string; agentId?: string | null; active?: boolean; isDefault?: boolean };
+  let body: { id?: string; name?: string; pageId?: string; token?: string; agentId?: string | null; kbTag?: string | null; active?: boolean; isDefault?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim() || !body.pageId?.trim()) {
     return NextResponse.json({ error: "name and Facebook Page id are required" }, { status: 400 });
@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     if (!token) return NextResponse.json({ error: "Page access token is required" }, { status: 400 });
     const saved = await saveMessengerChannel({
       id: body.id, name: body.name!, pageId: body.pageId!,
-      token, agentId: body.agentId ?? null, active: body.active, isDefault: body.isDefault,
+      token, agentId: body.agentId ?? null, kbTag: body.kbTag ?? null, active: body.active, isDefault: body.isDefault,
     });
     // Subscribe the Page to the app — without this Meta never delivers a single
     // message event, which is exactly why a portal-added Page "didn't work".
@@ -35,6 +35,6 @@ export async function POST(req: Request) {
     logActivity(await currentUser(), "channel.save", `${saved.name} (Messenger ${saved.pageId}) — webhook ${webhook.ok ? "subscribed" : `FAILED: ${webhook.detail}`}`);
     return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) }, webhook });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migration 0039_channels_messenger_webchat.sql is applied` }, { status: 500 });
+    return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0039_channels_messenger_webchat.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
   }
 }

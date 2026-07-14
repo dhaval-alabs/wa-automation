@@ -9,10 +9,10 @@ export const dynamic = "force-dynamic";
 const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` : "••••");
 
 // POST — create/update an Instagram channel. Leave token blank on edit to keep it.
-// Body: { id?, name, igUserId, pageId?, token?, agentId?, active?, isDefault? }
+// Body: { id?, name, igUserId, pageId?, token?, agentId?, kbTag?, active?, isDefault? }
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { id?: string; name?: string; igUserId?: string; pageId?: string; token?: string; agentId?: string | null; active?: boolean; isDefault?: boolean };
+  let body: { id?: string; name?: string; igUserId?: string; pageId?: string; token?: string; agentId?: string | null; kbTag?: string | null; active?: boolean; isDefault?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim() || !body.igUserId?.trim()) {
     return NextResponse.json({ error: "name and Instagram account id are required" }, { status: 400 });
@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     if (!token) return NextResponse.json({ error: "Access token is required" }, { status: 400 });
     const saved = await saveInstagramChannel({
       id: body.id, name: body.name!, igUserId: body.igUserId!, pageId: body.pageId ?? null,
-      token, agentId: body.agentId ?? null, active: body.active, isDefault: body.isDefault,
+      token, agentId: body.agentId ?? null, kbTag: body.kbTag ?? null, active: body.active, isDefault: body.isDefault,
     });
     // Subscribe the IG account to the app — without this Meta never delivers
     // DM/comment events for a freshly added account.
@@ -35,6 +35,6 @@ export async function POST(req: Request) {
     logActivity(await currentUser(), "channel.save", `${saved.name} (IG ${saved.igUserId}) — webhook ${webhook.ok ? "subscribed" : `FAILED: ${webhook.detail}`}`);
     return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) }, webhook });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migration 0019_instagram_channel.sql is applied` }, { status: 500 });
+    return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0019_instagram_channel.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
   }
 }

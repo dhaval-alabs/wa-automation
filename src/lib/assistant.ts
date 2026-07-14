@@ -12,7 +12,7 @@ import { auditReply } from "./guard/audit";
 import { isAutoRouteEnabled, pickAgentForQuery } from "./aihub";
 import { embedQuery } from "./kb";
 import { setConversationAgent } from "./store";
-import { getChannel, type Channel } from "./channels";
+import { getChannel, effectiveAgentId, effectiveKbTag, type Channel } from "./channels";
 import { getDailyCap } from "./quota";
 import { hasActiveDripEnrollment } from "./sequences";
 import { visionInlineMime } from "./voice";
@@ -123,7 +123,12 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // FAQ/cache replies also speak in the right persona and the conversation
     // switches the moment the topic changes. One embedding call, reused by the
     // semantic-cache layer below.
-    let agentId = conv.agentId ?? channel?.agentId ?? null;
+    let agentId = effectiveAgentId(conv, channel);
+    // KB scope for this reply: flow-stamped conversation tag → the channel's
+    // allocated KB → global. Threaded through the router (cache suppression),
+    // RAG retrieval, and the cache write below so a channel-scoped answer can
+    // never leak into (or out of) the global semantic cache.
+    const kbTag = effectiveKbTag(conv, channel);
     let queryEmbedding: number[] | null = null;
     try {
       if (lastUserMsg && await isAutoRouteEnabled()) {
@@ -141,7 +146,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
     if (lastUserMsg && !lastHasMedia) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: conv.primaryKbTag });
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
         const sent = await sendSmart(conv.phone, routed.answer, channel);
@@ -155,7 +160,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── RAG + agent persona + function-calling pipeline ──
     // Resolution: auto-routed/pinned agent → globally active agent.
-    const result = await generateReply(history, conv.phone, agentId, conv.primaryKbTag);
+    const result = await generateReply(history, conv.phone, agentId, kbTag);
 
     if (result.escalate || !result.reply) {
       await setConversationStatus(conversationId, "escalated");
@@ -194,7 +199,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
         topSim: result.topSim, sanitizerActions: result.groundingActions,
       }).catch(() => null);
       if (!verdict || verdict.shouldCache) {
-        recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: conv.primaryKbTag });
+        recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag });
       }
     }
     return { outcome: "sent" };

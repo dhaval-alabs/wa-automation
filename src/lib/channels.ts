@@ -35,6 +35,7 @@ export interface Channel extends ChannelCreds {
   igUserId: string | null;    // IG professional account id (Messaging API), null for WA
   pageId: string | null;      // connected Facebook Page id (IG / Messenger)
   agentId: string | null;     // default AI persona for conversations on this number
+  kbTag: string | null;       // default KB topic for AI answers on this number (null = global KB)
   active: boolean;
   isDefault: boolean;
   createdAt: string;
@@ -56,6 +57,7 @@ function mapChannel(r: Record<string, unknown>): Channel {
     pageId: (r.page_id as string | null) ?? null,
     appId: (r.app_id as string | null) ?? null,
     agentId: (r.agent_id as string | null) ?? null,
+    kbTag: (r.kb_tag as string | null) ?? null,
     active: (r.active as boolean) ?? true,
     isDefault: (r.is_default as boolean) ?? false,
     createdAt: r.created_at as string,
@@ -133,6 +135,25 @@ export async function credsFor(ref?: string | Channel | null): Promise<ChannelCr
   return c ?? undefined;
 }
 
+// ── Per-channel AI allocation ─────────────────────────────────────────────────
+// One resolution chain for every reply pipeline (WhatsApp, IG, Messenger, web
+// chat): the conversation's own override wins (a flow-stamped KB tag / a pinned
+// agent), then the channel's default, then global (null → whole KB / the active
+// agent). Pure so the precedence is unit-testable without a database.
+export function effectiveAgentId(
+  conv: { agentId?: string | null } | null | undefined,
+  channel?: { agentId?: string | null } | null,
+): string | null {
+  return conv?.agentId ?? channel?.agentId ?? null;
+}
+
+export function effectiveKbTag(
+  conv: { primaryKbTag?: string | null } | null | undefined,
+  channel?: { kbTag?: string | null } | null,
+): string | null {
+  return conv?.primaryKbTag ?? channel?.kbTag ?? null;
+}
+
 export async function saveChannel(input: Partial<Channel> & { name: string; phoneId: string; wabaId: string; token: string }): Promise<Channel> {
   const row = {
     name: input.name.trim(),
@@ -141,6 +162,11 @@ export async function saveChannel(input: Partial<Channel> & { name: string; phon
     access_token: input.token.trim(),
     app_id: input.appId?.trim() || null,
     agent_id: input.agentId || null,
+    // Only written when the caller sends it (widgetConfig precedent): callers
+    // that predate the kb_tag column (embedded-signup onboarding, older UIs)
+    // must keep saving even before the migration is applied — an unconditional
+    // write would 500 every channel save with PGRST204 until then.
+    ...(input.kbTag !== undefined ? { kb_tag: input.kbTag?.trim() || null } : {}),
     active: input.active ?? true,
     is_default: input.isDefault ?? false,
   };
@@ -157,7 +183,7 @@ export async function saveChannel(input: Partial<Channel> & { name: string; phon
 // Save an Instagram channel (no phone/WABA; IG account id + page instead).
 export async function saveInstagramChannel(input: {
   id?: string; name: string; igUserId: string; pageId?: string | null;
-  token: string; agentId?: string | null; active?: boolean; isDefault?: boolean;
+  token: string; agentId?: string | null; kbTag?: string | null; active?: boolean; isDefault?: boolean;
 }): Promise<Channel> {
   const row = {
     kind: "instagram",
@@ -166,6 +192,11 @@ export async function saveInstagramChannel(input: {
     page_id: input.pageId?.trim() || null,
     access_token: input.token.trim(),
     agent_id: input.agentId || null,
+    // Only written when the caller sends it (widgetConfig precedent): callers
+    // that predate the kb_tag column (embedded-signup onboarding, older UIs)
+    // must keep saving even before the migration is applied — an unconditional
+    // write would 500 every channel save with PGRST204 until then.
+    ...(input.kbTag !== undefined ? { kb_tag: input.kbTag?.trim() || null } : {}),
     active: input.active ?? true,
     is_default: input.isDefault ?? false,
   };
@@ -181,7 +212,7 @@ export async function saveInstagramChannel(input: {
 // Save a Facebook Messenger channel (Page id + Page access token; no WABA/IG).
 export async function saveMessengerChannel(input: {
   id?: string; name: string; pageId: string;
-  token: string; agentId?: string | null; active?: boolean; isDefault?: boolean;
+  token: string; agentId?: string | null; kbTag?: string | null; active?: boolean; isDefault?: boolean;
 }): Promise<Channel> {
   const row = {
     kind: "messenger",
@@ -189,6 +220,11 @@ export async function saveMessengerChannel(input: {
     page_id: input.pageId.trim(),
     access_token: input.token.trim(),
     agent_id: input.agentId || null,
+    // Only written when the caller sends it (widgetConfig precedent): callers
+    // that predate the kb_tag column (embedded-signup onboarding, older UIs)
+    // must keep saving even before the migration is applied — an unconditional
+    // write would 500 every channel save with PGRST204 until then.
+    ...(input.kbTag !== undefined ? { kb_tag: input.kbTag?.trim() || null } : {}),
     active: input.active ?? true,
     is_default: input.isDefault ?? false,
   };
@@ -231,7 +267,7 @@ export function sanitizeWidgetConfig(c: WebchatConfig | null | undefined): Webch
 // allowlist (empty = allow any origin). No external creds / token.
 export async function saveWebchatChannel(input: {
   id?: string; name: string; allowedOrigins?: string[];
-  agentId?: string | null; active?: boolean; widgetConfig?: WebchatConfig;
+  agentId?: string | null; kbTag?: string | null; active?: boolean; widgetConfig?: WebchatConfig;
 }): Promise<Channel> {
   const origins = (input.allowedOrigins ?? []).map(o => o.trim().replace(/\/$/, "")).filter(Boolean);
   const row: Record<string, unknown> = {
@@ -243,6 +279,11 @@ export async function saveWebchatChannel(input: {
     access_token: "",
     allowed_origins: origins,
     agent_id: input.agentId || null,
+    // Only written when the caller sends it (widgetConfig precedent): callers
+    // that predate the kb_tag column (embedded-signup onboarding, older UIs)
+    // must keep saving even before the migration is applied — an unconditional
+    // write would 500 every channel save with PGRST204 until then.
+    ...(input.kbTag !== undefined ? { kb_tag: input.kbTag?.trim() || null } : {}),
     active: input.active ?? true,
   };
   if (input.widgetConfig !== undefined) row.widget_config = sanitizeWidgetConfig(input.widgetConfig);
