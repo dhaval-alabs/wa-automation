@@ -23,6 +23,7 @@ export async function GET(req: Request) {
   try {
     const { data, total } = await listContacts({
       tag, search, offset, limit, attrs,
+      source: url.searchParams.get("source"),
       createdFrom: url.searchParams.get("createdFrom"),
       createdTo: url.searchParams.get("createdTo"),
       seenFrom: url.searchParams.get("seenFrom"),
