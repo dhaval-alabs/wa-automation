@@ -193,12 +193,24 @@ function useChannelList() {
   useEffect(() => { loadChannelList().then(setChannels); }, []);
   return channels;
 }
-// Number picker — renders nothing in single-number (env) mode.
-function ChannelSelect({ value, onChange, allLabel, className }: { value: string | null; onChange: (v: string | null) => void; allLabel?: string; className?: string }) {
+// Small pill naming the channel a conversation lives on (Live Chat header).
+// Renders nothing while the list loads or if the channel row is gone.
+function ChannelNameBadge({ channelId }: { channelId: string }) {
   const channels = useChannelList();
+  const c = channels.find(x => x.id === channelId);
+  if (!c) return null;
+  return <span className="shrink-0 px-2 py-0.5 rounded-full bg-canvas border border-line text-[10px] font-bold text-ink-500" title="This chat's number/account — replies go out from it">{c.name}</span>;
+}
+
+// Channel picker — renders nothing when no channel of that kind exists (e.g.
+// single-number env mode). `kind` scopes the options so an Instagram sequence
+// lists IG accounts, not WhatsApp numbers (default stays "whatsapp" for the
+// WA-only surfaces: broadcasts, templates, forms, API rules).
+function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp" }: { value: string | null; onChange: (v: string | null) => void; allLabel?: string; className?: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat" }) {
+  const channels = useChannelList().filter(c => (c.kind ?? "whatsapp") === kind);
   if (!channels.length) return null;
   return (
-    <select className={className ?? inp} value={value ?? ""} onChange={e => onChange(e.target.value || null)} title="WhatsApp number">
+    <select className={className ?? inp} value={value ?? ""} onChange={e => onChange(e.target.value || null)} title={kind === "instagram" ? "Instagram account" : kind === "messenger" ? "Facebook Page" : kind === "webchat" ? "Web-chat site" : "WhatsApp number"}>
       <option value="">{allLabel ?? "Default number"}</option>
       {channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
     </select>
@@ -1161,6 +1173,10 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
   const [platform, setPlatform] = useState<"all" | "whatsapp" | "instagram" | "messenger" | "webchat">("all");
+  // Narrow further to ONE number/account/Page of the selected platform — only
+  // shown when that platform has 2+ connected channels.
+  const [channelFilter, setChannelFilter] = useState<string | null>(null);
+  const channelList = useChannelList();
   const [view, setView] = useState<"chats" | "comments">("chats");
   const [search, setSearch] = useState("");
   const [pendingPhone, setPendingPhone] = useState<string | null>(null);   // deep-link: open this person once loaded
@@ -1179,8 +1195,8 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   // Opening a specific person clears any filter so their chat can't be hidden.
   useEffect(() => {
     if (!intent) return;
-    if (intent.openPhone) { setPendingPhone(intent.openPhone); setView("chats"); setPlatform("all"); setFilter("all"); }
-    else { if (intent.view) setView(intent.view); if (intent.platform) setPlatform(intent.platform); if (intent.filter) setFilter(intent.filter); }
+    if (intent.openPhone) { setPendingPhone(intent.openPhone); setView("chats"); setPlatform("all"); setChannelFilter(null); setFilter("all"); }
+    else { if (intent.view) setView(intent.view); if (intent.platform) { setPlatform(intent.platform); setChannelFilter(null); } if (intent.filter) setFilter(intent.filter); }
     clearIntent();
   }, [intent, clearIntent]);
 
@@ -1201,8 +1217,10 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const inView = convos.filter(c => view === "comments" ? !!c.isComment : !c.isComment);
   const visible = inView
     .filter(c => platform === "all" ? true : onPlatform(c, platform))
+    .filter(c => !channelFilter || c.channelId === channelFilter)
     .filter(c => filter === "all" ? true : filter === "needs_reply" ? !!c.needsReply : filter === "escalated" ? c.status === "escalated" : !c.botEnabled)
     .filter(c => !q || (c.name ?? "").toLowerCase().includes(q) || c.phone.includes(q));
+  const platformChannels = platform === "all" ? [] : channelList.filter(c => (c.kind ?? "whatsapp") === platform);
   const waCount = inView.filter(c => onPlatform(c, "whatsapp")).length;
   const igCount = inView.filter(c => onPlatform(c, "instagram")).length;
   const fbCount = inView.filter(c => onPlatform(c, "messenger")).length;
@@ -1249,7 +1267,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               ["messenger", "Facebook", fbCount],
               ["webchat", "Web chat", wcCount],
             ] as const).map(([k, label, n]) => (
-              <button key={k} onClick={() => setPlatform(k)} className={`flex-1 min-w-[68px] px-2 py-1.5 rounded-[7px] text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${platform === k ? "bg-white shadow-sm text-ink-900" : "text-ink-400 hover:text-ink-600"}`}>
+              <button key={k} onClick={() => { setPlatform(k); setChannelFilter(null); }} className={`flex-1 min-w-[68px] px-2 py-1.5 rounded-[7px] text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${platform === k ? "bg-white shadow-sm text-ink-900" : "text-ink-400 hover:text-ink-600"}`}>
                 {k === "whatsapp" && <MessageCircle className="w-3 h-3 text-green-600" />}
                 {k === "instagram" && <Instagram className="w-3 h-3 text-pink-600" />}
                 {k === "messenger" && <Facebook className="w-3 h-3 text-blue-600" />}
@@ -1258,6 +1276,15 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               </button>
             ))}
           </div>
+          )}
+          {/* Which specific number/account/Page — appears once a platform with
+              2+ connected channels is selected ("which number is this on?"). */}
+          {platformChannels.length > 1 && (
+            <select className={`${inp} w-full !py-1.5 text-xs`} value={channelFilter ?? ""} onChange={e => setChannelFilter(e.target.value || null)}
+              title={platform === "instagram" ? "Filter by Instagram account" : platform === "messenger" ? "Filter by Facebook Page" : platform === "webchat" ? "Filter by web-chat site" : "Filter by WhatsApp number"}>
+              <option value="">{platform === "instagram" ? "All accounts" : platform === "messenger" ? "All Pages" : platform === "webchat" ? "All sites" : "All numbers"}</option>
+              {platformChannels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
           )}
           <div className="flex gap-1 flex-wrap">
             {([["all", "All"], ["needs_reply", "Needs reply"], ["escalated", "Escalated"], ["bot_off", "Human"]] as const).map(([k, label]) => (
@@ -1535,6 +1562,9 @@ function ChatView({ id, onChanged, goTo }: { id: string; onChanged: () => void; 
               {conv && <p className="font-mono text-[11px] text-ink-400 leading-tight">{conv.phone}</p>}
             </div>
             {conv && <span className={statusBadge(conv.status)}>{conv.status}</span>}
+            {/* Which number/account/Page this chat lives on — replies always
+                leave from it, so the agent should see it at a glance. */}
+            {conv?.channelId && <ChannelNameBadge channelId={conv.channelId} />}
           </div>
           {conv && (
             <div className="flex items-center gap-2 shrink-0 text-xs">
@@ -7312,7 +7342,7 @@ function SequencesTab() {
           <div className="flex-1 min-w-0 space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Sequence name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
-            <select className={inp} value={form.platform} onChange={e => setForm({ ...form, platform: e.target.value as SeqDraft["platform"] })}>
+            <select className={inp} value={form.platform} onChange={e => setForm({ ...form, platform: e.target.value as SeqDraft["platform"], channelId: null })}>
               <option value="whatsapp">WhatsApp</option><option value="instagram">Instagram</option>
             </select>
             <select className={inp} value={form.triggerKind} onChange={e => setForm({ ...form, triggerKind: e.target.value })}>
@@ -7321,7 +7351,7 @@ function SequencesTab() {
             <input className={inp} placeholder="Trigger value (keyword / tag / ref id)" value={form.triggerValue} onChange={e => setForm({ ...form, triggerValue: e.target.value })} />
           </div>
           <div className="flex items-center gap-3">
-            <ChannelSelect value={form.channelId} onChange={v => setForm({ ...form, channelId: v })} allLabel="Channel: default" className={`${inp} !py-1.5 text-xs`} />
+            <ChannelSelect kind={form.platform} value={form.channelId} onChange={v => setForm({ ...form, channelId: v })} allLabel={form.platform === "instagram" ? "Account: default" : "Number: default"} className={`${inp} !py-1.5 text-xs`} />
             <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
           </div>
 
