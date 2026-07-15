@@ -17,10 +17,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   }
 }
 
-// PUT — save builder state. Body: { name?, active?, triggerKeywords?, platform?, channelId?, graph? }
+// PUT — save builder state. Body: { name?, active?, triggerKeywords?, platform?, channelId?, channelIds?, graph? }
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  let body: { name?: string; active?: boolean; triggerKeywords?: string[]; platform?: string; channelId?: string | null; graph?: FlowGraph };
+  let body: { name?: string; active?: boolean; triggerKeywords?: string[]; platform?: string; channelId?: string | null; channelIds?: string[]; graph?: FlowGraph };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
     await updateFlow(id, body);
