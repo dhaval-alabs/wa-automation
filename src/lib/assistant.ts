@@ -112,7 +112,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       const sent = await sendText(conv.phone, handoff, channel);
       await setConversationStatus(conversationId, "escalated");
       if (sent.id) {
-        await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot" });
+        await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null });
         await touchOutbound(conversationId, handoff);
         void pushWaActivity({ phone: conv.phone, direction: "outbound", body: handoff, via: "bot" });
       }
@@ -151,7 +151,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       if (routed.answer) {
         const sent = await sendSmart(conv.phone, routed.answer, channel);
         if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
-        await appendConvMessage({ conversationId, role: "assistant", body: routed.answer, metaId: sent.id, source: "bot" });
+        await appendConvMessage({ conversationId, role: "assistant", body: routed.answer, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null });
         await touchOutbound(conversationId, routed.answer);
         void pushWaActivity({ phone: conv.phone, direction: "outbound", body: routed.answer, via: "bot" });
         return { outcome: "sent", detail: `router:${routed.source}` };
@@ -168,7 +168,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       const handoff = result.reply ?? "Thanks for reaching out — I've flagged this for our team to follow up. Meanwhile, I'm happy to keep helping — what would you like to know?";
       const sent = await sendText(conv.phone, handoff, channel);
       if (sent.id) {
-        await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot" });
+        await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null });
         await touchOutbound(conversationId, handoff);
         void pushWaActivity({ phone: conv.phone, direction: "outbound", body: handoff, via: "bot" });
       }
@@ -180,7 +180,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // Persist the reply WITH its grounding telemetry (coverage band + what the
     // firewall stripped/deferred) so KB gaps are visible after the fact.
     const saved = await appendConvMessage({
-      conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot",
+      conversationId, role: "assistant", body: result.reply, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null,
       coverageBand: result.coverageBand, topSim: result.topSim,
       groundingDeferred: result.groundingActions?.some(a => a.disposition === "defer"),
       groundingStripped: result.groundingActions,

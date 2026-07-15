@@ -37,6 +37,7 @@ export async function GET(req: Request) {
       attributes: convRow.lead_phone ? { lead_phone: convRow.lead_phone as string } : {},
       status: "active",
       source: (convRow.platform as string) ?? null,
+      channelId: null,
       createdAt: (convRow.created_at as string) ?? new Date().toISOString(),
     };
   }

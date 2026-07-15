@@ -13,6 +13,7 @@ export interface Contact {
   attributes: Record<string, string>;
   status: "active" | "optedout";
   source: string | null;
+  channelId: string | null;    // first-touch channel (number/account) that produced the lead
   createdAt: string;
 }
 
@@ -81,6 +82,7 @@ function mapContact(r: Record<string, unknown>): Contact {
     attributes: (r.attributes as Record<string, string>) ?? {},
     status: r.status as Contact["status"],
     source: (r.source as string | null) ?? null,
+    channelId: (r.channel_id as string | null) ?? null,
     createdAt: r.created_at as string,
   };
 }
@@ -94,9 +96,12 @@ const samePerson = (a: string, b: string) => a === b || a.endsWith(b) || b.endsW
 export async function upsertContacts(
   rows: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[],
   source = "import",
+  channelId?: string | null,
 ): Promise<{ inserted: number; skipped: number }> {
+  // channelId = first-touch attribution: stamped on NEW contacts only (updates
+  // never touch it), recording which number/account produced the lead.
   const clean = rows
-    .map(r => ({ phone: digits(r.phone), name: (r.name ?? "").trim(), email: r.email?.trim() || null, tags: r.tags ?? [], attributes: r.attributes ?? {}, status: "active", source }))
+    .map(r => ({ phone: digits(r.phone), name: (r.name ?? "").trim(), email: r.email?.trim() || null, tags: r.tags ?? [], attributes: r.attributes ?? {}, status: "active", source, ...(channelId ? { channel_id: channelId } : {}) }))
     .filter(r => r.phone.length >= 10);
   if (clean.length === 0) return { inserted: 0, skipped: rows.length };
 
@@ -145,7 +150,11 @@ export async function upsertContacts(
       }
     }
     if (toInsert.length) {
-      const { data, error } = await db().from("contacts").upsert(toInsert, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+      let { data, error } = await db().from("contacts").upsert(toInsert, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+      // Pre-migration safety (0057): contacts.channel_id missing → retry without it.
+      if (error && channelId && (error.code === "42703" || error.code === "PGRST204")) {
+        ({ data, error } = await db().from("contacts").upsert(toInsert.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "phone", ignoreDuplicates: true }).select("id"));
+      }
       if (error) throw error;
       inserted = data?.length ?? 0;
     }
@@ -154,7 +163,10 @@ export async function upsertContacts(
     // Dedup failed (e.g. an oversized lookup) — fall back to a plain upsert so
     // the import still lands; the unique phone constraint dedups exact matches.
     console.error("[contacts] dedup failed, plain upsert:", err);
-    const { data, error } = await db().from("contacts").upsert(batch, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+    let { data, error } = await db().from("contacts").upsert(batch, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+    if (error && channelId && (error.code === "42703" || error.code === "PGRST204")) {
+      ({ data, error } = await db().from("contacts").upsert(batch.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "phone", ignoreDuplicates: true }).select("id"));
+    }
     if (error) throw error;
     return { inserted: data?.length ?? 0, skipped: rows.length - (data?.length ?? 0) };
   }
@@ -518,6 +530,7 @@ export interface ConvMessage {
   body: string;
   source: "inbound" | "bot" | "agent";
   createdAt: string;
+  channelId?: string | null;   // which number/account it arrived on / went out from
   mediaUrl?: string | null;    // e.g. an inbound voice note, playable in Live Chat
   mediaType?: string | null;   // its MIME type, e.g. "audio/ogg"
 }
@@ -593,7 +606,10 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
     const row = existing.data as Record<string, unknown>;
     const patch: Record<string, unknown> = {};
     if (name && name.trim() && !row.name) patch.name = name.trim();
-    if (channelId && !row.channel_id) patch.channel_id = channelId;
+    // Follow the customer: channel_id tracks the number/account they LAST wrote
+    // to, so manual replies, templates and the Live Chat badge use the number
+    // the customer is actually talking to (they can message any of our numbers).
+    if (channelId && row.channel_id !== channelId) patch.channel_id = channelId;
     if (Object.keys(patch).length) {
       const { error } = await db().from("wa_conversations").update(patch).eq("phone", p);
       if (!error) Object.assign(row, patch);
@@ -720,11 +736,14 @@ export async function listConversations(opts: { status?: ConvStatus | null; limi
 // Returns the persisted row's id + created_at so callers (e.g. the web-chat
 // widget) can seed their client-side dedup state and avoid double-rendering a
 // reply that also arrives via polling. null when the insert was swallowed (dup).
-export async function appendConvMessage(p: { conversationId: string; role: "user" | "assistant"; body: string; metaId?: string | null; source: "inbound" | "bot" | "agent"; mediaUrl?: string | null; mediaType?: string | null; coverageBand?: string | null; topSim?: number | null; groundingDeferred?: boolean; groundingStripped?: unknown[] }): Promise<{ id: string; createdAt: string } | null> {
+export async function appendConvMessage(p: { conversationId: string; role: "user" | "assistant"; body: string; metaId?: string | null; source: "inbound" | "bot" | "agent"; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; coverageBand?: string | null; topSim?: number | null; groundingDeferred?: boolean; groundingStripped?: unknown[] }): Promise<{ id: string; createdAt: string } | null> {
   const row: Record<string, unknown> = {
     conversation_id: p.conversationId, role: p.role, body: p.body,
     meta_message_id: p.metaId ?? null, source: p.source,
   };
+  // Which number/account this message arrived on / went out from (0057) — the
+  // per-message channel log for multi-number setups.
+  if (p.channelId) row.channel_id = p.channelId;
   if (p.mediaUrl) { row.media_url = p.mediaUrl; row.media_type = p.mediaType ?? null; }
   // Grounding telemetry (0050) — how well the KB covered this reply + what the
   // firewall did. Optional so callers without it (inbound, flows) are unaffected.
@@ -734,9 +753,9 @@ export async function appendConvMessage(p: { conversationId: string; role: "user
   if (p.groundingStripped && p.groundingStripped.length) row.grounding_stripped = p.groundingStripped;
   let { data, error } = await db().from("wa_conv_messages").insert(row).select("id, created_at").single();
   // Pre-migration safety: if optional columns aren't present yet (media 0038 /
-  // grounding 0050), retry without them so the message still logs.
+  // grounding 0050 / channel 0057), retry without them so the message still logs.
   if (error && error.code === "42703") {
-    for (const k of ["media_url", "media_type", "coverage_band", "top_sim", "grounding_deferred", "grounding_stripped"]) delete row[k];
+    for (const k of ["media_url", "media_type", "coverage_band", "top_sim", "grounding_deferred", "grounding_stripped", "channel_id"]) delete row[k];
     ({ data, error } = await db().from("wa_conv_messages").insert(row).select("id, created_at").single());
   }
   // Duplicate meta_message_id (webhook retry) is expected — swallow unique violations.
@@ -813,13 +832,16 @@ export async function getConvHistory(conversationId: string, limit = 20): Promis
       .order("created_at", { ascending: false }).limit(limit);
     return { data: (data ?? []) as unknown as Record<string, unknown>[], error };
   };
-  let { data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type");
-  // Pre-migration safety: fall back to the columns that always exist (0038).
+  let { data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type, channel_id");
+  // Pre-migration safety: drop the newest optional column (channel 0057), then
+  // fall back to the columns that always exist (0038).
+  if (error && (error as { code?: string }).code === "42703") ({ data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type"));
   if (error && (error as { code?: string }).code === "42703") ({ data } = await fetchRows("id, role, body, source, created_at"));
   const rows = data.reverse();
   return rows.map(r => ({
     id: r.id as string, role: r.role as "user" | "assistant", body: r.body as string,
     source: (r.source as ConvMessage["source"]) ?? "bot", createdAt: r.created_at as string,
+    channelId: (r.channel_id as string | null) ?? null,
     mediaUrl: (r.media_url as string | null) ?? null, mediaType: (r.media_type as string | null) ?? null,
   }));
 }

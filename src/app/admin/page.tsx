@@ -1148,7 +1148,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   );
 }
 
-type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; mediaUrl?: string | null; mediaType?: string | null };
+type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null };
 
 // WhatsApp-style day-divider label: Today / Yesterday / weekday (last week) /
 // "12 June 2026" for anything older.
@@ -1429,6 +1429,11 @@ function ChatView({ id, onChanged, goTo }: { id: string; onChanged: () => void; 
   const [conv, setConv] = useState<Conversation | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
+  // Per-message channel log: when the customer has talked to MORE THAN ONE of
+  // our numbers/accounts, label each message with the number it went through.
+  const channelList = useChannelList();
+  const channelName = (cid?: string | null) => channelList.find(c => c.id === cid)?.name ?? null;
+  const multiChannelThread = new Set(messages.map(m => m.channelId).filter(Boolean)).size > 1;
   const [reply, setReply] = useState("");
   const [busy, setBusy] = useState(false);
   const [showButtons, setShowButtons] = useState(false);
@@ -1642,6 +1647,7 @@ function ChatView({ id, onChanged, goTo }: { id: string; onChanged: () => void; 
                   )}
                   <p className={`text-[10px] mt-1 ${m.role === "user" ? "text-ink-400" : "text-brand-900/50"}`}>
                     {m.role === "user" ? "" : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    {multiChannelThread && m.channelId && channelName(m.channelId) && <span className="ml-1.5 font-semibold opacity-80" title={m.role === "user" ? "The number this message arrived on" : "The number this message was sent from"}>· via {channelName(m.channelId)}</span>}
                   </p>
                 </div>
               </div>
@@ -3059,7 +3065,7 @@ function AnalyticsTab() {
 }
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
-type ContactRow = { id: string; phone: string; name: string; email: string | null; tags: string[]; status: string; source: string | null; createdAt: string };
+type ContactRow = { id: string; phone: string; name: string; email: string | null; tags: string[]; status: string; source: string | null; channelId?: string | null; createdAt: string };
 
 // ── Advanced filters (AiSensy-style) ──
 type AttrFilter = { key: string; op: "is" | "is_not" | "contains"; value: string };
@@ -3493,6 +3499,9 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
 function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [profilePhone, setProfilePhone] = useState<string | null>(null);
   const [contacts, setContacts] = useState<ContactRow[]>([]);
+  // "Via" column: which number/account produced the lead (first touch, 0057).
+  const contactChannels = useChannelList();
+  const contactChannelName = (cid?: string | null) => contactChannels.find(ch => ch.id === cid)?.name ?? null;
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -3790,6 +3799,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <th className="px-3 py-2.5 font-semibold">Mobile Number</th>
               <th className="px-3 py-2.5 font-semibold">Tags</th>
               <th className="px-3 py-2.5 font-semibold">Source</th>
+              <th className="px-3 py-2.5 font-semibold" title="Which number/account this lead first came in on">Via</th>
               <th className="px-3 py-2.5 font-semibold">Status</th>
               <th className="px-3 py-2.5 font-semibold">Added</th>
             </tr>
@@ -3807,13 +3817,14 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   </div>
                 </td>
                 <td className="px-3 py-2.5 text-xs text-slate-500 uppercase">{c.source ?? "—"}</td>
+                <td className="px-3 py-2.5 text-xs text-slate-500">{contactChannelName(c.channelId) ?? "—"}</td>
                 <td className="px-3 py-2.5">
                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${c.status === "active" ? "bg-brand-green/15 text-brand-dark" : "bg-red-100 text-red-600"}`}>{c.status === "active" ? "Active" : "Opted out"}</span>
                 </td>
                 <td className="px-3 py-2.5 text-xs text-slate-400">{new Date(c.createdAt).toLocaleDateString()}</td>
               </tr>
             ))}
-            {visible.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400 text-sm">{contacts.length === 0 ? "No contacts yet — Add Contact or Import a list." : "Nothing matches this filter."}</td></tr>}
+            {visible.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400 text-sm">{contacts.length === 0 ? "No contacts yet — Add Contact or Import a list." : "Nothing matches this filter."}</td></tr>}
           </tbody>
         </table>
         {profilePhone && <ContactProfile phone={profilePhone} onClose={() => setProfilePhone(null)} onChanged={load} goTo={goTo} />}

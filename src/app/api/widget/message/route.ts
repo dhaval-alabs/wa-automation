@@ -46,7 +46,7 @@ export async function POST(req: Request) {
 
   const id = webchatConvId(visitorId);
   let conv = await getOrCreateConversation(id, (body.name ?? "").trim() || "Website visitor", channel.id, "webchat");
-  await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound" });
+  await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound", channelId: channel.id });
   await touchInbound(conv.id, text.slice(0, 200));
   // Capture a phone the visitor types (web chat is anonymous) so the chat can be
   // matched to a CRM lead by phone — now and on later messages.
@@ -82,7 +82,7 @@ export async function POST(req: Request) {
   if (!(await isAiEnabled())) return NextResponse.json({ ok: true }, { headers: cors });
 
   const closeOut = async () => {
-    const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: CLOSING_MSG, source: "bot" });
+    const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: CLOSING_MSG, source: "bot", channelId: channel.id });
     await touchOutbound(conv.id, CLOSING_MSG);
     await escalateConversation(conv.id);
     return NextResponse.json({ ok: true, reply: CLOSING_MSG, messages: [{ id: saved?.id, at: saved?.createdAt, body: CLOSING_MSG, from: "bot" }], escalated: true, id: saved?.id, at: saved?.createdAt }, { headers: cors });
@@ -100,7 +100,7 @@ export async function POST(req: Request) {
   const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel));
   if (!r.reply || r.escalate) return closeOut();
 
-  const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot" });
+  const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot", channelId: channel.id });
   await touchOutbound(conv.id, r.reply);
   const aiReply = r.reply;   // capture (closure loses the non-null narrowing)
   after(() => syncWebToLsq(conv, aiReply, "outbound", "bot"));   // AI reply → LeadSquared

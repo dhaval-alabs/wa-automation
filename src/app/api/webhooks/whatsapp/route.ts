@@ -175,8 +175,9 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
     }).catch(() => undefined);
   }
 
-  // Ensure the sender is a contact, then attach to a conversation.
-  await upsertContacts([{ phone: from, name: profileName }], "inbound").catch(() => undefined);
+  // Ensure the sender is a contact, then attach to a conversation. The receiving
+  // channel stamps first-touch attribution (which number produced the lead).
+  await upsertContacts([{ phone: from, name: profileName }], "inbound", channel?.id ?? null).catch(() => undefined);
 
   // Click-to-WhatsApp ad attribution — when the chat was opened from an ad,
   // Meta attaches a referral object. Stamp the contact so the Ads tab can show
@@ -202,7 +203,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   }
 
   const conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
-  await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound", mediaUrl, mediaType });
+  await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound", channelId: channel?.id ?? null, mediaUrl, mediaType });
   await touchInbound(conv.id, text);
 
   // Form submission → record it (sent→submitted) for the Responses view + chat.
@@ -218,7 +219,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
       if (order) {
         const msg = "✅ Order placed! Thanks — we've got your details and will confirm shortly.";
         const r = await sendText(from, msg, channel);
-        if (r.id) await appendConvMessage({ conversationId: conv.id, role: "assistant", body: msg, metaId: r.id, source: "bot" }).catch(() => undefined);
+        if (r.id) await appendConvMessage({ conversationId: conv.id, role: "assistant", body: msg, metaId: r.id, source: "bot", channelId: channel?.id ?? null }).catch(() => undefined);
       }
     } catch (e) { console.error("[webhook] checkout", e); }
   }
@@ -267,7 +268,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
       // First-ever message from this contact → one-time greeting.
       if (welcome.enabled && !conv.welcomed && !inSequence && await claimWelcome(conv.id)) {
         const sent = await sendText(from, welcome.text, channel);
-        if (sent.id) await appendConvMessage({ conversationId: conv.id, role: "assistant", body: welcome.text, metaId: sent.id, source: "bot" });
+        if (sent.id) await appendConvMessage({ conversationId: conv.id, role: "assistant", body: welcome.text, metaId: sent.id, source: "bot", channelId: channel?.id ?? null });
       }
 
       // Outside working hours → away notice, at most once per 12h per conversation.
@@ -277,7 +278,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
         if (Date.now() - lastAway > 12 * 3600 * 1000) {
           const sent = await sendText(from, away.text, channel);
           if (sent.id) {
-            await appendConvMessage({ conversationId: conv.id, role: "assistant", body: away.text, metaId: sent.id, source: "bot" });
+            await appendConvMessage({ conversationId: conv.id, role: "assistant", body: away.text, metaId: sent.id, source: "bot", channelId: channel?.id ?? null });
             await saveMemory(conv.id, { ...mem, lastAwayAt: new Date().toISOString() });
           }
         }
