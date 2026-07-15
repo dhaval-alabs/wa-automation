@@ -112,7 +112,7 @@ export async function drainAutoSends(maxItems = 150): Promise<{ sent: number; fa
     const campaign = await getCampaign(cid);
     if (!campaign) { for (const d of group) { await markScheduled(d.id, "failed", "config not found"); failed++; } continue; }
     try {
-      await sendCampaign({
+      const r = await sendCampaign({
         campaignId: campaign.id,
         templateName: campaign.templateName,
         languageCode: campaign.languageCode,
@@ -122,7 +122,15 @@ export async function drainAutoSends(maxItems = 150): Promise<{ sent: number; fa
         channel: await credsFor(campaign.channelId),
       });
       if (campaign.replyFlowId) await armFlow(group.map(d => d.phone), campaign.replyFlowId, campaign.id).catch(() => undefined);
-      for (const d of group) { await markScheduled(d.id, "sent"); sent++; }
+      // Don't blanket-mark "sent": a whole-batch rejection (e.g. the template
+      // isn't on this number's WABA) comes back with sentCount 0 and errors —
+      // record those as failed with the Meta reason instead of a false success.
+      if (r.sentCount === 0 && r.failedCount > 0) {
+        const reason = r.errors[0] || "send failed (all recipients)";
+        for (const d of group) { await markScheduled(d.id, "failed", reason); failed++; }
+      } else {
+        for (const d of group) { await markScheduled(d.id, "sent"); sent++; }
+      }
     } catch (err) {
       for (const d of group) { await markScheduled(d.id, "failed", String(err)); failed++; }
     }
