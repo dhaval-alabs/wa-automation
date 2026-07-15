@@ -13,7 +13,17 @@ export async function GET() {
   try {
     const channels = (await listChannels()).map(c => ({ ...c, token: mask(c.token) }));
     const envMode = !!process.env.META_WA_ACCESS_TOKEN && channels.length === 0;
-    return NextResponse.json({ channels, envMode });
+    // The primary number's non-secret identifiers (never the token), so the
+    // portal can prefill a channel form to bring the env number under management.
+    const envPrimary = {
+      phoneId: process.env.META_WA_PHONE_NUMBER_ID ?? "",
+      wabaId: process.env.META_WA_WABA_ID ?? "",
+      appId: process.env.META_WA_APP_ID ?? "",
+      hasToken: !!process.env.META_WA_ACCESS_TOKEN,
+    };
+    // Whether the env primary is already managed as a channel row here.
+    const envManaged = !!envPrimary.phoneId && channels.some(c => c.phoneId === envPrimary.phoneId);
+    return NextResponse.json({ channels, envMode, envPrimary, envManaged });
   } catch (err) {
     return NextResponse.json({ channels: [], notice: errorMessage(err) });
   }

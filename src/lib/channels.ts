@@ -127,6 +127,21 @@ export async function getDefaultChannel(): Promise<Channel | null> {
   return all.find(c => c.isDefault) ?? all[0] ?? null;
 }
 
+// The WhatsApp number an UNPINNED BROADCAST should leave from: the channel an
+// admin explicitly marked "default for sends". No explicit default → undefined,
+// so the env credentials are used (unchanged single-number behavior). Deliberately
+// does NOT fall back to "the first channel" the way getDefaultChannel does — that
+// would silently reroute sends the moment a 2nd number is added.
+//
+// IMPORTANT: only broadcast/campaign paths use this. A conversation reply keys on
+// conv.channelId, where null means "an env-era chat — reply from the env number
+// the customer actually messaged", NOT "use the default number". So credsFor()
+// stays pure (null → env); the default fallback lives at the broadcast call site.
+export async function explicitDefaultChannel(): Promise<Channel | undefined> {
+  return (await listChannels()).find(c =>
+    c.isDefault && c.active && (c.kind ?? "whatsapp") === "whatsapp" && !!c.token && !!c.phoneId) ?? undefined;
+}
+
 // Resolve a channel reference (id | Channel | null/undefined) to creds-or-undefined.
 // `undefined` tells the senders to use env credentials.
 export async function credsFor(ref?: string | Channel | null): Promise<ChannelCreds | undefined> {

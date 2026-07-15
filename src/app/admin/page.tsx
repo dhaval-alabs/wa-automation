@@ -6982,13 +6982,33 @@ function ChannelsManager() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [profileFor, setProfileFor] = useState<{ id: string; name: string } | null>(null);
+  const [envPrimary, setEnvPrimary] = useState<{ phoneId: string; wabaId: string; appId: string; hasToken: boolean } | null>(null);
+  const [envManaged, setEnvManaged] = useState(false);
+  const [primaryPhone, setPrimaryPhone] = useState<string | null>(null);   // live dialable number of the effective default
 
   const load = useCallback(async () => {
     const d = await fetch("/api/admin/channels").then(r => r.json()).catch(() => ({ channels: [] }));
     setChannels(d.channels ?? []); setEnvMode(d.envMode ?? false);
+    setEnvPrimary(d.envPrimary ?? null); setEnvManaged(!!d.envManaged);
     CHANNELS_CACHE = d.channels ?? [];     // keep the shared pickers in sync
   }, []);
   useEffect(() => { load(); }, [load]);
+  // The effective default number's real phone number: the explicit default
+  // channel if one is set, else the env number (no channelId). Best-effort.
+  useEffect(() => {
+    const def = channels.find(c => (c.kind ?? "whatsapp") === "whatsapp" && c.isDefault && c.active);
+    const qs = def ? `?channelId=${encodeURIComponent(def.id)}` : "";
+    fetch(`/api/admin/broadcast/limits${qs}`).then(r => r.json()).then(d => setPrimaryPhone(d.displayPhone ?? null)).catch(() => {});
+  }, [channels]);
+
+  // Bring the env primary number under portal management: prefill the form with
+  // its non-secret ids (from env) and mark it default; the admin pastes the token.
+  function managePrimary() {
+    if (!envPrimary) return;
+    setForm({ ...EMPTY_CHANNEL, name: "Primary number", phoneId: envPrimary.phoneId, wabaId: envPrimary.wabaId, appId: envPrimary.appId, isDefault: true });
+    setProfileFor(null);
+    setMsg("Paste this number's access token, then Save — it becomes your editable default number for sends.");
+  }
   useEffect(() => { fetch("/api/admin/ai/agents").then(r => r.json()).then(d => setAgents((d.agents ?? []).map((a: { id: string; name: string }) => ({ id: a.id, name: a.name })))).catch(() => {}); }, []);
   useEffect(() => { fetchKbTags().then(setKbTags); }, []);
 
@@ -7024,7 +7044,30 @@ function ChannelsManager() {
         <button onClick={() => { setForm({ ...EMPTY_CHANNEL }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add number</button>
       </div>
 
-      {envMode && <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Currently running on the <code className="font-mono">META_WA_*</code> env credentials (single-number mode). Adding numbers here switches inbound routing to per-number.</p>}
+      {/* Primary number — the one unpinned sends/broadcasts leave from. */}
+      {(() => {
+        const waChannels = channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp");
+        const def = waChannels.find(c => c.isDefault && c.active);
+        return (
+          <div className="rounded-control border border-line bg-canvas/60 px-3 py-2.5 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-brand-100 text-brand-700 flex items-center justify-center shrink-0"><Star className="w-4 h-4" /></div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-bold text-ink-400 uppercase tracking-wide">Primary number · default for broadcasts when no number is picked</p>
+              {def
+                ? <p className="text-sm font-semibold text-ink-900 truncate">{def.name}{primaryPhone && <span className="font-mono text-[11px] text-ink-400"> · {primaryPhone}</span>} <span className="text-[10px] font-bold text-brand-700">· portal-managed</span></p>
+                : envPrimary?.phoneId
+                  ? <p className="text-sm font-semibold text-ink-900 truncate">{primaryPhone ?? "Connected number"} <span className="font-mono text-[11px] text-ink-400">· phone {envPrimary.phoneId}</span> <span className="text-[10px] font-bold text-ink-400">· env-managed</span></p>
+                  : <p className="text-sm text-ink-400">Not configured — add a number below or set your env credentials.</p>}
+            </div>
+            {!def && envPrimary?.phoneId && !envManaged && (
+              <button onClick={managePrimary} title="Add your primary number here (prefilled from env) so you can edit it — token, WABA, AI persona — without touching env vars"
+                className="shrink-0 px-3 py-1.5 rounded-control border border-brand-700 text-brand-700 text-xs font-bold hover:bg-brand-50">Manage in portal</button>
+            )}
+          </div>
+        );
+      })()}
+
+      {envMode && <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Currently running on the <code className="font-mono">META_WA_*</code> env credentials. Use <b>Manage in portal</b> above to edit your primary number here (token, WABA, AI persona) without redeploying. Adding numbers switches inbound routing to per-number.</p>}
 
       {channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp").map(c => (
         <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
@@ -7043,7 +7086,7 @@ function ChannelsManager() {
 
       {channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp").length === 0 && (
         <p className="text-[11px] text-ink-400 border border-dashed border-line rounded-control px-3 py-3">
-          Your primary WhatsApp number runs on the connected account (managed in System setup) — it isn&apos;t listed here. Add a number only to route an extra WABA. Instagram, Web Chat and Facebook are separate channels and live in their own tabs, not here.
+          Your primary WhatsApp number currently runs on the <code className="font-mono">META_WA_*</code> env credentials. Use <b>Manage in portal</b> above to bring it under management here (edit its token, WABA, and AI persona without redeploying), or <b>Add number</b> to route an extra WABA. Instagram, Web Chat and Facebook are separate channels and live in their own tabs.
         </p>
       )}
 

@@ -4,7 +4,7 @@ import {
   type Campaign,
 } from "./store";
 import { sendCampaign, getCreds } from "./whatsapp";
-import { credsFor } from "./channels";
+import { credsFor, explicitDefaultChannel } from "./channels";
 import { getDailyCap } from "./quota";
 
 const CHUNK = Math.max(1, parseInt(process.env.WA_SEND_CHUNK ?? "80", 10));
@@ -33,7 +33,7 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
         variables: campaign.variables,
         recipients: chunk.map(c => ({ phone: c.phone, fullName: c.fullName })),
         headerImageUrl: campaign.headerImageUrl,
-        channel: await credsFor(campaign.channelId),
+        channel: (await credsFor(campaign.channelId)) ?? (await explicitDefaultChannel()),
       });
       await markQueue(chunk.map(c => c.id), "sent");
       // Bot on broadcast: arm each delivered recipient so their reply starts the flow.
@@ -67,7 +67,7 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
 export interface StartResult { enqueued: number; sentNow: number; queuedRemaining: number; status: Campaign["status"]; message: string }
 
 export async function startSend(campaign: Campaign, recipients: { phone: string; fullName: string }[]): Promise<StartResult> {
-  const { token, phoneId } = getCreds(await credsFor(campaign.channelId));
+  const { token, phoneId } = getCreds((await credsFor(campaign.channelId)) ?? (await explicitDefaultChannel()));
   if (!token || !phoneId) return { enqueued: 0, sentNow: 0, queuedRemaining: 0, status: campaign.status, message: "WhatsApp credentials not configured." };
 
   const enqueued = await enqueue(campaign.id, recipients);
@@ -119,7 +119,7 @@ export async function drainAutoSends(maxItems = 150): Promise<{ sent: number; fa
         variables: campaign.variables,
         recipients: group.map(d => ({ phone: d.phone, fullName: d.recipientName })),
         headerImageUrl: campaign.headerImageUrl,
-        channel: await credsFor(campaign.channelId),
+        channel: (await credsFor(campaign.channelId)) ?? (await explicitDefaultChannel()),
       });
       if (campaign.replyFlowId) await armFlow(group.map(d => d.phone), campaign.replyFlowId, campaign.id).catch(() => undefined);
       // Don't blanket-mark "sent": a whole-batch rejection (e.g. the template
