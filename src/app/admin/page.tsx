@@ -7126,60 +7126,111 @@ function ChannelsManager() {
 }
 
 // ── OTP service — login codes over WhatsApp (replaces the old BSP's OTP API) ──
-function OtpServiceCard() {
-  const [st, setSt] = useState<{ secretSet: boolean; tableReady: boolean; channelId: string; template: string; sendsToday: number; templateStatus: string | null; templateError: string | null; createError?: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+type OtpRouteRow = { area: string; channelId: string };
+type OtpState = {
+  secretSet: boolean; tableReady: boolean; defaultChannelId: string; template: string; sendsToday: number;
+  routes: OtpRouteRow[]; templateStatus: Record<string, string | null>; templateErrors: Record<string, string>; createError?: string;
+};
 
+function OtpServiceCard() {
+  const [st, setSt] = useState<OtpState | null>(null);
+  const [routes, setRoutes] = useState<OtpRouteRow[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const channels = useChannelList().filter(c => (c.kind ?? "whatsapp") === "whatsapp");
+
+  const apply = (d: OtpState | null) => { if (d) { setSt(d); setRoutes(d.routes ?? []); } };
   const load = useCallback(async () => {
     const d = await fetch("/api/admin/otp").then(r => r.json()).catch(() => null);
-    if (d && !d.error) setSt(d);
+    if (d && !d.error) apply(d);
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  async function save(patch: { channelId?: string | null; createTemplate?: boolean }) {
-    setBusy(true);
+  async function post(patch: Record<string, unknown>, key: string) {
+    setBusy(key);
     try {
       const d = await fetch("/api/admin/otp", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).then(r => r.json()).catch(() => null);
-      if (d && !d.error) setSt(d);
-    } finally { setBusy(false); }
+      if (d && !d.error) apply(d);
+    } finally { setBusy(null); }
   }
 
   if (!st) return null;
-  const approved = st.templateStatus === "APPROVED";
   const origin = typeof window !== "undefined" ? window.location.origin : "https://<your-portal>";
+  const chanName = (cid: string) => cid ? (channels.find(c => c.id === cid)?.name ?? "number") : "Primary number";
+  const routesDirty = JSON.stringify(routes) !== JSON.stringify(st.routes);
+  const areaClash = routes.some((r, i) => r.area.trim() && routes.findIndex(x => x.area.trim().toLowerCase() === r.area.trim().toLowerCase()) !== i);
+
+  // One status pill per number in use (default + each area's number).
+  const tstat = (cid: string) => {
+    const s = st.templateStatus?.[cid] ?? null;
+    const tone = s === "APPROVED" ? "bg-brand-100 text-brand-700" : s ? "bg-amber-100 text-amber-700" : "bg-canvas text-ink-400";
+    return <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${tone}`}>template: {s ?? "not created"}</span>;
+  };
+  const templateBtn = (cid: string) => st.templateStatus?.[cid] === "APPROVED" ? null : (
+    <button onClick={() => post({ createTemplate: true, channelId: cid || "" }, "tpl:" + cid)} disabled={!!busy || !st.secretSet}
+      title={`Creates the "${st.template}" authentication template on ${chanName(cid)}'s WABA`}
+      className="px-2.5 py-1 rounded-control border border-brand-700 text-brand-700 text-xs font-bold hover:bg-brand-50 shrink-0 disabled:opacity-60">
+      {busy === "tpl:" + cid ? "…" : st.templateStatus?.[cid] ? "Re-check" : "Create template"}
+    </button>
+  );
+
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs font-bold text-slate-400 uppercase">OTP service</p>
-          <p className="text-xs text-slate-500 mt-0.5">Your website calls this portal to send login codes on WhatsApp (Meta authentication template) and to verify what the user typed. Codes are stored only as hashes.</p>
+          <p className="text-xs text-slate-500 mt-0.5">Your website calls this portal to send login codes on WhatsApp and verify them. Route different areas to different numbers. Codes are stored only as hashes.</p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.secretSet ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>{st.secretSet ? "secret set" : "OTP_API_SECRET missing"}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.tableReady ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>{st.tableReady ? "store ready" : "apply migration 0059"}</span>
-          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${approved ? "bg-brand-100 text-brand-700" : st.templateStatus ? "bg-amber-100 text-amber-700" : "bg-canvas text-ink-400"}`}>template: {st.templateStatus ?? "not created"}</span>
+          <span className="text-[11px] text-ink-400 self-center">{st.sendsToday} sent today</span>
         </div>
       </div>
 
+      {/* Default number — used when a send has no area. */}
       <div className="flex items-center gap-2 flex-wrap">
-        <ChannelSelect value={st.channelId || null} onChange={v => save({ channelId: v })} allLabel="Send from: primary number" className={`${inp} !py-1.5 text-xs`} />
-        {!approved && (
-          <button onClick={() => save({ createTemplate: true })} disabled={busy || !st.secretSet}
-            title={`Creates the "${st.template}" authentication template on the selected number's WABA — Meta writes the copy, approval is usually quick`}
-            className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">
-            {busy ? "…" : st.templateStatus ? "Re-check template" : "Create OTP template"}
-          </button>
-        )}
-        <span className="text-[11px] text-ink-400">{st.sendsToday} OTP{st.sendsToday === 1 ? "" : "s"} sent today</span>
+        <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide w-14 shrink-0">Default</span>
+        <ChannelSelect value={st.defaultChannelId || null} onChange={v => post({ defaultChannelId: v }, "default")} allLabel="Primary number" className={`${inp} !py-1.5 text-xs`} />
+        {tstat(st.defaultChannelId)}
+        {templateBtn(st.defaultChannelId)}
       </div>
+
+      {/* Area → number routes. */}
+      <div className="space-y-2">
+        <p className="text-[10px] font-bold text-ink-400 uppercase tracking-wide">Areas — route by <code className="font-mono">area</code> in the send call</p>
+        {routes.map((r, i) => (
+          <div key={i} className="flex items-center gap-2 flex-wrap">
+            <input className={`${inp} !py-1.5 text-xs w-40`} placeholder="area key, e.g. delhi" value={r.area}
+              onChange={e => setRoutes(rs => rs.map((x, j) => j === i ? { ...x, area: e.target.value } : x))} />
+            <select className={`${inp} !py-1.5 text-xs`} value={r.channelId}
+              onChange={e => setRoutes(rs => rs.map((x, j) => j === i ? { ...x, channelId: e.target.value } : x))}>
+              <option value="">Pick a number…</option>
+              {channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            {r.channelId && !routesDirty && tstat(r.channelId)}
+            {r.channelId && !routesDirty && templateBtn(r.channelId)}
+            <button onClick={() => setRoutes(rs => rs.filter((_, j) => j !== i))} className="p-1 text-ink-400 hover:text-red-500 shrink-0"><X className="w-4 h-4" /></button>
+          </div>
+        ))}
+        <div className="flex items-center gap-2">
+          <button onClick={() => setRoutes(rs => [...rs, { area: "", channelId: "" }])} className="text-xs font-semibold text-brand-700 flex items-center gap-1 hover:underline"><Plus className="w-3.5 h-3.5" /> Add area</button>
+          {routesDirty && (
+            <button onClick={() => post({ routes: routes.filter(r => r.area.trim() && r.channelId) }, "routes")} disabled={!!busy || areaClash}
+              className="px-3 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">
+              {busy === "routes" ? "…" : "Save areas"}
+            </button>
+          )}
+          {areaClash && <span className="text-[11px] text-red-500">Duplicate area key.</span>}
+        </div>
+      </div>
+
       {st.createError && <p className="text-xs text-red-500">{st.createError}</p>}
-      {st.templateError && !st.templateStatus && <p className="text-[11px] text-amber-700">Couldn&apos;t read templates on that number: {st.templateError}</p>}
 
       <div className="bg-canvas rounded-control px-3 py-2.5 space-y-1">
         <p className="text-[10px] font-bold text-ink-400 uppercase">Point your website&apos;s backend at these (header <code className="font-mono">x-otp-secret: $OTP_API_SECRET</code>)</p>
-        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/send {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;{"}"}</p>
+        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/send {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;, &quot;area&quot;: &quot;delhi&quot;{"}"}</p>
         <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/verify {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;, &quot;code&quot;: &quot;1234&quot;{"}"} → {"{"}&quot;valid&quot;: true{"}"}</p>
-        <p className="text-[11px] text-ink-400">Limits: 45s resend cooldown · 10 sends/phone/day · 5 wrong guesses · codes expire in 10 min.</p>
+        <p className="text-[11px] text-ink-400">Omit <code className="font-mono">area</code> to use the default number. Limits: 45s cooldown · 10/phone/day · 5 guesses · 10-min expiry (per phone, across all numbers).</p>
       </div>
     </section>
   );

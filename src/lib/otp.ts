@@ -6,7 +6,7 @@
 
 import { createHash, randomInt, timingSafeEqual } from "crypto";
 import { db } from "./supabase";
-import { getSetting } from "./store";
+import { getSetting, setSetting } from "./store";
 import { credsFor } from "./channels";
 import { sendAuthTemplate } from "./whatsapp";
 
@@ -16,10 +16,33 @@ export const OTP_MAX_ATTEMPTS = 5;        // wrong guesses before the code dies
 export const OTP_EXPIRY_MINUTES = 10;     // matches the template's footer copy
 
 // Settings keys (wa_settings) — configured from Settings → OTP service.
-export const OTP_CHANNEL_KEY = "otp_channel";     // channel id, "" = primary/env
+export const OTP_CHANNEL_KEY = "otp_channel";     // default channel id, "" = primary/env
+export const OTP_ROUTES_KEY = "otp_routes";       // area → number map (multi-number)
 export const OTP_TEMPLATE_KEY = "otp_template";   // template name
 export const OTP_TEMPLATE_DEFAULT = "login_otp";
 export const OTP_TEMPLATE_LANG = "en_US";
+
+// Area → number routes. The website sends { area } and the OTP leaves from that
+// area's number; an absent area uses the default (OTP_CHANNEL_KEY). Each area's
+// number is a WhatsApp channel id — the auth template must exist on its WABA.
+export interface OtpRoute { area: string; channelId: string }
+
+export async function getOtpRoutes(): Promise<OtpRoute[]> {
+  const raw = await getSetting<OtpRoute[]>(OTP_ROUTES_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(r => r && typeof r.area === "string" && r.area.trim() && typeof r.channelId === "string" && r.channelId)
+    .map(r => ({ area: r.area.trim(), channelId: r.channelId }));
+}
+
+export async function setOtpRoutes(routes: OtpRoute[]): Promise<void> {
+  const seen = new Set<string>();
+  const clean = (routes ?? [])
+    .filter(r => r && r.area?.trim() && r.channelId)
+    .map(r => ({ area: r.area.trim(), channelId: r.channelId }))
+    .filter(r => { const k = r.area.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+  await setSetting(OTP_ROUTES_KEY, clean);
+}
 
 // 4-digit code with full 10^4 range (leading zeros allowed), crypto-random.
 export function newOtpCode(): string {
@@ -69,12 +92,27 @@ function isMissingObject(err: unknown): boolean {
   return code === "42P01" || code === "42883" || code === "PGRST202";  // table / function / not-in-cache
 }
 
-// Generate + store + send one OTP. The cooldown + daily cap are enforced by the
-// otp_reserve_send DB function under a row lock, so concurrent bursts can't
-// bypass them. The plaintext code lives only in this stack frame.
-export async function issueOtp(rawPhone: string): Promise<IssueResult> {
+// Generate + store + send one OTP. `opts.area` routes to that area's number
+// (multi-number); `opts.channelId` pins a number directly; neither → the default
+// number. The cooldown + daily cap are enforced by the otp_reserve_send DB
+// function under a row lock, so concurrent bursts can't bypass them. The
+// plaintext code lives only in this stack frame.
+export async function issueOtp(rawPhone: string, opts?: { area?: string; channelId?: string }): Promise<IssueResult> {
   const phone = digits(rawPhone);
   if (phone.length < 8 || phone.length > 15) return { error: "phone must be 8–15 digits", status: 400 };
+
+  // Resolve the sending number BEFORE reserving, so a bad area doesn't burn a
+  // send slot. An explicit channelId wins; else an area is looked up (unknown
+  // area is a loud 400, never a silent send from the wrong/default number);
+  // else the default number.
+  let channelId = (opts?.channelId ?? "").trim();
+  if (!channelId && opts?.area?.trim()) {
+    const area = opts.area.trim().toLowerCase();
+    const match = (await getOtpRoutes()).find(r => r.area.toLowerCase() === area);
+    if (!match) return { error: `OTP area "${opts.area.trim()}" is not configured`, status: 400 };
+    channelId = match.channelId;
+  }
+  if (!channelId) channelId = await getSetting<string>(OTP_CHANNEL_KEY, "");
 
   const now = new Date();
   const code = newOtpCode();
@@ -103,7 +141,6 @@ export async function issueOtp(rawPhone: string): Promise<IssueResult> {
     return { error: "OTP not allowed right now", status: 429 };
   }
 
-  const channelId = await getSetting<string>(OTP_CHANNEL_KEY, "");
   const template = await getSetting<string>(OTP_TEMPLATE_KEY, OTP_TEMPLATE_DEFAULT);
   const channel = channelId ? await credsFor(channelId) : undefined;
   const r = await sendAuthTemplate(phone, template, OTP_TEMPLATE_LANG, code, channel);
@@ -148,7 +185,7 @@ export async function verifyOtp(rawPhone: string, code: string): Promise<VerifyR
 // Settings-card status: is everything wired? (Secret, table, channel, template
 // approval state, today's volume.) Read-only.
 export async function otpStatus(): Promise<{
-  secretSet: boolean; tableReady: boolean; channelId: string; template: string; sendsToday: number;
+  secretSet: boolean; tableReady: boolean; channelId: string; template: string; sendsToday: number; routes: OtpRoute[];
 }> {
   let tableReady = true, sendsToday = 0;
   try {
@@ -162,5 +199,6 @@ export async function otpStatus(): Promise<{
     channelId: await getSetting<string>(OTP_CHANNEL_KEY, ""),
     template: await getSetting<string>(OTP_TEMPLATE_KEY, OTP_TEMPLATE_DEFAULT),
     sendsToday,
+    routes: await getOtpRoutes(),
   };
 }

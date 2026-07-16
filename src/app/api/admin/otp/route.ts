@@ -4,23 +4,35 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { setSetting } from "@/lib/store";
 import { credsFor } from "@/lib/channels";
 import { fetchTemplates, createAuthTemplate } from "@/lib/whatsapp";
-import { otpStatus, OTP_CHANNEL_KEY, OTP_TEMPLATE_LANG } from "@/lib/otp";
+import { otpStatus, setOtpRoutes, OTP_CHANNEL_KEY, OTP_TEMPLATE_LANG, type OtpRoute } from "@/lib/otp";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
 
-// The OTP settings card. Status includes the template's live Meta approval
-// state on the configured number's WABA (null = not created there yet).
+// The OTP template is WABA-scoped, so its approval state is per number. Fetch it
+// for every distinct number in use (default + each area route). Keyed by channel
+// id ("" = primary/env). Errors degrade to null (shown as "unknown") per number.
+async function templateStatusByChannel(channelIds: string[], templateName: string) {
+  const distinct = [...new Set(channelIds)];
+  const status: Record<string, string | null> = {};
+  const errors: Record<string, string> = {};
+  await Promise.all(distinct.map(async cid => {
+    try {
+      const channel = cid ? await credsFor(cid) : undefined;
+      status[cid] = (await fetchTemplates(channel)).find(t => t.name === templateName)?.status ?? null;
+    } catch (err) {
+      status[cid] = null;
+      errors[cid] = err instanceof Error ? err.message : String(err);
+    }
+  }));
+  return { status, errors };
+}
+
 async function fullStatus() {
   const st = await otpStatus();
-  let templateStatus: string | null = null, templateError: string | null = null;
-  try {
-    const channel = st.channelId ? await credsFor(st.channelId) : undefined;
-    templateStatus = (await fetchTemplates(channel)).find(t => t.name === st.template)?.status ?? null;
-  } catch (err) {
-    templateError = err instanceof Error ? err.message : String(err);
-  }
-  return { ...st, templateStatus, templateError };
+  const channelIds = [st.channelId, ...st.routes.map(r => r.channelId)];
+  const { status: templateStatus, errors: templateErrors } = await templateStatusByChannel(channelIds, st.template);
+  return { ...st, defaultChannelId: st.channelId, templateStatus, templateErrors };
 }
 
 export async function GET() {
@@ -28,28 +40,34 @@ export async function GET() {
   return NextResponse.json(await fullStatus());
 }
 
-// POST { channelId?: string|null, createTemplate?: boolean }
-// - channelId given (may be "" for primary/env): save which number sends OTPs
-// - createTemplate: submit the AUTHENTICATION template on that number's WABA
+// POST — one of:
+//   { defaultChannelId: string|null }        set the default OTP number
+//   { routes: [{ area, channelId }] }         replace the area → number map
+//   { createTemplate: true, channelId? }      create the auth template on a number's WABA
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { channelId?: string | null; createTemplate?: boolean };
+  let body: { defaultChannelId?: string | null; routes?: OtpRoute[]; createTemplate?: boolean; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
-  if (body.channelId !== undefined) {
-    await setSetting(OTP_CHANNEL_KEY, body.channelId ?? "");
-    logActivity(await currentUser(), "otp.channel", body.channelId || "primary");
+  if (body.defaultChannelId !== undefined) {
+    await setSetting(OTP_CHANNEL_KEY, body.defaultChannelId ?? "");
+    logActivity(await currentUser(), "otp.default", body.defaultChannelId || "primary");
   }
 
-  let created: { id?: string; status?: string; error?: string } | null = null;
+  if (Array.isArray(body.routes)) {
+    await setOtpRoutes(body.routes);
+    logActivity(await currentUser(), "otp.routes", `${body.routes.length} area(s)`);
+  }
+
+  let createError: string | undefined;
   if (body.createTemplate) {
     const st = await otpStatus();
-    const channel = st.channelId ? await credsFor(st.channelId) : undefined;
-    created = await createAuthTemplate(st.template, OTP_TEMPLATE_LANG, channel);
-    // "already exists" from Meta is fine — the status refresh below reflects it.
-    if (!created.error) logActivity(await currentUser(), "otp.template", `${st.template} (${created.status ?? "PENDING"})`);
+    const cid = (body.channelId ?? st.channelId) || "";
+    const channel = cid ? await credsFor(cid) : undefined;
+    const created = await createAuthTemplate(st.template, OTP_TEMPLATE_LANG, channel);
+    if (created.error) createError = created.error;   // "already exists" surfaces here; status refresh reflects reality
+    else logActivity(await currentUser(), "otp.template", `${st.template} on ${cid || "primary"} (${created.status ?? "PENDING"})`);
   }
 
-  const status = await fullStatus();
-  return NextResponse.json({ ...status, ...(created?.error ? { createError: created.error } : {}) });
+  return NextResponse.json({ ...(await fullStatus()), ...(createError ? { createError } : {}) });
 }
