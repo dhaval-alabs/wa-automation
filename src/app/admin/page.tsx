@@ -7125,6 +7125,66 @@ function ChannelsManager() {
   );
 }
 
+// ── OTP service — login codes over WhatsApp (replaces the old BSP's OTP API) ──
+function OtpServiceCard() {
+  const [st, setSt] = useState<{ secretSet: boolean; tableReady: boolean; channelId: string; template: string; sendsToday: number; templateStatus: string | null; templateError: string | null; createError?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const d = await fetch("/api/admin/otp").then(r => r.json()).catch(() => null);
+    if (d && !d.error) setSt(d);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function save(patch: { channelId?: string | null; createTemplate?: boolean }) {
+    setBusy(true);
+    try {
+      const d = await fetch("/api/admin/otp", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).then(r => r.json()).catch(() => null);
+      if (d && !d.error) setSt(d);
+    } finally { setBusy(false); }
+  }
+
+  if (!st) return null;
+  const approved = st.templateStatus === "APPROVED";
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://<your-portal>";
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">OTP service</p>
+          <p className="text-xs text-slate-500 mt-0.5">Your website calls this portal to send login codes on WhatsApp (Meta authentication template) and to verify what the user typed. Codes are stored only as hashes.</p>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.secretSet ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>{st.secretSet ? "secret set" : "OTP_API_SECRET missing"}</span>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.tableReady ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>{st.tableReady ? "store ready" : "apply migration 0059"}</span>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${approved ? "bg-brand-100 text-brand-700" : st.templateStatus ? "bg-amber-100 text-amber-700" : "bg-canvas text-ink-400"}`}>template: {st.templateStatus ?? "not created"}</span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 flex-wrap">
+        <ChannelSelect value={st.channelId || null} onChange={v => save({ channelId: v })} allLabel="Send from: primary number" className={`${inp} !py-1.5 text-xs`} />
+        {!approved && (
+          <button onClick={() => save({ createTemplate: true })} disabled={busy || !st.secretSet}
+            title={`Creates the "${st.template}" authentication template on the selected number's WABA — Meta writes the copy, approval is usually quick`}
+            className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">
+            {busy ? "…" : st.templateStatus ? "Re-check template" : "Create OTP template"}
+          </button>
+        )}
+        <span className="text-[11px] text-ink-400">{st.sendsToday} OTP{st.sendsToday === 1 ? "" : "s"} sent today</span>
+      </div>
+      {st.createError && <p className="text-xs text-red-500">{st.createError}</p>}
+      {st.templateError && !st.templateStatus && <p className="text-[11px] text-amber-700">Couldn&apos;t read templates on that number: {st.templateError}</p>}
+
+      <div className="bg-canvas rounded-control px-3 py-2.5 space-y-1">
+        <p className="text-[10px] font-bold text-ink-400 uppercase">Point your website&apos;s backend at these (header <code className="font-mono">x-otp-secret: $OTP_API_SECRET</code>)</p>
+        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/send {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;{"}"}</p>
+        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/verify {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;, &quot;code&quot;: &quot;123456&quot;{"}"} → {"{"}&quot;valid&quot;: true{"}"}</p>
+        <p className="text-[11px] text-ink-400">Limits: 45s resend cooldown · 10 sends/phone/day · 5 wrong guesses · codes expire in 10 min.</p>
+      </div>
+    </section>
+  );
+}
+
 // ── WhatsApp business profile editor (the connected number's own profile) ──────
 const WA_VERTICAL_OPTS: { v: string; label: string }[] = [
   { v: "", label: "Industry: not set" },
@@ -8838,6 +8898,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </div>
 
       {isAdmin && <ChannelsManager />}
+      {isAdmin && <OtpServiceCard />}
       {isAdmin && <TeamManager />}
       {isAdmin && <ActivityLog />}
 

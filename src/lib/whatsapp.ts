@@ -695,6 +695,65 @@ export async function deleteTemplate(name: string, channel?: ChannelCreds): Prom
   }
 }
 
+// Creates a Meta AUTHENTICATION-category template (OTP). Meta supplies the body
+// copy itself ("{{1}} is your verification code" + security note) — only the
+// code-delivery button and expiry are specified. Usually auto-approved fast.
+export async function createAuthTemplate(name: string, language: string, channel?: ChannelCreds): Promise<{ id?: string; status?: string; error?: string }> {
+  const { token, wabaId } = getCreds(channel);
+  if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
+  if (!/^[a-z0-9_]{1,512}$/.test(name)) return { error: "Template name must be lowercase letters, digits, underscores" };
+  try {
+    const res = await fetch(`${GRAPH}/${wabaId}/message_templates`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name, language, category: "AUTHENTICATION",
+        components: [
+          { type: "BODY", add_security_recommendation: true },
+          { type: "FOOTER", code_expiration_minutes: 10 },
+          { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE" }] },
+        ],
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return { id: data.id as string, status: (data.status as string) ?? "PENDING" };
+    return { error: data?.error?.error_user_msg || data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Sends an AUTHENTICATION template: the code fills both the body {{1}} and the
+// copy-code button (Meta requires the button parameter, sub_type "url").
+export async function sendAuthTemplate(phone: string, templateName: string, languageCode: string, code: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  const { token, phoneId } = getCreds(channel);
+  if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
+  try {
+    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: (phone || "").replace(/\D/g, ""),
+        type: "template",
+        template: {
+          name: templateName,
+          language: { code: languageCode },
+          components: [
+            { type: "body", parameters: [{ type: "text", text: code }] },
+            { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: code }] },
+          ],
+        },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
+    return { error: data?.error?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export interface WaTemplate {
   id?: string;
   name: string;
