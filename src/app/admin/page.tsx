@@ -7132,10 +7132,93 @@ type OtpState = {
   routes: OtpRouteRow[]; templateStatus: Record<string, string | null>; templateErrors: Record<string, string>; createError?: string;
 };
 
+// Ready-to-paste website integration for the portal OTP API. The shared secret
+// is always read from the site's own env (never emitted here); the portal URL is
+// baked in and a configured area is used as the example.
+function buildOtpSnippet(kind: "nextjs" | "node" | "curl", origin: string, areas: string[]): string {
+  const sampleArea = areas[0] ?? "";
+  const areaLine = areas.length
+    ? `// Areas configured: ${areas.join(", ")}. Omit "area" for the default number.`
+    : `// No areas configured — omit "area" to use the default number.`;
+  if (kind === "curl") {
+    return [
+      `# Server-side only. Put the shared secret in $OTP_API_SECRET.`,
+      areaLine,
+      `curl -sS -X POST "${origin}/api/otp/send" \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -H "x-otp-secret: $OTP_API_SECRET" \\`,
+      `  -d '{"phone":"91XXXXXXXXXX"${sampleArea ? `,"area":"${sampleArea}"` : ""}}'`,
+      ``,
+      `curl -sS -X POST "${origin}/api/otp/verify" \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -H "x-otp-secret: $OTP_API_SECRET" \\`,
+      `  -d '{"phone":"91XXXXXXXXXX","code":"1234"}'`,
+    ].join("\n");
+  }
+  if (kind === "node") {
+    return [
+      `// Server-side helpers. Requires env OTP_API_SECRET (same value as the portal).`,
+      areaLine,
+      `const OTP = "${origin}";`,
+      `const H = { "Content-Type": "application/json", "x-otp-secret": process.env.OTP_API_SECRET };`,
+      ``,
+      `export async function sendOtp(phone, area) {`,
+      `  const r = await fetch(OTP + "/api/otp/send", { method: "POST", headers: H,`,
+      `    body: JSON.stringify(area ? { phone, area } : { phone }) });`,
+      `  const d = await r.json();`,
+      `  if (!r.ok) throw new Error(d.error || ("send failed " + r.status));`,
+      `  return d; // { success: true, expiresInMinutes: 10 }`,
+      `}`,
+      ``,
+      `export async function verifyOtp(phone, code) {`,
+      `  const r = await fetch(OTP + "/api/otp/verify", { method: "POST", headers: H,`,
+      `    body: JSON.stringify({ phone, code }) });`,
+      `  return (await r.json()).valid === true;`,
+      `}`,
+    ].join("\n");
+  }
+  // nextjs
+  return [
+    `// 1) On your website, set env:  OTP_API_SECRET=<same value as the portal>`,
+    `// 2) Add these two server routes (the secret stays server-side).`,
+    areaLine,
+    ``,
+    `// ── app/api/otp/send/route.ts ──`,
+    `import { NextResponse } from "next/server";`,
+    `export async function POST(req: Request) {`,
+    `  const { phone, area } = await req.json();`,
+    `  const r = await fetch("${origin}/api/otp/send", {`,
+    `    method: "POST",`,
+    `    headers: { "Content-Type": "application/json", "x-otp-secret": process.env.OTP_API_SECRET as string },`,
+    `    body: JSON.stringify(area ? { phone, area } : { phone }),`,
+    `  });`,
+    `  return NextResponse.json(await r.json(), { status: r.status });`,
+    `}`,
+    ``,
+    `// ── app/api/otp/verify/route.ts ──`,
+    `import { NextResponse } from "next/server";`,
+    `export async function POST(req: Request) {`,
+    `  const { phone, code } = await req.json();`,
+    `  const r = await fetch("${origin}/api/otp/verify", {`,
+    `    method: "POST",`,
+    `    headers: { "Content-Type": "application/json", "x-otp-secret": process.env.OTP_API_SECRET as string },`,
+    `    body: JSON.stringify({ phone, code }),`,
+    `  });`,
+    `  return NextResponse.json(await r.json(), { status: r.status });`,
+    `}`,
+    ``,
+    `// ── in your form (browser) — calls YOUR routes, never the secret ──`,
+    `// await fetch("/api/otp/send",   { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ phone${sampleArea ? `, area: "${sampleArea}"` : ""} }) });`,
+    `// const { valid } = await (await fetch("/api/otp/verify", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ phone, code }) })).json();`,
+  ].join("\n");
+}
+
 function OtpServiceCard() {
   const [st, setSt] = useState<OtpState | null>(null);
   const [routes, setRoutes] = useState<OtpRouteRow[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [snippetKind, setSnippetKind] = useState<"nextjs" | "node" | "curl">("nextjs");
+  const [copied, setCopied] = useState(false);
   const channels = useChannelList().filter(c => (c.kind ?? "whatsapp") === "whatsapp");
 
   const apply = (d: OtpState | null) => { if (d) { setSt(d); setRoutes(d.routes ?? []); } };
@@ -7226,12 +7309,30 @@ function OtpServiceCard() {
 
       {st.createError && <p className="text-xs text-red-500">{st.createError}</p>}
 
-      <div className="bg-canvas rounded-control px-3 py-2.5 space-y-1">
-        <p className="text-[10px] font-bold text-ink-400 uppercase">Point your website&apos;s backend at these (header <code className="font-mono">x-otp-secret: $OTP_API_SECRET</code>)</p>
-        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/send {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;, &quot;area&quot;: &quot;delhi&quot;{"}"}</p>
-        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/verify {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;, &quot;code&quot;: &quot;1234&quot;{"}"} → {"{"}&quot;valid&quot;: true{"}"}</p>
-        <p className="text-[11px] text-ink-400">Omit <code className="font-mono">area</code> to use the default number. Limits: 45s cooldown · 10/phone/day · 5 guesses · 10-min expiry (per phone, across all numbers).</p>
-      </div>
+      {/* Website snippet — set OTP_API_SECRET on the site, then copy this in. */}
+      {(() => {
+        const areas = (st.routes ?? []).map(r => r.area);
+        const snippet = buildOtpSnippet(snippetKind, origin, areas);
+        const copy = async () => { try { await navigator.clipboard.writeText(snippet); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ } };
+        return (
+          <div className="bg-canvas rounded-control px-3 py-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="text-[10px] font-bold text-ink-400 uppercase">Website snippet — set <code className="font-mono">OTP_API_SECRET</code> on the site (same value as here), then paste this</p>
+              <div className="flex items-center gap-1 shrink-0">
+                {(["nextjs", "node", "curl"] as const).map(k => (
+                  <button key={k} onClick={() => setSnippetKind(k)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${snippetKind === k ? "bg-brand-700 text-white" : "bg-white border border-line text-ink-500 hover:bg-canvas"}`}>
+                    {k === "nextjs" ? "Next.js" : k === "node" ? "Node" : "cURL"}
+                  </button>
+                ))}
+                <button onClick={copy} className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-white border border-brand-700 text-brand-700 hover:bg-brand-50">{copied ? "Copied ✓" : "Copy"}</button>
+              </div>
+            </div>
+            <pre className="text-[11px] font-mono text-ink-700 bg-white border border-line rounded p-2.5 overflow-auto whitespace-pre leading-relaxed max-h-80">{snippet}</pre>
+            <p className="text-[11px] text-ink-400">Server-side only — never put the secret in browser code. Limits: 45s cooldown · 10/phone/day · 5 guesses · 10-min expiry (per phone, across all numbers).</p>
+          </div>
+        );
+      })()}
     </section>
   );
 }
