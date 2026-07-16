@@ -7178,7 +7178,7 @@ function OtpServiceCard() {
       <div className="bg-canvas rounded-control px-3 py-2.5 space-y-1">
         <p className="text-[10px] font-bold text-ink-400 uppercase">Point your website&apos;s backend at these (header <code className="font-mono">x-otp-secret: $OTP_API_SECRET</code>)</p>
         <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/send {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;{"}"}</p>
-        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/verify {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;, &quot;code&quot;: &quot;123456&quot;{"}"} → {"{"}&quot;valid&quot;: true{"}"}</p>
+        <p className="text-[11px] font-mono text-ink-600 break-all">POST {origin}/api/otp/verify {"{"}&quot;phone&quot;: &quot;91XXXXXXXXXX&quot;, &quot;code&quot;: &quot;1234&quot;{"}"} → {"{"}&quot;valid&quot;: true{"}"}</p>
         <p className="text-[11px] text-ink-400">Limits: 45s resend cooldown · 10 sends/phone/day · 5 wrong guesses · codes expire in 10 min.</p>
       </div>
     </section>

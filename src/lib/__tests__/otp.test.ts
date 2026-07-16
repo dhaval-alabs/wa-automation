@@ -2,8 +2,8 @@ import { describe, it, expect } from "vitest";
 import { newOtpCode, hashOtp, safeEqual } from "../otp";
 
 describe("otp primitives", () => {
-  it("generates 6-digit codes (leading zeros kept)", () => {
-    for (let i = 0; i < 200; i++) expect(newOtpCode()).toMatch(/^\d{6}$/);
+  it("generates 4-digit codes (leading zeros kept)", () => {
+    for (let i = 0; i < 200; i++) expect(newOtpCode()).toMatch(/^\d{4}$/);
   });
 
   it("hash is deterministic and keyed by phone, code, and secret", () => {

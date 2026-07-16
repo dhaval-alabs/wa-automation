@@ -21,9 +21,9 @@ export const OTP_TEMPLATE_KEY = "otp_template";   // template name
 export const OTP_TEMPLATE_DEFAULT = "login_otp";
 export const OTP_TEMPLATE_LANG = "en_US";
 
-// 6-digit code with full 10^6 entropy (leading zeros allowed), crypto-random.
+// 4-digit code with full 10^4 range (leading zeros allowed), crypto-random.
 export function newOtpCode(): string {
-  return String(randomInt(0, 1_000_000)).padStart(6, "0");
+  return String(randomInt(0, 10_000)).padStart(4, "0");
 }
 
 // The secret peppers the hash, so a leaked table alone can't be brute-forced

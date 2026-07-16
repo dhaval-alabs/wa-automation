@@ -4,7 +4,7 @@ import { issueOtp, otpAuthed, otpSecret, OTP_EXPIRY_MINUTES } from "@/lib/otp";
 
 export const dynamic = "force-dynamic";
 
-// POST { phone } — generate a fresh 6-digit code and deliver it as a Meta
+// POST { phone } — generate a fresh 4-digit code and deliver it as a Meta
 // AUTHENTICATION template from the configured OTP number. The code is never
 // echoed back; your backend verifies it later via /api/otp/verify.
 // Auth: header `x-otp-secret: <OTP_API_SECRET>`.
