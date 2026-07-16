@@ -7177,7 +7177,23 @@ function buildOtpSnippet(kind: "nextjs" | "node" | "curl", origin: string, areas
       `}`,
     ].join("\n");
   }
-  // nextjs
+  // nextjs (default)
+  return buildNextjsSnippet(origin, areaLine, sampleArea);
+}
+
+// The exact send call for ONE number, in the chosen stack. `area` "" = default
+// number (call omits area); a set area routes to that area's number.
+function buildNumberCall(kind: "nextjs" | "node" | "curl", origin: string, area: string): string {
+  if (kind === "curl") {
+    return `curl -sS -X POST "${origin}/api/otp/send" -H "Content-Type: application/json" -H "x-otp-secret: $OTP_API_SECRET" -d '{"phone":"91XXXXXXXXXX"${area ? `,"area":"${area}"` : ""}}'`;
+  }
+  if (kind === "node") {
+    return `await sendOtp(phone${area ? `, "${area}"` : ""});`;
+  }
+  return `await fetch("/api/otp/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone${area ? `, area: "${area}"` : ""} }) });`;
+}
+
+function buildNextjsSnippet(origin: string, areaLine: string, sampleArea: string): string {
   return [
     `// 1) On your website, set env:  OTP_API_SECRET=<same value as the portal>`,
     `// 2) Add these two server routes (the secret stays server-side).`,
@@ -7218,7 +7234,7 @@ function OtpServiceCard() {
   const [routes, setRoutes] = useState<OtpRouteRow[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [snippetKind, setSnippetKind] = useState<"nextjs" | "node" | "curl">("nextjs");
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const channels = useChannelList().filter(c => (c.kind ?? "whatsapp") === "whatsapp");
 
   const apply = (d: OtpState | null) => { if (d) { setSt(d); setRoutes(d.routes ?? []); } };
@@ -7313,7 +7329,12 @@ function OtpServiceCard() {
       {(() => {
         const areas = (st.routes ?? []).map(r => r.area);
         const snippet = buildOtpSnippet(snippetKind, origin, areas);
-        const copy = async () => { try { await navigator.clipboard.writeText(snippet); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ } };
+        const copy = async (text: string, key: string) => { try { await navigator.clipboard.writeText(text); setCopiedKey(key); setTimeout(() => setCopiedKey(k => (k === key ? null : k)), 1500); } catch { /* clipboard blocked */ } };
+        // One send call per number: the default (no area) + each configured area.
+        const numberRows = [
+          { key: "default", label: `${chanName(st.defaultChannelId)} · default`, area: "" },
+          ...st.routes.map(r => ({ key: r.area, label: `${r.area} → ${chanName(r.channelId)}`, area: r.area })),
+        ];
         return (
           <div className="bg-canvas rounded-control px-3 py-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -7325,10 +7346,24 @@ function OtpServiceCard() {
                     {k === "nextjs" ? "Next.js" : k === "node" ? "Node" : "cURL"}
                   </button>
                 ))}
-                <button onClick={copy} className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-white border border-brand-700 text-brand-700 hover:bg-brand-50">{copied ? "Copied ✓" : "Copy"}</button>
+                <button onClick={() => copy(snippet, "main")} className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-white border border-brand-700 text-brand-700 hover:bg-brand-50">{copiedKey === "main" ? "Copied ✓" : "Copy"}</button>
               </div>
             </div>
             <pre className="text-[11px] font-mono text-ink-700 bg-white border border-line rounded p-2.5 overflow-auto whitespace-pre leading-relaxed max-h-80">{snippet}</pre>
+
+            {/* Send call per number — which call hits which number. */}
+            <p className="text-[10px] font-bold text-ink-400 uppercase pt-1">Send call per number</p>
+            {numberRows.map(row => {
+              const call = buildNumberCall(snippetKind, origin, row.area);
+              return (
+                <div key={row.key} className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold text-ink-700 w-44 shrink-0 truncate" title={row.label}>{row.label}</span>
+                  <code className="text-[11px] font-mono text-ink-600 bg-white border border-line rounded px-2 py-1 flex-1 min-w-0 truncate" title={call}>{call}</code>
+                  <button onClick={() => copy(call, "num:" + row.key)} className="px-2 py-1 rounded text-[10px] font-bold bg-white border border-line text-ink-600 hover:bg-canvas shrink-0">{copiedKey === "num:" + row.key ? "✓" : "Copy"}</button>
+                </div>
+              );
+            })}
+
             <p className="text-[11px] text-ink-400">Server-side only — never put the secret in browser code. Limits: 45s cooldown · 10/phone/day · 5 guesses · 10-min expiry (per phone, across all numbers).</p>
           </div>
         );
