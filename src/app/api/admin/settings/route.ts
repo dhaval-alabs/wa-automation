@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { setSetting } from "@/lib/store";
-import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, getFlowNudge, setFlowNudge, type WelcomeSetting, type AwaySetting, type FlowNudgeSetting } from "@/lib/messaging-settings";
+import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, getFlowNudge, setFlowNudge, getFlowReminders, setFlowReminders, type WelcomeSetting, type AwaySetting, type FlowNudgeSetting, type FlowRemindersSetting } from "@/lib/messaging-settings";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -10,16 +10,16 @@ export const dynamic = "force-dynamic";
 // GET — messaging settings (AI master switch + welcome + away/working hours).
 export async function GET() {
   try {
-    const [welcome, away, aiEnabled, flowNudge] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge()]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge });
+    const [welcome, away, aiEnabled, flowNudge, flowReminders] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders()]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
 }
 
-// POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...}, flowNudge?: {...} }
+// POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...}, flowNudge?: {...}, flowReminders?: {...} }
 export async function POST(req: Request) {
-  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting> };
+  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting>; flowReminders?: Partial<FlowRemindersSetting> };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
     // Global AI switch — a deliberate human action (logged below), never automated.
@@ -42,9 +42,16 @@ export async function POST(req: Request) {
         variations: Array.isArray(body.flowNudge.variations) ? body.flowNudge.variations : current.variations,
       });
     }
-    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.welcome && "welcome", body.away && "away", body.flowNudge && "flow nudge"].filter(Boolean).join(" + "));
-    const [welcome, away, aiEnabled, flowNudge] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge()]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge });
+    if (body.flowReminders) {
+      const current = await getFlowReminders();
+      await setFlowReminders({
+        enabled: typeof body.flowReminders.enabled === "boolean" ? body.flowReminders.enabled : current.enabled,
+        steps: Array.isArray(body.flowReminders.steps) ? body.flowReminders.steps : current.steps,
+      });
+    }
+    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.welcome && "welcome", body.away && "away", body.flowNudge && "flow nudge", body.flowReminders && "flow reminders"].filter(Boolean).join(" + "));
+    const [welcome, away, aiEnabled, flowNudge, flowReminders] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders()]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
