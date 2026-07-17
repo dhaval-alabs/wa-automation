@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from "vitest";
 // importing the module never tries to construct a client.
 vi.mock("@/lib/supabase", () => ({ db: () => { throw new Error("db() should not be called in pure routing tests"); } }));
 
-import { nextNode, matchOption, optionLabel, looksConversational, validateInput, type FlowGraph, type FlowNode } from "@/lib/flowengine";
+import { nextNode, matchOption, optionLabel, looksConversational, validateInput, tenDigitMobile, retryHint, type FlowGraph, type FlowNode } from "@/lib/flowengine";
 
 // Node factory — `position` is required by the builder type but irrelevant here.
 const n = (id: string, type: string, data: Record<string, unknown> = {}): FlowNode => ({ id, type, position: { x: 0, y: 0 }, data });
@@ -99,19 +99,33 @@ describe("optionLabel (option id → human label)", () => {
   });
 });
 
-describe("validateInput — phone must be landable, not merely plausible", () => {
-  // The ask-time gate has to match the CRM-landing gate (10–15 digits): an
-  // accepted-but-unlandable number thanks the visitor and silently drops the
-  // lead (the 8-digit web-chat tester case, 2026-07-17).
-  it("rejects short numbers so the bot re-asks instead of dropping the lead", async () => {
+describe("validateInput — strict 10-digit Indian mobile (forms parity)", () => {
+  // The ask-time gate must be a subset of the CRM-landing gate: an accepted-
+  // but-unlandable number thanks the visitor and silently drops the lead (the
+  // 8-digit web-chat tester case, 2026-07-17).
+  it("rejects anything that isn't a 10-digit mobile so the bot re-asks", async () => {
     expect(await validateInput("phone", "72827916")).toBe(false);          // 8 digits — the reported bug
     expect(await validateInput("phone", "+91 728-279")).toBe(false);       // 9 digits with formatting
     expect(await validateInput("phone", "12345678901234567")).toBe(false); // 17 digits — beyond E.164
+    expect(await validateInput("phone", "1234567890")).toBe(false);        // 10 digits but not a mobile range
+    expect(await validateInput("phone", "918368872108999")).toBe(false);   // 15 digits — landable but not a 10-digit mobile
   });
-  it("accepts real 10-15 digit numbers, with or without formatting", async () => {
+  it("accepts the same 10-digit number in every common typing style", async () => {
     expect(await validateInput("phone", "8368872108")).toBe(true);
+    expect(await validateInput("phone", "98765 43210")).toBe(true);
+    expect(await validateInput("phone", "08368872108")).toBe(true);        // 0-prefixed
+    expect(await validateInput("phone", "918368872108")).toBe(true);       // 91-prefixed
     expect(await validateInput("phone", "+91 83688 72108")).toBe(true);
-    expect(await validateInput("phone", "918368872108")).toBe(true);
+  });
+  it("tenDigitMobile normalizes to the bare 10 digits", () => {
+    expect(tenDigitMobile("+91 83688 72108")).toBe("8368872108");
+    expect(tenDigitMobile("08368872108")).toBe("8368872108");
+    expect(tenDigitMobile("72827916")).toBeNull();
+  });
+  it("re-ask hint says what a valid answer looks like", () => {
+    expect(retryHint("phone")).toMatch(/10-digit/);
+    expect(retryHint("email")).toMatch(/email address/);
+    expect(retryHint("number")).toMatch(/valid answer/);
   });
   it("email stays strict alongside", async () => {
     expect(await validateInput("email", "tanvvitest82828@mail.com")).toBe(true);

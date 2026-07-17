@@ -475,17 +475,36 @@ function withVars(send: FlowSender, c: ContactVars | null): FlowSender {
 }
 
 // Validates an `ask` answer against the node's chosen rule. "city" uses a cheap
+// Normalize a typed answer to a 10-digit Indian mobile, or null. "98765 43210",
+// "098765 43210" and "+91 98765 43210" are all the same number; anything that
+// doesn't reduce to 10 digits starting 6-9 is rejected so the bot re-asks.
+export function tenDigitMobile(text: string): string | null {
+  let d = (text || "").replace(/\D/g, "");
+  if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+  if (d.length === 12 && d.startsWith("91")) d = d.slice(2);
+  return d.length === 10 && /^[6-9]/.test(d) ? d : null;
+}
+
+// Default re-ask copy per validated type — the phone rule is strict, so the
+// hint must say what "valid" means instead of a vague "doesn't look right".
+export function retryHint(vtype: string): string {
+  if (vtype === "phone") return "That doesn't look like a complete mobile number — please share your 10-digit number (e.g. 98765 43210).";
+  if (vtype === "email") return "That doesn't look like an email address — could you re-check it? (e.g. name@example.com)";
+  return "Hmm, that doesn't look right — could you share a valid answer?";
+}
+
 // AI check (best-effort). Everything else is a deterministic format check.
 export async function validateInput(type: string, text: string): Promise<boolean> {
   const t = (text || "").trim();
   if (!t) return false;
   switch (type) {
     case "email": return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t);
-    // 10–15 digits — MUST match the CRM-landing gates (landIdentity /
-    // landCapturedLead / setConversationLeadPhone all require 10..15). A looser
-    // check here accepted 8-digit numbers, thanked the visitor, then silently
-    // dropped the lead: no contact, no LSQ push (web-chat tester, 2026-07-17).
-    case "phone": { const d = t.replace(/\D/g, "").length; return d >= 10 && d <= 15; }
+    // Strict form rule: exactly a 10-digit Indian mobile (6-9 start), while
+    // tolerating the two ways people type the same number — 0-prefixed and
+    // 91-prefixed. Always a subset of the CRM-landing gates (10..15 digits),
+    // so everything accepted here actually lands; the old >=7 check thanked
+    // the visitor then silently dropped the lead (web-chat tester, 2026-07-17).
+    case "phone": return tenDigitMobile(t) !== null;
     case "number": return /^[\d\s,.\-+]+$/.test(t) && /\d/.test(t);
     case "city": return await looksLikeCity(t);
     default: return true;
@@ -1017,7 +1036,7 @@ export async function handleFlowMessage(
         // store the junk value, don't loop on "that's not a valid email").
         if (looksConversational(text) || tries >= 2) { await endSession(convKey); return false; }
         if (isReal) {
-          await send.text(str(waiting.data.retryText) || "Hmm, that doesn't look right — could you share a valid answer?");
+          await send.text(str(waiting.data.retryText) || retryHint(vtype));
           await saveSession(convKey, flow.id, waiting.id, { ...(session.state ?? {}), tries: tries + 1 });
           await claimReply(convKey).catch(() => undefined);
         }
@@ -1110,7 +1129,7 @@ export async function handleFlowMessage(
             await endSession(convKey);
             return false;
           }
-          await send.text("Hmm, that doesn't look right — could you share a valid answer?");
+          await send.text(retryHint(f.t));
           await saveSession(convKey, flow.id, waiting.id, { ...(session.state ?? {}), tries: tries + 1 });
           if (isReal) await claimReply(convKey).catch(() => undefined);
           return true;   // still waiting on this field
