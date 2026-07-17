@@ -38,6 +38,14 @@
 **If not:** button missing = configure it in Settings → Canned templates (right WABA?). Send fails = template not approved on this WABA. No LSQ activity = check *LeadSquared sync queue* in System health (a `pending` count means it's retrying; `dead` means the LSQ key/config is wrong).
 - [ ] PASS
 
+## Step 3b — Website chat lead capture → CRM
+**Do:** open the website widget (fresh browser/incognito), say "Hi", and complete the capture form with your **real 10-digit number** and a test email. Then, in a second fresh session, try an **invalid 8-digit number**.
+**Expect:**
+1. Real number: a contact appears in **Contacts** with the email/city attributes, the conversation carries the lead phone, and the lead + chat activity show in LeadSquared within ~1 min.
+2. Invalid number: the bot **re-asks** ("that doesn't look right") instead of accepting it — it must NOT say "thank you" and move on.
+**If not:** re-ask missing = deploy is older than the 17 Jul phone-validation fix. No CRM entry despite a real number = check *LeadSquared sync queue* in System health and the Vercel logs for `/api/widget/message`.
+- [ ] PASS
+
 ## Step 4 — Manual mode (counselor line behavior)
 **Do:** Settings → WhatsApp numbers → **Edit** a non-primary number → tick **manual (counselor line)** → Save. Text it from your phone.
 **Expect:** message shows in Live Chat; **no bot/flow/welcome reply comes back**; you can still reply manually and fire canned buttons; the inbound is still logged to LSQ.
