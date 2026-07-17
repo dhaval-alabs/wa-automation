@@ -5,8 +5,15 @@
 //   LSQ_ACCESS_KEY / LSQ_SECRET_KEY  — LeadSquared API credentials (My Profile → Settings → API and Webhooks)
 //   LSQ_API_HOST                     — region host, e.g. https://api-in21.leadsquared.com
 //   LSQ_ACTIVITY_CODE                — event code of a Custom Activity named e.g. "WhatsApp Message"
+//
+// Reliability: pushes are try-now-then-queue. A RETRIABLY failed push (network,
+// 401/403/408/429/5xx — e.g. LSQ outage or an expired/mis-escaped key) parks in
+// wa_crm_sync (0062) and the per-minute cron replays it with exponential backoff,
+// so the timeline backfills itself once the problem is fixed instead of losing
+// messages silently. Permanent rejections drop with a console error as before.
 
 import { errorMessage } from "./errors";
+import { db } from "./supabase";
 
 function cfg() {
   const accessKey = process.env.LSQ_ACCESS_KEY ?? "";
@@ -145,16 +152,17 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
 }
 
 // Returns the lead's ProspectID by phone, creating it first only if auto-create
-// is enabled. Used by the panel's "add to CRM" action.
+// is enabled. Used by the panel's "add to CRM" action. Null-safe: a failed
+// lookup (findLeadId now throws on total rejection) reads as "not found".
 export async function ensureLead(phone: string, name?: string, source?: string): Promise<string | null> {
-  const existing = await findLeadId(phone);
+  const existing = await findLeadId(phone).catch(() => null);
   if (existing) return existing;
   return createOrUpdateLead({ phone, name, source });
 }
 
 // Public phone→ProspectID lookup (for panel actions that must NOT create).
 export async function getLeadIdByPhone(phone: string): Promise<string | null> {
-  return findLeadId(phone);
+  return findLeadId(phone).catch(() => null);
 }
 
 // Moves a lead to a new ProspectStage. Returns true on success.
@@ -201,13 +209,20 @@ async function findLeadId(phone: string): Promise<string | null> {
   // WITHOUT a country code (common for Indian numbers) still matches the WhatsApp
   // sender id (e.g. 91XXXXXXXXXX vs a lead saved as XXXXXXXXXX).
   const last10 = digits.length > 10 ? digits.slice(-10) : "";
+  let okResponses = 0;
   for (const candidate of [`+${digits}`, digits, ...(last10 ? [`+${last10}`, last10] : [])]) {
     const url = `${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent(candidate)}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });   // a hung LSQ socket must not stall webhooks/cron
     if (!res.ok) continue;
+    okResponses++;
     const leads = (await res.json().catch(() => [])) as { ProspectID?: string }[];
     if (Array.isArray(leads) && leads[0]?.ProspectID) return leads[0].ProspectID;
   }
+  // Every candidate was rejected (401 bad key / wrong host / 429) — that's a
+  // LOOKUP FAILURE, not "no lead". Throw so activity pushes retry via the queue
+  // instead of silently dropping (the classic mis-escaped-key 401). A genuine
+  // no-match returns null above via ok responses with empty results.
+  if (okResponses === 0) throw new Error("lead lookup rejected for all phone forms (check LSQ keys/host or rate limit)");
   return null;
 }
 
@@ -219,6 +234,7 @@ async function findLeadIdByHandle(handle: string, field: string = (process.env.L
   const { accessKey, secretKey, host } = cfg();
   const h = (handle || "").replace(/^@/, "").trim();
   if (!field || !h) return null;
+  let okResponses = 0;
   for (const value of [h, `@${h}`]) {
     try {
       const url = `${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`;
@@ -226,12 +242,17 @@ async function findLeadIdByHandle(handle: string, field: string = (process.env.L
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ Parameter: { LookupName: field, LookupValue: value }, Paging: { PageIndex: 1, PageSize: 1 } }),
+        signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) continue;
+      okResponses++;
       const data = (await res.json().catch(() => null)) as { ProspectID?: string }[] | null;
       if (Array.isArray(data) && data[0]?.ProspectID) return data[0].ProspectID;
     } catch { /* try next candidate */ }
   }
+  // Both forms rejected/unreachable = lookup FAILURE (throw → queue retry), not
+  // "no lead" — mirrors findLeadId.
+  if (okResponses === 0) throw new Error("handle lookup rejected for all forms (check LSQ keys/host or rate limit)");
   return null;
 }
 
@@ -376,36 +397,73 @@ export async function fetchLeadDetails(phone: string): Promise<CrmLead | null> {
   }
 }
 
-// Fire-and-forget: records one WhatsApp message on the lead's timeline.
-// Never throws — CRM sync must not break message delivery.
-export async function pushWaActivity(p: {
+// ── Push plumbing: try-now, queue on retriable failure ────────────────────────
+
+export interface WaActivityInput {
   phone: string;
   direction: "inbound" | "outbound";
   body: string;
-  via?: "lead" | "bot" | "agent" | "crm";
-}): Promise<void> {
-  if (!lsqConfigured()) return;
+  via?: "lead" | "bot" | "agent" | "crm" | "campaign";
+}
+
+export interface ChatActivityInput {
+  phone?: string | null;
+  handle?: string | null;
+  direction: "inbound" | "outbound";
+  body: string;
+  via?: "lead" | "bot" | "agent";
+  channel: string;                 // "Instagram" | "Messenger" | "Web chat"
+}
+
+type PushResult = { ok: true } | { ok: false; retriable: boolean; error: string };
+
+// Statuses worth retrying: auth (fixable keys), timeout, rate limit, LSQ down.
+// 400/404 are permanent (bad payload / deleted lead) — retrying can't help.
+const RETRIABLE_HTTP = new Set([401, 403, 408, 429, 500, 502, 503, 504]);
+
+async function postActivity(leadId: string, note: string): Promise<PushResult> {
+  const { accessKey, secretKey, host, activityCode } = cfg();
   try {
-    const { accessKey, secretKey, host, activityCode } = cfg();
-    let leadId = await findLeadId(p.phone);
-    // New inbound contact + auto-create on → create the lead, then attach.
-    if (!leadId && p.direction === "inbound" && autoCreateLeads()) leadId = await createOrUpdateLead({ phone: p.phone, source: "WhatsApp" });
-    if (!leadId) return; // phone not in CRM — nothing to attach to
-
-    const arrow = p.direction === "inbound" ? "⬅️ Lead" : "➡️ " + (p.via === "bot" ? "AI Assistant" : p.via === "crm" ? "Sales (CRM)" : "Agent");
-    const note = `${arrow}: ${p.body}`.slice(0, 1800);
-
     const res = await fetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ RelatedProspectId: leadId, ActivityEvent: activityCode, ActivityNote: note }),
+      signal: AbortSignal.timeout(8000),
     });
-    // Don't let a rejected push vanish — a wrong activity code / expired key / bad
-    // region host would otherwise fail silently and look like "nothing synced".
-    if (!res.ok) console.error(`[leadsquared] activity push HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
+    if (res.ok) return { ok: true };
+    const detail = (await res.text().catch(() => "")).slice(0, 300);
+    return { ok: false, retriable: RETRIABLE_HTTP.has(res.status), error: `HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${detail}` };
   } catch (err) {
-    console.error("[leadsquared] activity push failed:", errorMessage(err));
+    return { ok: false, retriable: true, error: errorMessage(err) };   // network — always retriable
   }
+}
+
+// One attempt at a WhatsApp timeline push. Lookup/create failures are retriable
+// (findLeadId throws on total rejection); "phone not in CRM" is a clean no-op.
+async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
+  try {
+    let leadId = await findLeadId(p.phone);
+    // New inbound contact + auto-create on → create the lead, then attach.
+    if (!leadId && p.direction === "inbound" && autoCreateLeads()) leadId = await createOrUpdateLead({ phone: p.phone, source: "WhatsApp" });
+    if (!leadId) return { ok: true }; // phone not in CRM — nothing to attach to
+
+    const arrow = p.direction === "inbound" ? "⬅️ Lead"
+      : "➡️ " + (p.via === "bot" ? "AI Assistant" : p.via === "crm" ? "Sales (CRM)" : p.via === "campaign" ? "Campaign" : "Agent");
+    return await postActivity(leadId, `${arrow}: ${p.body}`.slice(0, 1800));
+  } catch (err) {
+    return { ok: false, retriable: true, error: errorMessage(err) };
+  }
+}
+
+// Fire-and-forget for callers: records one WhatsApp message on the lead's
+// timeline. Never throws — CRM sync must not break message delivery. A
+// retriably-failed push parks in wa_crm_sync and the cron replays it.
+export async function pushWaActivity(p: WaActivityInput): Promise<void> {
+  if (!lsqConfigured()) return;
+  const r = await tryWaActivity(p);
+  if (r.ok) return;
+  if (r.retriable) { await enqueueCrmSync("wa", p, r.error); return; }
+  console.error(`[leadsquared] activity push dropped (permanent): ${r.error}`);
 }
 
 // Generic CRM timeline push for the no-native-phone channels (Instagram /
@@ -415,37 +473,29 @@ export async function pushWaActivity(p: {
 // distinguishes them. Never throws — CRM sync must not break message handling —
 // and LOGS push failures so a wrong activity code / key / host is visible instead
 // of silently doing nothing.
-export async function pushChatActivity(p: {
-  phone?: string | null;
-  handle?: string | null;
-  direction: "inbound" | "outbound";
-  body: string;
-  via?: "lead" | "bot" | "agent";
-  channel: string;                 // "Instagram" | "Messenger" | "Web chat"
-}): Promise<void> {
-  if (!lsqConfigured()) return;
+async function tryChatActivity(p: ChatActivityInput): Promise<PushResult> {
   try {
     let leadId: string | null = null;
     if (p.phone) leadId = await findLeadId(p.phone);
     if (!leadId && p.handle) leadId = await findLeadIdByHandle(p.handle);
     // New inbound lead who shared a phone + auto-create on → create, then attach.
     if (!leadId && p.phone && p.direction === "inbound" && autoCreateLeads()) leadId = await createOrUpdateLead({ phone: p.phone, name: p.handle ?? undefined, source: p.channel });
-    if (!leadId) return; // can't match this contact to a CRM lead — skip
+    if (!leadId) return { ok: true }; // can't match this contact to a CRM lead — skip
 
     const who = p.via === "bot" ? "AI Assistant" : p.via === "agent" ? "Agent" : "Sales";
     const arrow = p.direction === "inbound" ? `⬅️ Lead (${p.channel})` : `➡️ ${who} (${p.channel})`;
-    const note = `${arrow}: ${p.body}`.slice(0, 1800);
-
-    const { accessKey, secretKey, host, activityCode } = cfg();
-    const res = await fetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ RelatedProspectId: leadId, ActivityEvent: activityCode, ActivityNote: note }),
-    });
-    if (!res.ok) console.error(`[leadsquared] ${p.channel} activity push HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
+    return await postActivity(leadId, `${arrow}: ${p.body}`.slice(0, 1800));
   } catch (err) {
-    console.error(`[leadsquared] ${p.channel} activity push failed:`, errorMessage(err));
+    return { ok: false, retriable: true, error: errorMessage(err) };
   }
+}
+
+export async function pushChatActivity(p: ChatActivityInput): Promise<void> {
+  if (!lsqConfigured()) return;
+  const r = await tryChatActivity(p);
+  if (r.ok) return;
+  if (r.retriable) { await enqueueCrmSync("chat", p, r.error); return; }
+  console.error(`[leadsquared] ${p.channel} activity push dropped (permanent): ${r.error}`);
 }
 
 // Instagram convenience wrapper — kept for existing callers.
@@ -458,6 +508,113 @@ export async function pushIgActivity(p: {
   via?: "lead" | "bot" | "agent";
 }): Promise<void> {
   return pushChatActivity({ phone: p.phone, handle: p.handle, direction: p.direction, body: p.body, via: p.via, channel: "Instagram" });
+}
+
+// ── CRM sync queue (wa_crm_sync, 0062) ────────────────────────────────────────
+// Failed-retriable pushes park here; drainCrmSync (per-minute cron) replays with
+// exponential backoff, deletes on success, dead-letters after the cap. Campaign
+// blasts enqueue directly so thousands of sends never stampede LSQ's rate limits
+// — the drain paces them.
+
+const CRM_SYNC_MAX_ATTEMPTS = 8;
+const CRM_SYNC_BACKOFF_MIN = [1, 5, 15, 60, 180, 360, 720, 1440];   // minutes by attempt #
+
+// Queue one push for the drain. Swallows DB errors (a missing table must never
+// break message handling) but says why, loudly.
+export async function enqueueCrmSync(kind: "wa" | "chat", payload: WaActivityInput | ChatActivityInput, error?: string): Promise<void> {
+  if (!lsqConfigured()) return;
+  try {
+    const { error: dbErr } = await db().from("wa_crm_sync").insert({
+      kind, payload, last_error: error?.slice(0, 500) ?? null,
+      next_attempt_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    if (dbErr) throw dbErr;
+  } catch (err) {
+    console.error(`[leadsquared] could not queue CRM sync (migration 0062 applied?): ${errorMessage(err)}`);
+  }
+}
+
+// Batch enqueue (campaign sends) — one insert per 500 rows, due immediately.
+export async function enqueueCrmSyncBatch(rows: { kind: "wa" | "chat"; payload: WaActivityInput | ChatActivityInput }[]): Promise<void> {
+  if (!lsqConfigured() || !rows.length) return;
+  try {
+    for (let i = 0; i < rows.length; i += 500) {
+      const { error: dbErr } = await db().from("wa_crm_sync").insert(rows.slice(i, i + 500).map(r => ({ kind: r.kind, payload: r.payload })));
+      if (dbErr) throw dbErr;
+    }
+  } catch (err) {
+    console.error(`[leadsquared] could not batch-queue CRM sync (migration 0062 applied?): ${errorMessage(err)}`);
+  }
+}
+
+// Replay due queue rows. Paced (default 100/tick ≈ well under LSQ rate limits);
+// soft-claims each row (CAS on next_attempt_at, like sequences) so overlapping
+// cron ticks don't double-post. Also prunes dead rows older than 14 days.
+export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ replayed: number; deferred: number; dead: number }> {
+  let replayed = 0, deferred = 0, dead = 0;
+  if (!lsqConfigured()) return { replayed, deferred, dead };
+  try {
+    const { data, error } = await db().from("wa_crm_sync")
+      .select("*").eq("status", "pending").lte("next_attempt_at", new Date().toISOString())
+      .order("next_attempt_at").limit(limit);
+    if (error) throw error;
+
+    for (const row of (data ?? []) as { id: string; kind: string; payload: unknown; attempts: number; next_attempt_at: string }[]) {
+      if (deadlineAt && Date.now() > deadlineAt) break;
+      // Soft claim — only the tick that still sees the exact next_attempt_at wins.
+      const lease = new Date(Date.now() + 5 * 60_000).toISOString();
+      const claimed = await db().from("wa_crm_sync")
+        .update({ next_attempt_at: lease })
+        .eq("id", row.id).eq("status", "pending").eq("next_attempt_at", row.next_attempt_at)
+        .select("id");
+      if (!claimed.data?.length) continue;
+
+      const r = row.kind === "chat"
+        ? await tryChatActivity(row.payload as ChatActivityInput)
+        : await tryWaActivity(row.payload as WaActivityInput);
+
+      if (r.ok) {
+        const del = await db().from("wa_crm_sync").delete().eq("id", row.id);
+        // A failed delete leaves the row leased → it replays in ~5 min → a
+        // duplicate timeline note. Can't do better without idempotency keys on
+        // LSQ's side; log it so duplicates are explainable.
+        if (del.error) console.error(`[leadsquared] CRM sync replayed but delete failed (row ${row.id} will duplicate): ${del.error.message}`);
+        replayed++;
+        continue;
+      }
+      const attempts = (row.attempts ?? 0) + 1;
+      if (attempts >= CRM_SYNC_MAX_ATTEMPTS || !r.retriable) {
+        await db().from("wa_crm_sync").update({ status: "dead", attempts, last_error: r.error.slice(0, 500) }).eq("id", row.id);
+        console.error(`[leadsquared] CRM sync dead-lettered after ${attempts} attempt(s): ${r.error}`);
+        dead++;
+      } else {
+        const mins = CRM_SYNC_BACKOFF_MIN[Math.min(attempts, CRM_SYNC_BACKOFF_MIN.length - 1)];
+        await db().from("wa_crm_sync").update({
+          attempts, last_error: r.error.slice(0, 500),
+          next_attempt_at: new Date(Date.now() + mins * 60_000).toISOString(),
+        }).eq("id", row.id);
+        deferred++;
+      }
+    }
+
+    // Housekeeping: dead rows are kept 14 days for inspection, then pruned.
+    await db().from("wa_crm_sync").delete().eq("status", "dead")
+      .lt("created_at", new Date(Date.now() - 14 * 86_400_000).toISOString());
+  } catch (err) {
+    console.error("[leadsquared] drainCrmSync failed:", errorMessage(err));
+  }
+  return { replayed, deferred, dead };
+}
+
+// Queue health for the setup/health surfaces: how much is waiting / dead.
+export async function crmSyncStats(): Promise<{ pending: number; dead: number }> {
+  try {
+    const [p, d] = await Promise.all([
+      db().from("wa_crm_sync").select("id", { count: "exact", head: true }).eq("status", "pending"),
+      db().from("wa_crm_sync").select("id", { count: "exact", head: true }).eq("status", "dead"),
+    ]);
+    return { pending: p.count ?? 0, dead: d.count ?? 0 };
+  } catch { return { pending: 0, dead: 0 }; }
 }
 
 // Live connectivity probe — validates the credentials + region host actually
