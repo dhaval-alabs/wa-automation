@@ -7141,6 +7141,71 @@ function ChannelsManager() {
   );
 }
 
+// ── System health — liveness checks + WhatsApp alerting ──────────────────────
+type HealthCheckRow = { key: string; label: string; ok: boolean; warn?: boolean; detail: string };
+
+function SystemHealthCard() {
+  const [checks, setChecks] = useState<HealthCheckRow[] | null>(null);
+  const [alertPhone, setAlertPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/health").then(r => r.json()).catch(() => null);
+      if (d?.checks) { setChecks(d.checks); setAlertPhone(d.alertPhone ?? ""); }
+      else { setChecks(cs => cs ?? []); setMsg(d?.error ?? "Could not run the checks — try again (Meta may be slow)."); }
+    } finally { setBusy(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function saveAlertPhone() {
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/health", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ alertPhone }) }).then(r => r.json());
+      if (d.error) setMsg(d.error);
+      else { setAlertPhone(d.alertPhone ?? ""); setMsg(d.alertPhone ? "Saved ✓ — alerts go to this number (message the primary number once from it so alerts can deliver)." : "Alerts disabled."); }
+    } finally { setBusy(false); }
+  }
+
+  const pill = (c: HealthCheckRow) => {
+    const tone = !c.ok ? "bg-red-100 text-red-600" : c.warn ? "bg-amber-100 text-amber-700" : "bg-brand-100 text-brand-700";
+    return <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${tone}`}>{!c.ok ? "FAILING" : c.warn ? "WATCH" : "OK"}</span>;
+  };
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">System health</p>
+          <p className="text-xs text-slate-500 mt-0.5">Live checks on the plumbing that breaks silently: Meta tokens, webhook subscriptions, the cron, and CRM sync. The cron re-checks hourly and WhatsApps NEW failures to the alert number.</p>
+        </div>
+        <button onClick={load} disabled={busy} className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 disabled:opacity-60">{busy ? "…" : "Re-check"}</button>
+      </div>
+
+      {checks === null && <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
+      {checks?.map(c => (
+        <div key={c.key} className="flex items-center gap-3 border border-line rounded-control px-3 py-2">
+          {pill(c)}
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-ink-900 truncate">{c.label}</p>
+            <p className={`text-[11px] truncate ${!c.ok ? "text-red-600" : "text-ink-400"}`} title={c.detail}>{c.detail}</p>
+          </div>
+        </div>
+      ))}
+
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide shrink-0">Alert WhatsApp</span>
+        <input className={`${inp} !py-1.5 text-xs w-48 font-mono`} placeholder="91XXXXXXXXXX (empty = off)" value={alertPhone} onChange={e => setAlertPhone(e.target.value)} />
+        <button onClick={saveAlertPhone} disabled={busy} className="px-3 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Save</button>
+        {msg && <span className="text-[11px] text-ink-500">{msg}</span>}
+      </div>
+      <p className="text-[11px] text-ink-400">Alerts are free-form WhatsApp texts from the primary number — they deliver only inside Meta&apos;s 24h window, so send any message from the alert phone to the primary number now and then to keep that channel open. Failures always show here and in the logs regardless.</p>
+    </section>
+  );
+}
+
 // ── Canned templates — one-click counselor sends from Live Chat (RNR, post-call
 // follow-up…). Each maps an approved template + body-param presets + an optional
 // LeadSquared stage change. Config: /api/admin/canned (wa_settings). ──────────
@@ -9253,6 +9318,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </div>
 
       {isAdmin && <ChannelsManager />}
+      {isAdmin && <SystemHealthCard />}
       {isAdmin && <OtpServiceCard />}
       {isAdmin && <TeamManager />}
       {isAdmin && <ActivityLog />}

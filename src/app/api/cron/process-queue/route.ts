@@ -1,7 +1,7 @@
 export const maxDuration = 300;
 import { NextResponse } from "next/server";
 import { cronOk } from "@/lib/apiauth";
-import { getDueScheduledCampaigns, campaignsWithPending, conversationsAwaitingReply, reflagReply, pruneEphemeral } from "@/lib/store";
+import { getDueScheduledCampaigns, campaignsWithPending, conversationsAwaitingReply, reflagReply, pruneEphemeral, setSetting } from "@/lib/store";
 import { fireScheduledCampaign, drainQueue, drainAutoSends } from "@/lib/campaign";
 import { drainRuleSends } from "@/lib/apirules";
 import { drainFlowReminders } from "@/lib/flowengine";
@@ -9,6 +9,7 @@ import { drainAdRules } from "@/lib/adrules";
 import { drainSequences, drainInactiveLeads } from "@/lib/sequences";
 import { drainAiFollowups } from "@/lib/followups";
 import { drainCrmSync, crmSyncStats } from "@/lib/leadsquared";
+import { drainHealthAlerts } from "@/lib/health";
 import { drainAbandonedCarts } from "@/lib/commerce";
 import { refreshDueUrlDocuments } from "@/lib/kb";
 import { respondToConversation } from "@/lib/assistant";
@@ -27,6 +28,8 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   if (!cronOk(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const startedAt = Date.now();
+  // Liveness heartbeat — the health card flags "cron stalled" when this goes stale.
+  void setSetting("cron_last_tick", new Date().toISOString()).catch(() => undefined);
   const DEADLINE = 45_000;
 
   try {
@@ -128,10 +131,17 @@ export async function POST(req: Request) {
       } catch (e) { console.error("[cron] crmsync", e); }
     }
 
+    // Hourly health sweep — Meta token/webhook-subscription checks + CRM backlog;
+    // WhatsApps NEW failures to the configured alert phone (state transitions only).
+    let health = { checked: false, alerts: 0, failing: 0 };
+    if (Date.now() - startedAt < DEADLINE) {
+      try { health = await drainHealthAlerts(); } catch (e) { console.error("[cron] health", e); }
+    }
+
     // Housekeeping: prune expired dedup + login-throttle rows (unbounded growth).
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, crmSync });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, crmSync, health });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

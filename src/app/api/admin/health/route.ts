@@ -1,0 +1,30 @@
+export const maxDuration = 60;
+import { NextResponse } from "next/server";
+import { requireRoleAdmin, currentUser } from "@/lib/auth";
+import { getSetting, setSetting } from "@/lib/store";
+import { runHealthChecks } from "@/lib/health";
+import { logActivity } from "@/lib/team";
+
+export const dynamic = "force-dynamic";
+
+// GET — run the liveness checks NOW (Meta token + webhook subscription per
+// number, cron tick, inbound freshness, CRM-sync backlog) and return them with
+// the alert-phone setting for the Settings → System health card.
+export async function GET() {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  const [checks, alertPhone] = await Promise.all([runHealthChecks(), getSetting<string>("alert_phone", "")]);
+  return NextResponse.json({ checks, alertPhone, checkedAt: new Date().toISOString() });
+}
+
+// POST { alertPhone } — set (or clear with "") the number that receives hourly
+// failure alerts on WhatsApp. Digits with country code.
+export async function POST(req: Request) {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  let body: { alertPhone?: string };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  const phone = (body.alertPhone ?? "").replace(/\D/g, "");
+  if (phone && (phone.length < 10 || phone.length > 15)) return NextResponse.json({ error: "Alert phone must be 10–15 digits (with country code) or empty to disable." }, { status: 400 });
+  await setSetting("alert_phone", phone);
+  logActivity(await currentUser(), "health.alertphone", phone ? `…${phone.slice(-4)}` : "disabled");
+  return NextResponse.json({ alertPhone: phone });
+}
