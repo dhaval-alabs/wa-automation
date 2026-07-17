@@ -3,7 +3,8 @@
 import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical } from "lucide-react";
+import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
 
@@ -180,7 +181,7 @@ const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-
 const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-60";
 
 // ── Multi-number channels (shared) ──
-type ChannelRow = { id: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat"; name: string; phoneId: string; wabaId: string; igUserId?: string | null; pageId?: string | null; token: string; appId: string | null; agentId: string | null; kbTag?: string | null; mode?: "full" | "manual"; active: boolean; isDefault: boolean; siteKey?: string | null; allowedOrigins?: string[] };
+type ChannelRow = { id: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat"; name: string; phoneId: string; wabaId: string; igUserId?: string | null; pageId?: string | null; token: string; appId: string | null; agentId: string | null; kbTag?: string | null; mode?: "full" | "manual"; coex?: boolean; active: boolean; isDefault: boolean; siteKey?: string | null; allowedOrigins?: string[] };
 let CHANNELS_CACHE: ChannelRow[] | null = null;
 async function loadChannelList(force = false): Promise<ChannelRow[]> {
   if (!CHANNELS_CACHE || force) {
@@ -7043,6 +7044,24 @@ function ChannelsManager() {
     } finally { setBusy(false); }
   }
 
+  // variant "new" = fresh number; "coex" = a counselor's number that stays on
+  // the WhatsApp Business phone app (QR-scan) and ADDS the portal on top.
+  async function connectWithMeta(variant: "new" | "coex" = "new") {
+    if (!whatsappSignupReady()) { setMsg(`Not enabled yet — this deployment is missing ${whatsappSignupMissing().join(" + ")} (an EMPTY value counts as missing; NEXT_PUBLIC_* vars are baked in at build time, so redeploy after setting them). Setup steps: docs/coexistence.md. For now, use "Add number".`); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const { code, wabaId, phoneNumberId } = await launchWhatsAppSignup(variant);
+      const res = await fetch("/api/admin/onboarding/whatsapp", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, wabaId, phoneNumberId, coex: variant === "coex" }),
+      });
+      const d = await res.json();
+      if (!res.ok) setMsg(d.error || "Connection failed");
+      else { setForm(null); if (d.notice) setMsg(d.notice); load(); }
+    } catch (e) { setMsg(e instanceof Error ? e.message : "Connection cancelled"); }
+    finally { setBusy(false); }
+  }
+
   async function remove(id: string) {
     if (!confirm("Remove this number? Its conversations stay but will reply via the default credentials.")) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
@@ -7056,8 +7075,25 @@ function ChannelsManager() {
           <p className="text-xs font-bold text-slate-400 uppercase">WhatsApp numbers</p>
           <p className="text-xs text-slate-500 mt-0.5">Connect multiple numbers/WABAs — each gets its own AI persona, flows, templates, and broadcasts. Inbound routes automatically; replies always leave from the same number.</p>
         </div>
-        <button onClick={() => { setForm({ ...EMPTY_CHANNEL }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add number</button>
+        <div className="flex items-center gap-2 shrink-0">
+          {(whatsappSignupReady() || metaPreview()) && (
+            <>
+              <button onClick={() => connectWithMeta("new")} disabled={busy} className="px-3 py-1.5 rounded-control bg-[#0783fd] hover:bg-[#0668d6] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60">
+                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Phone className="w-3.5 h-3.5" />} Connect with Facebook
+              </button>
+              <button onClick={() => connectWithMeta("coex")} disabled={busy}
+                title="Coexistence: bring a counselor's number that's on the WhatsApp Business phone app. They scan a QR code from the app; the app and its chats keep working, and the number ALSO shows up here (Live Chat, CRM logging). Connects in manual mode — no bot on the line."
+                className="px-3 py-1.5 rounded-control border border-[#0783fd] text-[#0783fd] hover:bg-sky-50 text-xs font-bold flex items-center gap-1.5 disabled:opacity-60">
+                <Smartphone className="w-3.5 h-3.5" /> Connect existing app number
+              </button>
+              {!whatsappSignupReady() && <span className="text-[10px] font-bold text-amber-600 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">Preview</span>}
+            </>
+          )}
+          <button onClick={() => { setForm({ ...EMPTY_CHANNEL }); setMsg(null); }} className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add number</button>
+        </div>
       </div>
+
+      {msg && !form && <p className="text-xs text-red-500">{msg}</p>}
 
       {/* Primary number — the one unpinned sends/broadcasts leave from. */}
       {(() => {
@@ -7088,7 +7124,7 @@ function ChannelsManager() {
         <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
           <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
+            <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
             <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}</p>
           </div>
           <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
