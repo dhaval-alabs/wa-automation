@@ -11,7 +11,7 @@
 
 import { getSetting, setSetting } from "./store";
 import { listChannels } from "./channels";
-import { crmSyncStats } from "./leadsquared";
+import { crmSyncStats, lsqHealthCheck, lsqConfigured } from "./leadsquared";
 import { sendText } from "./whatsapp";
 
 export interface HealthCheck {
@@ -99,6 +99,14 @@ export async function runHealthChecks(): Promise<HealthCheck[]> {
   checks.push(!inbound
     ? { key: "inbound", label: "Inbound webhooks", ok: true, warn: true, detail: "no inbound recorded yet (heartbeat starts after the next deploy + first message)" }
     : { key: "inbound", label: "Inbound webhooks", ok: true, warn: ago(inbound) > 24 * 60, detail: `last inbound message ${ago(inbound) < 120 ? `${ago(inbound)} min` : `${Math.round(ago(inbound) / 60)} h`} ago` });
+
+  // LeadSquared connectivity — a live authenticated read. Catches a dead or
+  // mis-escaped key (the \$ footgun) within the hour, with a WhatsApp alert,
+  // instead of surfacing as days of silently missing CRM leads (18–20 Jul).
+  if (lsqConfigured()) {
+    const lsq = await lsqHealthCheck();
+    checks.push({ key: "lsq", label: "LeadSquared API", ok: lsq.ok, detail: lsq.detail });
+  }
 
   // CRM sync backlog — dead rows are permanently lost timeline pushes.
   const crm = await crmSyncStats();
