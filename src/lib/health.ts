@@ -104,8 +104,10 @@ export async function runHealthChecks(): Promise<HealthCheck[]> {
   const crm = await crmSyncStats();
   checks.push({
     key: "crmsync", label: "LeadSquared sync queue",
-    ok: crm.dead === 0, warn: crm.pending > 200,
-    detail: `${crm.pending} pending · ${crm.dead} dead${crm.dead ? " — pushes gave up after retries (key/config?)" : ""}`,
+    ok: crm.dead === 0 && !crm.broken, warn: crm.pending > 200,
+    detail: crm.broken
+      ? `QUEUE TABLE UNAVAILABLE — failed CRM pushes are being LOST (apply migration 0062_crm_sync.sql): ${crm.broken}`
+      : `${crm.pending} pending · ${crm.dead} dead${crm.dead ? " — pushes gave up after retries (key/config?)" : ""}`,
   });
 
   return checks;
