@@ -281,7 +281,11 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   }
 
   // Mirror the lead's reply onto their LeadSquared timeline (no-op when LSQ unset).
-  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: adSource }));
+  // Lead SOURCE for a new CRM lead: a tracked-link [ref:CODE] source wins (most
+  // specific — one campaign link), else the receiving NUMBER's own source (so
+  // leads are attributable to the 9007 vs 908x line), else the generic default.
+  const leadSource = adSource || channel?.crmSource || undefined;
+  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource }));
 
   // Growth opt-in: if this message matches a growth tool's prefilled keyword,
   // apply its action (tag + sequence enrollment) and count the conversion.
