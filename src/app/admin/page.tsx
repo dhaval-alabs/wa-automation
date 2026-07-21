@@ -6,7 +6,7 @@ import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical } from "lucide-react";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
-type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
+type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
 
 // A deep-link "intent" carried alongside a tab switch, so Home stat cards, the
 // Sales Pipeline, and Contacts can open Live Chat already focused on a specific
@@ -44,6 +44,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
       { key: "sequences", label: "Sequences", icon: <Workflow className="w-[18px] h-[18px]" /> },
       { key: "catalog", label: "Catalog", icon: <ShoppingBag className="w-[18px] h-[18px]" /> },
       { key: "growth", label: "Growth Tools", icon: <TrendingUp className="w-[18px] h-[18px]" /> },
+      { key: "handlehub", label: "Tracked Links", icon: <Link2 className="w-[18px] h-[18px]" /> },
       { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-[18px] h-[18px]" /> },
       { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
       { key: "forms", label: "WhatsApp Forms", icon: <ClipboardList className="w-[18px] h-[18px]" /> },
@@ -59,7 +60,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
 ];
 const TAB_TITLES: Record<Tab, string> = {
   home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
-  sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools",
+  sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
   contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", optouts: "Opt-outs", settings: "Settings",
 };
@@ -161,6 +162,7 @@ export default function Admin() {
           {tab === "sequences" && <SequencesTab />}
           {tab === "catalog" && <CatalogTab />}
           {tab === "growth" && <GrowthTab />}
+          {tab === "handlehub" && <HandleHubTab />}
           {tab === "aihub" && <AiHubTab goTo={goTo} />}
           {tab === "templates" && <TemplatesTab />}
           {tab === "forms" && <FormsTab goTo={goTo} />}
@@ -8559,6 +8561,118 @@ function GrowthTab() {
           {msg && <p className="text-xs text-red-500">{msg}</p>}
         </div>
       )}
+    </div>
+  );
+}
+
+// ── Tracked Links (Handle Hub) ─────────────────────────────────────────────────
+// Per-campaign WhatsApp entry points. Each source embeds a "[ref:CODE]" token in
+// the click-to-chat prefilled text; on the first inbound the webhook resolves it,
+// stamps the contact's origin AND creates the CRM lead under the source's LABEL
+// (so a paid-ad chat lands in LeadSquared as e.g. "ppc-whatsapp", not "WhatsApp").
+type HHSource = { id: string; label: string; refCode: string; kind: string; touches: number; link: string | null; qr: string | null };
+const HH_KINDS: [string, string][] = [["ad", "Paid ad"], ["link", "Link"], ["qr", "QR code"], ["bio", "Bio / profile"], ["poster", "Poster / offline"]];
+
+function HandleHubTab() {
+  const [cfg, setCfg] = useState<{ number: string; greeting: string }>({ number: "", greeting: "" });
+  const [sources, setSources] = useState<HHSource[]>([]);
+  const [numDraft, setNumDraft] = useState("");
+  const [greetDraft, setGreetDraft] = useState("");
+  const [label, setLabel] = useState("");
+  const [kind, setKind] = useState("ad");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    fetch("/api/admin/handle-hub").then(r => r.json()).then(d => {
+      setCfg({ number: d.config?.number ?? "", greeting: d.config?.greeting ?? "" });
+      setNumDraft(d.config?.number ?? ""); setGreetDraft(d.config?.greeting ?? "");
+      setSources(d.sources ?? []);
+    }).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function saveConfig() {
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { number: numDraft, greeting: greetDraft } }) });
+      if (!res.ok) { const d = await res.json().catch(() => ({})); setMsg(d.error || "Save failed"); } else load();
+    } finally { setBusy(false); }
+  }
+  async function addSource() {
+    const l = label.trim();
+    if (!l) { setMsg("Give the source a name (this becomes the CRM lead Source)."); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: l, kind }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) setMsg(d.error || "Could not create source"); else { setLabel(""); load(); }
+    } finally { setBusy(false); }
+  }
+  async function remove(id: string) {
+    if (!confirm("Delete this tracked link? New chats from it will no longer be attributed.")) return;
+    await fetch(`/api/admin/handle-hub?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    load();
+  }
+  function copy(link: string, id: string) { navigator.clipboard.writeText(link); setCopied(id); setTimeout(() => setCopied(c => c === id ? null : c), 1500); }
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <div>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Link2 className="w-5 h-5" /> Tracked Links</h2>
+        <p className="text-sm text-slate-500">One WhatsApp link per campaign. Each carries a hidden tag so every chat it starts is attributed — and its new CRM leads land under the source name you choose.</p>
+      </div>
+
+      {/* How it works + the CRM-source promise */}
+      <div className="bg-brand-50/60 border border-brand-700/15 rounded-card p-4 text-[12px] text-ink-700 space-y-1.5">
+        <p className="font-bold text-ink-900 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5 text-brand-700" /> How tracked links work</p>
+        <p><b>1. Name the source.</b> The name you give it is written to LeadSquared as the lead <b>Source</b> — so for your Google WhatsApp ads, name it exactly <span className="font-mono">ppc-whatsapp</span>.</p>
+        <p><b>2. Use its link on the ad.</b> Copy the generated <span className="font-mono">wa.me</span> link into your Google ad&apos;s &ldquo;Chat on WhatsApp&rdquo; button. The link hides a <span className="font-mono">[ref:…]</span> tag in the pre-filled message.</p>
+        <p><b>3. New leads are auto-tagged.</b> When someone messages from that link, the lead is created in the CRM with that Source. Organic chats stay <span className="font-mono">WhatsApp</span>; returning leads keep their original source.</p>
+      </div>
+
+      {/* WhatsApp number — needed to build the wa.me links */}
+      <div className="bg-white rounded-card border border-line p-4 space-y-2">
+        <p className="text-sm font-bold text-ink-900">WhatsApp number for the links</p>
+        <p className="text-[11px] text-ink-400">The number people land in when they tap a tracked link — your ad WhatsApp number (digits only, with country code, e.g. <span className="font-mono">9198…</span>).</p>
+        <div className="grid grid-cols-2 gap-2">
+          <input className={inp} placeholder="WhatsApp number (e.g. 9198…)" value={numDraft} onChange={e => setNumDraft(e.target.value.replace(/\D/g, ""))} />
+          <input className={inp} placeholder="Pre-filled greeting (optional)" value={greetDraft} onChange={e => setGreetDraft(e.target.value)} />
+        </div>
+        <div className="flex items-center gap-2">
+          <button onClick={saveConfig} disabled={busy} className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save number"}</button>
+          {!cfg.number && <span className="text-[11px] text-amber-600 font-semibold">Set a number to generate links.</span>}
+        </div>
+      </div>
+
+      {/* Create a source */}
+      <div className="bg-white rounded-card border border-line p-4 space-y-2">
+        <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New tracked link</p>
+        <div className="grid grid-cols-[1fr_auto_auto] gap-2">
+          <input className={inp} placeholder="Source name → CRM Source (e.g. ppc-whatsapp)" value={label} onChange={e => setLabel(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addSource(); }} />
+          <select className={inp} value={kind} onChange={e => setKind(e.target.value)}>{HH_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          <button onClick={addSource} disabled={busy} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Create</button>
+        </div>
+        <p className="text-[11px] text-ink-400">💡 The name is the exact CRM lead Source — keep it clean and match what your dashboard filters on.</p>
+      </div>
+
+      {msg && <p className="text-xs text-red-500">{msg}</p>}
+
+      {/* Source list */}
+      {sources.map(s => (
+        <div key={s.id} className="bg-white rounded-card border border-line p-3 flex items-center gap-3">
+          {s.qr ? <img src={s.qr} alt="QR" className="w-16 h-16 rounded bg-white border border-line shrink-0" /> : <div className="w-16 h-16 rounded bg-canvas border border-line shrink-0 flex items-center justify-center text-ink-300"><Link2 className="w-5 h-5" /></div>}
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-ink-900 truncate flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-brand-700" /> {s.label} <span className="text-[10px] font-bold text-ink-400">· {HH_KINDS.find(k => k[0] === s.kind)?.[1] ?? s.kind} · {s.touches} chats</span></p>
+            <p className="text-[11px] text-ink-400 font-mono truncate">{s.link || "set the WhatsApp number above to generate this link"}</p>
+          </div>
+          {s.link && <button onClick={() => copy(s.link!, s.id)} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === s.id ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Link</>}</button>}
+          {s.qr && <a href={s.qr} download={`qr-${s.label.replace(/[^a-z0-9]+/gi, "-")}.png`} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1"><Download className="w-3 h-3" /> QR</a>}
+          <button onClick={() => remove(s.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+        </div>
+      ))}
+      {!sources.length && <p className="text-xs text-ink-400">No tracked links yet — create one above (name it <span className="font-mono">ppc-whatsapp</span> for your Google WhatsApp ads).</p>}
     </div>
   );
 }

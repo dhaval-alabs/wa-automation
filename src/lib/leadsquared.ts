@@ -404,6 +404,12 @@ export interface WaActivityInput {
   direction: "inbound" | "outbound";
   body: string;
   via?: "lead" | "bot" | "agent" | "crm" | "campaign";
+  // Lead SOURCE for an auto-created lead (first inbound only). Set from the
+  // click-to-chat tracked link's [ref:CODE] → Handle Hub source label, so a
+  // WhatsApp chat opened from a paid ad lands in the CRM under that campaign's
+  // source (e.g. "ppc-whatsapp") instead of the generic "WhatsApp". Organic
+  // chats leave this unset. Existing leads keep their original source untouched.
+  source?: string;
 }
 
 export interface ChatActivityInput {
@@ -413,6 +419,7 @@ export interface ChatActivityInput {
   body: string;
   via?: "lead" | "bot" | "agent";
   channel: string;                 // "Instagram" | "Messenger" | "Web chat"
+  source?: string;                 // ad-origin source for an auto-created lead (defaults to channel)
 }
 
 type PushResult = { ok: true } | { ok: false; retriable: boolean; error: string };
@@ -445,7 +452,7 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
     let leadId = await findLeadId(p.phone);
     // New inbound contact + auto-create on → create the lead, then attach.
     if (!leadId && p.direction === "inbound" && autoCreateLeads()) {
-      leadId = await createOrUpdateLead({ phone: p.phone, source: "WhatsApp" });
+      leadId = await createOrUpdateLead({ phone: p.phone, source: p.source || "WhatsApp" });
       // A create that answered null is a FAILURE (Lead.Capture rejected, keys
       // broken), not "phone not in CRM" — treating it as ok silently dropped
       // two days of WhatsApp leads (18–20 Jul). Park it; the queue replay
@@ -487,7 +494,7 @@ async function tryChatActivity(p: ChatActivityInput): Promise<PushResult> {
     if (!leadId && p.handle) leadId = await findLeadIdByHandle(p.handle);
     // New inbound lead who shared a phone + auto-create on → create, then attach.
     if (!leadId && p.phone && p.direction === "inbound" && autoCreateLeads()) {
-      leadId = await createOrUpdateLead({ phone: p.phone, name: p.handle ?? undefined, source: p.channel });
+      leadId = await createOrUpdateLead({ phone: p.phone, name: p.handle ?? undefined, source: p.source || p.channel });
       // Same rule as tryWaActivity: a null create is a retriable failure, not
       // "no lead" — silence here loses brand-new leads.
       if (!leadId) return { ok: false, retriable: true, error: "lead auto-create returned null (Lead.Capture rejected / LSQ keys?)" };
