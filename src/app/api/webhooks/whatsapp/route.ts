@@ -285,7 +285,9 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   // specific — one campaign link), else the receiving NUMBER's own source (so
   // leads are attributable to the 9007 vs 908x line), else the generic default.
   const leadSource = adSource || channel?.crmSource || undefined;
-  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource }));
+  // profileName seeds a brand-new lead's name so it isn't created as "No Name"
+  // (existing leads keep theirs; a flow-captured name backfills later).
+  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource, name: profileName || undefined }));
 
   // Growth opt-in: if this message matches a growth tool's prefilled keyword,
   // apply its action (tag + sequence enrollment) and count the conversion.

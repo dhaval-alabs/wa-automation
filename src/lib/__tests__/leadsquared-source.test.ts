@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { pushWaActivity } from "../leadsquared";
+import { pushWaActivity, syncLeadProfile } from "../leadsquared";
 
 // Ad-origin attribution: a WhatsApp chat opened from a paid-ad tracked link
 // (Handle Hub [ref:CODE]) must create its CRM lead under that source's label
@@ -51,5 +51,64 @@ describe("pushWaActivity lead source attribution", () => {
     await pushWaActivity({ phone: "+919000000003", direction: "inbound", body: "hi", via: "lead", source: "ppc-whatsapp" });
     expect(calls.find(c => c.url.includes("Lead.Capture"))).toBeFalsy();   // source untouched
     expect(calls.find(c => c.url.includes("ProspectActivity.svc/Create"))).toBeTruthy();
+  });
+
+  it("sends the 10-digit NATIONAL number so LSQ's +91 prefix doesn't duplicate", async () => {
+    stubNewLead();
+    await pushWaActivity({ phone: "919000000009", direction: "inbound", body: "hi", via: "lead" });
+    const body = captureBody();
+    // "919000000009" (91 + 10 digits) → "9000000009"; LSQ then formats "+91-9000000009".
+    expect(body).toContainEqual({ Attribute: "Phone", Value: "9000000009" });
+    expect(body).toContainEqual({ Attribute: "Mobile", Value: "9000000009" });
+    expect(JSON.stringify(body)).not.toContain("919000000009");   // never the duplicate-91 form
+  });
+
+  it("names a NEW lead from the WhatsApp profile name instead of leaving it blank", async () => {
+    stubNewLead();
+    await pushWaActivity({ phone: "+919000000004", direction: "inbound", body: "hi", via: "lead", name: "Tanvvi Rao" });
+    const body = captureBody();
+    expect(body).toContainEqual({ Attribute: "FirstName", Value: "Tanvvi" });
+    expect(body).toContainEqual({ Attribute: "LastName", Value: "Rao" });
+  });
+
+  it("strips zero-width paste artifacts from the Source (so ppc filters match)", async () => {
+    stubNewLead();
+    await pushWaActivity({ phone: "+919000000005", direction: "inbound", body: "hi", via: "lead", source: "⁠PPC-Whatsapp" });
+    const src = captureBody().find((f: { Attribute: string }) => f.Attribute === "Source");
+    expect(src.Value).toBe("PPC-Whatsapp");   // U+2060 gone
+  });
+});
+
+// syncLeadProfile backfills the name onto an existing UNNAMED lead (the flow
+// captured "Tanvvi" but the CRM showed "No Name"), and never clobbers a name a
+// salesperson/PPC already set.
+describe("syncLeadProfile name backfill", () => {
+  const calls: { url: string; body?: string }[] = [];
+  function stub(existing: Record<string, unknown>) {
+    calls.length = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, opts?: { body?: string }) => {
+      calls.push({ url: String(url), body: opts?.body });
+      if (String(url).includes("RetrieveLeadByPhoneNumber")) return { ok: true, json: async () => [existing] } as unknown as Response;
+      return { ok: true, json: async () => ({ Status: "Success" }), text: async () => "" } as unknown as Response;
+    }));
+  }
+  beforeEach(() => {
+    process.env.LSQ_ACCESS_KEY = "ak"; process.env.LSQ_SECRET_KEY = "sk";
+    process.env.LSQ_API_HOST = "https://api-test.leadsquared.com"; process.env.LSQ_ACTIVITY_CODE = "210";
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const updateBody = () => JSON.parse(calls.find(c => c.url.includes("Lead.Update"))!.body!);
+
+  it("writes FirstName/LastName when the existing lead is unnamed", async () => {
+    stub({ ProspectID: "L1", FirstName: null, LastName: null });
+    await syncLeadProfile({ phone: "+919000000006", name: "Tanvvi Rao" });
+    expect(updateBody()).toContainEqual({ Attribute: "FirstName", Value: "Tanvvi" });
+    expect(updateBody()).toContainEqual({ Attribute: "LastName", Value: "Rao" });
+  });
+
+  it("leaves an already-named lead's name alone (no Lead.Update at all)", async () => {
+    stub({ ProspectID: "L2", FirstName: "Rahul", LastName: "Sharma" });
+    await syncLeadProfile({ phone: "+919000000007", name: "Tanvvi" });
+    expect(calls.find(c => c.url.includes("Lead.Update"))).toBeFalsy();
   });
 });
