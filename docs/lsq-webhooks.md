@@ -100,3 +100,29 @@ curl -sS -X POST "https://waba.analytixlabs.co.in/api/webhooks/leadsquared" \
 
 Then check the contact's attributes in the portal and the conversation's
 assignee in Live Chat.
+
+## Landing-page form → WhatsApp flow (auto-welcome)
+
+Turn a landing-page signup into a WhatsApp Q&A automatically. **The rule:** a
+lead who filled a web form (never messaged us) can't be sent free-form messages
+— Meta only allows a business-initiated **template**. So on the LSQ event we send
+an approved template *and arm your question flow*; the lead's first reply opens
+the 24h window and the flow runs the questions.
+
+**Set up (Sequences tab → "Landing-page form → WhatsApp flow"):**
+
+1. **Build the flow** in Chatbot Flows (welcome Message → Buttons for each
+   question → a Handoff node on the "WhatsApp" answer → closing Message → End).
+2. **Approve a template** in Templates — a short opener with a "Get Started"
+   quick-reply button. If it uses `{{1}}` for the first name, tick *"template uses
+   {{1}} = lead's first name"*.
+3. In the panel: turn it **On**, enter the template name + language, pick the
+   flow, choose the trigger (**new lead created** or **enters a stage**), and
+   optionally scope it to leads whose **Source contains** a value.
+4. Point your signup form's **LeadSquared automation** at this webhook (same
+   payload as above; include `"event":"lead_created"` or the stage). Scope the
+   LSQ automation to the signup form so only those leads are welcomed.
+
+Guards: each lead is welcomed at most once per 30 days (a `wa_welcome_at` stamp),
+opted-out numbers are skipped, and the whole thing is dormant until you turn it
+on with a template + flow chosen.
