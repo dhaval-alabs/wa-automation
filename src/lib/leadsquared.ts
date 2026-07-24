@@ -59,6 +59,20 @@ function cleanSource(s: string | undefined): string {
   return (s ?? "").replace(/[​-‍⁠﻿]/g, "").trim();
 }
 
+// A phone we should never try to create a CRM lead for. Web-chat/IG visitors
+// type junk ("0000000000", a 5-digit test), LeadSquared rejects it as an invalid
+// number, and the push then RETRIES TO DEAD and reddens the health card forever.
+// Treat an implausible number as "no real lead" (a clean no-op), not a retriable
+// failure. Deliberately lenient — only blocks the obviously bogus.
+export function plausiblePhone(phone: string | null | undefined): boolean {
+  const d = (phone ?? "").replace(/\D/g, "");
+  if (d.length < 10 || d.length > 15) return false;
+  const nat = d.length > 10 ? d.slice(-10) : d;
+  if (/^(\d)\1{9}$/.test(nat)) return false;   // all one digit — 0000000000, 1111111111…
+  if (nat.startsWith("0")) return false;        // a real national mobile never leads with 0
+  return true;
+}
+
 // LSQ was minting DUPLICATE leads for one number: concurrent inbound events
 // (the activity mirror + a form completion both fire via after()) each missed
 // the lookup and each called Lead.Capture — and Capture's own dedup follows
@@ -501,6 +515,7 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
     let leadId = await findLeadId(p.phone);
     // New inbound contact + auto-create on → create the lead, then attach.
     if (!leadId && p.direction === "inbound" && autoCreateLeads()) {
+      if (!plausiblePhone(p.phone)) return { ok: true };   // fake/typo number → not a real lead; don't queue it to death
       leadId = await createOrUpdateLead({ phone: p.phone, source: p.source || "WhatsApp", name: p.name });
       // A create that answered null is a FAILURE (Lead.Capture rejected, keys
       // broken), not "phone not in CRM" — treating it as ok silently dropped
@@ -543,6 +558,7 @@ async function tryChatActivity(p: ChatActivityInput): Promise<PushResult> {
     if (!leadId && p.handle) leadId = await findLeadIdByHandle(p.handle);
     // New inbound lead who shared a phone + auto-create on → create, then attach.
     if (!leadId && p.phone && p.direction === "inbound" && autoCreateLeads()) {
+      if (!plausiblePhone(p.phone)) return { ok: true };   // fake/typo number → not a real lead; don't queue it to death
       leadId = await createOrUpdateLead({ phone: p.phone, name: p.handle ?? undefined, source: p.source || p.channel });
       // Same rule as tryWaActivity: a null create is a retriable failure, not
       // "no lead" — silence here loses brand-new leads.

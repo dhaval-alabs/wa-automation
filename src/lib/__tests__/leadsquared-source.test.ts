@@ -1,5 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { pushWaActivity, syncLeadProfile } from "../leadsquared";
+import { pushWaActivity, syncLeadProfile, plausiblePhone } from "../leadsquared";
+
+// Fake/typo numbers that reach CRM auto-create (web-chat visitors type junk).
+// LeadSquared rejects them as invalid → the push retries to DEAD and reddens the
+// health card. plausiblePhone gates them so they're a clean no-op, not a queue.
+describe("plausiblePhone", () => {
+  it("rejects the junk that turned the sync queue red", () => {
+    expect(plausiblePhone("0000000000")).toBe(false);   // the real culprit
+    expect(plausiblePhone("1111111111")).toBe(false);
+    expect(plausiblePhone("12345")).toBe(false);          // too short
+    expect(plausiblePhone("0999999999")).toBe(false);     // national number leading 0
+    expect(plausiblePhone("")).toBe(false);
+    expect(plausiblePhone(null)).toBe(false);
+  });
+  it("accepts real numbers (with or without country code)", () => {
+    expect(plausiblePhone("9999730196")).toBe(true);
+    expect(plausiblePhone("919999730196")).toBe(true);
+    expect(plausiblePhone("+91 99997-30196")).toBe(true);
+  });
+});
 
 // Ad-origin attribution: a WhatsApp chat opened from a paid-ad tracked link
 // (Handle Hub [ref:CODE]) must create its CRM lead under that source's label
