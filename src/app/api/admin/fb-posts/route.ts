@@ -1,15 +1,16 @@
 import { NextResponse } from "next/server";
 import { listChannels } from "@/lib/channels";
 import { fetchFbPosts } from "@/lib/messenger";
-import { requireRoleAdmin } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
 
 // GET — recent Page posts for the rule post-picker. ?channelId=… selects a
-// specific connected Facebook Page; otherwise the first active one.
+// specific connected Facebook Page; otherwise the first active one. Read-only,
+// so any logged-in team member (not just admin role) can browse it.
 export async function GET(req: Request) {
-  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  if (!(await requireAdmin())) return NextResponse.json({ error: "Sign in required" }, { status: 403 });
   try {
     const channelId = new URL(req.url).searchParams.get("channelId");
     const pages = (await listChannels()).filter(c => c.kind === "messenger" && c.pageId);
