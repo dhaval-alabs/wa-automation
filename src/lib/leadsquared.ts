@@ -590,8 +590,9 @@ export async function pushIgActivity(p: {
   direction: "inbound" | "outbound";
   body: string;
   via?: "lead" | "bot" | "agent";
+  source?: string;                 // per-channel CRM lead source (defaults to "Instagram")
 }): Promise<void> {
-  return pushChatActivity({ phone: p.phone, handle: p.handle, direction: p.direction, body: p.body, via: p.via, channel: "Instagram" });
+  return pushChatActivity({ phone: p.phone, handle: p.handle, direction: p.direction, body: p.body, via: p.via, channel: "Instagram", source: p.source });
 }
 
 // ── CRM sync queue (wa_crm_sync, 0062) ────────────────────────────────────────
