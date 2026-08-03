@@ -8,7 +8,7 @@ import { drainFlowReminders } from "@/lib/flowengine";
 import { drainAdRules } from "@/lib/adrules";
 import { drainSequences, drainInactiveLeads } from "@/lib/sequences";
 import { drainAiFollowups } from "@/lib/followups";
-import { drainCrmSync, crmSyncStats } from "@/lib/leadsquared";
+import { drainCrmSync, crmSyncStats, flushCrmSessions } from "@/lib/leadsquared";
 import { drainHealthAlerts } from "@/lib/health";
 import { drainAbandonedCarts } from "@/lib/commerce";
 import { refreshDueUrlDocuments } from "@/lib/kb";
@@ -131,6 +131,14 @@ export async function POST(req: Request) {
       } catch (e) { console.error("[cron] crmsync", e); }
     }
 
+    // CRM session batching — combine each lead's buffered WhatsApp/chat messages
+    // into ONE LeadSquared activity once the conversation has gone quiet, instead
+    // of one timeline entry per message.
+    let crmSessions = { flushed: 0, deferred: 0 };
+    if (Date.now() - startedAt < DEADLINE) {
+      try { crmSessions = await flushCrmSessions(100, startedAt + DEADLINE); } catch (e) { console.error("[cron] crmsessions", e); }
+    }
+
     // Hourly health sweep — Meta token/webhook-subscription checks + CRM backlog;
     // WhatsApps NEW failures to the configured alert phone (state transitions only).
     let health = { checked: false, alerts: 0, failing: 0 };
@@ -141,7 +149,7 @@ export async function POST(req: Request) {
     // Housekeeping: prune expired dedup + login-throttle rows (unbounded growth).
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, crmSync, health });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, crmSync, crmSessions, health });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

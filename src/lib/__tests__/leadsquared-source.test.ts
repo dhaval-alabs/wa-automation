@@ -69,7 +69,9 @@ describe("pushWaActivity lead source attribution", () => {
     }));
     await pushWaActivity({ phone: "+919000000003", direction: "inbound", body: "hi", via: "lead", source: "ppc-whatsapp" });
     expect(calls.find(c => c.url.includes("Lead.Capture"))).toBeFalsy();   // source untouched
-    expect(calls.find(c => c.url.includes("ProspectActivity.svc/Create"))).toBeTruthy();
+    // The message itself is buffered (wa_crm_session, see
+    // leadsquared-session-batching.test.ts) and combined into one activity by
+    // flushCrmSessions — it no longer posts to LSQ directly here.
   });
 
   it("sends the 10-digit NATIONAL number so LSQ's +91 prefix doesn't duplicate", async () => {
