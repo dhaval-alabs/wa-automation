@@ -8745,7 +8745,7 @@ function HandleHubTab() {
       <div className="bg-brand-50/60 border border-brand-700/15 rounded-card p-4 text-[12px] text-ink-700 space-y-1.5">
         <p className="font-bold text-ink-900 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5 text-brand-700" /> How tracked links work</p>
         <p><b>1. Add a number, then name a source.</b> The source name is written to LeadSquared as the lead <b>Source</b> — so for your Google WhatsApp ads, name it exactly <span className="font-mono">ppc-whatsapp</span>.</p>
-        <p><b>2. Use its link on the ad.</b> Copy the generated <span className="font-mono">wa.me</span> link into your ad&apos;s &ldquo;Chat on WhatsApp&rdquo; button. The link hides a <span className="font-mono">[ref:…]</span> tag in the pre-filled message — it never reaches your chatbot or the customer.</p>
+        <p><b>2. Use its link on the ad.</b> Copy the generated <span className="font-mono">wa.me</span> link into your ad&apos;s &ldquo;Chat on WhatsApp&rdquo; button. The tracking code is invisible in the pre-filled message — the customer sees only your clean greeting, nothing bracketed.</p>
         <p><b>3. New leads are auto-tagged.</b> When someone messages from that link, the lead is created in the CRM with that Source. Organic chats stay the number&apos;s default; returning leads keep their original source.</p>
       </div>
 
