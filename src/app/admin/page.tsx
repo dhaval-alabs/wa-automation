@@ -8668,53 +8668,68 @@ function GrowthTab() {
 }
 
 // ── Tracked Links (Handle Hub) ─────────────────────────────────────────────────
-// Per-campaign WhatsApp entry points. Each source embeds a "[ref:CODE]" token in
-// the click-to-chat prefilled text; on the first inbound the webhook resolves it,
-// stamps the contact's origin AND creates the CRM lead under the source's LABEL
-// (so a paid-ad chat lands in LeadSquared as e.g. "ppc-whatsapp", not "WhatsApp").
-type HHSource = { id: string; label: string; refCode: string; kind: string; touches: number; link: string | null; qr: string | null };
+// Multiple WhatsApp numbers, each an "entry point" with its own set of sources.
+// Each source embeds a "[ref:CODE]" token in the click-to-chat prefilled text;
+// on the first inbound the webhook resolves it, stamps the contact's origin AND
+// creates the CRM lead under the source's LABEL (so a paid-ad chat lands in
+// LeadSquared as e.g. "ppc-whatsapp", not "WhatsApp").
+type HHSource = { id: string; entryPointId: string; label: string; refCode: string; kind: string; touches: number; link: string | null; qr: string | null };
+type HHEntryPoint = { id: string; label: string; number: string; handle: string; greeting: string; sources: HHSource[] };
 const HH_KINDS: [string, string][] = [["ad", "Paid ad"], ["link", "Link"], ["qr", "QR code"], ["bio", "Bio / profile"], ["poster", "Poster / offline"]];
+const EMPTY_HH_DRAFT = { label: "", number: "", handle: "", greeting: "" };
 
 function HandleHubTab() {
-  const [cfg, setCfg] = useState<{ number: string; greeting: string }>({ number: "", greeting: "" });
-  const [sources, setSources] = useState<HHSource[]>([]);
-  const [numDraft, setNumDraft] = useState("");
-  const [greetDraft, setGreetDraft] = useState("");
-  const [label, setLabel] = useState("");
-  const [kind, setKind] = useState("ad");
+  const [entryPoints, setEntryPoints] = useState<HHEntryPoint[]>([]);
+  const [newEp, setNewEp] = useState(EMPTY_HH_DRAFT);
+  const [editDraft, setEditDraft] = useState<Record<string, typeof EMPTY_HH_DRAFT>>({});
+  const [sourceDraft, setSourceDraft] = useState<Record<string, { label: string; kind: string }>>({});
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    fetch("/api/admin/handle-hub").then(r => r.json()).then(d => {
-      setCfg({ number: d.config?.number ?? "", greeting: d.config?.greeting ?? "" });
-      setNumDraft(d.config?.number ?? ""); setGreetDraft(d.config?.greeting ?? "");
-      setSources(d.sources ?? []);
-    }).catch(() => {});
+    fetch("/api/admin/handle-hub").then(r => r.json()).then(d => setEntryPoints(d.entryPoints ?? [])).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  async function saveConfig() {
+  async function addEntryPoint() {
+    const number = newEp.number.trim();
+    if (!number) { setMsg("Enter a WhatsApp number (digits only, with country code)."); return; }
     setBusy(true); setMsg(null);
     try {
-      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { number: numDraft, greeting: greetDraft } }) });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); setMsg(d.error || "Save failed"); } else load();
+      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entryPoint: newEp }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) setMsg(d.error || "Could not add this number"); else { setNewEp(EMPTY_HH_DRAFT); load(); }
     } finally { setBusy(false); }
   }
-  async function addSource() {
-    const l = label.trim();
+  async function saveEdit(id: string) {
+    const draft = editDraft[id]; if (!draft) return;
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entryPoint: { id, ...draft } }) });
+      if (!res.ok) { const d = await res.json().catch(() => ({})); setMsg(d.error || "Save failed"); }
+      else { setEditDraft(d => { const n = { ...d }; delete n[id]; return n; }); load(); }
+    } finally { setBusy(false); }
+  }
+  async function removeEntryPoint(ep: HHEntryPoint) {
+    if (!confirm(`Delete "${ep.label}"? This also deletes its ${ep.sources.length} tracked link(s) — new chats from them will no longer be attributed.`)) return;
+    await fetch(`/api/admin/handle-hub?entryPointId=${encodeURIComponent(ep.id)}`, { method: "DELETE" });
+    load();
+  }
+  async function addSource(entryPointId: string) {
+    const draft = sourceDraft[entryPointId] ?? { label: "", kind: "ad" };
+    const l = draft.label.trim();
     if (!l) { setMsg("Give the source a name (this becomes the CRM lead Source)."); return; }
     setBusy(true); setMsg(null);
     try {
-      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: l, kind }) });
+      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: { entryPointId, label: l, kind: draft.kind } }) });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) setMsg(d.error || "Could not create source"); else { setLabel(""); load(); }
+      if (!res.ok) setMsg(d.error || "Could not create source"); else { setSourceDraft(s => ({ ...s, [entryPointId]: { label: "", kind: draft.kind } })); load(); }
     } finally { setBusy(false); }
   }
-  async function remove(id: string) {
+  async function removeSource(id: string) {
     if (!confirm("Delete this tracked link? New chats from it will no longer be attributed.")) return;
-    await fetch(`/api/admin/handle-hub?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    await fetch(`/api/admin/handle-hub?sourceId=${encodeURIComponent(id)}`, { method: "DELETE" });
     load();
   }
   function copy(link: string, id: string) { navigator.clipboard.writeText(link); setCopied(id); setTimeout(() => setCopied(c => c === id ? null : c), 1500); }
@@ -8723,58 +8738,88 @@ function HandleHubTab() {
     <div className="max-w-3xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Link2 className="w-5 h-5" /> Tracked Links</h2>
-        <p className="text-sm text-slate-500">One WhatsApp link per campaign. Each carries a hidden tag so every chat it starts is attributed — and its new CRM leads land under the source name you choose.</p>
+        <p className="text-sm text-slate-500">One WhatsApp link per campaign. Each carries a hidden tag so every chat it starts is attributed — and its new CRM leads land under the source name you choose. Run this on as many WhatsApp numbers as you like.</p>
       </div>
 
       {/* How it works + the CRM-source promise */}
       <div className="bg-brand-50/60 border border-brand-700/15 rounded-card p-4 text-[12px] text-ink-700 space-y-1.5">
         <p className="font-bold text-ink-900 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5 text-brand-700" /> How tracked links work</p>
-        <p><b>1. Name the source.</b> The name you give it is written to LeadSquared as the lead <b>Source</b> — so for your Google WhatsApp ads, name it exactly <span className="font-mono">ppc-whatsapp</span>.</p>
-        <p><b>2. Use its link on the ad.</b> Copy the generated <span className="font-mono">wa.me</span> link into your Google ad&apos;s &ldquo;Chat on WhatsApp&rdquo; button. The link hides a <span className="font-mono">[ref:…]</span> tag in the pre-filled message.</p>
-        <p><b>3. New leads are auto-tagged.</b> When someone messages from that link, the lead is created in the CRM with that Source. Organic chats stay <span className="font-mono">WhatsApp</span>; returning leads keep their original source.</p>
+        <p><b>1. Add a number, then name a source.</b> The source name is written to LeadSquared as the lead <b>Source</b> — so for your Google WhatsApp ads, name it exactly <span className="font-mono">ppc-whatsapp</span>.</p>
+        <p><b>2. Use its link on the ad.</b> Copy the generated <span className="font-mono">wa.me</span> link into your ad&apos;s &ldquo;Chat on WhatsApp&rdquo; button. The link hides a <span className="font-mono">[ref:…]</span> tag in the pre-filled message — it never reaches your chatbot or the customer.</p>
+        <p><b>3. New leads are auto-tagged.</b> When someone messages from that link, the lead is created in the CRM with that Source. Organic chats stay the number&apos;s default; returning leads keep their original source.</p>
       </div>
 
-      {/* WhatsApp number — needed to build the wa.me links */}
+      {/* Add a number */}
       <div className="bg-white rounded-card border border-line p-4 space-y-2">
-        <p className="text-sm font-bold text-ink-900">WhatsApp number for the links</p>
-        <p className="text-[11px] text-ink-400">The number people land in when they tap a tracked link — your ad WhatsApp number (digits only, with country code, e.g. <span className="font-mono">9198…</span>).</p>
-        <div className="grid grid-cols-2 gap-2">
-          <input className={inp} placeholder="WhatsApp number (e.g. 9198…)" value={numDraft} onChange={e => setNumDraft(e.target.value.replace(/\D/g, ""))} />
-          <input className={inp} placeholder="Pre-filled greeting (optional)" value={greetDraft} onChange={e => setGreetDraft(e.target.value)} />
+        <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add a WhatsApp number</p>
+        <p className="text-[11px] text-ink-400">Each number gets its own set of tracked links — e.g. one entry for your PPC number, another for your organic number.</p>
+        <div className="grid grid-cols-3 gap-2">
+          <input className={inp} placeholder="Label, e.g. PPC WhatsApp" value={newEp.label} onChange={e => setNewEp({ ...newEp, label: e.target.value })} />
+          <input className={inp} placeholder="Number, e.g. 9198…" value={newEp.number} onChange={e => setNewEp({ ...newEp, number: e.target.value.replace(/\D/g, "") })} />
+          <input className={inp} placeholder="Pre-filled greeting (optional)" value={newEp.greeting} onChange={e => setNewEp({ ...newEp, greeting: e.target.value })} />
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={saveConfig} disabled={busy} className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save number"}</button>
-          {!cfg.number && <span className="text-[11px] text-amber-600 font-semibold">Set a number to generate links.</span>}
-        </div>
-      </div>
-
-      {/* Create a source */}
-      <div className="bg-white rounded-card border border-line p-4 space-y-2">
-        <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New tracked link</p>
-        <div className="grid grid-cols-[1fr_auto_auto] gap-2">
-          <input className={inp} placeholder="Source name → CRM Source (e.g. ppc-whatsapp)" value={label} onChange={e => setLabel(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addSource(); }} />
-          <select className={inp} value={kind} onChange={e => setKind(e.target.value)}>{HH_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-          <button onClick={addSource} disabled={busy} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Create</button>
-        </div>
-        <p className="text-[11px] text-ink-400">💡 The name is the exact CRM lead Source — keep it clean and match what your dashboard filters on.</p>
+        <button onClick={addEntryPoint} disabled={busy} className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Adding…" : "Add number"}</button>
       </div>
 
       {msg && <p className="text-xs text-red-500">{msg}</p>}
 
-      {/* Source list */}
-      {sources.map(s => (
-        <div key={s.id} className="bg-white rounded-card border border-line p-3 flex items-center gap-3">
-          {s.qr ? <img src={s.qr} alt="QR" className="w-16 h-16 rounded bg-white border border-line shrink-0" /> : <div className="w-16 h-16 rounded bg-canvas border border-line shrink-0 flex items-center justify-center text-ink-300"><Link2 className="w-5 h-5" /></div>}
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-ink-900 truncate flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-brand-700" /> {s.label} <span className="text-[10px] font-bold text-ink-400">· {HH_KINDS.find(k => k[0] === s.kind)?.[1] ?? s.kind} · {s.touches} chats</span></p>
-            <p className="text-[11px] text-ink-400 font-mono truncate">{s.link || "set the WhatsApp number above to generate this link"}</p>
+      {/* Per-number sections */}
+      {entryPoints.map(ep => {
+        const draft = editDraft[ep.id];
+        const src = sourceDraft[ep.id] ?? { label: "", kind: "ad" };
+        return (
+          <div key={ep.id} className="bg-white rounded-card border border-line p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              {draft ? (
+                <div className="grid grid-cols-3 gap-2 flex-1">
+                  <input className={inp} placeholder="Label" value={draft.label} onChange={e => setEditDraft(d => ({ ...d, [ep.id]: { ...draft, label: e.target.value } }))} />
+                  <input className={inp} placeholder="Number" value={draft.number} onChange={e => setEditDraft(d => ({ ...d, [ep.id]: { ...draft, number: e.target.value.replace(/\D/g, "") } }))} />
+                  <input className={inp} placeholder="Pre-filled greeting" value={draft.greeting} onChange={e => setEditDraft(d => ({ ...d, [ep.id]: { ...draft, greeting: e.target.value } }))} />
+                </div>
+              ) : (
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-ink-900 truncate">{ep.label}</p>
+                  <p className="text-[11px] text-ink-400 font-mono truncate">{ep.number} · &ldquo;{ep.greeting}&rdquo;</p>
+                </div>
+              )}
+              <div className="flex gap-1.5 shrink-0">
+                {draft ? (
+                  <>
+                    <button onClick={() => saveEdit(ep.id)} disabled={busy} className="px-2.5 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Save</button>
+                    <button onClick={() => setEditDraft(d => { const n = { ...d }; delete n[ep.id]; return n; })} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Cancel</button>
+                  </>
+                ) : (
+                  <button onClick={() => setEditDraft(d => ({ ...d, [ep.id]: { label: ep.label, number: ep.number, handle: ep.handle, greeting: ep.greeting } }))} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Edit</button>
+                )}
+                <button onClick={() => removeEntryPoint(ep)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+              </div>
+            </div>
+
+            {/* New tracked link for this number */}
+            <div className="grid grid-cols-[1fr_auto_auto] gap-2">
+              <input className={inp} placeholder="Source name → CRM Source (e.g. ppc-whatsapp)" value={src.label} onChange={e => setSourceDraft(s => ({ ...s, [ep.id]: { ...src, label: e.target.value } }))} onKeyDown={e => { if (e.key === "Enter") addSource(ep.id); }} />
+              <select className={inp} value={src.kind} onChange={e => setSourceDraft(s => ({ ...s, [ep.id]: { ...src, kind: e.target.value } }))}>{HH_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <button onClick={() => addSource(ep.id)} disabled={busy} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Create</button>
+            </div>
+
+            {/* Sources for this number */}
+            {ep.sources.map(s => (
+              <div key={s.id} className="border border-line rounded-control p-3 flex items-center gap-3">
+                {s.qr ? <img src={s.qr} alt="QR" className="w-16 h-16 rounded bg-white border border-line shrink-0" /> : <div className="w-16 h-16 rounded bg-canvas border border-line shrink-0 flex items-center justify-center text-ink-300"><Link2 className="w-5 h-5" /></div>}
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-ink-900 truncate flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-brand-700" /> {s.label} <span className="text-[10px] font-bold text-ink-400">· {HH_KINDS.find(k => k[0] === s.kind)?.[1] ?? s.kind} · {s.touches} chats</span></p>
+                  <p className="text-[11px] text-ink-400 font-mono truncate">{s.link || "—"}</p>
+                </div>
+                {s.link && <button onClick={() => copy(s.link!, s.id)} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === s.id ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Link</>}</button>}
+                {s.qr && <a href={s.qr} download={`qr-${s.label.replace(/[^a-z0-9]+/gi, "-")}.png`} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1"><Download className="w-3 h-3" /> QR</a>}
+                <button onClick={() => removeSource(s.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+              </div>
+            ))}
+            {!ep.sources.length && <p className="text-xs text-ink-400">No tracked links yet for this number — create one above.</p>}
           </div>
-          {s.link && <button onClick={() => copy(s.link!, s.id)} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === s.id ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Link</>}</button>}
-          {s.qr && <a href={s.qr} download={`qr-${s.label.replace(/[^a-z0-9]+/gi, "-")}.png`} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1"><Download className="w-3 h-3" /> QR</a>}
-          <button onClick={() => remove(s.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
-        </div>
-      ))}
-      {!sources.length && <p className="text-xs text-ink-400">No tracked links yet — create one above (name it <span className="font-mono">ppc-whatsapp</span> for your Google WhatsApp ads).</p>}
+        );
+      })}
+      {!entryPoints.length && <p className="text-xs text-ink-400">Add a WhatsApp number above to start creating tracked links (name a source <span className="font-mono">ppc-whatsapp</span> for your Google WhatsApp ads).</p>}
     </div>
   );
 }
