@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { listChannels, getChannel, saveChannel, deleteChannel, type Channel } from "@/lib/channels";
+import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, type Channel } from "@/lib/channels";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -45,8 +45,17 @@ export async function POST(req: Request) {
       token = existing.token;
     }
     if (!token) return NextResponse.json({ error: "Access token is required" }, { status: 400 });
+    // phoneId is hand-typed here (Embedded Signup, the other way to add a
+    // number, gets it straight from Meta's own callback) — verify it resolves
+    // with this token before persisting, so a typo/permission gap fails with a
+    // clear message now instead of surfacing later as silently-dropped inbound
+    // webhooks or a cryptic Graph error on the first send.
+    const verify = await verifyWhatsappPhoneId(body.phoneId!, token);
+    if (!verify.ok) {
+      return NextResponse.json({ error: `Couldn't verify this phone number with Meta: ${verify.error}. Check the phone number id and that this token has access to it.` }, { status: 400 });
+    }
     const saved = await saveChannel({ ...body, name: body.name!, phoneId: body.phoneId!, wabaId: body.wabaId!, token });
-    logActivity(await currentUser(), "channel.save", `${saved.name} (${saved.phoneId})`);
+    logActivity(await currentUser(), "channel.save", `${saved.name} (${saved.phoneId}${verify.displayPhone ? ` · ${verify.displayPhone}` : ""})`);
     return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) } });
   } catch (err) {
     return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0013_channels.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
