@@ -16,8 +16,13 @@
 // Flavor: "Instagram API with Instagram login" (business login). Sends go to
 // graph.instagram.com with an Instagram user access token carrying
 // instagram_business_manage_messages / instagram_business_manage_comments.
-// The IG professional account id (e.g. 17841436962872471) is the channel's
-// igUserId and matches entry.id on inbound webhooks.
+// The channel's igUserId must be the account's CANONICAL Instagram-Login id —
+// that's what Meta stamps as entry.id on inbound webhooks. It is NOT always
+// the same as the classic Facebook-Page-linked Instagram Business Account id;
+// sends silently accept either (Meta aliases them), so a mismatch only shows
+// up as inbound DMs/comments never arriving. channels.ts#resolveIgAccountId
+// asks Graph for the canonical id at channel-save time instead of trusting
+// whatever an admin pasted in.
 
 const GRAPH = `https://graph.instagram.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
 const WINDOW_MS = 24 * 60 * 60 * 1000;     // 24-hour standard messaging window
