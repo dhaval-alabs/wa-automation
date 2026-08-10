@@ -8704,7 +8704,7 @@ function GrowthTab() {
 // on the first inbound the webhook resolves it, stamps the contact's origin AND
 // creates the CRM lead under the source's LABEL (so a paid-ad chat lands in
 // LeadSquared as e.g. "ppc-whatsapp", not "WhatsApp").
-type HHSource = { id: string; entryPointId: string; label: string; refCode: string; kind: string; touches: number; link: string | null; qr: string | null };
+type HHSource = { id: string; entryPointId: string; label: string; refCode: string; kind: string; touches: number; link: string | null; bridge: string; qr: string | null };
 type HHEntryPoint = { id: string; label: string; number: string; handle: string; greeting: string; sources: HHSource[] };
 const HH_KINDS: [string, string][] = [["ad", "Paid ad"], ["link", "Link"], ["qr", "QR code"], ["bio", "Bio / profile"], ["poster", "Poster / offline"]];
 const EMPTY_HH_DRAFT = { label: "", number: "", handle: "", greeting: "" };
@@ -8777,6 +8777,7 @@ function HandleHubTab() {
         <p className="font-bold text-ink-900 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5 text-brand-700" /> How tracked links work</p>
         <p><b>1. Add a number, then name a source.</b> The source name is written to LeadSquared as the lead <b>Source</b> — so for your Google WhatsApp ads, name it exactly <span className="font-mono">ppc-whatsapp</span>.</p>
         <p><b>2. Use its link on the ad.</b> Copy the generated <span className="font-mono">wa.me</span> link into your ad&apos;s &ldquo;Chat on WhatsApp&rdquo; button. The tracking code is invisible in the pre-filled message — the customer sees only your clean greeting, nothing bracketed.</p>
+        <p><b>2b. For Google Ads, use the <span className="font-mono">Google</span> link instead.</b> Google requires the destination to be a page on your own domain and rejects an automatic bounce to <span className="font-mono">wa.me</span>, so that button copies a <span className="font-mono">/chat</span> link here that the customer taps through — the tracking code still rides along. (Call-only assets take a bare number and can&apos;t be tracked at all.)</p>
         <p><b>3. New leads are auto-tagged.</b> When someone messages from that link, the lead is created in the CRM with that Source. Organic chats stay the number&apos;s default; returning leads keep their original source.</p>
       </div>
 
@@ -8840,8 +8841,10 @@ function HandleHubTab() {
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-ink-900 truncate flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-brand-700" /> {s.label} <span className="text-[10px] font-bold text-ink-400">· {HH_KINDS.find(k => k[0] === s.kind)?.[1] ?? s.kind} · {s.touches} chats</span></p>
                   <p className="text-[11px] text-ink-400 font-mono truncate">{s.link || "—"}</p>
+                  <p className="text-[11px] text-ink-400 font-mono truncate" title="Use this on Google Ads — it must land on our own domain, not wa.me">↳ {s.bridge}</p>
                 </div>
                 {s.link && <button onClick={() => copy(s.link!, s.id)} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === s.id ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Link</>}</button>}
+                {s.link && <button onClick={() => copy(s.bridge, `${s.id}-bridge`)} title="Google Ads needs a destination on your own domain — copy this one for Google" className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === `${s.id}-bridge` ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Google</>}</button>}
                 {s.qr && <a href={s.qr} download={`qr-${s.label.replace(/[^a-z0-9]+/gi, "-")}.png`} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1"><Download className="w-3 h-3" /> QR</a>}
                 <button onClick={() => removeSource(s.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
               </div>

@@ -57,7 +57,13 @@ export async function createEntryPoint(p: { label?: string; number: string; hand
 export async function updateEntryPoint(id: string, p: { label?: string; number?: string; handle?: string; greeting?: string }): Promise<void> {
   const patch: Record<string, unknown> = {};
   if (p.label !== undefined) patch.label = p.label.trim().slice(0, 80);
-  if (p.number !== undefined) patch.number = p.number.replace(/\D/g, "");
+  // An edit that blanks the number would silently break every tracked link and
+  // ad landing page on it — reject rather than store an unusable entry point.
+  if (p.number !== undefined) {
+    const number = p.number.replace(/\D/g, "");
+    if (!number) throw new Error("A WhatsApp number is required");
+    patch.number = number;
+  }
   if (p.handle !== undefined) patch.handle = p.handle.replace(/^@+/, "").trim().slice(0, 60);
   if (p.greeting !== undefined) patch.greeting = (p.greeting || "").trim().slice(0, 300) || DEFAULT_GREETING;
   if (Object.keys(patch).length) await db().from("wa_handle_entry_points").update(patch).eq("id", id);
@@ -160,6 +166,66 @@ export function trackedLink(entryPoint: Pick<HandleEntryPoint, "number" | "handl
 
 export async function qrDataUrl(link: string): Promise<string> {
   return QRCode.toDataURL(link, { width: 320, margin: 1 });
+}
+
+// ── Bridge page (/chat) ──────────────────────────────────────────────────────
+// Some ad surfaces can't carry a wa.me link at all. Google Ads in particular
+// requires the destination to be a domain you own AND forbids auto-redirecting
+// off it, so pointing a final URL (or a 302) straight at wa.me risks
+// disapproval. The supported shape is: the ad lands on /chat?src=… on our own
+// domain and the CUSTOMER taps through to WhatsApp — which also lets the
+// tracked ref code ride along, so Google traffic is attributed properly
+// instead of being guessed at.
+//
+// `src` accepts either a source's ref code (canonical — survives a relabel) or
+// the slug of its label (readable inside an ad URL). Unknown or missing src
+// falls back to the first entry point with NO code: the chat still opens, just
+// unattributed, which beats a dead ad destination.
+const slugify = (s: string) => (s || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+export interface BridgeTarget {
+  entryPoint: HandleEntryPoint;
+  source: HandleSource | null;   // null → resolved nothing; link carries no ref code
+  link: string;
+}
+
+export async function resolveBridgeTarget(src: string): Promise<BridgeTarget | null> {
+  // Only entry points that can actually produce a link — a number blanked out
+  // by an edit must not become the fallback and break every ad landing here.
+  const entryPoints = (await listEntryPoints()).filter(e => e.number);
+  if (!entryPoints.length) return null;
+
+  let found: HandleSource | null = null;
+  const key = (src || "").trim();
+  if (key) {
+    found = await resolveRef(key);                     // ref code first — always unique
+    // Label slugs are a convenience for readable ad URLs (bridgeUrl itself
+    // hands out ref codes). Shape-guarded so a public request can't turn this
+    // into an arbitrary scan, and AMBIGUOUS matches resolve to nothing rather
+    // than silently picking whichever source was created most recently.
+    if (!found && /^[a-z0-9][a-z0-9-]{0,63}$/.test(slugify(key))) {
+      const want = slugify(key);
+      const hits = (await listSources()).filter(s => slugify(s.label) === want);
+      found = hits.length === 1 ? hits[0] : null;
+    }
+  }
+
+  // Bound to a const so the closure below narrows (a `let` would not).
+  const matched = found;
+  const own = matched ? entryPoints.find(e => e.id === matched.entryPointId) : undefined;
+  const entryPoint = own ?? entryPoints[0];
+  // Only carry the ref code when we're actually sending them to that source's
+  // OWN number. Falling back to another line with the code still attached would
+  // book the conversation in the CRM under a source it didn't come from.
+  const source = own ? matched : null;
+  const link = trackedLink(entryPoint, { refCode: source?.refCode ?? "" });
+  return link ? { entryPoint, source, link } : null;
+}
+
+// The public URL to hand to an ad platform for a given source. Ref code (not
+// the label slug) so the ad keeps working after the source is renamed.
+export function bridgeUrl(origin: string, source: Pick<HandleSource, "refCode">): string {
+  return `${origin.replace(/\/$/, "")}/chat?src=${encodeURIComponent(source.refCode)}`;
 }
 
 // ── Attribution (inbound) ─────────────────────────────────────────────────────

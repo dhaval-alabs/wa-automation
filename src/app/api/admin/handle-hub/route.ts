@@ -3,21 +3,40 @@ import { requireAdmin } from "@/lib/auth";
 import {
   listEntryPoints, createEntryPoint, updateEntryPoint, deleteEntryPoint,
   listSources, createSource, deleteSource,
-  trackedLink, qrDataUrl, type HandleEntryPoint,
+  trackedLink, bridgeUrl, qrDataUrl, type HandleEntryPoint,
 } from "@/lib/handlehub";
+import { siteUrl } from "@/lib/links";
 
 export const dynamic = "force-dynamic";
 
+// The origin the admin is actually browsing, so the /chat URL they copy into an
+// ad is always right. Preferred over NEXT_PUBLIC_SITE_URL, which defaults to
+// localhost and would silently hand out a dead link if it's unset in the
+// deployment. Falls back to the env value when there's no host header.
+function originFrom(req: Request): string {
+  // A configured production URL wins — it's the canonical domain, whereas the
+  // request host on a Vercel preview is a *.vercel.app origin sitting behind
+  // Vercel Auth, which would be useless pasted into an ad.
+  const configured = siteUrl();
+  if (configured && !/localhost|127\.0\.0\.1/.test(configured)) return configured;
+  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
+  if (!host) return configured;
+  const proto = req.headers.get("x-forwarded-proto") || (/^(localhost|127\.0\.0\.1)(:|$)/.test(host) ? "http" : "https");
+  return `${proto}://${host}`;
+}
+
 // GET — every entry point (WhatsApp number) with its sources, each carrying a
 // tracked link + QR.
-export async function GET() {
+export async function GET(req: Request) {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const [entryPoints, sources] = await Promise.all([listEntryPoints(), listSources()]);
   const withEntryPoints = await Promise.all(entryPoints.map(async ep => {
     const own = sources.filter(s => s.entryPointId === ep.id);
     const withLinks = await Promise.all(own.map(async s => {
       const link = trackedLink(ep, s);
-      return { ...s, link, qr: link ? await qrDataUrl(link).catch(() => null) : null };
+      // `bridge` is the on-our-domain URL to give ad platforms that reject an
+      // off-domain destination (Google Ads); `link` is the direct wa.me one.
+      return { ...s, link, bridge: bridgeUrl(originFrom(req), s), qr: link ? await qrDataUrl(link).catch(() => null) : null };
     }));
     return { ...ep, sources: withLinks };
   }));
@@ -53,7 +72,7 @@ export async function POST(req: Request) {
       if (!ep) return NextResponse.json({ error: "That WhatsApp number no longer exists." }, { status: 404 });
       const source = await createSource({ entryPointId, label, kind: body.source.kind });
       const link = trackedLink(ep, source);
-      return NextResponse.json({ success: true, source: { ...source, link, qr: link ? await qrDataUrl(link).catch(() => null) : null } });
+      return NextResponse.json({ success: true, source: { ...source, link, bridge: bridgeUrl(originFrom(req), source), qr: link ? await qrDataUrl(link).catch(() => null) : null } });
     } catch (err) {
       return NextResponse.json({ error: err instanceof Error ? err.message : "Could not create source" }, { status: 400 });
     }
