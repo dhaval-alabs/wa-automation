@@ -8706,7 +8706,7 @@ function GrowthTab() {
 // LeadSquared as e.g. "ppc-whatsapp", not "WhatsApp").
 type HHSource = { id: string; entryPointId: string; label: string; refCode: string; kind: string; touches: number; link: string | null; bridge: string; qr: string | null };
 type HHEntryPoint = { id: string; label: string; number: string; handle: string; greeting: string; sources: HHSource[] };
-const HH_KINDS: [string, string][] = [["ad", "Paid ad"], ["link", "Link"], ["qr", "QR code"], ["bio", "Bio / profile"], ["poster", "Poster / offline"]];
+const HH_KINDS: [string, string][] = [["ad", "Paid ad"], ["listing", "Listing / Maps"], ["link", "Link"], ["qr", "QR code"], ["bio", "Bio / profile"], ["poster", "Poster / offline"]];
 const EMPTY_HH_DRAFT = { label: "", number: "", handle: "", greeting: "" };
 
 function HandleHubTab() {
