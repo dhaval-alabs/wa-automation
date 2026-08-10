@@ -13,14 +13,15 @@ export const dynamic = "force-dynamic";
 // ad is always right. Preferred over NEXT_PUBLIC_SITE_URL, which defaults to
 // localhost and would silently hand out a dead link if it's unset in the
 // deployment. Falls back to the env value when there's no host header.
+// The host the admin is actually browsing is the one link they can trust: it's
+// live by definition, and it can't be a stale or placeholder value. Preferring
+// NEXT_PUBLIC_SITE_URL here was a mistake — it was set to a
+// "your-deployed-url.vercel.app" placeholder in the deployment and this handed
+// that straight out to be pasted into Google Ads. The env var is now only a
+// fallback for when there's no host header at all.
 function originFrom(req: Request): string {
-  // A configured production URL wins — it's the canonical domain, whereas the
-  // request host on a Vercel preview is a *.vercel.app origin sitting behind
-  // Vercel Auth, which would be useless pasted into an ad.
-  const configured = siteUrl();
-  if (configured && !/localhost|127\.0\.0\.1/.test(configured)) return configured;
   const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
-  if (!host) return configured;
+  if (!host) return siteUrl();
   const proto = req.headers.get("x-forwarded-proto") || (/^(localhost|127\.0\.0\.1)(:|$)/.test(host) ? "http" : "https");
   return `${proto}://${host}`;
 }

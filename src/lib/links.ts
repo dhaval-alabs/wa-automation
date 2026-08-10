@@ -22,6 +22,19 @@ export function siteUrl(): string {
   return (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(/\/$/, "");
 }
 
+// NEXT_PUBLIC_SITE_URL is routinely left at a copied-from-.env.example
+// placeholder ("your-deployed-url.vercel.app") or at the localhost default.
+// That is harmless for a redirect fallback but NOT for anything that bakes the
+// URL in permanently — a template's URL button is submitted to Meta and
+// approved once, so a dead domain there can't be corrected without
+// resubmitting. Callers in that position should refuse rather than proceed.
+export function siteUrlUsable(): boolean {
+  const u = siteUrl();
+  if (/localhost|127\.0\.0\.1/.test(u)) return false;
+  if (/your-[a-z-]*(url|broadcaster|domain|app)|example\.com|changeme/i.test(u)) return false;
+  return /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}/i.test(u);
+}
+
 // ── Template meta ─────────────────────────────────────────────────────────────
 
 export async function setTemplateMeta(templateName: string, meta: { clickTracking: boolean; trackedUrls: TrackedUrl[] }): Promise<void> {

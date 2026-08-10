@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { fetchTemplates, createTemplate, deleteTemplate, type CreateTemplateInput, type TemplateButton } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
-import { setTemplateMeta, siteUrl, type TrackedUrl } from "@/lib/links";
+import { setTemplateMeta, siteUrl, siteUrlUsable, type TrackedUrl } from "@/lib/links";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 
@@ -39,6 +39,13 @@ export async function POST(req: Request) {
   // unique /r/<code> per recipient and passes it as the button's URL suffix.
   const trackedUrls: TrackedUrl[] = [];
   if (body.clickTracking && buttons?.length) {
+    // Meta approves the button URL once and it can't be edited afterwards, so a
+    // placeholder/localhost NEXT_PUBLIC_SITE_URL would permanently ship a dead
+    // link to every recipient. Refuse now — the admin can fix the env and
+    // resubmit, which is far cheaper than a re-approval.
+    if (!siteUrlUsable()) {
+      return NextResponse.json({ error: `Click tracking can't be enabled: NEXT_PUBLIC_SITE_URL is "${siteUrl()}", which isn't a real public URL. Meta bakes the tracked link into the approved template permanently, so set it to your live domain first, then resubmit.` }, { status: 400 });
+    }
     const site = siteUrl();
     buttons = buttons.map((b, i) => {
       if (b.type !== "URL" || !b.url.trim() || /\{\{1\}\}/.test(b.url)) return b;
