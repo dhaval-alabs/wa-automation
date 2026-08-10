@@ -23,6 +23,10 @@ export interface HandleEntryPoint {
 }
 export interface HandleSource {
   id: string; entryPointId: string; label: string; refCode: string; kind: string;
+  // Optional prefilled text just for this source — empty falls back to the
+  // entry point's greeting. Needed for Google Ads Message assets, where each
+  // campaign supplies its own starter message on the same number (0067).
+  message: string;
   touches: number; lastTouchAt: string | null; createdAt: string;
 }
 const DEFAULT_GREETING = "Hi! I'd like to know more.";
@@ -78,7 +82,8 @@ export async function deleteEntryPoint(id: string): Promise<void> {
 function mapSource(r: Record<string, unknown>): HandleSource {
   return {
     id: r.id as string, entryPointId: (r.entry_point_id as string) ?? "", label: (r.label as string) ?? "",
-    refCode: (r.ref_code as string) ?? "", kind: (r.kind as string) ?? "link", touches: (r.touches as number) ?? 0,
+    refCode: (r.ref_code as string) ?? "", kind: (r.kind as string) ?? "link",
+    message: (r.message as string | null) ?? "", touches: (r.touches as number) ?? 0,
     lastTouchAt: (r.last_touch_at as string | null) ?? null, createdAt: r.created_at as string,
   };
 }
@@ -90,15 +95,41 @@ export async function listSources(): Promise<HandleSource[]> {
 
 const genCode = () => Math.random().toString(36).slice(2, 9);   // 7-char base36
 
-export async function createSource(p: { entryPointId: string; label: string; kind?: string }): Promise<HandleSource> {
+export async function createSource(p: { entryPointId: string; label: string; kind?: string; message?: string }): Promise<HandleSource> {
   if (!p.entryPointId) throw new Error("Pick which WhatsApp number this tracked link should use");
   const label = (p.label || "").trim().slice(0, 80) || "Untitled source";
   const kind = (p.kind || "link").trim().slice(0, 20);
+  const message = (p.message || "").trim().slice(0, 300);
   for (let i = 0; i < 6; i++) {
-    const ins = await db().from("wa_handle_sources").insert({ entry_point_id: p.entryPointId, label, ref_code: genCode(), kind }).select().single();
+    const row: Record<string, unknown> = { entry_point_id: p.entryPointId, label, ref_code: genCode(), kind };
+    if (message) row.message = message;
+    let ins = await db().from("wa_handle_sources").insert(row).select().single();
+    // Pre-migration safety: keep saving (without the per-source text) until
+    // 0067 is applied, rather than failing every source create.
+    if (ins.error && (ins.error.code === "42703" || ins.error.code === "PGRST204") && "message" in row) {
+      delete row.message;
+      ins = await db().from("wa_handle_sources").insert(row).select().single();
+    }
     if (!ins.error && ins.data) return mapSource(ins.data as Record<string, unknown>);
   }
   throw new Error("Could not allocate a unique ref code");
+}
+
+// Edit a source in place — the ref code must survive, because it's already
+// live inside ads and links that are out in the world.
+export async function updateSource(id: string, p: { label?: string; kind?: string; message?: string }): Promise<void> {
+  const patch: Record<string, unknown> = {};
+  if (p.label !== undefined) patch.label = p.label.trim().slice(0, 80) || "Untitled source";
+  if (p.kind !== undefined) patch.kind = p.kind.trim().slice(0, 20);
+  if (p.message !== undefined) patch.message = p.message.trim().slice(0, 300) || null;
+  if (!Object.keys(patch).length) return;
+  const { error } = await db().from("wa_handle_sources").update(patch).eq("id", id);
+  if (error && (error.code === "42703" || error.code === "PGRST204") && "message" in patch) {
+    delete patch.message;
+    if (Object.keys(patch).length) await db().from("wa_handle_sources").update(patch).eq("id", id);
+    throw new Error("Saved, but the starter message needs migration 0067_handle_source_message.sql");
+  }
+  if (error) throw error;
 }
 
 export async function deleteSource(id: string): Promise<void> {
@@ -158,10 +189,27 @@ function stripInvisibleRef(text: string): string {
 }
 
 // ── Tracked link + QR ────────────────────────────────────────────────────────
-export function trackedLink(entryPoint: Pick<HandleEntryPoint, "number" | "handle" | "greeting">, source: Pick<HandleSource, "refCode">): string | null {
+// The exact prefilled text a source sends: its own message when set, else the
+// entry point's greeting, with the invisible ref code appended.
+//
+// This is also what goes in a Google Ads "Message asset" starter-message box.
+// Those assets take a phone number and a message and nothing else — no URL — so
+// the message is the ONLY place a tracking code can live. parseRef finds the
+// code anywhere in the text, so trailing it is fine.
+export function starterMessage(
+  entryPoint: Pick<HandleEntryPoint, "greeting">,
+  source: Pick<HandleSource, "refCode"> & { message?: string | null },
+): string {
+  const body = (source.message || "").trim() || entryPoint.greeting;
+  return `${body}${encodeInvisibleRef(source.refCode)}`;
+}
+
+export function trackedLink(
+  entryPoint: Pick<HandleEntryPoint, "number" | "handle" | "greeting">,
+  source: Pick<HandleSource, "refCode"> & { message?: string | null },
+): string | null {
   if (!entryPoint.number) return null;
-  const text = `${entryPoint.greeting}${encodeInvisibleRef(source.refCode)}`;
-  return `https://wa.me/${entryPoint.number}?text=${encodeURIComponent(text)}`;
+  return `https://wa.me/${entryPoint.number}?text=${encodeURIComponent(starterMessage(entryPoint, source))}`;
 }
 
 export async function qrDataUrl(link: string): Promise<string> {

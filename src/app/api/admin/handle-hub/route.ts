@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import {
   listEntryPoints, createEntryPoint, updateEntryPoint, deleteEntryPoint,
-  listSources, createSource, deleteSource,
-  trackedLink, bridgeUrl, qrDataUrl, type HandleEntryPoint,
+  listSources, createSource, updateSource, deleteSource,
+  trackedLink, bridgeUrl, starterMessage, qrDataUrl, type HandleEntryPoint,
 } from "@/lib/handlehub";
 import { siteUrl } from "@/lib/links";
 
@@ -36,19 +36,21 @@ export async function GET(req: Request) {
     const withLinks = await Promise.all(own.map(async s => {
       const link = trackedLink(ep, s);
       // `bridge` is the on-our-domain URL to give ad platforms that reject an
-      // off-domain destination (Google Ads); `link` is the direct wa.me one.
-      return { ...s, link, bridge: bridgeUrl(originFrom(req), s), qr: link ? await qrDataUrl(link).catch(() => null) : null };
+      // off-domain destination (Google Ads final URLs); `link` is the direct
+      // wa.me one; `starter` is the raw prefilled text, for Google Ads Message
+      // assets which take a number + message and no URL at all.
+      return { ...s, link, bridge: bridgeUrl(originFrom(req), s), starter: starterMessage(ep, s), qr: link ? await qrDataUrl(link).catch(() => null) : null };
     }));
     return { ...ep, sources: withLinks };
   }));
   return NextResponse.json({ entryPoints: withEntryPoints });
 }
 
-// POST — create/update an entry point ({ entryPoint: {...} }) OR create a
-// source ({ source: { entryPointId, label, kind } }).
+// POST — create/update an entry point ({ entryPoint: {...} }) OR create/update
+// a source ({ source: { id?, entryPointId, label, kind, message } }).
 export async function POST(req: Request) {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  let body: { entryPoint?: Partial<HandleEntryPoint> & { id?: string }; source?: { entryPointId?: string; label?: string; kind?: string } };
+  let body: { entryPoint?: Partial<HandleEntryPoint> & { id?: string }; source?: { id?: string; entryPointId?: string; label?: string; kind?: string; message?: string } };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   if (body.entryPoint) {
@@ -63,6 +65,16 @@ export async function POST(req: Request) {
   }
 
   if (body.source) {
+    // Editing an existing source keeps its ref code — that code is already
+    // live inside ads and links we can't reach out and change.
+    if (body.source.id) {
+      try {
+        await updateSource(body.source.id, { label: body.source.label, kind: body.source.kind, message: body.source.message });
+      } catch (err) {
+        return NextResponse.json({ error: err instanceof Error ? err.message : "Save failed" }, { status: 400 });
+      }
+      return NextResponse.json({ success: true });
+    }
     const entryPointId = (body.source.entryPointId ?? "").trim();
     const label = (body.source.label ?? "").trim();
     if (!entryPointId) return NextResponse.json({ error: "Pick which WhatsApp number this tracked link should use." }, { status: 400 });
@@ -71,9 +83,9 @@ export async function POST(req: Request) {
       const entryPoints = await listEntryPoints();
       const ep = entryPoints.find(e => e.id === entryPointId);
       if (!ep) return NextResponse.json({ error: "That WhatsApp number no longer exists." }, { status: 404 });
-      const source = await createSource({ entryPointId, label, kind: body.source.kind });
+      const source = await createSource({ entryPointId, label, kind: body.source.kind, message: body.source.message });
       const link = trackedLink(ep, source);
-      return NextResponse.json({ success: true, source: { ...source, link, bridge: bridgeUrl(originFrom(req), source), qr: link ? await qrDataUrl(link).catch(() => null) : null } });
+      return NextResponse.json({ success: true, source: { ...source, link, bridge: bridgeUrl(originFrom(req), source), starter: starterMessage(ep, source), qr: link ? await qrDataUrl(link).catch(() => null) : null } });
     } catch (err) {
       return NextResponse.json({ error: err instanceof Error ? err.message : "Could not create source" }, { status: 400 });
     }

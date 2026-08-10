@@ -27,7 +27,7 @@ vi.mock("../supabase", () => ({
   }),
 }));
 
-import { parseRef, stripRef, trackedLink, resolveBridgeTarget, bridgeUrl, REF_RE } from "../handlehub";
+import { parseRef, stripRef, trackedLink, resolveBridgeTarget, bridgeUrl, starterMessage, REF_RE } from "../handlehub";
 
 // Handle Hub attribution loop, current format: a tracked link embeds its ref
 // code as INVISIBLE zero-width characters after the greeting — the customer's
@@ -80,6 +80,48 @@ describe("Handle Hub — invisible ref encoding", () => {
     expect(parseRef("[ref:ab]")).toBeNull();
     expect(parseRef("[ref:abcdef0123456789xyz]")).toBeNull();
     expect(REF_RE.test("[ref:abcd]")).toBe(true);
+  });
+});
+
+// Google Ads "Message assets" take a phone number and a starter message and
+// nothing else — no URL — so the tracking code has to travel inside the message
+// itself. This is the text pasted into that box.
+describe("Handle Hub — starter message (Google Ads Message asset)", () => {
+  const EP = { number: "919555525908", handle: "", greeting: "Hi! I'd like to know more." };
+  const GOOGLE_TEXT = "Hi, I found your course on Google. Can you please share more details about your Data Science / Analytics / AI program?";
+  const visible = (s: string) => s.replace(/[\u200B\u200C\u200D]/g, "");
+
+  it("uses the source's own message when set, so each campaign keeps its wording", () => {
+    const m = starterMessage(EP, { refCode: "g00gle1", message: GOOGLE_TEXT });
+    expect(visible(m)).toBe(GOOGLE_TEXT);      // reads exactly as typed…
+    expect(parseRef(m)).toBe("g00gle1");        // …and still carries the code
+  });
+
+  it("falls back to the entry point greeting when the source has no message of its own", () => {
+    expect(visible(starterMessage(EP, { refCode: "abc1234" }))).toBe("Hi! I'd like to know more.");
+    expect(visible(starterMessage(EP, { refCode: "abc1234", message: "   " }))).toBe("Hi! I'd like to know more.");
+    expect(visible(starterMessage(EP, { refCode: "abc1234", message: null }))).toBe("Hi! I'd like to know more.");
+  });
+
+  it("survives the round trip the customer's message actually takes", () => {
+    // Google prefills it → customer sends it verbatim → webhook decodes+strips.
+    const sent = starterMessage(EP, { refCode: "k7m2q9", message: GOOGLE_TEXT });
+    expect(parseRef(sent)).toBe("k7m2q9");
+    expect(stripRef(sent)).toBe(GOOGLE_TEXT);
+  });
+
+  it("two campaigns on the SAME number stay distinguishable", () => {
+    const noida = starterMessage(EP, { refCode: "noida11", message: GOOGLE_TEXT });
+    const blr = starterMessage(EP, { refCode: "blr2222", message: GOOGLE_TEXT });
+    expect(visible(noida)).toBe(visible(blr));   // identical to the reader…
+    expect(parseRef(noida)).toBe("noida11");     // …different to us
+    expect(parseRef(blr)).toBe("blr2222");
+  });
+
+  it("trackedLink is built from the same text, so link and Message asset agree", () => {
+    const link = trackedLink(EP, { refCode: "g00gle1", message: GOOGLE_TEXT })!;
+    const prefilled = decodeURIComponent(link.split("text=")[1]);
+    expect(prefilled).toBe(starterMessage(EP, { refCode: "g00gle1", message: GOOGLE_TEXT }));
   });
 });
 
