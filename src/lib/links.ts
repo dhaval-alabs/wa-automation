@@ -28,11 +28,27 @@ export function siteUrl(): string {
 // URL in permanently — a template's URL button is submitted to Meta and
 // approved once, so a dead domain there can't be corrected without
 // resubmitting. Callers in that position should refuse rather than proceed.
-export function siteUrlUsable(): boolean {
-  const u = siteUrl();
+export function usableOrigin(u: string): boolean {
+  if (!u) return false;
   if (/localhost|127\.0\.0\.1/.test(u)) return false;
   if (/your-[a-z-]*(url|broadcaster|domain|app)|example\.com|changeme/i.test(u)) return false;
   return /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}/i.test(u);
+}
+
+export function siteUrlUsable(): boolean {
+  return usableOrigin(siteUrl());
+}
+
+// Origin to bake into a template's tracked button URL. The configured value
+// wins when it's real (it's the deliberate, canonical choice), but a stale or
+// placeholder NEXT_PUBLIC_SITE_URL shouldn't block anyone — the host the admin
+// is submitting from is a perfectly good answer, and it can't be a placeholder.
+// Returns null when neither is usable, so the caller refuses rather than baking
+// a dead link into a template Meta approves permanently.
+export function trackingOrigin(requestOrigin?: string | null): string | null {
+  if (siteUrlUsable()) return siteUrl();
+  const req = (requestOrigin ?? "").replace(/\/$/, "");
+  return usableOrigin(req) ? req : null;
 }
 
 // ── Template meta ─────────────────────────────────────────────────────────────

@@ -1187,6 +1187,19 @@ function startsNewDay(messages: { createdAt: string }[], i: number): boolean {
 
 // Turn bare URLs in a plain-text message into clickable links, and let long ones
 // wrap instead of overflowing the bubble. Everything else renders verbatim.
+// Origin a tracked template button will actually point at. Mirrors
+// links.ts#trackingOrigin: the configured site URL when it's a real public
+// address, otherwise the host we're being served from — so a stale or
+// placeholder NEXT_PUBLIC_SITE_URL never gets shown to the admin as fact.
+function trackingPreviewOrigin(): string {
+  const configured = (process.env.NEXT_PUBLIC_SITE_URL || "").replace(/\/$/, "");
+  const real = configured
+    && !/localhost|127\.0\.0\.1/.test(configured)
+    && !/your-[a-z-]*(url|broadcaster|domain|app)|example\.com|changeme/i.test(configured);
+  if (real) return configured;
+  return typeof window === "undefined" ? "https://your-domain" : window.location.origin;
+}
+
 const URL_RE = /(https?:\/\/[^\s]+)/g;
 function linkify(text: string) {
   const parts = text.split(URL_RE);
@@ -2509,7 +2522,10 @@ function TemplatesTab() {
                     <span className="text-xs font-bold text-brand-700 flex items-center gap-1"><MousePointerClick className="w-3.5 h-3.5" />Enable Click Tracking</span>
                   </label>
                   <p className="text-[11px] text-brand-700">
-                    To track clicks we send users a link of the format {(process.env.NEXT_PUBLIC_SITE_URL || "https://your-domain").replace(/\/$/, "")}/r/xxxx which redirects to your URL on click. Click stats show on the campaign dashboard.
+                    {/* Show the origin that will ACTUALLY be baked in — the
+                        configured value when it's real, else this host — rather
+                        than echoing a placeholder NEXT_PUBLIC_SITE_URL. */}
+                    To track clicks we send users a link of the format {trackingPreviewOrigin()}/r/xxxx which redirects to your URL on click. Click stats show on the campaign dashboard.
                   </p>
                 </div>
               )}

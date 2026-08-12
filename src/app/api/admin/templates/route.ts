@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { fetchTemplates, createTemplate, deleteTemplate, type CreateTemplateInput, type TemplateButton } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
-import { setTemplateMeta, siteUrl, siteUrlUsable, type TrackedUrl } from "@/lib/links";
+import { setTemplateMeta, siteUrl, trackingOrigin, type TrackedUrl } from "@/lib/links";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 
@@ -40,13 +40,17 @@ export async function POST(req: Request) {
   const trackedUrls: TrackedUrl[] = [];
   if (body.clickTracking && buttons?.length) {
     // Meta approves the button URL once and it can't be edited afterwards, so a
-    // placeholder/localhost NEXT_PUBLIC_SITE_URL would permanently ship a dead
-    // link to every recipient. Refuse now — the admin can fix the env and
-    // resubmit, which is far cheaper than a re-approval.
-    if (!siteUrlUsable()) {
-      return NextResponse.json({ error: `Click tracking can't be enabled: NEXT_PUBLIC_SITE_URL is "${siteUrl()}", which isn't a real public URL. Meta bakes the tracked link into the approved template permanently, so set it to your live domain first, then resubmit.` }, { status: 400 });
+    // dead origin would permanently ship a broken link to every recipient.
+    // Prefer the configured site URL, fall back to the host this request came
+    // from, and only refuse when neither is a real public address.
+    const reqOrigin = (() => {
+      const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
+      return host ? `${req.headers.get("x-forwarded-proto") || "https"}://${host}` : null;
+    })();
+    const site = trackingOrigin(reqOrigin);
+    if (!site) {
+      return NextResponse.json({ error: `Click tracking can't be enabled: no real public URL available (NEXT_PUBLIC_SITE_URL is "${siteUrl()}"). Meta bakes the tracked link into the approved template permanently, so set NEXT_PUBLIC_SITE_URL to your live domain, then resubmit.` }, { status: 400 });
     }
-    const site = siteUrl();
     buttons = buttons.map((b, i) => {
       if (b.type !== "URL" || !b.url.trim() || /\{\{1\}\}/.test(b.url)) return b;
       trackedUrls.push({ index: i, url: b.url.trim() });
