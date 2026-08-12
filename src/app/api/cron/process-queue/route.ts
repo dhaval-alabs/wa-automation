@@ -10,6 +10,7 @@ import { drainSequences, drainInactiveLeads } from "@/lib/sequences";
 import { drainAiFollowups } from "@/lib/followups";
 import { drainCrmSync, crmSyncStats, flushCrmSessions } from "@/lib/leadsquared";
 import { drainHealthAlerts } from "@/lib/health";
+import { drainEscalationSweep } from "@/lib/escalations";
 import { drainAbandonedCarts } from "@/lib/commerce";
 import { refreshDueUrlDocuments } from "@/lib/kb";
 import { respondToConversation } from "@/lib/assistant";
@@ -146,10 +147,18 @@ export async function POST(req: Request) {
       try { health = await drainHealthAlerts(); } catch (e) { console.error("[cron] health", e); }
     }
 
+    // Monthly inbox hygiene — chats left escalated for 30+ days go back to
+    // active with the bot re-enabled, so the Escalated queue reflects what
+    // actually needs a human. Self-throttled to ~once every 30 days.
+    let escalationSweep = { ran: false, reset: 0 };
+    if (Date.now() - startedAt < DEADLINE) {
+      try { escalationSweep = await drainEscalationSweep(); } catch (e) { console.error("[cron] escalationsweep", e); }
+    }
+
     // Housekeeping: prune expired dedup + login-throttle rows (unbounded growth).
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, crmSync, crmSessions, health });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, crmSync, crmSessions, health, escalationSweep });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

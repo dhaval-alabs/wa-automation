@@ -605,7 +605,14 @@ export async function escalateConversation(conversationId: string): Promise<void
   // recurring "bot keeps going silent" regression: it fired on the AI reply cap and
   // on any handoff/complaint, permanently muting the bot. The bot now stays on
   // until a human actually takes over (an inbox/CRM reply or the manual toggle).
-  await db().from("wa_conversations").update({ status: "escalated", needs_reply: true }).eq("id", conversationId).then(() => {}, () => {});
+  // escalated_at (0068) lets the monthly sweep age these out; isolated retry so
+  // a pre-migration DB can never break an escalation.
+  const { error } = await db().from("wa_conversations")
+    .update({ status: "escalated", needs_reply: true, escalated_at: new Date().toISOString() })
+    .eq("id", conversationId);
+  if (error && (error.code === "42703" || error.code === "PGRST204")) {
+    await db().from("wa_conversations").update({ status: "escalated", needs_reply: true }).eq("id", conversationId).then(() => {}, () => {});
+  }
 }
 
 // Find-or-create by phone. Keeps the latest name if provided; stamps the
@@ -944,7 +951,41 @@ export async function pruneEphemeral(): Promise<{ dedup: number; loginAttempts: 
 }
 
 export async function setConversationStatus(id: string, status: ConvStatus): Promise<void> {
-  await db().from("wa_conversations").update({ status }).eq("id", id);
+  // Stamp when the chat entered escalation (and clear it on the way out) so the
+  // monthly sweep can tell a fresh handoff from a forgotten one (0068).
+  const patch: Record<string, unknown> = { status, escalated_at: status === "escalated" ? new Date().toISOString() : null };
+  const { error } = await db().from("wa_conversations").update(patch).eq("id", id);
+  // Pre-migration safety: never let a missing column block an agent from
+  // changing a chat's status.
+  if (error && (error.code === "42703" || error.code === "PGRST204")) {
+    await db().from("wa_conversations").update({ status }).eq("id", id);
+  }
+}
+
+// Bulk-reset conversations that have sat escalated past `olderThanDays` back to
+// active, turning the bot on again so they don't leave the escalated queue only
+// to sit silent (nobody watching, AI muted). Returns what it changed so the
+// caller can report and audit it.
+//
+// Rows with a NULL escalated_at are deliberately skipped: age is unknown, and
+// resetting a chat we can't date is worse than leaving it queued. Migration 0068
+// backfills existing rows so this only affects pre-migration stragglers.
+export async function resetStaleEscalations(olderThanDays: number, limit = 500): Promise<{ id: string; phone: string; name: string }[]> {
+  const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60_000).toISOString();
+  const { data: due, error: findErr } = await db().from("wa_conversations")
+    .select("id, phone, name")
+    .eq("status", "escalated")
+    .lt("escalated_at", cutoff)
+    .limit(limit);
+  if (findErr || !due?.length) return [];
+  const ids = (due as Record<string, unknown>[]).map(r => r.id as string);
+  const { error: updErr } = await db().from("wa_conversations")
+    .update({ status: "active", bot_enabled: true, escalated_at: null })
+    .in("id", ids);
+  if (updErr) throw updErr;
+  return (due as Record<string, unknown>[]).map(r => ({
+    id: r.id as string, phone: (r.phone as string) ?? "", name: (r.name as string) ?? "",
+  }));
 }
 
 export async function setBotEnabled(id: string, enabled: boolean): Promise<void> {
