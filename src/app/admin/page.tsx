@@ -4041,8 +4041,30 @@ type Funnel = { total: number; sent: number; delivered: number; read: number; fa
 type DayPoint = { date: string; sent: number; delivered: number; read: number; clicked: number };
 type CampaignStats = {
   funnel: Funnel; clicked: number; replied: number; perDay: DayPoint[];
+  failureReasons?: { reason: string; count: number }[];
   info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; ctaUrl: string | null; clickTracking: boolean };
 };
+
+// A batch row plus its live delivery rollup (view 0069). The rollup fields are
+// optional: pre-migration the API omits them and the row falls back to the
+// campaign's own stored counts.
+type BatchRow = {
+  id: string; templateName: string; status: string; totalRecipients: number;
+  sentCount: number; failedCount: number; createdAt: string;
+  attempted?: number; accepted?: number; delivered?: number; read?: number; failed?: number; skipped?: number;
+};
+
+// Rate helper — always over what we actually ATTEMPTED, never over the audience
+// size, so opt-out skips can't quietly depress every number.
+const rate = (n: number, of: number) => (of > 0 ? Math.round((n / of) * 100) : 0);
+
+// Colour by how bad a failure rate is. WhatsApp broadcast failures are normally
+// low single digits; 10%+ usually means a list-quality or template problem.
+function failTone(pct: number): string {
+  if (pct >= 10) return "text-red-600 bg-red-50 border-red-200";
+  if (pct >= 3) return "text-amber-700 bg-amber-50 border-amber-200";
+  return "text-slate-500 bg-slate-50 border-line";
+}
 
 function Donut({ pct, label }: { pct: number; label: string }) {
   const r = 42, c = 2 * Math.PI * r;
@@ -4099,11 +4121,16 @@ function PerDayChart({ days }: { days: DayPoint[] }) {
 }
 
 function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
-  const [campaigns, setCampaigns] = useState<{ id: string; templateName: string; status: string; totalRecipients: number; sentCount: number; failedCount: number; createdAt: string }[]>([]);
+  const [campaigns, setCampaigns] = useState<BatchRow[]>([]);
+  const [hasDeliveryStats, setHasDeliveryStats] = useState(true);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [stats, setStats] = useState<CampaignStats | null>(null);
   const [retargeting, setRetargeting] = useState(false);
-  useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCampaigns(d.campaigns ?? [])).catch(() => {}); }, []);
+  useEffect(() => {
+    fetch("/api/admin/campaigns").then(r => r.json())
+      .then(d => { setCampaigns(d.campaigns ?? []); setHasDeliveryStats(d.hasDeliveryStats !== false); })
+      .catch(() => {});
+  }, []);
 
   const loadStats = useCallback((id: string) => {
     fetch(`/api/admin/campaigns/${id}/funnel`).then(r => r.json()).then(d => { if (d.funnel) setStats(d as CampaignStats); }).catch(() => {});
@@ -4191,6 +4218,32 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <PerDayChart days={stats.perDay} />
             </div>
 
+            {/* Why sends failed. A failure count on its own isn't actionable —
+                "number not on WhatsApp" is a list problem, a template or
+                re-engagement error is a configuration one. */}
+            {f && f.failed > 0 && (
+              <div className="bg-white rounded-card border border-line p-5 space-y-2">
+                <p className="text-sm font-extrabold text-brand-dark flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 text-red-500" /> Why {f.failed.toLocaleString()} failed</p>
+                {stats.failureReasons?.length ? (
+                  <div className="space-y-1.5 pt-1">
+                    {stats.failureReasons.map(r => (
+                      <div key={r.reason} className="flex items-start gap-3">
+                        <span className="w-12 shrink-0 text-right text-xs font-bold text-red-600">{rate(r.count, f.failed)}%</span>
+                        <div className="flex-1 min-w-0">
+                          <div className="h-1.5 rounded-full bg-red-100 overflow-hidden"><div className="h-full bg-red-500" style={{ width: `${rate(r.count, f.failed)}%` }} /></div>
+                          <p className="text-[11px] text-slate-600 mt-1 break-words">{r.reason} <span className="text-slate-400">· {r.count.toLocaleString()}</span></p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-400">
+                    No reasons recorded for this batch. Reasons are captured going forward — older sends, and any that failed after Meta accepted them, were logged before failure reasons were kept.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="bg-white rounded-card border border-line p-5 space-y-2">
               <p className="text-sm font-extrabold text-brand-dark">Smart retargeting</p>
               {SEGMENTS.map(s => (
@@ -4217,18 +4270,55 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="max-w-3xl space-y-4">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Campaign history</h2>
-        <p className="text-sm text-slate-500">Click a campaign for its full dashboard — delivery funnel, clicks, replies, and behavioral retargeting.</p>
+        <p className="text-sm text-slate-500">Every batch with its delivery, read and failure rates. Click one for the full dashboard — funnel, clicks, replies, failure reasons and retargeting.</p>
       </div>
-      <div className="space-y-2">
-        {campaigns.map(c => (
-          <button key={c.id} onClick={() => openDetail(c.id)} className="w-full bg-white rounded-card border border-line p-4 flex items-center justify-between text-left hover:border-brand-dark/40">
-            <div><p className="font-mono text-sm font-semibold text-brand-dark">{c.templateName}</p><p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()}</p></div>
-            <div className="text-right text-xs text-slate-600 flex items-center gap-3">
-              <div><span className="px-2 py-0.5 rounded-full bg-slate-100 font-semibold">{c.status}</span><p className="mt-1">{c.sentCount}/{c.totalRecipients} sent{c.failedCount ? ` · ${c.failedCount} failed` : ""}</p></div>
-              <ChevronRight className="w-4 h-4 text-slate-300" />
-            </div>
-          </button>
-        ))}
+
+      {!hasDeliveryStats && campaigns.length > 0 && (
+        <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-control px-3 py-2">
+          Showing stored send counts only — apply migration <span className="font-mono">0069_campaign_delivery_views.sql</span> for live delivery / read / failure rates.
+        </p>
+      )}
+
+      {/* Rates are over ATTEMPTED (audience minus opt-out skips). Delivered and
+          read are receipt-based, so they lag a fresh send by minutes. */}
+      <div className="bg-white rounded-card border border-line overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-left text-[10px] font-bold text-slate-400 uppercase border-b border-line">
+              <th className="px-4 py-2.5">Batch</th>
+              <th className="px-3 py-2.5 text-right">Sent</th>
+              <th className="px-3 py-2.5 text-right">Delivered</th>
+              <th className="px-3 py-2.5 text-right">Read</th>
+              <th className="px-3 py-2.5 text-right">Failed</th>
+              <th className="px-2 py-2.5" />
+            </tr>
+          </thead>
+          <tbody>
+            {campaigns.map(c => {
+              const live = c.attempted !== undefined;
+              const base = live ? (c.attempted ?? 0) : c.totalRecipients;
+              const accepted = live ? (c.accepted ?? 0) : c.sentCount;
+              const failed = live ? (c.failed ?? 0) : c.failedCount;
+              const failPct = rate(failed, base);
+              return (
+                <tr key={c.id} onClick={() => openDetail(c.id)} className="border-b border-line last:border-0 hover:bg-canvas cursor-pointer">
+                  <td className="px-4 py-3">
+                    <p className="font-mono text-[13px] font-semibold text-brand-dark">{c.templateName}</p>
+                    <p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()} · {c.status} · {base.toLocaleString()} recipients{c.skipped ? ` · ${c.skipped} skipped` : ""}</p>
+                  </td>
+                  <td className="px-3 py-3 text-right font-semibold text-slate-600">{rate(accepted, base)}%<span className="block text-[10px] font-normal text-slate-400">{accepted.toLocaleString()}</span></td>
+                  <td className="px-3 py-3 text-right font-semibold text-slate-600">{live ? <>{rate(c.delivered ?? 0, base)}%<span className="block text-[10px] font-normal text-slate-400">{(c.delivered ?? 0).toLocaleString()}</span></> : <span className="text-slate-300">—</span>}</td>
+                  <td className="px-3 py-3 text-right font-semibold text-slate-600">{live ? <>{rate(c.read ?? 0, base)}%<span className="block text-[10px] font-normal text-slate-400">{(c.read ?? 0).toLocaleString()}</span></> : <span className="text-slate-300">—</span>}</td>
+                  <td className="px-3 py-3 text-right">
+                    <span className={`inline-block px-1.5 py-0.5 rounded border font-bold ${failTone(failPct)}`}>{failPct}%</span>
+                    <span className="block text-[10px] text-slate-400 mt-0.5">{failed.toLocaleString()}</span>
+                  </td>
+                  <td className="px-2 py-3"><ChevronRight className="w-4 h-4 text-slate-300" /></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
         {campaigns.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No campaigns yet.</p>}
       </div>
     </div>

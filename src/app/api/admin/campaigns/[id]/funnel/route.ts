@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { campaignFunnel, retargetRecipients, getCampaign, type RetargetSegment } from "@/lib/store";
+import { campaignFunnel, retargetRecipients, getCampaign, campaignFailureReasons, type RetargetSegment } from "@/lib/store";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
 import { errorMessage } from "@/lib/errors";
 
@@ -22,10 +22,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       return NextResponse.json({ funnel, segment, recipients });
     }
 
-    const [funnel, clicks, replied] = await Promise.all([
+    const [funnel, clicks, replied, failureReasons] = await Promise.all([
       campaignFunnel(id),
       campaignClickStats(id),
       campaignRepliedCount(id, campaign.sentAt ?? campaign.createdAt),
+      campaignFailureReasons(id),
     ]);
     const perDay = await campaignPerDay(id, clicks.perDayClicks);
     return NextResponse.json({
@@ -33,6 +34,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       clicked: clicks.clicked,
       replied,
       perDay,
+      // Grouped "why did these fail" — the actionable half of a failure count.
+      failureReasons,
       info: {
         name: campaign.name ?? campaign.templateName,
         templateName: campaign.templateName,

@@ -470,13 +470,19 @@ export async function logCounts(campaignId: string): Promise<{ sent: number; fai
   return { sent, failed, delivered, read };
 }
 
-export async function updateLogByMessageId(metaMessageId: string, status: "delivered" | "read", at: string): Promise<void> {
+export async function updateLogByMessageId(metaMessageId: string, status: "delivered" | "read" | "failed", at: string, errorDetail?: string): Promise<void> {
   const row: Record<string, unknown> = { status };
   if (status === "delivered") row.delivered_at = at;
   if (status === "read") { row.read_at = at; row.delivered_at = at; }
+  // A send Meta ACCEPTED can still fail on the way out (number not on WhatsApp,
+  // blocked, re-engagement window). Keeping the reason is the whole point — a
+  // failure count with no "why" can't be acted on.
+  if (status === "failed" && errorDetail) row.error_detail = errorDetail.slice(0, 500);
   // Only ever move a receipt FORWARD (sent → delivered → read). Meta can deliver
   // a "delivered" webhook after "read" (or duplicates); without this guard a late
   // event would downgrade the row and the read count would silently shrink.
+  // "failed" is only ever accepted from "sent" for the same reason: something
+  // already delivered or read must never be rewritten as a failure.
   const allowedFrom = status === "read" ? ["sent", "delivered"] : ["sent"];
   await db().from("wa_send_log").update(row).eq("meta_message_id", metaMessageId).in("status", allowedFrom);
 }
@@ -1453,6 +1459,52 @@ export async function campaignFunnel(campaignId: string): Promise<CampaignFunnel
   }
   f.total = f.sent + f.delivered + f.read + f.failed + f.skipped;
   return f;
+}
+
+export interface BatchDeliveryStats {
+  campaignId: string;
+  attempted: number;   // excludes opt-out skips
+  accepted: number;    // Meta took the send (may still fail later)
+  delivered: number;
+  read: number;
+  failed: number;
+  skipped: number;
+}
+
+// Delivery rollup for MANY campaigns in one query (view 0069). Computing this
+// per campaign would be five COUNTs each, i.e. hundreds of queries for one
+// screen. Returns an empty map pre-migration so the batch view degrades to
+// stored counts instead of erroring.
+export async function batchDeliveryStats(campaignIds: string[]): Promise<Map<string, BatchDeliveryStats>> {
+  const out = new Map<string, BatchDeliveryStats>();
+  if (!campaignIds.length) return out;
+  const { data, error } = await db().from("wa_campaign_delivery_stats")
+    .select("campaign_id, attempted, accepted, delivered, read, failed, skipped")
+    .in("campaign_id", campaignIds);
+  if (error) return out;   // view missing (0069 not applied) → caller falls back
+  for (const r of (data ?? []) as Record<string, unknown>[]) {
+    out.set(r.campaign_id as string, {
+      campaignId: r.campaign_id as string,
+      attempted: Number(r.attempted ?? 0), accepted: Number(r.accepted ?? 0),
+      delivered: Number(r.delivered ?? 0), read: Number(r.read ?? 0),
+      failed: Number(r.failed ?? 0), skipped: Number(r.skipped ?? 0),
+    });
+  }
+  return out;
+}
+
+// Why a campaign's sends failed, worst first. error_detail has been written on
+// every failure since day one but never read — this is what surfaces it.
+export async function campaignFailureReasons(campaignId: string, limit = 20): Promise<{ reason: string; count: number }[]> {
+  const { data, error } = await db().from("wa_campaign_failure_reasons")
+    .select("reason, count")
+    .eq("campaign_id", campaignId)
+    .order("count", { ascending: false })
+    .limit(limit);
+  if (error) return [];   // view missing (0069 not applied)
+  return ((data ?? []) as Record<string, unknown>[]).map(r => ({
+    reason: (r.reason as string) ?? "Unknown", count: Number(r.count ?? 0),
+  }));
 }
 
 // Recipients for a behavioral retarget — excludes anyone who has opted out since.

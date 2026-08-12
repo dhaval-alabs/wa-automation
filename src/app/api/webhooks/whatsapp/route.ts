@@ -431,6 +431,17 @@ export async function POST(req: Request) {
           const at = status.timestamp ? new Date(Number(status.timestamp) * 1000).toISOString() : new Date().toISOString();
           if (status.status === "delivered") await updateLogByMessageId(id, "delivered", at);
           else if (status.status === "read") await updateLogByMessageId(id, "read", at);
+          // A send Meta accepted (we got a message id back) can still fail to
+          // reach the customer. Dropping these left every such row sitting at
+          // "sent" forever, so delivery rates read better than reality and the
+          // reason was lost.
+          else if (status.status === "failed") {
+            const e = (((status.errors as Record<string, unknown>[]) ?? [])[0] ?? {}) as Record<string, unknown>;
+            const detail = (e.error_data as { details?: string } | undefined)?.details;
+            const reason = [e.title, detail || e.message].filter(Boolean).join(" — ")
+              || (e.code ? `Meta error ${e.code}` : "Delivery failed (no reason given)");
+            await updateLogByMessageId(id, "failed", at, String(reason));
+          }
         }
 
         // Inbound messages.
