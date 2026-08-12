@@ -1461,6 +1461,18 @@ export async function campaignFunnel(campaignId: string): Promise<CampaignFunnel
   return f;
 }
 
+// Dry run for the escalation sweep: how many chats WOULD be reset right now.
+// Lets the settings card show the blast radius before anyone enables it.
+export async function countStaleEscalations(olderThanDays: number): Promise<number> {
+  const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60_000).toISOString();
+  const { count, error } = await db().from("wa_conversations")
+    .select("id", { count: "exact", head: true })
+    .eq("status", "escalated")
+    .lt("escalated_at", cutoff);
+  if (error) return 0;   // escalated_at missing (0068 not applied)
+  return count ?? 0;
+}
+
 export interface BatchDeliveryStats {
   campaignId: string;
   attempted: number;   // excludes opt-out skips

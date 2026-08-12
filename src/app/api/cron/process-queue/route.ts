@@ -150,7 +150,7 @@ export async function POST(req: Request) {
     // Monthly inbox hygiene — chats left escalated for 30+ days go back to
     // active with the bot re-enabled, so the Escalated queue reflects what
     // actually needs a human. Self-throttled to ~once every 30 days.
-    let escalationSweep = { ran: false, reset: 0 };
+    let escalationSweep: { ran: boolean; reset: number; reason?: string } = { ran: false, reset: 0 };
     if (Date.now() - startedAt < DEADLINE) {
       try { escalationSweep = await drainEscalationSweep(); } catch (e) { console.error("[cron] escalationsweep", e); }
     }
