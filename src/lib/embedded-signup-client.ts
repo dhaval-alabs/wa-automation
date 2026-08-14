@@ -57,6 +57,26 @@ export function signupExtras(variant: WaSignupVariant): { setup: Record<string, 
   };
 }
 
+// Why FB.login came back with no code. Meta's popup posts WA_EMBEDDED_SIGNUP
+// messages as soon as the sign-up flow actually starts, so their ABSENCE means
+// the popup never got that far — the dialog itself refused ("It looks like this
+// app isn't available"), or the browser blocked the popup. Calling that
+// "cancelled" sends people hunting in the portal when the fix is entirely in the
+// Meta App Dashboard, so the three cases get three different messages.
+export function signupFailureMessage(seen: string[], metaError?: string | null): string {
+  if (metaError) return `Meta stopped the sign-up: ${metaError}`;
+  if (seen.length) return "Sign-up was cancelled before it finished — nothing was connected.";
+  return [
+    `Meta closed the sign-up window without starting the flow.`,
+    `If it said "this app isn't available", the block is in the Meta App Dashboard, not here — check, for app ${APP_ID || "(unset)"}:`,
+    `(1) the app is Live, not in Development mode;`,
+    `(2) the Facebook account you signed in with has a role on it (admin/developer/tester) — a Live app still hides itself from accounts with no role while any required permission is unapproved;`,
+    `(3) Embedded Signup configuration ${WA_CONFIG_ID || "(unset)"} belongs to that same app and is still active;`,
+    `(4) this site's domain is listed under Facebook Login for Business → Allowed Domains for the JavaScript SDK.`,
+    `Full steps: docs/coexistence.md. If no window opened at all, your browser blocked the popup.`,
+  ].join(" ");
+}
+
 let sdkPromise: Promise<void> | null = null;
 function loadSdk(): Promise<void> {
   if (typeof window === "undefined") return Promise.reject(new Error("Not in a browser"));
@@ -84,6 +104,7 @@ export async function launchWhatsAppSignup(variant: WaSignupVariant = "new"): Pr
   return new Promise((resolve, reject) => {
     let session: { wabaId?: string; phoneNumberId?: string } = {};
     const seen: string[] = [];   // WA_EMBEDDED_SIGNUP events, for diagnosis on failure
+    let metaError: string | null = null;
     const onMessage = (event: MessageEvent) => {
       // https + exact facebook.com or a *.facebook.com subdomain — never a
       // lookalike like "evilfacebook.com", and never a throw: opaque origins
@@ -96,6 +117,11 @@ export async function launchWhatsAppSignup(variant: WaSignupVariant = "new"): Pr
         const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
         if (data?.type === "WA_EMBEDDED_SIGNUP") {
           seen.push(String(data?.event ?? "?"));
+          // Meta's own words beat any guess we could make.
+          if (data?.event === "ERROR") {
+            const d = (data?.data ?? {}) as Record<string, unknown>;
+            metaError = String(d.error_message || d.error_id || "Meta reported an error");
+          }
           // Accumulate — waba_id and phone_number_id can arrive in separate messages.
           if (data?.data?.waba_id) session.wabaId = data.data.waba_id;
           if (data?.data?.phone_number_id) session.phoneNumberId = data.data.phone_number_id;
@@ -105,7 +131,10 @@ export async function launchWhatsAppSignup(variant: WaSignupVariant = "new"): Pr
     window.addEventListener("message", onMessage);
     window.FB!.login((response) => {
       const code = response?.authResponse?.code;
-      if (!code) { window.removeEventListener("message", onMessage); return reject(new Error("Sign-up was cancelled")); }
+      if (!code) {
+        window.removeEventListener("message", onMessage);
+        return reject(new Error(signupFailureMessage(seen, metaError)));
+      }
       // The WA_EMBEDDED_SIGNUP sessionInfo message can land a beat AFTER the
       // FB.login callback fires (a known ES race) — poll briefly for it instead
       // of checking once, so a completed flow isn't wrongly rejected.

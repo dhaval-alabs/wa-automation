@@ -95,6 +95,38 @@ mode **full** (automation on).
 4. If (3) shows nothing, re-check the `smb_message_echoes` subscription in the
    Meta App Dashboard.
 
+## Troubleshooting — "It looks like this app isn't available"
+
+The Meta popup opens, renders **our** app name and privacy/terms links, then
+refuses. Because Facebook resolved the app object, the app id is fine — Meta is
+refusing to show it *to the signed-in Facebook account*. Nothing in this repo
+can fix it; the whole cause is in the App Dashboard. In order of likelihood:
+
+1. **The app is in Development mode.** A Development-mode app is invisible to
+   every Facebook account that has no role on it. App Dashboard → top bar →
+   switch **App Mode** to *Live*. (The "Publish → Published" badge is about the
+   listing, not app mode — they are separate.)
+2. **The signed-in account has no role on the app.** Whoever clicks the button
+   must be an Admin/Developer/Tester under **App roles**, or be an admin of the
+   business portfolio that owns the app. Check *which* Facebook account the
+   browser profile is logged into — this bites when the portal is open in one
+   Chrome profile and Facebook is logged in as another account.
+3. **The configuration id doesn't belong to this app** (or was deleted).
+   `NEXT_PUBLIC_META_EMBEDDED_SIGNUP_CONFIG_ID` must be a configuration created
+   under **this** app's Facebook Login for Business → Configurations.
+4. **The domain isn't allowed.** Facebook Login for Business → Settings →
+   *Allowed Domains for the JavaScript SDK* must list the portal origin.
+
+Unapproved permissions in an App Review submission (e.g. `pages_read_user_content`,
+`ads_read`) do **not** by themselves cause this — the WhatsApp Embedded Signup
+dialog only needs `whatsapp_business_management` + `whatsapp_business_messaging`.
+Leftover rejections in the same submission are unrelated to this error.
+
+The portal now distinguishes the three failure shapes rather than calling them
+all "cancelled": Meta's own error text when the popup reports one, a genuine
+cancellation when the flow had started, and this checklist when the popup
+produced no `WA_EMBEDDED_SIGNUP` events at all (i.e. it never got going).
+
 ## Later phase (not built yet)
 
 Chat-history import: Meta can sync up to ~6 months of the number's existing app
