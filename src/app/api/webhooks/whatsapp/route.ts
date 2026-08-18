@@ -456,11 +456,24 @@ export async function POST(req: Request) {
         // Cloud API sends, which would re-log every broadcast as an agent
         // message and pause the bot fleet-wide. (Inside the smb field the
         // array itself is named message_echoes.)
+        const echoes = ((value.message_echoes ?? value.smb_message_echoes) as Record<string, unknown>[]) ?? [];
         if ((change.field as string) === "smb_message_echoes") {
-          for (const e of ((value.message_echoes ?? value.smb_message_echoes) as Record<string, unknown>[]) ?? []) {
+          for (const e of echoes) {
             try { await handleEcho(value, e); }
             catch (err) { console.error("[webhook] echo", err); }
           }
+        }
+
+        // TEMPORARY DIAGNOSTIC — a coexistence WABA is delivering webhook calls
+        // (confirmed via Vercel logs: 200, ~10ms, zero downstream calls) that
+        // match none of the three shapes above. Dump the field + value's own
+        // keys so the next test reveals what Meta is actually sending for it.
+        // Remove once identified.
+        const hasStatuses = ((value.statuses as unknown[]) ?? []).length > 0;
+        const hasMessages = ((value.messages as unknown[]) ?? []).length > 0;
+        const hasEchoes = (change.field as string) === "smb_message_echoes" && echoes.length > 0;
+        if (!hasStatuses && !hasMessages && !hasEchoes) {
+          console.log(JSON.stringify({ tag: "webhook_unhandled_payload", field: change.field, valueKeys: Object.keys(value) }));
         }
       }
     }

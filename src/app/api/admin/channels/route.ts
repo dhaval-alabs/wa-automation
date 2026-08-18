@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, type Channel } from "@/lib/channels";
+import { subscribeWaba } from "@/lib/embeddedsignup";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -54,9 +55,20 @@ export async function POST(req: Request) {
     if (!verify.ok) {
       return NextResponse.json({ error: `Couldn't verify this phone number with Meta: ${verify.error}. Check the phone number id and that this token has access to it.` }, { status: 400 });
     }
+    // Unlike Embedded Signup (embeddedsignup.ts), a hand-typed number here has
+    // never had our app subscribed to its WABA's webhooks — without this call
+    // Meta has nothing to deliver to, no matter how "Connected" the number
+    // looks in Business Manager. Best-effort: some tokens are scoped to
+    // messaging only and can't manage subscriptions, so a failure here
+    // shouldn't block saving a number meant only for outbound sends.
+    const sub = await subscribeWaba(body.wabaId!, token);
     const saved = await saveChannel({ ...body, name: body.name!, phoneId: body.phoneId!, wabaId: body.wabaId!, token });
     logActivity(await currentUser(), "channel.save", `${saved.name} (${saved.phoneId}${verify.displayPhone ? ` · ${verify.displayPhone}` : ""})`);
-    return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) } });
+    return NextResponse.json({
+      success: true,
+      channel: { ...saved, token: mask(saved.token) },
+      ...(!sub.ok ? { notice: `Number saved, but the webhook subscription failed: ${sub.error}. Inbound messages/replies won't reach Live Chat until this is fixed — re-save with a token that has whatsapp_business_management, or run the subscribe manually.` } : {}),
+    });
   } catch (err) {
     return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0013_channels.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
   }
