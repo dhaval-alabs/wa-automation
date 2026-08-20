@@ -264,6 +264,14 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   // Idempotency: claim the comment so a webhook redelivery can't double-DM.
   if (!(await claimComment(commentId, rule.id))) return;
 
+  // Same conversation bookkeeping as the no-rule branch above, so a
+  // rule-matched private reply shows up in Live Chat too — previously this
+  // branch sent straight to Meta with no appendConvMessage call, so the DM
+  // delivered but the portal had no record of the thread at all.
+  const conv = await getOrCreateConversation(fromId, fromName, channel.id, "messenger");
+  await setConversationComment(conv.id, true);
+  await appendConvMessage({ conversationId: conv.id, role: "user", body: `[comment] ${text}`, source: "inbound", channelId: channel.id });
+
   const creds = credsOf(channel);
   const buttons: FbButton[] = rule.buttonUrl
     ? [{ type: "web_url", url: rule.buttonUrl, title: (rule.buttonLabel || "Open link").slice(0, 20) }]
@@ -271,6 +279,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   const sent = await sendFbPrivateReply(creds, commentId, rule.dmMessage, buttons);
   if (!sent.ok) { console.warn("[fb webhook] comment DM blocked:", sent.blockedBy, sent.error); return; }
 
+  await appendConvMessage({ conversationId: conv.id, role: "assistant", body: rule.dmMessage, source: "bot", channelId: channel.id });
   await bumpRuleMatch(rule.id, rule.matchCount);
   if (rule.publicReply) {
     await replyToFbComment(creds, commentId, rule.publicReply).catch(e => console.error("[fb webhook] public reply", e));
