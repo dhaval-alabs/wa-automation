@@ -280,18 +280,37 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   // Idempotency: claim the comment so a webhook redelivery can't double-DM.
   if (!(await claimComment(commentId, rule.id))) return;
 
+  // Same conversation bookkeeping as the no-rule branch above, so a
+  // rule-matched private reply shows up in Live Chat too — previously this
+  // branch sent straight to Meta with no appendConvMessage call, so the DM
+  // delivered but the portal had no record of the thread at all.
+  const handle = fromUsername ? `@${fromUsername}` : "";
+  let conv = await getOrCreateConversation(fromId, handle, channel.id, "instagram");
+  if (!conv.name || !conv.avatarUrl) {
+    const prof = await getIgProfile(credsOf(channel), fromId);
+    const display = handle || (prof.username ? `@${prof.username}` : prof.name);
+    if (display && display !== conv.name) conv = await getOrCreateConversation(fromId, display, channel.id, "instagram");
+    if (prof.profilePic && !conv.avatarUrl) await setConversationAvatar(conv.id, prof.profilePic).catch(() => undefined);
+  }
+  await setConversationComment(conv.id, true);
+  await appendConvMessage({ conversationId: conv.id, role: "user", body: `[comment] ${text}`, source: "inbound", channelId: channel.id });
+
   const creds = credsOf(channel);
   let sent;
+  let sentBody: string;
   if (rule.requireFollow && (await getFollowStatus(creds, fromId)) !== true) {
     // Not a confirmed follower → send the follow prompt and hold the reward.
-    sent = await sendPrivateReply(creds, commentId, followPromptText(rule), await followButtons(channel, rule));
+    sentBody = followPromptText(rule);
+    sent = await sendPrivateReply(creds, commentId, sentBody, await followButtons(channel, rule));
     if (sent.ok) await setFollowGate(fromId, rule.id, channel.id);
   } else {
     // Already following (or no gate) → deliver the reward now.
-    sent = await sendPrivateReply(creds, commentId, rule.dmMessage, rewardButtons(rule));
+    sentBody = rule.dmMessage;
+    sent = await sendPrivateReply(creds, commentId, sentBody, rewardButtons(rule));
   }
   if (!sent.ok) { console.warn("[ig webhook] comment DM blocked:", sent.blockedBy, sent.error); return; }
 
+  await appendConvMessage({ conversationId: conv.id, role: "assistant", body: sentBody, source: "bot", channelId: channel.id });
   await bumpRuleMatch(rule.id, rule.matchCount);
   if (rule.publicReply) {
     await replyToComment(creds, commentId, rule.publicReply).catch(e => console.error("[ig webhook] public reply", e));
