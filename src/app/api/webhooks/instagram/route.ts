@@ -273,6 +273,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
     if (!conv.botEnabled) return;   // a human is handling this thread
     // Marker so Live Chat shows this came from a COMMENT, not a DM.
     await appendConvMessage({ conversationId: conv.id, role: "user", body: `[comment] ${text}`, source: "inbound", channelId: channel.id });
+    await touchInbound(conv.id, `[comment] ${text}`);   // so the sidebar sorts/previews on this, not a stale DM
     await aiRespond(channel, conv, text, commentId);
     return;
   }
@@ -294,6 +295,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   }
   await setConversationComment(conv.id, true);
   await appendConvMessage({ conversationId: conv.id, role: "user", body: `[comment] ${text}`, source: "inbound", channelId: channel.id });
+  await touchInbound(conv.id, `[comment] ${text}`);
 
   const creds = credsOf(channel);
   let sent;
@@ -311,6 +313,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   if (!sent.ok) { console.warn("[ig webhook] comment DM blocked:", sent.blockedBy, sent.error); return; }
 
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body: sentBody, source: "bot", channelId: channel.id });
+  await touchOutbound(conv.id, sentBody);
   await bumpRuleMatch(rule.id, rule.matchCount);
   if (rule.publicReply) {
     await replyToComment(creds, commentId, rule.publicReply).catch(e => console.error("[ig webhook] public reply", e));

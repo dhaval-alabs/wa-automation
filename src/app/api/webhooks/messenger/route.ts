@@ -257,6 +257,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
     if (!conv.botEnabled) return;   // a human is handling this thread
     // Marker so Live Chat shows this came from a COMMENT, not a DM.
     await appendConvMessage({ conversationId: conv.id, role: "user", body: `[comment] ${text}`, source: "inbound", channelId: channel.id });
+    await touchInbound(conv.id, `[comment] ${text}`);   // so the sidebar sorts/previews on this, not a stale DM
     await aiRespond(channel, conv, text, commentId);
     return;
   }
@@ -271,6 +272,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   const conv = await getOrCreateConversation(fromId, fromName, channel.id, "messenger");
   await setConversationComment(conv.id, true);
   await appendConvMessage({ conversationId: conv.id, role: "user", body: `[comment] ${text}`, source: "inbound", channelId: channel.id });
+  await touchInbound(conv.id, `[comment] ${text}`);
 
   const creds = credsOf(channel);
   const buttons: FbButton[] = rule.buttonUrl
@@ -280,6 +282,7 @@ async function handleComment(channel: Channel, value: Record<string, unknown>) {
   if (!sent.ok) { console.warn("[fb webhook] comment DM blocked:", sent.blockedBy, sent.error); return; }
 
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body: rule.dmMessage, source: "bot", channelId: channel.id });
+  await touchOutbound(conv.id, rule.dmMessage);
   await bumpRuleMatch(rule.id, rule.matchCount);
   if (rule.publicReply) {
     await replyToFbComment(creds, commentId, rule.publicReply).catch(e => console.error("[fb webhook] public reply", e));
