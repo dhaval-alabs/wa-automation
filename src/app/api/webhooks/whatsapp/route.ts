@@ -111,7 +111,12 @@ async function handleEcho(value: Record<string, unknown>, e: Record<string, unkn
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body, metaId: id, source: "agent", channelId: channel?.id ?? null });
   await touchOutbound(conv.id, body);
   if (conv.botEnabled) await setBotEnabled(conv.id, false);  // human takeover from the phone app
-  void pushWaActivity({ phone: to, direction: "outbound", body, via: "agent" });
+  // after(), NOT a bare `void`: this is the LAST work in the request, so an
+  // un-awaited promise gets dropped when the serverless instance freezes on
+  // response — the counselor's phone-app reply then reaches Live Chat but never
+  // LeadSquared. Verified: an injected echo logged to wa_conv_messages and
+  // pushed NOTHING to wa_crm_session. Same reason the inbound path uses after().
+  after(() => pushWaActivity({ phone: to, direction: "outbound", body, via: "agent" }));
   console.log(JSON.stringify({ tag: "wa_echo", phone: `…${to.slice(-4)}`, channel: channel?.name ?? "primary" }));
 }
 
