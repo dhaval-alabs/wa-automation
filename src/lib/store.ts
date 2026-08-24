@@ -681,25 +681,34 @@ export interface OwnerHistoryEntry {
 // pre-migration DB (table absent) must never break an inbound webhook or a
 // reply, so this swallows its own errors.
 export async function logOwnerChange(conversationId: string, channelId: string | null, changedBy: string, reason?: string | null): Promise<void> {
-  await db().from("wa_conversation_owner_history")
-    .insert({ conversation_id: conversationId, channel_id: channelId, changed_by: changedBy || "system", reason: reason ?? null })
-    .then(() => {}, () => {});
+  // try/catch, not just a rejected-promise handler: callers fire this with
+  // `void` on the inbound path, so anything thrown here (rather than returned as
+  // a Supabase error) would surface as an unhandled rejection.
+  try {
+    await db().from("wa_conversation_owner_history")
+      .insert({ conversation_id: conversationId, channel_id: channelId, changed_by: changedBy || "system", reason: reason ?? null })
+      .then(() => {}, () => {});
+  } catch { /* trail is diagnostic — never break a message for it */ }
 }
 
 // A conversation's ownership trail, oldest first. Returns [] when the table
 // isn't there yet (migration 0070 not applied) so the panel just renders empty.
 export async function getOwnerHistory(conversationId: string): Promise<OwnerHistoryEntry[]> {
-  const { data, error } = await db().from("wa_conversation_owner_history")
-    .select("id,channel_id,changed_by,reason,created_at")
-    .eq("conversation_id", conversationId).order("created_at", { ascending: true });
-  if (error) return [];
-  return (data ?? []).map(r => ({
-    id: r.id as string,
-    channelId: (r.channel_id as string | null) ?? null,
-    changedBy: (r.changed_by as string) ?? "system",
-    reason: (r.reason as string | null) ?? null,
-    createdAt: r.created_at as string,
-  }));
+  // Never let a missing table (code deployed ahead of migration 0070) take the
+  // whole Live Chat thread down with it — the trail is supplementary.
+  try {
+    const { data, error } = await db().from("wa_conversation_owner_history")
+      .select("id,channel_id,changed_by,reason,created_at")
+      .eq("conversation_id", conversationId).order("created_at", { ascending: true });
+    if (error) return [];
+    return (data ?? []).map(r => ({
+      id: r.id as string,
+      channelId: (r.channel_id as string | null) ?? null,
+      changedBy: (r.changed_by as string) ?? "system",
+      reason: (r.reason as string | null) ?? null,
+      createdAt: r.created_at as string,
+    }));
+  } catch { return []; }
 }
 
 // Deliberately hand this lead to another number/counselor. The ONLY thing that
