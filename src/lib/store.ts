@@ -632,13 +632,23 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
     const row = existing.data as Record<string, unknown>;
     const patch: Record<string, unknown> = {};
     if (name && name.trim() && !row.name) patch.name = name.trim();
-    // Follow the customer: channel_id tracks the number/account they LAST wrote
-    // to, so manual replies, templates and the Live Chat badge use the number
-    // the customer is actually talking to (they can message any of our numbers).
-    if (channelId && row.channel_id !== channelId) patch.channel_id = channelId;
+    // OWNERSHIP IS STICKY. channel_id is the number/account that OWNS this lead
+    // — the one a portal reply/template leaves from (credsFor(conv.channelId)).
+    // It is NOT "the number they last wrote to": that used to be overwritten on
+    // every inbound message and every coexistence echo, which silently sent one
+    // counselor's manual reply out through ANOTHER counselor's personal number
+    // (whoever the customer had messaged most recently). A customer is free to
+    // message any of our numbers — each message still records its own true
+    // channel on wa_conv_messages — but only a deliberate reassign
+    // (reassignConversationChannel) moves ownership. Filling in a genuinely
+    // UNKNOWN owner (legacy row / env single-number mode) is not a reassign.
+    if (channelId && !row.channel_id) patch.channel_id = channelId;
     if (Object.keys(patch).length) {
       const { error } = await db().from("wa_conversations").update(patch).eq("phone", p);
-      if (!error) Object.assign(row, patch);
+      if (!error) {
+        Object.assign(row, patch);
+        if (patch.channel_id) void logOwnerChange(row.id as string, channelId!, "system", "First known number for this lead");
+      }
     }
     return mapConversation(row);
   }
@@ -652,7 +662,52 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
     const retry = await db().from("wa_conversations").select("*").eq("phone", p).single();
     return mapConversation(retry.data as Record<string, unknown>);
   }
-  return mapConversation(ins.data as Record<string, unknown>);
+  const created = mapConversation(ins.data as Record<string, unknown>);
+  // Open the ownership trail with the first-touch number, so the detail panel
+  // can always say where the lead came from.
+  if (created.channelId) void logOwnerChange(created.id, created.channelId, "system", "First contact");
+  return created;
+}
+
+export interface OwnerHistoryEntry {
+  id: string;
+  channelId: string | null;
+  changedBy: string;
+  reason: string | null;
+  createdAt: string;
+}
+
+// Append to a conversation's ownership trail. Best-effort and isolated: a
+// pre-migration DB (table absent) must never break an inbound webhook or a
+// reply, so this swallows its own errors.
+export async function logOwnerChange(conversationId: string, channelId: string | null, changedBy: string, reason?: string | null): Promise<void> {
+  await db().from("wa_conversation_owner_history")
+    .insert({ conversation_id: conversationId, channel_id: channelId, changed_by: changedBy || "system", reason: reason ?? null })
+    .then(() => {}, () => {});
+}
+
+// A conversation's ownership trail, oldest first. Returns [] when the table
+// isn't there yet (migration 0070 not applied) so the panel just renders empty.
+export async function getOwnerHistory(conversationId: string): Promise<OwnerHistoryEntry[]> {
+  const { data, error } = await db().from("wa_conversation_owner_history")
+    .select("id,channel_id,changed_by,reason,created_at")
+    .eq("conversation_id", conversationId).order("created_at", { ascending: true });
+  if (error) return [];
+  return (data ?? []).map(r => ({
+    id: r.id as string,
+    channelId: (r.channel_id as string | null) ?? null,
+    changedBy: (r.changed_by as string) ?? "system",
+    reason: (r.reason as string | null) ?? null,
+    createdAt: r.created_at as string,
+  }));
+}
+
+// Deliberately hand this lead to another number/counselor. The ONLY thing that
+// moves ownership — inbound messages and coexistence echoes never do.
+export async function reassignConversationChannel(id: string, channelId: string, changedBy: string, reason?: string | null): Promise<void> {
+  const { error } = await db().from("wa_conversations").update({ channel_id: channelId }).eq("id", id);
+  if (error) throw error;
+  await logOwnerChange(id, channelId, changedBy, reason ?? null);
 }
 
 // Read-only lookup by phone — used by the CRM panel, which must not create
