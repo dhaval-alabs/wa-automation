@@ -10,7 +10,9 @@
 // 401/403/408/429/5xx — e.g. LSQ outage or an expired/mis-escaped key) parks in
 // wa_crm_sync (0062) and the per-minute cron replays it with exponential backoff,
 // so the timeline backfills itself once the problem is fixed instead of losing
-// messages silently. Permanent rejections drop with a console error as before.
+// messages silently. Buffered sessions (wa_crm_session) are never discarded on
+// failure — including permanent rejections, which in practice mean the CRM-side
+// config needs a human (see flushCrmSessions).
 
 import { errorMessage } from "./errors";
 import { db } from "./supabase";
@@ -34,7 +36,10 @@ export function lsqConfigured(): boolean {
 // flow into 12+ tiny timeline entries.
 const SESSION_GAP_MS = Math.max(1, parseInt(process.env.LSQ_SESSION_GAP_MINUTES ?? "10", 10)) * 60_000;
 const SESSION_NOTE_CAP = 8000;
-const SESSION_MAX_ATTEMPTS = 5;
+// A buffered session holds real customer messages that exist NOWHERE in the CRM
+// yet, so a failing flush must never throw them away — it backs off instead and
+// keeps the row until it lands. Minutes by attempt number, then hourly-ish.
+const SESSION_BACKOFF_MIN = [5, 15, 60, 180, 360, 720, 1440];
 
 // New inbound contacts become LSQ leads automatically (so a first-time WhatsApp
 // lead actually lands in the CRM). Set LSQ_AUTOCREATE_LEADS to a falsey value
@@ -499,6 +504,18 @@ type PushResult = { ok: true } | { ok: false; retriable: boolean; error: string 
 // 400/404 are permanent (bad payload / deleted lead) — retrying can't help.
 const RETRIABLE_HTTP = new Set([401, 403, 408, 429, 500, 502, 503, 504]);
 
+// LeadSquared does NOT use HTTP status to separate "our fault" from "your
+// input is wrong": a rejected ActivityEvent comes back as HTTP 500 with an
+// MXException body, and some rejections even come back as HTTP 200 with
+// {"Status":"Failed"}. Both were being read as success-or-retry, which is how
+// deactivating the custom activity type produced a silent, day-long outage:
+// every push "retried" to the attempt cap and the buffered messages were then
+// deleted. Anything that is LSQ telling us the request itself is invalid is
+// permanent — retrying it can never help.
+function lsqRejectedInput(body: string): boolean {
+  return /IsMXException|MXInvalidActivityException|Invalid event code|invalid or empty|"Status"\s*:\s*"(Failed|Error)"/i.test(body);
+}
+
 async function postActivity(leadId: string, note: string): Promise<PushResult> {
   const { accessKey, secretKey, host, activityCode } = cfg();
   try {
@@ -508,9 +525,11 @@ async function postActivity(leadId: string, note: string): Promise<PushResult> {
       body: JSON.stringify({ RelatedProspectId: leadId, ActivityEvent: activityCode, ActivityNote: note }),
       signal: AbortSignal.timeout(8000),
     });
-    if (res.ok) return { ok: true };
     const detail = (await res.text().catch(() => "")).slice(0, 300);
-    return { ok: false, retriable: RETRIABLE_HTTP.has(res.status), error: `HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${detail}` };
+    // A 2xx is only a real success if LSQ didn't put a failure in the body.
+    if (res.ok && !lsqRejectedInput(detail)) return { ok: true };
+    const retriable = res.ok ? false : RETRIABLE_HTTP.has(res.status) && !lsqRejectedInput(detail);
+    return { ok: false, retriable, error: `HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${detail}` };
   } catch (err) {
     return { ok: false, retriable: true, error: errorMessage(err) };   // network — always retriable
   }
@@ -743,7 +762,7 @@ export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ 
 // case it re-posts the already-flushed lines alongside it on the NEXT flush
 // (a rare, explainable duplicate, never silent data loss).
 export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promise<{ flushed: number; deferred: number }> {
-  let flushed = 0, deferred = 0;
+  let flushed = 0, deferred = 0, lastError = "";
   if (!lsqConfigured()) return { flushed, deferred };
   try {
     const cutoff = new Date(Date.now() - SESSION_GAP_MS).toISOString();
@@ -769,20 +788,57 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
         flushed++;
         continue;
       }
+      // HOLD, never delete. Deleting on failure is what turned a deactivated
+      // LeadSquared activity type into silent data loss: every push failed, the
+      // cap was reached, and a day of real conversations was dropped while the
+      // health check still read green. Held rows cost nothing and re-flush by
+      // themselves the moment the CRM side is fixed.
       const attempts = (row.attempts ?? 0) + 1;
-      if (attempts >= SESSION_MAX_ATTEMPTS || !r.retriable) {
-        console.error(`[leadsquared] session flush dropped after ${attempts} attempt(s): ${r.error}`);
-        await db().from("wa_crm_session").delete().eq("id", row.id).eq("last_message_at", lease);
-      } else {
-        console.error(`[leadsquared] session flush deferred (attempt ${attempts}): ${r.error}`);
-        await db().from("wa_crm_session").update({ attempts, last_message_at: lease }).eq("id", row.id).eq("last_message_at", lease);
-      }
+      // A permanent rejection means LeadSquared is refusing the request itself
+      // (bad/deactivated event code), which only a human fixing the CRM config
+      // can clear — so hold at the slowest tier instead of re-asking every few
+      // minutes. Transient faults keep the gentle ramp.
+      const tier = r.retriable ? Math.min(attempts - 1, SESSION_BACKOFF_MIN.length - 1) : SESSION_BACKOFF_MIN.length - 1;
+      const backoffMin = SESSION_BACKOFF_MIN[tier];
+      const nextAt = new Date(Date.now() + backoffMin * 60_000).toISOString();
+      console.error(`[leadsquared] session flush held (attempt ${attempts}, retrying in ${backoffMin}m): ${r.error}`);
+      await db().from("wa_crm_session").update({ attempts, last_message_at: nextAt }).eq("id", row.id).eq("last_message_at", lease);
+      lastError = r.error ?? "unknown error";
       deferred++;
     }
   } catch (err) {
-    console.error("[leadsquared] flushCrmSessions failed:", errorMessage(err));
+    lastError = errorMessage(err);
+    console.error("[leadsquared] flushCrmSessions failed:", lastError);
   }
+  await recordSessionFlushHealth(flushed, deferred, lastError);
   return { flushed, deferred };
+}
+
+// Write-path health. lsqHealthCheck only proves we can READ from LeadSquared,
+// which is why it stayed green through a total write outage. Persist the last
+// flush result so the health sweep and the setup page can see that pushes are
+// failing and why. Best-effort: a settings write must never break the flush.
+async function recordSessionFlushHealth(flushed: number, deferred: number, lastError: string): Promise<void> {
+  if (!flushed && !deferred) return;   // nothing due this tick — leave the last verdict alone
+  try {
+    await db().from("wa_settings").upsert({
+      key: "crm_session_flush_health",
+      value: { at: new Date().toISOString(), flushed, deferred, lastError: lastError.slice(0, 400) },
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "key" });
+  } catch { /* diagnostic only */ }
+}
+
+// How many buffered sessions are stuck, and why — for the health sweep / setup page.
+export async function crmSessionStats(): Promise<{ held: number; lastError: string }> {
+  try {
+    const [{ count }, { data }] = await Promise.all([
+      db().from("wa_crm_session").select("id", { count: "exact", head: true }).gt("attempts", 0),
+      db().from("wa_settings").select("value").eq("key", "crm_session_flush_health").maybeSingle(),
+    ]);
+    const v = (data?.value ?? {}) as { lastError?: string };
+    return { held: count ?? 0, lastError: v.lastError ?? "" };
+  } catch { return { held: 0, lastError: "" }; }
 }
 
 // Queue health for the setup/health surfaces: how much is waiting / dead.
@@ -808,7 +864,17 @@ export async function lsqHealthCheck(): Promise<{ ok: boolean; detail: string }>
     // Harmless authenticated read: a dummy number returns 200 (+ []) when the keys
     // and host are valid, 401/403 when they're not.
     const res = await fetch(`${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent("+910000000000")}`, { signal: AbortSignal.timeout(6000) });
-    if (res.ok) return { ok: true, detail: "Connected — timeline sync active." };
+    if (res.ok) {
+      // Reading is not the same as writing. LeadSquared happily serves lead
+      // lookups while rejecting every activity Create (e.g. the custom activity
+      // type was deactivated, so the event code no longer resolves) — this probe
+      // reported "Connected" for a full day while nothing reached the timeline.
+      const { held, lastError } = await crmSessionStats();
+      if (held > 0 && lastError) {
+        return { ok: false, detail: `Connected, but timeline pushes are FAILING — ${held} conversation(s) buffered and unsent. LeadSquared says: ${lastError}` };
+      }
+      return { ok: true, detail: "Connected — timeline sync active." };
+    }
     const body = (await res.text().catch(() => "")).slice(0, 160);
     return { ok: false, detail: `LeadSquared rejected the request (HTTP ${res.status}) — check the access/secret keys and the region host (LSQ_API_HOST). ${body}`.trim() };
   } catch (err) {
