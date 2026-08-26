@@ -263,6 +263,38 @@ export async function batchSize(batchId: string): Promise<number> {
   return count ?? 0;
 }
 
+// ── Live Chat: this lead's batches ──────────────────────────────────────────
+
+// Batches key on contacts.id but Live Chat keys on a conversation, so the phone
+// is the join. Matching is country-code tolerant for the same reason the contact
+// sync is: a lead who typed "8368872108" must resolve to the stored
+// "918368872108" rather than looking like a different person.
+export async function contactIdForPhone(phone: string): Promise<string | null> {
+  const d = digits(phone);
+  if (d.length < 10) return null;
+  const { data, error } = await db().from("contacts").select("id, phone").like("phone", `%${d.slice(-10)}`);
+  if (error) return null;
+  // Longest match wins — the country-coded row is the canonical one.
+  const hit = (data ?? [])
+    .map(c => ({ id: c.id as string, phone: digits((c.phone as string) || "") }))
+    .filter(c => last10(c.phone) === last10(d))
+    .sort((a, b) => b.phone.length - a.phone.length)[0];
+  return hit?.id ?? null;
+}
+
+// Static batches this contact belongs to. Dynamic ones are excluded on purpose:
+// membership there is a filter result, so "add to" / "remove from" is not a
+// thing that can be done to one person.
+export async function batchesForContact(contactId: string): Promise<{ id: string; name: string }[]> {
+  const { data, error } = await db().from("wa_batch_members")
+    .select("wa_batches!inner(id, name, kind, archived_at)")
+    .eq("contact_id", contactId);
+  if (error) return [];
+  return ((data ?? []) as unknown as { wa_batches?: { id: string; name: string; kind: string; archived_at: string | null } }[])
+    .flatMap(r => (r.wa_batches && r.wa_batches.kind === "static" && !r.wa_batches.archived_at)
+      ? [{ id: r.wa_batches.id, name: r.wa_batches.name }] : []);
+}
+
 // ── Consent ─────────────────────────────────────────────────────────────────
 
 export interface ConsentInput {

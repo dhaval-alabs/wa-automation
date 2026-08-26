@@ -42,6 +42,11 @@ function makeQuery(name: string, rows: Row[]) {
     order() { return q; },
     limit() { return q; },
     range(from: number, to: number) { rangeFrom = from; rangeTo = to; return q; },
+    like(k: string, pattern: string) {
+      const needle = pattern.replace(/%/g, "");
+      filters.push(r => String(r[k] ?? "").endsWith(needle));
+      return q;
+    },
     async maybeSingle() {
       const hit = rows.filter(r => filters.every(f => f(r)))[0];
       return { data: hit ? { ...hit } : null, error: null };
@@ -54,6 +59,10 @@ function makeQuery(name: string, rows: Row[]) {
       const list = rows.filter(r => filters.every(f => f(r)));
       // Emulate PostgREST's embedded-resource join used by resolveBatch.
       const shaped = list.map(r => {
+        if (name === "wa_batch_members" && cols.some(c => c.startsWith("wa_batches"))) {
+          const b = table("wa_batches").find(x => x.id === r.batch_id);
+          return { wa_batches: b ? { id: b.id, name: b.name, kind: b.kind, archived_at: b.archived_at ?? null } : null };
+        }
         if (name === "wa_batch_members" && cols.some(c => c.startsWith("contacts"))) {
           const c = table("contacts").find(x => x.id === r.contact_id);
           return {
@@ -139,6 +148,7 @@ vi.mock("../supabase", () => ({ db: () => fakeDb }));
 const {
   createBatch, addBatchMembers, addBatchMembersFromFilter, resolveBatch,
   batchSize, consentMissing, grantConsentBulk, grantConsent, withdrawConsent, batchMembers,
+  contactIdForPhone, batchesForContact, archiveBatch,
 } = await import("../audience");
 
 function contact(id: string, phone: string, extra: Row = {}) {
@@ -240,6 +250,51 @@ describe("batches", () => {
 
   it("returns nothing for a batch that doesn't exist", async () => {
     expect(await batchMembers("nope")).toEqual({ members: [], total: 0 });
+  });
+
+  it("resolves a lead's contact even when the country code is missing", async () => {
+    // Live Chat keys on a conversation; batches key on contacts.id. The join is
+    // the phone, and a lead who typed 10 digits must reach the stored
+    // country-coded row rather than looking like someone else.
+    contact("c1", "918368872108");
+    expect(await contactIdForPhone("8368872108")).toBe("c1");
+    expect(await contactIdForPhone("+91 83688 72108")).toBe("c1");
+    expect(await contactIdForPhone("918368872108")).toBe("c1");
+  });
+
+  it("prefers the country-coded row when both forms exist", async () => {
+    contact("short", "8368872108");
+    contact("full", "918368872108");
+    expect(await contactIdForPhone("8368872108")).toBe("full");
+  });
+
+  it("returns null for an unknown or too-short number", async () => {
+    contact("c1", "918368872108");
+    expect(await contactIdForPhone("919999999999")).toBeNull();
+    expect(await contactIdForPhone("12345")).toBeNull();
+    expect(await contactIdForPhone("")).toBeNull();
+  });
+
+  it("lists the static batches a lead belongs to", async () => {
+    contact("c1", "918368872108");
+    const a = await createBatch({ name: "Aug weekend" });
+    const b = await createBatch({ name: "Dynamic one", kind: "dynamic", filter: { tag: "x" } });
+    await addBatchMembers(a.id, ["c1"]);
+    await addBatchMembers(b.id, ["c1"]);   // wouldn't happen via the API, but must not leak here
+
+    const got = await batchesForContact("c1");
+    // Dynamic batches are excluded: membership there is a filter result, so
+    // "remove this person" is not something the UI can honestly offer.
+    expect(got.map(x => x.name)).toEqual(["Aug weekend"]);
+  });
+
+  it("hides an archived batch from a lead's list", async () => {
+    contact("c1", "918368872108");
+    const a = await createBatch({ name: "Old batch" });
+    await addBatchMembers(a.id, ["c1"]);
+    expect((await batchesForContact("c1")).length).toBe(1);
+    await archiveBatch(a.id);
+    expect(await batchesForContact("c1")).toEqual([]);
   });
 
   it("rejects a batch with no name", async () => {

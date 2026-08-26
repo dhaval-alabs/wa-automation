@@ -16,6 +16,7 @@ import { getCannedTemplates, resolveCannedParams } from "@/lib/canned";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { contactIdForPhone, batchesForContact, addBatchMembers, removeBatchMembers, getBatch } from "@/lib/audience";
 
 export const dynamic = "force-dynamic";
 
@@ -28,9 +29,14 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const messages = await getConvHistory(id, 200);
     // Ownership trail — where the lead came from and who has had it since.
     const ownerHistory = await getOwnerHistory(id);
+    // Which broadcast batches this lead is in, so an agent can put a live chat
+    // straight into one. Best-effort: a missing contact row or the batch tables
+    // not yet migrated must not break opening a conversation.
+    const contactId = await contactIdForPhone(conversation.phone).catch(() => null);
+    const batches = contactId ? await batchesForContact(contactId).catch(() => []) : [];
     // Opening the chat marks it read (clears the "awaiting your reply" flag).
     if (conversation.needsReply) { await markConversationRead(id); conversation.needsReply = false; }
-    return NextResponse.json({ conversation, messages, ownerHistory });
+    return NextResponse.json({ conversation, messages, ownerHistory, contactId, batches });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
@@ -42,7 +48,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 //   { action: "bot", enabled }           → toggle the per-conversation bot
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; templateName?: string; languageCode?: string; bodyParams?: string[]; preview?: string; url?: string; kind?: "image" | "video" | "document"; mediaType?: string; caption?: string; cannedId?: string; targetMessageId?: string; emoji?: string; channelId?: string; reason?: string };
+  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; templateName?: string; languageCode?: string; bodyParams?: string[]; preview?: string; url?: string; kind?: "image" | "video" | "document"; mediaType?: string; caption?: string; cannedId?: string; targetMessageId?: string; emoji?: string; channelId?: string; reason?: string; batchId?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const conv = await getConversation(id);
@@ -275,6 +281,36 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     // Hand the lead to another number/counselor. Ownership is otherwise sticky
     // (see getOrCreateConversation) — this is the only thing that moves it, so
     // it's explicit, attributed and logged to the ownership trail.
+    // Add / remove this lead from a batch. Lives on the conversation route
+    // rather than the batches one because it is conversation-centric: the agent
+    // has a chat open, not a contact id, and the "no contact row" case needs an
+    // answer a person can act on.
+    if (body.action === "addToBatch" || body.action === "removeFromBatch") {
+      const batchId = (body.batchId ?? "").trim();
+      if (!batchId) return NextResponse.json({ error: "batchId required" }, { status: 400 });
+      const contactId = await contactIdForPhone(conv.phone);
+      if (!contactId) {
+        return NextResponse.json({
+          error: "This chat has no contact record yet, so it can't join a batch. Add them under Contacts first.",
+        }, { status: 400 });
+      }
+      const batch = await getBatch(batchId);
+      if (!batch) return NextResponse.json({ error: "That batch no longer exists" }, { status: 400 });
+      if (batch.kind !== "static") {
+        return NextResponse.json({ error: `"${batch.name}" is a live filter — people can't be added to it one by one.` }, { status: 400 });
+      }
+      const who = await currentUser();
+      const actor = who?.name || who?.email || "admin";
+      if (body.action === "addToBatch") {
+        const added = await addBatchMembers(batchId, [contactId], actor);
+        logActivity(who, "batch.addFromChat", `${conv.name || conv.phone} → ${batch.name}`);
+        return NextResponse.json({ success: true, added, alreadyIn: added === 0 });
+      }
+      await removeBatchMembers(batchId, [contactId]);
+      logActivity(who, "batch.removeFromChat", `${conv.name || conv.phone} ✕ ${batch.name}`);
+      return NextResponse.json({ success: true });
+    }
+
     if (body.action === "reassignChannel") {
       const channelId = (body.channelId ?? "").trim();
       if (!channelId) return NextResponse.json({ error: "channelId required" }, { status: 400 });
