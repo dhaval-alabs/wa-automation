@@ -1,6 +1,7 @@
 import {
   getCampaign, updateCampaign, enqueue, claimPending, markQueue, countPending, countQueueTotal,
   logCounts, dailySentCount, recipientsForAudience, getDueScheduledSends, markScheduled, armFlow,
+  phonesAlreadySent,
   type Campaign,
 } from "./store";
 import { sendCampaign, getCreds } from "./whatsapp";
@@ -24,7 +25,19 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   const errs: string[] = [];
 
   if (claim > 0) {
-    const chunk = await claimPending(campaignId, claim);
+    const claimed = await claimPending(campaignId, claim);
+    // Second line of defence behind the claim: never send to a phone this
+    // campaign has already logged a send for. Costs one indexed lookup per
+    // chunk and makes a duplicate structurally impossible rather than merely
+    // unlikely. Already-sent rows are retired from the queue so they are not
+    // re-claimed every tick.
+    const already = claimed.length ? await phonesAlreadySent(campaignId, claimed.map(c => c.phone)) : new Set<string>();
+    const chunk = claimed.filter(c => !already.has(c.phone));
+    const dupes = claimed.filter(c => already.has(c.phone));
+    if (dupes.length) {
+      console.warn(`[drain] ${campaignId}: skipped ${dupes.length} already-sent recipient(s)`);
+      await markQueue(dupes.map(c => c.id), "sent");
+    }
     if (chunk.length > 0) {
       const r = await sendCampaign({
         campaignId,

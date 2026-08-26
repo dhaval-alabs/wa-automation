@@ -389,9 +389,82 @@ export async function enqueue(campaignId: string, recipients: { phone: string; f
   return data?.length ?? 0;
 }
 
+// How long a claim is honoured before another drain may take the row back. A
+// drain that dies mid-flight (function timeout, deploy, crash) would otherwise
+// leave its rows claimed forever and those people would never be sent to.
+const CLAIM_TTL_MS = 15 * 60_000;
+
+// Claims up to `limit` queued recipients FOR THIS CALLER ONLY.
+//
+// This was a bare SELECT, which is not a claim at all: rows stay 'pending'
+// until markQueue runs AFTER the whole chunk has gone to Meta, so any drain
+// overlapping that window re-read the same rows and sent them again. Two
+// schedulers drive this path (Vercel Cron every minute plus the GitHub Actions
+// pinger), so overlap was routine — it put 1,739 duplicate marketing templates
+// on real phones across the two August 2026 campaigns.
+//
+// The claim IS the UPDATE's where clause. Under READ COMMITTED Postgres
+// re-evaluates it after taking the row lock, so of N concurrent drains exactly
+// one flips a given row; the losers never see it in their RETURNING set and so
+// never send it. status stays 'pending' (its CHECK constraint is untouched) —
+// processed_at is what marks a row taken.
 export async function claimPending(campaignId: string, limit: number): Promise<{ id: string; phone: string; fullName: string }[]> {
-  const { data } = await db().from("wa_send_queue").select("id, phone, recipient_name").eq("campaign_id", campaignId).eq("status", "pending").order("created_at").limit(limit);
+  // Preferred: SELECT ... FOR UPDATE SKIP LOCKED (migration 0072). Concurrent
+  // claimers skip locked rows outright instead of contending for them.
+  const rpc = await db().rpc("claim_send_queue", { p_campaign: campaignId, p_limit: limit });
+  if (!rpc.error && rpc.data) {
+    return (rpc.data as Record<string, unknown>[]).map(r => ({ id: r.id as string, phone: r.phone as string, fullName: (r.recipient_name as string) ?? "" }));
+  }
+  // Fallback, correct on its own and needing no migration, so the fix is live on
+  // deploy. Same processed_at marker as the RPC — two different markers would
+  // let a row be claimed under one and re-claimed under the other.
+  const unclaimed = `processed_at.is.null,processed_at.lt.${new Date(Date.now() - CLAIM_TTL_MS).toISOString()}`;
+  // PostgREST cannot LIMIT an UPDATE, so pick the candidates first. Losing a
+  // race here is harmless: the UPDATE below is what actually decides ownership.
+  const { data: cand } = await db().from("wa_send_queue")
+    .select("id").eq("campaign_id", campaignId).eq("status", "pending")
+    .or(unclaimed).order("created_at").limit(limit);
+  const ids = (cand ?? []).map(r => r.id as string);
+  if (ids.length === 0) return [];
+  const { data } = await db().from("wa_send_queue")
+    .update({ processed_at: new Date().toISOString() })
+    .in("id", ids).eq("status", "pending").or(unclaimed)
+    .select("id, phone, recipient_name");
   return (data ?? []).map(r => ({ id: r.id as string, phone: r.phone as string, fullName: (r.recipient_name as string) ?? "" }));
+}
+
+// Returns the subset of `phones` this campaign has ALREADY logged a send for,
+// as the very strings that were passed in, so the caller can filter its own
+// list without knowing that matching happens on the last 10 digits.
+//
+// Belt and braces behind the claim above. A queued broadcast sends each phone
+// exactly once, so a claimed row whose phone is already in the log is a
+// duplicate by definition — including the one case the claim cannot cover, a
+// drain slow enough to outlive its own CLAIM_TTL_MS and be reclaimed while
+// still in flight. 'skipped' is excluded: nothing was sent, so a later attempt
+// (consent since granted) is legitimate.
+export async function phonesAlreadySent(campaignId: string, phones: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (phones.length === 0) return out;
+  const byKey = new Map<string, string[]>();
+  for (const p of phones) {
+    const k = last10(p);
+    if (!k) continue;
+    byKey.set(k, [...(byKey.get(k) ?? []), p]);
+  }
+  const keys = [...byKey.keys()];
+  for (let i = 0; i < keys.length; i += 200) {
+    const chunk = keys.slice(i, i + 200);
+    const { data, error } = await db().from("wa_send_log")
+      .select("phone").eq("campaign_id", campaignId)
+      .in("status", ["sent", "delivered", "read", "failed"])
+      .or(chunk.map(k => `phone.like.*${k}`).join(","));
+    if (error) return out;   // never let a lookup failure stall a real send
+    for (const r of data ?? []) {
+      for (const original of byKey.get(last10(r.phone as string)) ?? []) out.add(original);
+    }
+  }
+  return out;
 }
 
 export async function markQueue(ids: string[], status: "sent" | "failed" | "skipped"): Promise<void> {
@@ -399,8 +472,13 @@ export async function markQueue(ids: string[], status: "sent" | "failed" | "skip
   await db().from("wa_send_queue").update({ status, processed_at: new Date().toISOString() }).in("id", ids);
 }
 
+// Work still SENDABLE: unclaimed, or claimed so long ago the claim has lapsed.
+// A chunk in flight is neither remaining nor lost — its rows land as 'sent' the
+// moment markQueue runs, and reappear here if that drain dies.
 export async function countPending(campaignId: string): Promise<number> {
-  const { count } = await db().from("wa_send_queue").select("*", { count: "exact", head: true }).eq("campaign_id", campaignId).eq("status", "pending");
+  const { count } = await db().from("wa_send_queue").select("*", { count: "exact", head: true })
+    .eq("campaign_id", campaignId).eq("status", "pending")
+    .or(`processed_at.is.null,processed_at.lt.${new Date(Date.now() - CLAIM_TTL_MS).toISOString()}`);
   return count ?? 0;
 }
 
@@ -459,17 +537,39 @@ export async function insertLog(entries: { campaignId: string; phone: string; re
   })));
 }
 
-export async function logCounts(campaignId: string): Promise<{ sent: number; failed: number; delivered: number; read: number }> {
-  const { data } = await db().from("wa_send_log").select("phone, status").eq("campaign_id", campaignId);
+// Furthest status each PERSON reached in one campaign, keyed by last-10 digits.
+//
+// Both of this function's jobs used to be wrong at scale. It read the log with
+// an unbounded select, which PostgREST silently caps at 1000 rows — so a
+// campaign with more log rows than that undercounted badly (a 670-person send
+// reported 427 sent). And the log can hold several rows per person, whether from
+// the duplicate-send race claimPending now closes or from a legitimate retry, so
+// every caller has to reduce to one row per person or it counts messages and
+// calls them people. Paging here fixes the first; returning this map is what
+// lets logCounts and campaignFunnel agree on the second.
+async function bestStatusPerPhone(campaignId: string): Promise<Map<string, string>> {
   const rank: Record<string, number> = { read: 4, delivered: 3, sent: 2, failed: 1, skipped: 0 };
   const best = new Map<string, string>();
-  for (const r of data ?? []) {
-    const k = last10(r.phone as string), s = r.status as string;
-    const cur = best.get(k);
-    if (cur === undefined || (rank[s] ?? -1) > (rank[cur] ?? -1)) best.set(k, s);
+  const PAGE = 1000;
+  // order() is required for range() to page deterministically.
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await db().from("wa_send_log")
+      .select("phone, status").eq("campaign_id", campaignId)
+      .order("id").range(from, from + PAGE - 1);
+    if (error) break;
+    for (const r of data ?? []) {
+      const k = last10(r.phone as string), st = r.status as string;
+      const cur = best.get(k);
+      if (cur === undefined || (rank[st] ?? -1) > (rank[cur] ?? -1)) best.set(k, st);
+    }
+    if ((data?.length ?? 0) < PAGE) break;
   }
+  return best;
+}
+
+export async function logCounts(campaignId: string): Promise<{ sent: number; failed: number; delivered: number; read: number }> {
   let sent = 0, failed = 0, delivered = 0, read = 0;
-  for (const s of best.values()) {
+  for (const s of (await bestStatusPerPhone(campaignId)).values()) {
     if (s === "read") { read++; delivered++; sent++; }
     else if (s === "delivered") { delivered++; sent++; }
     else if (s === "sent") sent++;
@@ -1521,14 +1621,20 @@ const SEGMENT_STATUS: Record<RetargetSegment, string> = {
   delivered_not_read: "delivered", sent_not_delivered: "sent", read: "read", failed: "failed",
 };
 
+// The delivery funnel, counted in PEOPLE.
+//
+// This counted log ROWS, one COUNT per status. With several rows per person
+// that inflates every tile: the 13 Aug campaign showed 1,431 in a workspace of
+// 1,223 contacts, and disagreed with its own stored sent_count and recipient
+// total. Reducing to one row per person makes the funnel, logCounts and
+// total_recipients three views of the same number.
 export async function campaignFunnel(campaignId: string): Promise<CampaignFunnel> {
   const f: CampaignFunnel = { total: 0, sent: 0, delivered: 0, read: 0, failed: 0, skipped: 0 };
-  // status column progresses sent → delivered → read, so each row counts once.
-  for (const s of ["sent", "delivered", "read", "failed", "skipped"] as const) {
-    const { count } = await db().from("wa_send_log").select("id", { count: "exact", head: true })
-      .eq("campaign_id", campaignId).eq("status", s);
-    f[s] = count ?? 0;
+  for (const s of (await bestStatusPerPhone(campaignId)).values()) {
+    if (s === "sent" || s === "delivered" || s === "read" || s === "failed" || s === "skipped") f[s]++;
   }
+  // Callers roll sent/delivered/read up cumulatively, so total must stay the
+  // sum of the exclusive buckets — which is now exactly the people reached.
   f.total = f.sent + f.delivered + f.read + f.failed + f.skipped;
   return f;
 }
