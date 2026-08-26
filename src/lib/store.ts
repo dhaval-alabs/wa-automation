@@ -24,7 +24,7 @@ export interface Campaign {
   languageCode: string;
   variables: string[];
   headerImageUrl: string | null;
-  audience: { mode: "all" | "tag" | "recipients" | "attribute"; tag?: string; key?: string; value?: string } | null;
+  audience: { mode: "all" | "tag" | "recipients" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string } | null;
   status: CampaignStatus;
   totalRecipients: number;
   sentCount: number;
@@ -213,7 +213,15 @@ export async function listContacts(opts: {
 }
 
 // Recipients for a broadcast audience (active contacts only).
-export async function recipientsForAudience(audience: { mode: "all" | "tag" | "attribute"; tag?: string; key?: string; value?: string }): Promise<{ phone: string; fullName: string }[]> {
+export async function recipientsForAudience(audience: { mode: "all" | "tag" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string }): Promise<{ phone: string; fullName: string }[]> {
+  // A named batch owns its own resolution (static membership, or a stored
+  // filter re-evaluated now) — see audience.ts. Imported lazily so store.ts and
+  // audience.ts don't form a cycle.
+  if (audience.mode === "batch") {
+    if (!audience.batchId) throw new Error("Batch audience is missing a batch");
+    const { resolveBatch } = await import("./audience");
+    return resolveBatch(audience.batchId);
+  }
   let q = db().from("contacts").select("phone, name").eq("status", "active");
   if (audience.mode === "tag" && audience.tag) q = q.contains("tags", [audience.tag]);
   if (audience.mode === "attribute" && audience.key) q = q.contains("attributes", { [audience.key]: audience.value ?? "" });

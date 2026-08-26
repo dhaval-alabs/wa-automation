@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { listContacts, upsertContacts, getContactByPhone, type ContactAttrFilter } from "@/lib/store";
 import { fireTrigger } from "@/lib/autosend";
+import { grantConsentBulk, consentMissing, addBatchMembers } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 
@@ -36,13 +37,31 @@ export async function GET(req: Request) {
 }
 
 // POST — import a batch of contacts (from CSV parsed client-side).
-// Body: { contacts: [{ phone, name?, email?, tags?, attributes? }] }
+// Body: { contacts: [{ phone, name?, email?, tags?, attributes? }],
+//         consent?: { source, method, evidence?, at? }, batchId? }
 // Extra CSV columns arrive as attributes and land on contacts.attributes.
+//
+// CONSENT: uploading a file does not create consent, and Meta exposes no way to
+// check it, so the importer must declare where the opt-in came from. Declaring
+// it is optional — the import still succeeds without it — but those contacts
+// then hold no opt-in and the send gate skips them for marketing templates.
+// The response says exactly how many, so "why did my broadcast only reach 40 of
+// 500?" is answered here rather than after a send.
 export async function POST(req: Request) {
-  let body: { contacts?: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[] };
+  let body: {
+    contacts?: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[];
+    consent?: { source?: string; method?: string; evidence?: string; at?: string };
+    batchId?: string;
+  };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const rows = Array.isArray(body.contacts) ? body.contacts : [];
   if (rows.length === 0) return NextResponse.json({ error: "contacts[] required" }, { status: 400 });
+  const consent = body.consent;
+  // A half-declared consent record is worse than none: it asserts opt-in while
+  // recording nothing that could evidence it.
+  if (consent && (!consent.source?.trim() || !consent.method?.trim())) {
+    return NextResponse.json({ error: "consent needs both a source and a method describing how opt-in was obtained" }, { status: 400 });
+  }
   try {
     const result = await upsertContacts(rows, "import");
     // Fire 'contact_added' automation for newly imported contacts.
@@ -52,8 +71,39 @@ export async function POST(req: Request) {
         await fireTrigger({ trigger: "contact_added", triggerKey: null, contactId: c.id, phone: c.phone, name: c.name }).catch(() => undefined);
       }
     }
-    logActivity(await currentUser(), "contacts.import", `${result.inserted} added, ${result.skipped} skipped`);
-    return NextResponse.json({ success: true, ...result });
+    const who = await currentUser();
+    const actor = who?.name || who?.email || "admin";
+    const phones = rows.map(r => r.phone);
+
+    let consented = 0;
+    if (consent) {
+      consented = await grantConsentBulk(phones, {
+        source: consent.source!.trim(), method: consent.method!.trim(),
+        evidence: consent.evidence?.trim() || null, actor, at: consent.at,
+      });
+    }
+    // Optionally drop the whole import straight into a batch, so "upload a list
+    // and broadcast to it" is one flow instead of an upload followed by hunting
+    // for the new rows in the contact table.
+    let addedToBatch = 0;
+    if (body.batchId) {
+      const ids: string[] = [];
+      for (const r of rows) {
+        const c = await getContactByPhone(r.phone);
+        if (c) ids.push(c.id);
+      }
+      addedToBatch = await addBatchMembers(body.batchId, ids, actor);
+    }
+    const noConsent = (await consentMissing(phones)).size;
+
+    logActivity(who, "contacts.import",
+      `${result.inserted} added, ${result.skipped} skipped${consent ? `, ${consented} consent recorded (${consent.source})` : ", no consent declared"}`);
+    return NextResponse.json({
+      success: true, ...result, consented, addedToBatch, noConsent,
+      warning: noConsent > 0
+        ? `${noConsent} of ${phones.length} contacts have no opt-in on record and will be skipped on marketing broadcasts.`
+        : null,
+    });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

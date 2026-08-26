@@ -1,4 +1,6 @@
 import { insertLog, optoutSet } from "./store";
+import { consentMissing } from "./audience";
+import { db } from "./supabase";
 import { getTrackedUrls, mintLinks } from "./links";
 import { enqueueCrmSyncBatch } from "./leadsquared";
 import type { ChannelCreds } from "./channels";
@@ -65,6 +67,34 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export interface SendResult { sentCount: number; failedCount: number; skippedCount: number; errors: string[] }
 
+// Meta requires opt-in before a MARKETING template, but a UTILITY or
+// AUTHENTICATION message (an OTP, an order update) must still go out — gating
+// those on marketing consent would break them. So the gate needs the category.
+//
+// Cached in wa_template_meta because otherwise every broadcast would re-ask
+// Meta. Unknown resolves to MARKETING deliberately: that is fail-CLOSED, and it
+// costs nothing operationally because a contact WITH consent sends either way —
+// only unconsented recipients are affected, which is the whole point.
+async function templateCategory(name: string, channel?: ChannelCreds): Promise<string> {
+  try {
+    const cached = await db().from("wa_template_meta").select("category").eq("template_name", name).maybeSingle();
+    const hit = cached.data?.category as string | undefined;
+    if (hit) return hit;
+    const list = await fetchTemplates(channel);
+    const found = list.find(t => t.name === name);
+    if (!found?.category) return "MARKETING";
+    // Cache for the next broadcast. Best-effort: a failed cache write must not
+    // stop a send.
+    await db().from("wa_template_meta")
+      .upsert({ template_name: name, category: found.category, updated_at: new Date().toISOString() },
+              { onConflict: "template_name" })
+      .then(() => {}, () => {});
+    return found.category;
+  } catch {
+    return "MARKETING";
+  }
+}
+
 // Sends a template to a batch of recipients, logging each to wa_send_log.
 // Skips opted-out numbers. Returns aggregate counts.
 export async function sendCampaign(params: {
@@ -80,6 +110,15 @@ export async function sendCampaign(params: {
   if (!token || !phoneId) return { sentCount: 0, failedCount: params.recipients.length, skippedCount: 0, errors: ["WhatsApp credentials not configured"] };
 
   const optouts = await optoutSet();
+  // Consent gate. Two independent checks must BOTH pass for a marketing send:
+  // the number is not on the suppression list (optouts), and we hold a record of
+  // opt-in (consentMissing). Meta exposes no API to verify opt-in, so the record
+  // is ours — see audience.ts and migration 0071.
+  const category = (await templateCategory(params.templateName, params.channel)).toUpperCase();
+  const gateConsent = category === "MARKETING";
+  const noConsent = gateConsent
+    ? await consentMissing(params.recipients.map(r => r.phone)).catch(() => new Set<string>())
+    : new Set<string>();
   const errors: string[] = [];
   let sentCount = 0, failedCount = 0, skippedCount = 0, consecutiveErrors = 0;
   const log: Parameters<typeof insertLog>[0] = [];
@@ -94,6 +133,14 @@ export async function sendCampaign(params: {
     if (optouts.has(last10(r.phone))) {
       skippedCount++;
       log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opted out" });
+      continue;
+    }
+    // Skipped, never failed: nothing went wrong technically — we are choosing
+    // not to send. The reason is recorded per recipient so the delivery report
+    // shows exactly who was held back and why.
+    if (noConsent.has(last10(r.phone))) {
+      skippedCount++;
+      log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });
       continue;
     }
 

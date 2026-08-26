@@ -2,22 +2,37 @@ export const maxDuration = 300;
 import { NextResponse } from "next/server";
 import { runBroadcast, BroadcastError, type BroadcastInput } from "@/lib/broadcast";
 import { recipientsForAudience } from "@/lib/store";
+import { consentMissing } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
 
-// GET ?mode=all|tag|attribute&tag=…&key=…&value=… → recipient count preview.
+// GET ?mode=all|tag|attribute|batch&tag=…&key=…&value=…&batchId=… → audience preview.
+// Also reports how many of those recipients have NO opt-in on record, so the
+// composer can show the real reach BEFORE sending instead of surprising the
+// sender with skips afterwards.
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const mode = url.searchParams.get("mode");
   const tag = url.searchParams.get("tag");
   const key = url.searchParams.get("key");
   const value = url.searchParams.get("value");
-  if (mode !== "all" && mode !== "tag" && mode !== "attribute") return NextResponse.json({ count: 0 });
+  const batchId = url.searchParams.get("batchId");
+  if (mode !== "all" && mode !== "tag" && mode !== "attribute" && mode !== "batch") return NextResponse.json({ count: 0 });
   try {
-    const r = await recipientsForAudience({ mode, tag: tag ?? undefined, key: key ?? undefined, value: value ?? undefined });
-    return NextResponse.json({ count: r.length });
+    const r = await recipientsForAudience({
+      mode, tag: tag ?? undefined, key: key ?? undefined, value: value ?? undefined, batchId: batchId ?? undefined,
+    });
+    // Degrade to "unknown" rather than taking the whole preview down with it:
+    // before migration 0071 the optin columns don't exist, and a broken consent
+    // lookup must not make a working audience read as 0 recipients.
+    const noConsent = await consentMissing(r.map(x => x.phone)).then(s => s.size).catch(() => null);
+    return NextResponse.json({
+      count: r.length,
+      noConsent,
+      marketingReach: noConsent === null ? null : Math.max(0, r.length - noConsent),
+    });
   } catch {
     return NextResponse.json({ count: 0 });
   }

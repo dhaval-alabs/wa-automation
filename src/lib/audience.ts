@@ -1,0 +1,361 @@
+// Broadcast audiences (batches) and the WhatsApp opt-in ledger.
+//
+// Batches exist because the send composer could not target a chosen group: it
+// offered all / tag / attribute / pasted-list, and the only tags in the database
+// are auto-stamped provenance labels, so "send to these people" was impossible.
+//
+// Consent exists because there was no opt-in record at all — only wa_optouts,
+// a suppression list. Meta requires opt-in before a MARKETING template and
+// expects records of it, and exposes NO API to check a number's opt-in status,
+// so this ledger is the record. See migration 0071.
+//
+// Deliberately uses db() directly and re-declares its own phone helpers rather
+// than importing store.ts: store.ts delegates batch resolution here, and an
+// import back would be a cycle.
+
+import { db } from "./supabase";
+
+const digits = (p: string) => (p || "").replace(/\D/g, "");
+const last10 = (p: string) => digits(p).slice(-10);
+
+// Matches recipientsForAudience: a bigger audience is capped, and the cap is
+// reported rather than silently under-sending.
+const AUDIENCE_LIMIT = 50_000;
+
+export type BatchKind = "static" | "dynamic";
+
+// AND-combined optional criteria. Empty object on a dynamic batch means "every
+// active contact", which is allowed but shown as such in the UI.
+export interface BatchFilter {
+  tag?: string;
+  attributeKey?: string;
+  attributeValue?: string;
+  source?: string;
+  stageId?: string;
+}
+
+export interface Batch {
+  id: string;
+  name: string;
+  description: string | null;
+  kind: BatchKind;
+  filter: BatchFilter;
+  createdBy: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Recipient { phone: string; fullName: string }
+
+function rowToBatch(r: Record<string, unknown>): Batch {
+  return {
+    id: r.id as string,
+    name: (r.name as string) ?? "",
+    description: (r.description as string) ?? null,
+    kind: ((r.kind as string) === "dynamic" ? "dynamic" : "static"),
+    filter: (r.filter as BatchFilter) ?? {},
+    createdBy: (r.created_by as string) ?? null,
+    archivedAt: (r.archived_at as string) ?? null,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+// ── Batch CRUD ───────────────────────────────────────────────────────────────
+
+export async function listBatches(includeArchived = false): Promise<Batch[]> {
+  let q = db().from("wa_batches").select("*").order("created_at", { ascending: false });
+  if (!includeArchived) q = q.is("archived_at", null);
+  const { data, error } = await q;
+  if (error) throw error;
+  return (data ?? []).map(rowToBatch);
+}
+
+export async function getBatch(id: string): Promise<Batch | null> {
+  const { data, error } = await db().from("wa_batches").select("*").eq("id", id).maybeSingle();
+  if (error) throw error;
+  return data ? rowToBatch(data) : null;
+}
+
+export async function createBatch(p: {
+  name: string; description?: string | null; kind?: BatchKind;
+  filter?: BatchFilter; createdBy?: string | null;
+}): Promise<Batch> {
+  const name = p.name.trim();
+  if (!name) throw new Error("Batch name is required");
+  const kind: BatchKind = p.kind === "dynamic" ? "dynamic" : "static";
+  const { data, error } = await db().from("wa_batches").insert({
+    name, description: p.description?.trim() || null, kind,
+    filter: kind === "dynamic" ? (p.filter ?? {}) : {},
+    created_by: p.createdBy ?? null,
+  }).select("*").single();
+  // The unique index is on lower(name) for live batches only — turn the raw
+  // constraint error into something a person can act on.
+  if (error) throw new Error(/duplicate key|unique/i.test(error.message) ? `A batch named "${name}" already exists` : error.message);
+  return rowToBatch(data);
+}
+
+export async function updateBatch(id: string, patch: {
+  name?: string; description?: string | null; filter?: BatchFilter;
+}): Promise<void> {
+  const row: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (patch.name !== undefined) {
+    const n = patch.name.trim();
+    if (!n) throw new Error("Batch name is required");
+    row.name = n;
+  }
+  if (patch.description !== undefined) row.description = patch.description?.trim() || null;
+  if (patch.filter !== undefined) row.filter = patch.filter;
+  const { error } = await db().from("wa_batches").update(row).eq("id", id);
+  if (error) throw new Error(/duplicate key|unique/i.test(error.message) ? "Another batch already uses that name" : error.message);
+}
+
+// Archive rather than delete: a past broadcast should still be able to show the
+// name of the audience it went to.
+export async function archiveBatch(id: string, archived = true): Promise<void> {
+  const { error } = await db().from("wa_batches")
+    .update({ archived_at: archived ? new Date().toISOString() : null, updated_at: new Date().toISOString() })
+    .eq("id", id);
+  if (error) throw error;
+}
+
+// ── Membership (static batches) ──────────────────────────────────────────────
+
+export async function addBatchMembers(batchId: string, contactIds: string[], addedBy?: string | null): Promise<number> {
+  const ids = [...new Set(contactIds.filter(Boolean))];
+  if (!ids.length) return 0;
+  // ignoreDuplicates so re-adding someone already in the batch is a no-op
+  // instead of an error — the UI adds from multi-select and from filters, and
+  // overlap between the two is normal.
+  const { data, error } = await db().from("wa_batch_members")
+    .upsert(ids.map(contact_id => ({ batch_id: batchId, contact_id, added_by: addedBy ?? null })),
+            { onConflict: "batch_id,contact_id", ignoreDuplicates: true })
+    .select("contact_id");
+  if (error) throw error;
+  return data?.length ?? 0;
+}
+
+export async function removeBatchMembers(batchId: string, contactIds: string[]): Promise<void> {
+  const ids = contactIds.filter(Boolean);
+  if (!ids.length) return;
+  const { error } = await db().from("wa_batch_members").delete().eq("batch_id", batchId).in("contact_id", ids);
+  if (error) throw error;
+}
+
+// Bulk "add everyone matching this filter" — the bridge between the two batch
+// kinds: it materialises a dynamic-style query into static membership, so you
+// get a filter's reach with a static batch's auditability.
+export async function addBatchMembersFromFilter(batchId: string, filter: BatchFilter, addedBy?: string | null): Promise<number> {
+  const rows = await contactsMatching(filter, ["id"]);
+  return addBatchMembers(batchId, rows.map(r => r.id as string), addedBy);
+}
+
+// ── Filter → contacts ────────────────────────────────────────────────────────
+
+// One place that turns a BatchFilter into a contacts query, shared by dynamic
+// resolution, add-from-filter and the count preview — so a batch can never
+// preview one number and send to another.
+async function contactsMatching(filter: BatchFilter, cols: string[]): Promise<Record<string, unknown>[]> {
+  let q = db().from("contacts").select(cols.join(",")).eq("status", "active");
+  if (filter.tag) q = q.contains("tags", [filter.tag]);
+  if (filter.attributeKey) q = q.contains("attributes", { [filter.attributeKey]: filter.attributeValue ?? "" });
+  if (filter.source) q = q.eq("source", filter.source);
+  if (filter.stageId) q = q.eq("pipeline_stage_id", filter.stageId);
+  const { data, error } = await q.limit(AUDIENCE_LIMIT);
+  if (error) throw error;
+  if ((data?.length ?? 0) >= AUDIENCE_LIMIT) {
+    console.warn(JSON.stringify({ tag: "audience_truncated", limit: AUDIENCE_LIMIT, source: "batch_filter" }));
+  }
+  return (data ?? []) as unknown as Record<string, unknown>[];
+}
+
+// ── Resolution: batch → recipients ───────────────────────────────────────────
+
+export async function resolveBatch(batchId: string): Promise<Recipient[]> {
+  const batch = await getBatch(batchId);
+  if (!batch) throw new Error("Batch not found");
+  if (batch.kind === "dynamic") {
+    const rows = await contactsMatching(batch.filter, ["phone", "name"]);
+    return rows.map(r => ({ phone: r.phone as string, fullName: (r.name as string) ?? "" }));
+  }
+  // Static: read membership, then the contacts behind it. Members whose contact
+  // has since been deactivated are dropped here rather than sent to.
+  const { data, error } = await db().from("wa_batch_members")
+    .select("contact_id, contacts!inner(phone, name, status)")
+    .eq("batch_id", batchId)
+    .limit(AUDIENCE_LIMIT);
+  if (error) throw error;
+  if ((data?.length ?? 0) >= AUDIENCE_LIMIT) {
+    console.warn(JSON.stringify({ tag: "audience_truncated", limit: AUDIENCE_LIMIT, source: "batch_members" }));
+  }
+  const out: Recipient[] = [];
+  for (const row of (data ?? []) as unknown as { contacts?: { phone?: string; name?: string; status?: string } }[]) {
+    const c = row.contacts;
+    if (!c?.phone || c.status !== "active") continue;
+    out.push({ phone: c.phone, fullName: c.name ?? "" });
+  }
+  return out;
+}
+
+// Headline count for the picker. Cheap for static (a count query); for dynamic
+// it resolves, because a filter's reach is only knowable by running it.
+export async function batchSize(batchId: string): Promise<number> {
+  const batch = await getBatch(batchId);
+  if (!batch) return 0;
+  if (batch.kind === "dynamic") return (await resolveBatch(batchId)).length;
+  const { count, error } = await db().from("wa_batch_members")
+    .select("contact_id", { count: "exact", head: true }).eq("batch_id", batchId);
+  if (error) throw error;
+  return count ?? 0;
+}
+
+// ── Consent ─────────────────────────────────────────────────────────────────
+
+export interface ConsentInput {
+  phone: string;
+  source: string;             // inbound_message | website_form | csv_import | offline_signup | …
+  method: string;             // how it was given, in words
+  evidence?: string | null;   // form id, page URL, file name — the proof
+  actor?: string;             // admin who recorded it
+}
+
+// Records consent for one contact and appends to the ledger. Writing both is
+// the point: contacts.optin_* is what the send path gates on, the log is what
+// answers "prove it".
+export async function grantConsent(p: ConsentInput): Promise<void> {
+  const phone = digits(p.phone);
+  if (!phone) throw new Error("phone required");
+  const now = new Date().toISOString();
+  const { data } = await db().from("contacts").select("id").eq("phone", phone).maybeSingle();
+  if (data?.id) {
+    const { error } = await db().from("contacts").update({
+      optin_at: now, optin_source: p.source, optin_method: p.method, optin_evidence: p.evidence ?? null,
+    }).eq("id", data.id);
+    if (error) throw error;
+  }
+  await db().from("wa_consent_log").insert({
+    contact_id: data?.id ?? null, phone, event: "granted",
+    source: p.source, method: p.method, evidence: p.evidence ?? null, actor: p.actor ?? "system",
+  });
+}
+
+// Bulk consent for an import. One declaration covers every row in the file,
+// which is how consent is actually obtained in practice (one form, one event,
+// one list) — and doing it per row would be thousands of round trips.
+//
+// `at` lets the importer record WHEN consent was really given rather than when
+// the file was uploaded; back-dating is the honest option for a list collected
+// last month.
+export async function grantConsentBulk(
+  phones: string[],
+  p: { source: string; method: string; evidence?: string | null; actor?: string; at?: string },
+): Promise<number> {
+  const clean = [...new Set(phones.map(digits).filter(d => d.length >= 10))];
+  if (!clean.length) return 0;
+  const at = p.at || new Date().toISOString();
+  let updated = 0;
+  for (let i = 0; i < clean.length; i += 500) {
+    const chunk = clean.slice(i, i + 500);
+    const { data, error } = await db().from("contacts").update({
+      optin_at: at, optin_source: p.source, optin_method: p.method, optin_evidence: p.evidence ?? null,
+    }).in("phone", chunk).select("id, phone");
+    if (error) throw error;
+    const rows = data ?? [];
+    updated += rows.length;
+    if (rows.length) {
+      const { error: logErr } = await db().from("wa_consent_log").insert(rows.map(r => ({
+        contact_id: r.id as string, phone: r.phone as string, event: "granted",
+        source: p.source, method: p.method, evidence: p.evidence ?? null,
+        actor: p.actor ?? "system", created_at: at,
+      })));
+      // The ledger IS the compliance artifact — if it can't be written, the
+      // consent claim is unevidenced, so fail loudly rather than leave
+      // contacts.optin_at asserting something nothing backs up.
+      if (logErr) throw logErr;
+    }
+  }
+  return updated;
+}
+
+// Consent withdrawn. Clears optin_at so the send gate stops immediately —
+// suppression via wa_optouts still applies independently, and both must hold.
+export async function withdrawConsent(phone: string, reason?: string | null, actor = "system"): Promise<void> {
+  const p = digits(phone);
+  if (!p) return;
+  const { data } = await db().from("contacts").select("id").eq("phone", p).maybeSingle();
+  if (data?.id) {
+    await db().from("contacts").update({ optin_at: null }).eq("id", data.id);
+  }
+  await db().from("wa_consent_log").insert({
+    contact_id: data?.id ?? null, phone: p, event: "withdrawn",
+    method: reason ?? null, actor,
+  });
+}
+
+// The send gate. Returns the last-10 keys of recipients that have NO opt-in on
+// record, so the caller can skip them and say why.
+//
+// Keyed on last 10 digits to match how wa_optouts suppression already works.
+// A number with no contacts row is reported as missing consent — an unknown
+// number has no record, and defaulting to "send" would be exactly the mistake
+// this gate exists to prevent.
+export async function consentMissing(phones: string[]): Promise<Set<string>> {
+  const wanted = new Map<string, string>();   // last10 -> full digits
+  for (const p of phones) {
+    const d = digits(p);
+    if (d.length >= 10) wanted.set(last10(d), d);
+  }
+  if (!wanted.size) return new Set();
+
+  const granted = new Set<string>();
+  const all = [...wanted.values()];
+  // Chunked so a 50k-recipient broadcast doesn't build one enormous URL.
+  for (let i = 0; i < all.length; i += 500) {
+    const { data, error } = await db().from("contacts")
+      .select("phone, optin_at").in("phone", all.slice(i, i + 500));
+    if (error) throw error;
+    for (const r of data ?? []) {
+      if (r.optin_at) granted.add(last10(r.phone as string));
+    }
+  }
+  const missing = new Set<string>();
+  for (const key of wanted.keys()) if (!granted.has(key)) missing.add(key);
+  return missing;
+}
+
+// Compliance panel: how much of the contact base can legally receive marketing.
+export async function consentStats(): Promise<{ granted: number; missing: number; withdrawn: number }> {
+  const head = (t: string) => db().from(t).select("id", { count: "exact", head: true });
+  const [g, m, w] = await Promise.all([
+    head("contacts").eq("status", "active").not("optin_at", "is", null),
+    head("contacts").eq("status", "active").is("optin_at", null),
+    db().from("wa_consent_log").select("id", { count: "exact", head: true }).eq("event", "withdrawn"),
+  ]);
+  return { granted: g.count ?? 0, missing: m.count ?? 0, withdrawn: w.count ?? 0 };
+}
+
+export interface ConsentEvent {
+  event: "granted" | "withdrawn";
+  source: string | null;
+  method: string | null;
+  evidence: string | null;
+  actor: string;
+  createdAt: string;
+}
+
+// One contact's consent history for the contact drawer.
+export async function consentHistory(phone: string): Promise<ConsentEvent[]> {
+  const { data, error } = await db().from("wa_consent_log")
+    .select("event, source, method, evidence, actor, created_at")
+    .eq("phone", digits(phone)).order("created_at", { ascending: false }).limit(50);
+  if (error) return [];
+  return (data ?? []).map(r => ({
+    event: r.event as "granted" | "withdrawn",
+    source: (r.source as string) ?? null,
+    method: (r.method as string) ?? null,
+    evidence: (r.evidence as string) ?? null,
+    actor: (r.actor as string) ?? "system",
+    createdAt: r.created_at as string,
+  }));
+}

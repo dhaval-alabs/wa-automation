@@ -725,9 +725,23 @@ function BroadcastTab({ goTo }: { goTo: (t: Tab) => void }) {
   );
 }
 
+// A named broadcast audience (wa_batches). Distinct from BatchRow further down,
+// which is a campaign SEND batch — same word, unrelated thing.
+type AudienceBatch = {
+  id: string; name: string; description: string | null;
+  kind: "static" | "dynamic"; size: number; archivedAt: string | null;
+};
+
 function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
-  const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "recipients">("all");
+  const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "batch" | "recipients">("all");
   const [tag, setTag] = useState("");
+  const [batches, setBatches] = useState<AudienceBatch[]>([]);
+  const [batchId, setBatchId] = useState("");
+  // How many of the resolved audience have no opt-in on record. Shown BEFORE
+  // sending, because "500 selected, 320 will actually receive it" is the number
+  // the sender needs — finding it out from the delivery report afterwards is too
+  // late to do anything about.
+  const [noConsent, setNoConsent] = useState<number | null>(null);
   const [attrKey, setAttrKey] = useState("");
   const [attrValue, setAttrValue] = useState("");
   const [recipientsText, setRecipientsText] = useState("");
@@ -771,9 +785,16 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
     } catch { /* malformed payload — start blank */ }
   }, []);
   useEffect(() => {
-    if (audMode === "recipients") { setCount(null); return; }
-    fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}&key=${encodeURIComponent(attrKey)}&value=${encodeURIComponent(attrValue)}`).then(r => r.json()).then(d => setCount(d.count ?? null)).catch(() => setCount(null));
-  }, [audMode, tag, attrKey, attrValue]);
+    fetch("/api/admin/batches").then(r => r.json()).then(d => setBatches(d.batches ?? [])).catch(() => setBatches([]));
+  }, []);
+  useEffect(() => {
+    if (audMode === "recipients") { setCount(null); setNoConsent(null); return; }
+    if (audMode === "batch" && !batchId) { setCount(null); setNoConsent(null); return; }
+    fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}&key=${encodeURIComponent(attrKey)}&value=${encodeURIComponent(attrValue)}&batchId=${encodeURIComponent(batchId)}`)
+      .then(r => r.json())
+      .then(d => { setCount(d.count ?? null); setNoConsent(d.noConsent ?? null); })
+      .catch(() => { setCount(null); setNoConsent(null); });
+  }, [audMode, tag, attrKey, attrValue, batchId]);
 
   function parseRecipients() {
     return recipientsText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
@@ -803,6 +824,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         tag: audMode === "tag" ? tag.trim() : undefined,
         key: audMode === "attribute" ? attrKey.trim() : undefined,
         value: audMode === "attribute" ? attrValue.trim() : undefined,
+        batchId: audMode === "batch" ? batchId : undefined,
       };
       const res = await fetch("/api/admin/broadcast", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json();
@@ -913,12 +935,27 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">Who</p>
         <div className="flex gap-2 flex-wrap">
-          {(["all", "tag", "attribute", "recipients"] as const).map(m => (
+          {(["all", "batch", "tag", "attribute", "recipients"] as const).map(m => (
             <button key={m} onClick={() => setAudMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${audMode === m ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>
-              {m === "all" ? "All contacts" : m === "tag" ? "By tag" : m === "attribute" ? "By attribute" : "Paste list"}
+              {m === "all" ? "All contacts" : m === "batch" ? "Batch" : m === "tag" ? "By tag" : m === "attribute" ? "By attribute" : "Paste list"}
             </button>
           ))}
         </div>
+        {audMode === "batch" && (
+          <div className="space-y-2">
+            <select className={`${inp} w-full`} value={batchId} onChange={e => setBatchId(e.target.value)}>
+              <option value="">{batches.length ? "Choose a batch…" : "No batches yet — create one in Contacts › Batches"}</option>
+              {batches.map(b => (
+                <option key={b.id} value={b.id}>
+                  {b.name} · {b.size.toLocaleString()} {b.kind === "dynamic" ? "(live filter)" : "contacts"}
+                </option>
+              ))}
+            </select>
+            {!batches.length && (
+              <button onClick={() => goTo("contacts")} className="text-xs font-bold text-brand-700 underline">Create a batch →</button>
+            )}
+          </div>
+        )}
         {audMode === "tag" && <input className={`${inp} w-full`} placeholder="tag (e.g. webinar-june)" value={tag} onChange={e => setTag(e.target.value)} />}
         {audMode === "attribute" && (
           <div className="grid grid-cols-2 gap-2">
@@ -928,7 +965,21 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         )}
         {audMode === "recipients"
           ? <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha\n919812345678, Ravi"} value={recipientsText} onChange={e => setRecipientsText(e.target.value)} />
-          : <p className="text-sm text-slate-600">{recipientCount === null ? "—" : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> active contacts will receive this.</>}</p>}
+          : (
+            <div className="space-y-1">
+              <p className="text-sm text-slate-600">{recipientCount === null ? "—" : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> active contacts selected.</>}</p>
+              {/* Meta requires opt-in before a marketing template, so recipients
+                  with no consent on record are held back at send time. Say so
+                  here rather than letting the delivery report explain it later. */}
+              {!!noConsent && recipientCount !== null && (
+                <p className="text-[12px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                  <b>{noConsent.toLocaleString()}</b> have no opt-in on record and will be skipped on a marketing template —
+                  {" "}<b>{Math.max(0, recipientCount - noConsent).toLocaleString()}</b> will actually receive it.
+                  {" "}Record consent in Contacts, or send a utility/authentication template.
+                </p>
+              )}
+            </div>
+          )}
       </section>
 
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
@@ -3785,6 +3836,19 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [importing, setImporting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [quota, setQuota] = useState<{ sentToday: number } | null>(null);
+  // Batches (named broadcast audiences) + the consent declaration an import
+  // carries. Consent is per-FILE, not per-row: one form or event produced the
+  // whole list, which is how it is actually obtained.
+  const [batches, setBatches] = useState<AudienceBatch[]>([]);
+  const [showBatches, setShowBatches] = useState(false);
+  const [newBatchName, setNewBatchName] = useState("");
+  const [newBatchKind, setNewBatchKind] = useState<"static" | "dynamic">("static");
+  const [consentStats, setConsentStats] = useState<{ granted: number; missing: number; withdrawn: number } | null>(null);
+  const [impSource, setImpSource] = useState("");
+  const [impMethod, setImpMethod] = useState("");
+  const [impEvidence, setImpEvidence] = useState("");
+  const [impDate, setImpDate] = useState("");
+  const [impBatchId, setImpBatchId] = useState("");
 
   // Starts from the build-time hint, then syncs to the live Meta-derived cap.
   const [dailyCap, setDailyCap] = useState(parseInt(process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900", 10));
@@ -3807,6 +3871,50 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     fetch("/api/admin/analytics").then(r => r.json()).then(d => { if (d?.messaging) setQuota({ sentToday: d.messaging.sentToday ?? 0 }); }).catch(() => {});
     fetch("/api/admin/broadcast/limits").then(r => r.json()).then(d => { if (typeof d?.dailyCap === "number") setDailyCap(d.dailyCap); }).catch(() => {});
   }, []);
+
+  const loadBatches = useCallback(() => {
+    fetch("/api/admin/batches").then(r => r.json()).then(d => {
+      setBatches(d.batches ?? []);
+      setConsentStats(d.consent ?? null);
+    }).catch(() => {});
+  }, []);
+  useEffect(() => { loadBatches(); }, [loadBatches]);
+
+  async function createBatchNow() {
+    const name = newBatchName.trim();
+    if (!name) { setMsg("Give the batch a name."); return; }
+    const res = await fetch("/api/admin/batches", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, kind: newBatchKind }),
+    });
+    const d = await res.json();
+    if (!res.ok) { setMsg(d.error || "Could not create the batch"); return; }
+    setNewBatchName(""); setMsg(`Batch "${name}" created.`); loadBatches();
+  }
+
+  async function addSelectedToBatch(id: string) {
+    if (!selected.size) return;
+    const res = await fetch(`/api/admin/batches/${id}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "addMembers", contactIds: [...selected] }),
+    });
+    const d = await res.json();
+    // added < requested is normal (already a member) — report both so it never
+    // looks like contacts went missing.
+    setMsg(res.ok
+      ? `Added ${d.added} of ${d.requested} to the batch${d.added < d.requested ? " (the rest were already in it)" : ""}.`
+      : (d.error || "Could not add to the batch"));
+    if (res.ok) { setSelected(new Set()); loadBatches(); }
+  }
+
+  async function archiveBatchNow(id: string, name: string) {
+    const res = await fetch(`/api/admin/batches/${id}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "archive" }),
+    });
+    setMsg(res.ok ? `Archived "${name}".` : "Could not archive that batch");
+    if (res.ok) loadBatches();
+  }
 
   const visible = statusFilter === "all" ? contacts : contacts.filter(c => c.status === statusFilter);
   const allChecked = visible.length > 0 && visible.every(c => selected.has(c.id));
@@ -3834,13 +3942,32 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     a.download = "contacts.csv"; a.click(); URL.revokeObjectURL(a.href);
   }
 
-  async function importRows(rows: ImportRow[]) {
+  async function importRows(rows: ImportRow[], withConsent = false) {
     setImporting(true); setMsg(null);
     try {
-      const res = await fetch("/api/admin/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contacts: rows }) });
+      const body: Record<string, unknown> = { contacts: rows };
+      if (withConsent && impSource.trim() && impMethod.trim()) {
+        body.consent = {
+          source: impSource.trim(), method: impMethod.trim(),
+          evidence: impEvidence.trim() || undefined,
+          // Back-date to when consent was actually given, not upload day.
+          at: impDate ? new Date(impDate).toISOString() : undefined,
+        };
+      }
+      if (withConsent && impBatchId) body.batchId = impBatchId;
+      const res = await fetch("/api/admin/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json();
-      setMsg(res.ok ? `Imported ${d.inserted}, skipped ${d.skipped} (duplicates/invalid).` : (d.error || "Import failed"));
-      if (res.ok) { setCsvPreview(null); setAddPhone(""); setAddName(""); setAddTags(""); load(); }
+      setMsg(res.ok
+        ? [`Imported ${d.inserted}, skipped ${d.skipped} (duplicates/invalid).`,
+           d.consented ? `Opt-in recorded for ${d.consented}.` : null,
+           d.addedToBatch ? `${d.addedToBatch} added to the batch.` : null,
+           d.warning].filter(Boolean).join(" ")
+        : (d.error || "Import failed"));
+      if (res.ok) {
+        setCsvPreview(null); setAddPhone(""); setAddName(""); setAddTags("");
+        setImpSource(""); setImpMethod(""); setImpEvidence(""); setImpDate(""); setImpBatchId("");
+        load(); loadBatches();
+      }
       return res.ok;
     } finally { setImporting(false); }
   }
@@ -3898,10 +4025,79 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-40">
           <Send className="w-4 h-4" /> BROADCAST{selected.size > 0 ? ` (${selected.size})` : ""}
         </button>
+        <select
+          className={`${toolbarBtn} ${selected.size ? "border-brand-dark text-brand-dark" : ""}`}
+          disabled={selected.size === 0} value=""
+          onChange={e => { if (e.target.value) addSelectedToBatch(e.target.value); }}
+          title={selected.size ? "Add the selected contacts to a batch" : "Select contacts first"}>
+          <option value="">{selected.size ? `Add ${selected.size} to batch…` : "Add to batch"}</option>
+          {batches.filter(b => b.kind === "static").map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </select>
+        <button onClick={() => setShowBatches(v => !v)} className={`${toolbarBtn} ${showBatches ? "border-brand-dark text-brand-dark" : ""}`}>
+          <Users className="w-4 h-4" /> Batches{batches.length ? ` (${batches.length})` : ""}
+        </button>
         <button onClick={() => { setShowAdd(v => !v); setShowImport(false); }} className={toolbarBtn}><Plus className="w-4 h-4" /> Add Contact</button>
         <button onClick={() => { setShowImport(v => !v); setShowAdd(false); }} className={toolbarBtn}><UploadCloud className="w-4 h-4" /> Import</button>
         <button onClick={exportCsv} className={toolbarBtn} title="Export selected (or current view) as CSV"><Download className="w-4 h-4" /> Export</button>
       </div>
+
+      {showBatches && (
+        <div className="bg-white rounded-card border border-line p-5 space-y-4">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div>
+              <p className="text-sm font-bold text-brand-dark">Batches</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                A named audience you can pick in Broadcast. <b>Static</b> holds the exact people you add —
+                so you can always see who a past broadcast went to. <b>Dynamic</b> re-runs a filter at send time.
+              </p>
+            </div>
+            {consentStats && (
+              /* The compliance headline. Meta requires opt-in before a marketing
+                 template and gives no API to check it, so this is the only view
+                 of how much of the base can legally be marketed to. */
+              <div className="text-xs text-slate-600 bg-slate-50 border border-line rounded-lg px-3 py-2 space-y-0.5">
+                <p><b className="text-brand-dark">{consentStats.granted.toLocaleString()}</b> with opt-in on record</p>
+                {consentStats.missing > 0 && <p className="text-amber-700"><b>{consentStats.missing.toLocaleString()}</b> without — skipped on marketing</p>}
+                {consentStats.withdrawn > 0 && <p className="text-slate-400">{consentStats.withdrawn.toLocaleString()} withdrawn</p>}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-end gap-2 flex-wrap">
+            <input className={`${inp} w-64`} placeholder="New batch name (e.g. Aug weekend batch)"
+              value={newBatchName} onChange={e => setNewBatchName(e.target.value)} />
+            <select className={inp} value={newBatchKind} onChange={e => setNewBatchKind(e.target.value as "static" | "dynamic")}>
+              <option value="static">Static — the people I add</option>
+              <option value="dynamic">Dynamic — a live filter</option>
+            </select>
+            <button onClick={createBatchNow} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Create</button>
+          </div>
+
+          {batches.length === 0 ? (
+            <p className="text-xs text-slate-400">No batches yet. Create one, then tick contacts in the table and use <b>Add to batch</b>.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-slate-500 text-left text-xs">
+                  <tr><th className="px-3 py-2">Batch</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Contacts</th><th className="px-3 py-2"></th></tr>
+                </thead>
+                <tbody>
+                  {batches.map(b => (
+                    <tr key={b.id} className="border-t border-line">
+                      <td className="px-3 py-2 font-semibold text-brand-dark">{b.name}</td>
+                      <td className="px-3 py-2 text-xs text-slate-500">{b.kind === "dynamic" ? "Live filter" : "Static"}</td>
+                      <td className="px-3 py-2">{b.size.toLocaleString()}</td>
+                      <td className="px-3 py-2 text-right">
+                        <button onClick={() => archiveBatchNow(b.id, b.name)} className="text-xs font-bold text-slate-400 hover:text-red-600">Archive</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {showFilter && (() => {
         const chip = "px-2.5 py-1.5 rounded-lg border border-line text-xs font-semibold text-slate-500 hover:bg-slate-50";
@@ -4044,7 +4240,41 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   </tbody>
                 </table>
               </div>
-              <button onClick={() => importRows(csvPreview.rows)} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+              {/* Uploading a file does not create consent, and Meta gives no way
+                  to look it up — so record where the opt-in came from here, or
+                  these contacts cannot receive a marketing template. */}
+              <div className="border border-amber-200 bg-amber-50/60 rounded-card p-4 space-y-2.5">
+                <p className="text-xs font-bold text-amber-800 uppercase">Opt-in for this list</p>
+                <p className="text-[11px] text-amber-800/90 leading-relaxed">
+                  Meta requires opt-in before a marketing template, and expects you to hold the record — there is no API to check it.
+                  Fill this in and every contact in the file is recorded as opted in, with the evidence.
+                  Leave it blank and the import still works, but these contacts are <b>skipped on marketing broadcasts</b>.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <select className={inp} value={impSource} onChange={e => setImpSource(e.target.value)}>
+                    <option value="">Where did they opt in?</option>
+                    <option value="website_form">Website / enquiry form</option>
+                    <option value="landing_page">Landing page</option>
+                    <option value="offline_signup">Offline — walk-in / event</option>
+                    <option value="crm">CRM record</option>
+                    <option value="ad_click">Clicked a WhatsApp ad</option>
+                    <option value="csv_import">Other (describe below)</option>
+                  </select>
+                  <input className={inp} type="date" value={impDate} onChange={e => setImpDate(e.target.value)} title="When consent was given (not today, if the list is older)" />
+                  <input className={inp} placeholder="How? e.g. ticked 'WhatsApp updates' on the enquiry form" value={impMethod} onChange={e => setImpMethod(e.target.value)} />
+                  <input className={inp} placeholder="Proof: form id, page URL, signed-form ref" value={impEvidence} onChange={e => setImpEvidence(e.target.value)} />
+                </div>
+                <select className={`${inp} w-full`} value={impBatchId} onChange={e => setImpBatchId(e.target.value)}>
+                  <option value="">Also add this import to a batch (optional)…</option>
+                  {batches.filter(b => b.kind === "static").map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
+                {impSource && !impMethod.trim() && (
+                  <p className="text-[11px] text-red-600 font-semibold">Describe how consent was given — a source with no method is not a record.</p>
+                )}
+              </div>
+              <button onClick={() => importRows(csvPreview.rows, true)}
+                disabled={importing || (!!impSource && !impMethod.trim())}
+                className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
                 {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Import {csvPreview.rows.length.toLocaleString()} contacts
               </button>
             </div>
