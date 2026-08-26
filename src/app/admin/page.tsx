@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
-import { parseCsvText, mapCsvRows, type ImportRow } from "@/lib/csv-import";
+import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
@@ -251,7 +251,7 @@ function HomeTab({ goTo }: { goTo: GoTo }) {
   const guide: { icon: React.ReactNode; title: string; text: string; cta: string; tab: Tab }[] = [
     { icon: <Database className="w-5 h-5" />, title: "1 · Teach the AI", text: "Upload your business docs (PDF, text, website URL) so the assistant can answer customer questions.", cta: "Add knowledge", tab: "assistant" },
     { icon: <FlaskConical className="w-5 h-5" />, title: "2 · Test it", text: "Ask the assistant questions in the test box — no WhatsApp needed. See whether the answer came from FAQ, cache, or AI.", cta: "Test assistant", tab: "assistant" },
-    { icon: <Users className="w-5 h-5" />, title: "3 · Add contacts", text: "Import a CSV or add contacts with tags and attributes (e.g. city, course) for targeted broadcasts.", cta: "Import contacts", tab: "contacts" },
+    { icon: <Users className="w-5 h-5" />, title: "3 · Add contacts", text: "Import an Excel or CSV file (a Batch Name column becomes a broadcast batch), or add contacts with tags and attributes for targeted broadcasts.", cta: "Import contacts", tab: "contacts" },
     { icon: <Send className="w-5 h-5" />, title: "4 · Broadcast", text: "Pick an approved template, choose an audience (all / tag / attribute), and send. Replies land in Live Chat where the AI answers automatically.", cta: "Send a broadcast", tab: "broadcast" },
   ];
 
@@ -4047,12 +4047,17 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   async function onCsvFile(f: File) {
     setMsg(null);
     try {
-      const cells = parseCsvText(await f.text());
+      const cells = await readTable(f);
       const { rows, mapping } = mapCsvRows(cells, defaultCc);
       const dataCount = Math.max(0, cells.length - (rows.length === cells.length ? 0 : 1));
       if (!rows.length) { setMsg("No rows with a valid phone number found in this file."); setCsvPreview(null); return; }
       setCsvPreview({ fileName: f.name, cells, rows, mapping, skipped: Math.max(0, dataCount - rows.length) });
-    } catch { setMsg("Could not read that file — make sure it's a CSV."); }
+    } catch (err) {
+      // readTable explains .xls and non-zip cases specifically — pass that
+      // through rather than replacing it with a generic "not a CSV".
+      setMsg(err instanceof Error ? err.message : "Could not read that file.");
+      setCsvPreview(null);
+    }
   }
 
   // Quick-range helpers for the filter chips.
@@ -4268,18 +4273,21 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       {showImport && (
         <div className="bg-white rounded-card border border-line p-4 space-y-3">
-          <p className="text-[11px] font-bold text-slate-400 uppercase">Bulk import — upload a CSV, columns are mapped automatically</p>
+          <p className="text-[11px] font-bold text-slate-400 uppercase">Bulk import — Excel or CSV, columns are mapped automatically</p>
           {!csvPreview ? (
             <>
               <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-card py-8 cursor-pointer hover:border-brand-dark/50 hover:bg-slate-50"
                 onDragOver={e => e.preventDefault()}
                 onDrop={e => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) onCsvFile(f); }}>
                 <UploadCloud className="w-8 h-8 text-slate-300" />
-                <span className="text-sm font-semibold text-slate-500">Drop your CSV here or click to browse</span>
-                <span className="text-[11px] text-slate-400">We auto-detect phone, name, email & tags columns — every other column becomes a contact attribute</span>
-                <input type="file" accept=".csv,text/csv" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) onCsvFile(f); e.target.value = ""; }} />
+                <span className="text-sm font-semibold text-slate-500">Drop an Excel or CSV file here, or click to browse</span>
+                <span className="text-[11px] text-slate-400">.xlsx, .csv, .tsv — we auto-detect the phone, name, email and batch columns; every other column becomes a contact attribute</span>
+                <input type="file" accept=".csv,.tsv,.txt,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) onCsvFile(f); e.target.value = ""; }} />
               </label>
-              <p className="text-[11px] text-slate-400">Duplicates (by phone) are skipped. Tags inside a cell can be separated by <code className="bg-slate-100 px-1 rounded">;</code></p>
+              <p className="text-[11px] text-slate-400">
+                Excel (<b>.xlsx</b>), CSV, semicolon-separated, or tab-separated — the separator is detected automatically.
+                Duplicates (by phone) are skipped. Tags inside a cell can be separated by <code className="bg-slate-100 px-1 rounded">;</code>
+              </p>
             </>
           ) : (
             <div className="space-y-3">

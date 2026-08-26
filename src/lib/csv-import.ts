@@ -126,3 +126,172 @@ export function mapCsvRows(cells: string[][], defaultCc = "91"): { rows: ImportR
   return { rows, mapping };
 }
 
+
+// ── Other upload formats ────────────────────────────────────────────────────
+// Exports arrive as whatever the source system produces: comma CSV, semicolon
+// CSV (Excel in several locales), tab-separated (what Excel puts on the
+// clipboard), or a real .xlsx workbook. Rejecting those forces people to
+// re-save files by hand, which is where transcription mistakes come from.
+
+/** Delimiter used by the header line: whichever splits it into most columns. */
+export function detectDelimiter(text: string): string {
+  const line = (text.split(/\r?\n/).find(l => l.trim() !== "") ?? "");
+  const counts = [",", ";", "\t", "|"].map(d => {
+    // Count only separators OUTSIDE quotes, or a quoted "Doe, John" inflates ",".
+    let n = 0, inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') inQ = !inQ;
+      else if (!inQ && ch === d) n++;
+    }
+    return { d, n };
+  });
+  counts.sort((a, b) => b.n - a.n);
+  return counts[0].n > 0 ? counts[0].d : ",";
+}
+
+/** Delimited text → rows. Handles quoted fields, escaped quotes and CRLF. */
+export function parseDelimited(text: string, delimiter?: string): string[][] {
+  const d = delimiter ?? detectDelimiter(text);
+  const rows: string[][] = [];
+  let cur = "", row: string[] = [], inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQ) {
+      if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
+      else cur += ch;
+    } else if (ch === '"') inQ = true;
+    else if (ch === d) { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur); cur = "";
+      if (row.some(c => c.trim() !== "")) rows.push(row);
+      row = [];
+    } else cur += ch;
+  }
+  row.push(cur);
+  if (row.some(c => c.trim() !== "")) rows.push(row);
+  return rows;
+}
+
+const XML_ENT: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const unxml = (s: string) => s.replace(/&(#x?[0-9a-fA-F]+|[a-z]+);/g, (m, e: string) => {
+  if (e.startsWith("#x") || e.startsWith("#X")) return String.fromCodePoint(parseInt(e.slice(2), 16));
+  if (e.startsWith("#")) return String.fromCodePoint(parseInt(e.slice(1), 10));
+  return XML_ENT[e] ?? m;
+});
+
+/** "AB12" → 27 (zero-based column index). */
+function colIndex(ref: string): number {
+  const letters = (ref.match(/^[A-Z]+/) ?? [""])[0];
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return Math.max(0, n - 1);
+}
+
+// ── Minimal .xlsx reader ────────────────────────────────────────────────────
+// A .xlsx is a ZIP of XML. Deliberately dependency-free: the obvious library
+// (xlsx@0.18.5, the newest on npm) carries a high-severity ReDoS advisory, and
+// this runs on files a user hands us. Only what a contact list needs is read —
+// the first worksheet, as text.
+async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
+  const DS = (globalThis as { DecompressionStream?: typeof DecompressionStream }).DecompressionStream;
+  if (!DS) throw new Error("This browser can't unzip .xlsx — save the file as CSV and upload that.");
+  const stream = new Blob([bytes as unknown as BlobPart]).stream().pipeThrough(new DS("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Every file in the zip, by name. */
+async function unzip(buf: ArrayBuffer): Promise<Map<string, Uint8Array>> {
+  const b = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  // End of Central Directory — scan back from the tail; a comment may follow it.
+  let eocd = -1;
+  for (let i = b.length - 22; i >= Math.max(0, b.length - 66_000); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("That doesn't look like a valid .xlsx file.");
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+
+  const out = new Map<string, Uint8Array>();
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true);
+    const compSize = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true);
+    const extraLen = dv.getUint16(p + 30, true);
+    const cmtLen = dv.getUint16(p + 32, true);
+    const localAt = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(b.subarray(p + 46, p + 46 + nameLen));
+    // The local header repeats the name/extra with its OWN lengths — the extra
+    // field commonly differs from the central one, so re-read it here.
+    const lNameLen = dv.getUint16(localAt + 26, true);
+    const lExtraLen = dv.getUint16(localAt + 28, true);
+    const dataAt = localAt + 30 + lNameLen + lExtraLen;
+    const raw = b.subarray(dataAt, dataAt + compSize);
+    if (name.endsWith("/")) { p += 46 + nameLen + extraLen + cmtLen; continue; }
+    out.set(name, method === 0 ? raw : await inflateRaw(raw));
+    p += 46 + nameLen + extraLen + cmtLen;
+  }
+  return out;
+}
+
+/** First worksheet of an .xlsx as rows of text. */
+export async function parseXlsx(buf: ArrayBuffer): Promise<string[][]> {
+  const files = await unzip(buf);
+  const dec = (n: string) => { const f = files.get(n); return f ? new TextDecoder().decode(f) : ""; };
+
+  // Shared strings: <si> may hold one <t> or several (rich text runs).
+  const shared: string[] = [];
+  for (const si of dec("xl/sharedStrings.xml").match(/<si\b[\s\S]*?<\/si>/g) ?? []) {
+    shared.push(unxml([...si.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(m => m[1]).join("")));
+  }
+
+  // Workbook order, not zip order — sheet1.xml is not reliably the first sheet.
+  const rels = dec("xl/_rels/workbook.xml.rels");
+  const firstId = (dec("xl/workbook.xml").match(/<sheet\b[^>]*r:id="([^"]+)"/) ?? [])[1];
+  const target = firstId
+    ? (rels.match(new RegExp(`Id="${firstId}"[^>]*Target="([^"]+)"`)) ?? [])[1]
+    : undefined;
+  const sheetName = target
+    ? `xl/${target.replace(/^\/?xl\//, "").replace(/^\//, "")}`
+    : [...files.keys()].find(k => /^xl\/worksheets\/.*\.xml$/.test(k));
+  if (!sheetName) throw new Error("No worksheet found in that .xlsx file.");
+
+  const rows: string[][] = [];
+  for (const rowXml of dec(sheetName).match(/<row\b[\s\S]*?(?:\/>|<\/row>)/g) ?? []) {
+    const cells: string[] = [];
+    for (const c of rowXml.match(/<c\b[\s\S]*?(?:\/>|<\/c>)/g) ?? []) {
+      const ref = (c.match(/\br="([A-Z]+\d+)"/) ?? [])[1];
+      const type = (c.match(/\bt="([^"]+)"/) ?? [])[1] ?? "n";
+      const v = (c.match(/<v\b[^>]*>([\s\S]*?)<\/v>/) ?? [])[1];
+      let text: string;
+      if (type === "s") text = shared[parseInt(v ?? "-1", 10)] ?? "";
+      else if (type === "inlineStr") text = unxml([...c.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(m => m[1]).join(""));
+      else text = unxml(v ?? "");
+      // Sparse sheets skip empty cells, so place by column reference — otherwise
+      // a blank middle column shifts every later value into the wrong field.
+      const at = ref ? colIndex(ref) : cells.length;
+      while (cells.length < at) cells.push("");
+      cells[at] = text;
+    }
+    if (cells.some(x => x.trim() !== "")) rows.push(cells);
+  }
+  return rows;
+}
+
+/**
+ * Any supported upload → rows. Dispatches on extension, falling back to
+ * delimited text, so an unrecognised extension holding a CSV still works.
+ */
+export async function readTable(file: File): Promise<string[][]> {
+  const name = (file.name || "").toLowerCase();
+  if (name.endsWith(".xlsx")) return parseXlsx(await file.arrayBuffer());
+  if (name.endsWith(".xls")) {
+    // Pre-2007 binary format — a different container entirely, not worth
+    // carrying a parser for. Say so plainly instead of failing obscurely.
+    throw new Error("Old .xls files aren't supported — open it in Excel and 'Save As' .xlsx or .csv.");
+  }
+  return parseDelimited(await file.text());
+}
