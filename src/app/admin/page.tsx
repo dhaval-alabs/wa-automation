@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
+import { parseCsvText, mapCsvRows, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
@@ -3477,83 +3478,6 @@ const LEAD_SOURCES: [string, string][] = [
   ["import", "CSV import"], ["crm", "CRM"],
 ];
 
-// ── CSV upload + auto column mapping ──
-type ImportRow = { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> };
-
-// Minimal CSV parser — handles quoted fields and CRLF.
-function parseCsvText(text: string): string[][] {
-  const rows: string[][] = [];
-  let cur = "", row: string[] = [], inQ = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQ) {
-      if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
-      else cur += ch;
-    } else if (ch === '"') inQ = true;
-    else if (ch === ",") { row.push(cur); cur = ""; }
-    else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(cur); cur = "";
-      if (row.some(c => c.trim() !== "")) rows.push(row);
-      row = [];
-    } else cur += ch;
-  }
-  row.push(cur);
-  if (row.some(c => c.trim() !== "")) rows.push(row);
-  return rows;
-}
-
-const CSV_COL: Record<string, string[]> = {
-  phone: ["phone", "mobile", "mobile number", "mobile_no", "whatsapp", "whatsapp number", "number", "contact", "contact number", "phone number", "msisdn"],
-  name: ["name", "full name", "fullname", "first name", "contact name", "customer name", "lead name"],
-  email: ["email", "e-mail", "email id", "email address"],
-  tags: ["tags", "tag", "labels", "label", "groups", "segment"],
-};
-const looksLikePhone = (s: string) => /^\+?\d[\d\s()-]{7,}$/.test(s.trim());
-
-// Auto-detects the header row and maps columns: known headers → fields, every
-// other headed column → a contact attribute. Headerless files fall back to
-// positional phone,name,tags.
-function mapCsvRows(cells: string[][]): { rows: ImportRow[]; mapping: string[] } {
-  if (!cells.length) return { rows: [], mapping: [] };
-  const head = cells[0].map(c => c.trim().toLowerCase());
-  const find = (names: string[]) => head.findIndex(h => names.includes(h));
-  let pi = find(CSV_COL.phone);
-  let ni = find(CSV_COL.name);
-  const ei = find(CSV_COL.email);
-  let ti = find(CSV_COL.tags);
-  const hasHeader = pi >= 0 || ni >= 0 || ei >= 0 || ti >= 0 || !looksLikePhone(cells[0][0] ?? "");
-  if (pi < 0) pi = 0;
-  if (!hasHeader) { if (ni < 0) ni = 1; if (ti < 0) ti = 2; }
-
-  const attrCols: { idx: number; key: string }[] = [];
-  if (hasHeader) {
-    cells[0].forEach((h, idx) => {
-      if (idx !== pi && idx !== ni && idx !== ei && idx !== ti && h.trim()) attrCols.push({ idx, key: h.trim() });
-    });
-  }
-  const dataRows = hasHeader ? cells.slice(1) : cells;
-  const rows: ImportRow[] = dataRows.map(r => {
-    const attributes: Record<string, string> = {};
-    for (const a of attrCols) { const v = (r[a.idx] ?? "").trim(); if (v) attributes[a.key] = v; }
-    return {
-      phone: (r[pi] ?? "").trim(),
-      name: ni >= 0 ? (r[ni] ?? "").trim() : "",
-      email: ei >= 0 ? ((r[ei] ?? "").trim() || undefined) : undefined,
-      tags: ti >= 0 ? (r[ti] ?? "").split(/[;|]/).map(t => t.trim()).filter(Boolean) : [],
-      ...(Object.keys(attributes).length ? { attributes } : {}),
-    };
-  }).filter(r => looksLikePhone(r.phone));
-  const mapping = [
-    `phone ← ${hasHeader ? `"${cells[0][pi]?.trim() || "column 1"}"` : "column 1"}`,
-    ni >= 0 ? `name ← ${hasHeader ? `"${cells[0][ni]?.trim()}"` : "column 2"}` : null,
-    ei >= 0 ? `email ← "${cells[0][ei]?.trim()}"` : null,
-    ti >= 0 ? `tags ← ${hasHeader ? `"${cells[0][ti]?.trim()}"` : "column 3"}` : null,
-    ...attrCols.map(a => `attribute "${a.key}"`),
-  ].filter(Boolean) as string[];
-  return { rows, mapping };
-}
-
 // ── Lead profile drawer — everything a sales/marketing person needs on one lead ──
 type SalesBrief = { temperature: "hot" | "warm" | "cold"; summary: string; interestedIn: string; intent: string; objections: string; nextStep: string; talkingPoints: string[] };
 type CrmLead = { id: string; stage: string | null; owner: string | null; score: number | null; source: string | null; fields: { label: string; value: string }[] };
@@ -3913,7 +3837,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [addPhone, setAddPhone] = useState("");
   const [addName, setAddName] = useState("");
   const [addTags, setAddTags] = useState("");
-  const [csvPreview, setCsvPreview] = useState<{ fileName: string; rows: ImportRow[]; mapping: string[]; skipped: number } | null>(null);
+  const [csvPreview, setCsvPreview] = useState<{ fileName: string; cells: string[][]; rows: ImportRow[]; mapping: string[]; skipped: number } | null>(null);
+  // Exports usually carry bare national numbers; WhatsApp needs the country
+  // code. Editable and visible rather than a silent assumption.
+  const [defaultCc, setDefaultCc] = useState("91");
+  const [skipBlocked, setSkipBlocked] = useState(true);
   const [adv, setAdv] = useState<AdvFilters>(EMPTY_ADV);          // draft (being edited)
   const [applied, setApplied] = useState<AdvFilters>(EMPTY_ADV);  // active (drives the query)
   const [importing, setImporting] = useState(false);
@@ -3954,6 +3882,16 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     fetch("/api/admin/analytics").then(r => r.json()).then(d => { if (d?.messaging) setQuota({ sentToday: d.messaging.sentToday ?? 0 }); }).catch(() => {});
     fetch("/api/admin/broadcast/limits").then(r => r.json()).then(d => { if (typeof d?.dailyCap === "number") setDailyCap(d.dailyCap); }).catch(() => {});
   }, []);
+
+  // Re-derive the preview when the country code changes, so what is shown is
+  // always what would be stored.
+  useEffect(() => {
+    setCsvPreview(p => {
+      if (!p) return p;
+      const { rows, mapping } = mapCsvRows(p.cells, defaultCc);
+      return { ...p, rows, mapping };
+    });
+  }, [defaultCc]);
 
   const loadBatches = useCallback(() => {
     fetch("/api/admin/batches").then(r => r.json()).then(d => {
@@ -4025,7 +3963,50 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     a.download = "contacts.csv"; a.click(); URL.revokeObjectURL(a.href);
   }
 
-  async function importRows(rows: ImportRow[], withConsent = false) {
+  // Create the batch if it's new, otherwise find the existing one by name.
+  // A 409 means "already exists", which for an import is success, not failure.
+  async function ensureBatch(name: string): Promise<string | null> {
+    const res = await fetch("/api/admin/batches", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, kind: "static" }),
+    });
+    if (res.ok) return (await res.json()).batch?.id ?? null;
+    const list = await fetch("/api/admin/batches").then(r => r.json()).catch(() => ({ batches: [] }));
+    return (list.batches ?? []).find((b: AudienceBatch) => b.name.toLowerCase() === name.toLowerCase())?.id ?? null;
+  }
+
+  // A file with a "Batch Name" column can span several batches, so import it in
+  // one group per batch rather than forcing one batch on the whole file.
+  async function importWithBatches(all: ImportRow[]) {
+    const usable = skipBlocked ? all.filter(r => !r.blocked) : all;
+    const heldBack = all.length - usable.length;
+    if (!usable.length) { setMsg("Every row in this file is marked blocked — nothing to import."); return false; }
+
+    const named = usable.filter(r => r.batchName);
+    if (!named.length) {
+      const ok = await importRows(usable, true);
+      if (ok && heldBack) setMsg(m => `${m ?? ""} ${heldBack} blocked student(s) skipped.`.trim());
+      return ok;
+    }
+    const groups = new Map<string, ImportRow[]>();
+    for (const r of usable) {
+      const key = r.batchName ?? "";
+      groups.set(key, [...(groups.get(key) ?? []), r]);
+    }
+    const notes: string[] = [];
+    let allOk = true;
+    for (const [name, group] of groups) {
+      const id = name ? await ensureBatch(name) : null;
+      const ok = await importRows(group, true, id ?? undefined);
+      allOk = allOk && ok;
+      notes.push(`${name || "no batch"}: ${group.length}`);
+    }
+    setMsg(`Imported ${usable.length} across ${groups.size} batch(es) — ${notes.join(", ")}.`
+      + (heldBack ? ` ${heldBack} blocked student(s) skipped.` : ""));
+    return allOk;
+  }
+
+  async function importRows(rows: ImportRow[], withConsent = false, batchIdOverride?: string) {
     setImporting(true); setMsg(null);
     try {
       const body: Record<string, unknown> = { contacts: rows };
@@ -4037,7 +4018,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           at: impDate ? new Date(impDate).toISOString() : undefined,
         };
       }
-      if (withConsent && impBatchId) body.batchId = impBatchId;
+      const batchId = batchIdOverride ?? (withConsent ? impBatchId : "");
+      if (batchId) body.batchId = batchId;
       const res = await fetch("/api/admin/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json();
       setMsg(res.ok
@@ -4066,10 +4048,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     setMsg(null);
     try {
       const cells = parseCsvText(await f.text());
-      const { rows, mapping } = mapCsvRows(cells);
+      const { rows, mapping } = mapCsvRows(cells, defaultCc);
       const dataCount = Math.max(0, cells.length - (rows.length === cells.length ? 0 : 1));
       if (!rows.length) { setMsg("No rows with a valid phone number found in this file."); setCsvPreview(null); return; }
-      setCsvPreview({ fileName: f.name, rows, mapping, skipped: Math.max(0, dataCount - rows.length) });
+      setCsvPreview({ fileName: f.name, cells, rows, mapping, skipped: Math.max(0, dataCount - rows.length) });
     } catch { setMsg("Could not read that file — make sure it's a CSV."); }
   }
 
@@ -4303,6 +4285,32 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <p className="text-sm font-bold text-brand-dark">{csvPreview.fileName} — {csvPreview.rows.length.toLocaleString()} contacts ready{csvPreview.skipped > 0 ? `, ${csvPreview.skipped} rows skipped (no valid phone)` : ""}</p>
+                {(() => {
+                  const batches = [...new Set(csvPreview.rows.map(r => r.batchName).filter(Boolean))] as string[];
+                  const blocked = csvPreview.rows.filter(r => r.blocked).length;
+                  return (
+                    <div className="space-y-1">
+                      {batches.length > 0 && (
+                        <p className="text-[12px] text-brand-700">
+                          Batch column detected — these will be created and filled automatically:{" "}
+                          <b>{batches.join(", ")}</b>
+                        </p>
+                      )}
+                      {blocked > 0 && (
+                        <label className="flex items-center gap-2 text-[12px] text-amber-700">
+                          <input type="checkbox" checked={skipBlocked} onChange={e => setSkipBlocked(e.target.checked)} />
+                          Skip the <b>{blocked}</b> student(s) this file marks blocked
+                        </label>
+                      )}
+                      <div className="flex items-center gap-2 text-[12px] text-slate-600">
+                        <span>Country code for numbers without one</span>
+                        <input value={defaultCc} onChange={e => setDefaultCc(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                          className="w-16 px-2 py-1 rounded-lg border border-line text-[12px]" />
+                        <span className="text-slate-400">a bare 10-digit number can&apos;t be messaged without it</span>
+                      </div>
+                    </div>
+                  );
+                })()}
                 <button onClick={() => setCsvPreview(null)} className="p-1.5 text-slate-400 hover:text-red-500"><X className="w-4 h-4" /></button>
               </div>
               <div className="flex gap-1.5 flex-wrap">
@@ -4310,13 +4318,13 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               </div>
               <div className="border border-slate-100 rounded-lg overflow-hidden">
                 <table className="w-full text-xs">
-                  <thead className="bg-slate-50 text-slate-400 text-left"><tr><th className="px-3 py-1.5">Phone</th><th className="px-3 py-1.5">Name</th><th className="px-3 py-1.5">Tags</th><th className="px-3 py-1.5">Attributes</th></tr></thead>
+                  <thead className="bg-slate-50 text-slate-400 text-left"><tr><th className="px-3 py-1.5">Phone (as stored)</th><th className="px-3 py-1.5">Name</th><th className="px-3 py-1.5">Batch</th><th className="px-3 py-1.5">Attributes</th></tr></thead>
                   <tbody className="divide-y divide-slate-100">
-                    {csvPreview.rows.slice(0, 3).map((r, i) => (
+                    {csvPreview.rows.slice(0, 4).map((r, i) => (
                       <tr key={i}>
                         <td className="px-3 py-1.5 font-mono">{r.phone}</td>
                         <td className="px-3 py-1.5">{r.name || "—"}</td>
-                        <td className="px-3 py-1.5">{r.tags?.join(", ") || "—"}</td>
+                        <td className="px-3 py-1.5">{r.batchName || r.tags?.join(", ") || "—"}</td>
                         <td className="px-3 py-1.5 text-slate-400">{r.attributes ? Object.entries(r.attributes).map(([k, v]) => `${k}: ${v}`).join(" · ") : "—"}</td>
                       </tr>
                     ))}
@@ -4355,7 +4363,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   <p className="text-[11px] text-red-600 font-semibold">Describe how consent was given — a source with no method is not a record.</p>
                 )}
               </div>
-              <button onClick={() => importRows(csvPreview.rows, true)}
+              <button onClick={() => importWithBatches(csvPreview.rows)}
                 disabled={importing || (!!impSource && !impMethod.trim())}
                 className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
                 {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Import {csvPreview.rows.length.toLocaleString()} contacts
