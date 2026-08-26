@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdmin, currentUser } from "@/lib/auth";
 import { getCreds } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { dailySentCount } from "@/lib/store";
-import { TIER_TO_DAILY, safeCapFromTier, SAFETY_PCT, ENV_FALLBACK } from "@/lib/quota";
+import { TIER_TO_DAILY, safeCapFromTier, SAFETY_PCT, ENV_FALLBACK, resolveDailyCap, setDailyCapOverride } from "@/lib/quota";
+import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
 
@@ -69,9 +70,13 @@ export async function GET(req: Request) {
 
   // The applied cap: a safe % of the Meta tier, else the env fallback. We also
   // surface the raw Meta ceiling + the safety % so the UI can explain the gap.
-  const dailyCap = safeCapFromTier(tier) ?? ENV_FALLBACK;
+  // resolveDailyCap is the same value every send path enforces, so the UI can
+  // never disagree with what the sender actually does.
+  const resolved = await resolveDailyCap().catch(() => null);
+  const dailyCap = resolved?.cap ?? (safeCapFromTier(tier) ?? ENV_FALLBACK);
   const metaTierCap = tier ? (TIER_TO_DAILY[tier] ?? null) : null;
-  const capSource = safeCapFromTier(tier) !== null ? "meta" : "fallback";
+  const capSource = resolved?.source === "portal" ? "portal"
+    : safeCapFromTier(tier) !== null ? "meta" : "fallback";
 
   // WHY the cap is what it is. Worth being explicit: Meta has stopped returning
   // messaging_limit_tier for accounts that are business-verified and approved —
@@ -79,12 +84,36 @@ export async function GET(req: Request) {
   // phone node and in the WABA's phone_numbers list. So "no tier" is the normal
   // steady state now, not an outage, and the cap is our own WA_DAILY_LIMIT.
   // Saying so stops the number reading as if Meta had set it.
-  const capReason = capSource === "meta" ? "meta_tier"
+  const capReason = capSource === "portal" ? "portal_override"
+    : capSource === "meta" ? "meta_tier"
     : metaError ? "meta_unreachable"
     : "no_tier_published";
 
   return NextResponse.json({
     dailyCap, sentToday, quality, tier, metaTierCap, safetyPct: SAFETY_PCT,
     capSource, capReason, throughput, envFallback: ENV_FALLBACK, displayPhone, metaError, sendBlocked,
+    capClamped: resolved?.clamped ?? false,
   });
+}
+
+// POST { dailyCap: number | null } — set the portal cap, or null to fall back to
+// Meta/env. Kept next to the GET so the number is read and written in one place.
+export async function POST(req: Request) {
+  const who = await requireAdmin();
+  if (!who) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let body: { dailyCap?: number | null };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  const raw = body.dailyCap;
+  if (raw !== null && (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1)) {
+    return NextResponse.json({ error: "dailyCap must be a positive number, or null to clear it" }, { status: 400 });
+  }
+  try {
+    await setDailyCapOverride(raw === null ? null : Math.floor(raw));
+    // Raising a send ceiling is a deliberate, auditable act — log who did it.
+    logActivity(await currentUser(), "limits.dailyCap", raw === null ? "cleared (back to Meta/env)" : `set to ${Math.floor(raw)}`);
+    const resolved = await resolveDailyCap();
+    return NextResponse.json({ success: true, ...resolved });
+  } catch (err) {
+    return NextResponse.json({ error: String(err) }, { status: 500 });
+  }
 }

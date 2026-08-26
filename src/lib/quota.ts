@@ -14,6 +14,7 @@
 //   WA_DAILY_LIMIT_MAX  — optional absolute ceiling regardless of tier (unset = none)
 
 import { getCreds } from "./whatsapp";
+import { db } from "./supabase";
 
 const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
 
@@ -41,6 +42,39 @@ export function safeCapFromTier(tier: string | null | undefined): number | null 
   if (cap < 1) cap = 1;
   if (HARD_MAX && cap > HARD_MAX) cap = HARD_MAX;
   return cap;
+}
+
+// ── Portal override ─────────────────────────────────────────────────────────
+// The cap used to be env-only (WA_DAILY_LIMIT), so changing it meant a redeploy.
+// Meta's own limit is visible in WhatsApp Manager but is NOT returned by the API
+// (messaging_limit_tier comes back empty on every number here), so the operator
+// is the only one who can tell us the real ceiling — they need to be able to set
+// it without shipping code.
+const CAP_SETTING_KEY = "daily_send_cap";
+let capCache: { at: number; value: number | null } | null = null;
+const CAP_TTL_MS = 60_000;   // getDailyCap runs per send; don't hit the DB each time
+
+async function capOverride(): Promise<number | null> {
+  if (capCache && Date.now() - capCache.at < CAP_TTL_MS) return capCache.value;
+  let value: number | null = null;
+  try {
+    const { data } = await db().from("wa_settings").select("value").eq("key", CAP_SETTING_KEY).maybeSingle();
+    const raw = data?.value as unknown;
+    const n = typeof raw === "number" ? raw : parseInt(String(raw ?? ""), 10);
+    if (Number.isFinite(n) && n > 0) value = Math.floor(n);
+  } catch { /* setting unreadable → fall through to Meta/env */ }
+  capCache = { at: Date.now(), value };
+  return value;
+}
+
+// Set (or clear, with null) the portal cap. Clears the cache so the next send
+// sees it immediately instead of up to a minute later.
+export async function setDailyCapOverride(n: number | null): Promise<void> {
+  const clean = n === null ? null : Math.max(1, Math.floor(n));
+  const { error } = await db().from("wa_settings")
+    .upsert({ key: CAP_SETTING_KEY, value: clean, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  if (error) throw error;
+  capCache = { at: Date.now(), value: clean };
 }
 
 export interface MetaLimits { tier: string | null; quality: string | null; displayPhone: string | null; error: string | null }
@@ -72,9 +106,37 @@ export async function fetchMetaLimits(force = false): Promise<MetaLimits> {
   }
 }
 
-// The effective daily cap used by every send path: a safe fraction of the Meta
-// tier, or the env fallback when the tier can't be read. Cached via fetchMetaLimits.
-export async function getDailyCap(): Promise<number> {
+export interface CapInfo { cap: number; source: "portal" | "meta" | "env"; metaCeiling: number | null; clamped: boolean }
+
+// The effective daily cap for every send path, and where it came from.
+// Precedence:
+//   1. a cap set in the portal — but never above Meta's tier when we know it,
+//      because a manual number must not be able to authorise more than Meta
+//      allows;
+//   2. SAFETY_PCT% of the Meta tier;
+//   3. the env fallback.
+// WA_DAILY_LIMIT_MAX still applies as an absolute ceiling over all three.
+export async function resolveDailyCap(): Promise<CapInfo> {
   const m = await fetchMetaLimits();
-  return safeCapFromTier(m.tier) ?? ENV_FALLBACK;
+  const metaCeiling = m.tier ? (TIER_TO_DAILY[m.tier] ?? null) : null;
+  const override = await capOverride();
+
+  let cap: number;
+  let source: CapInfo["source"];
+  let clamped = false;
+  if (override !== null) {
+    source = "portal";
+    cap = override;
+    if (metaCeiling && cap > metaCeiling) { cap = metaCeiling; clamped = true; }
+  } else {
+    const safe = safeCapFromTier(m.tier);
+    source = safe !== null ? "meta" : "env";
+    cap = safe ?? ENV_FALLBACK;
+  }
+  if (HARD_MAX && cap > HARD_MAX) { cap = HARD_MAX; clamped = true; }
+  return { cap: Math.max(1, cap), source, metaCeiling, clamped };
+}
+
+export async function getDailyCap(): Promise<number> {
+  return (await resolveDailyCap()).cap;
 }

@@ -440,10 +440,25 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
   const a = useAnalytics();
   const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
   const [camps, setCamps] = useState<{ id: string; name?: string | null; templateName: string; status: string; sentCount: number; totalRecipients: number }[] | null>(null);
-  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; capReason?: string; throughput?: string | null; envFallback?: number; displayPhone: string | null; metaError: string | null; sendBlocked?: { blocked: boolean; reasons: { code: number; description: string; fix: string }[] } | null } | null>(null);
+  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; capReason?: string; throughput?: string | null; envFallback?: number; capClamped?: boolean; displayPhone: string | null; metaError: string | null; sendBlocked?: { blocked: boolean; reasons: { code: number; description: string; fix: string }[] } | null } | null>(null);
   useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, []);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCamps((d.campaigns ?? []).slice(0, 4))).catch(() => setCamps([])); }, []);
-  useEffect(() => { fetch("/api/admin/broadcast/limits").then(r => r.json()).then(setLimits).catch(() => {}); }, []);
+  const loadLimits = useCallback(() => {
+    fetch("/api/admin/broadcast/limits").then(r => r.json()).then(setLimits).catch(() => {});
+  }, []);
+  useEffect(() => { loadLimits(); }, [loadLimits]);
+  const [capEdit, setCapEdit] = useState<string | null>(null);   // null = not editing
+  const [capBusy, setCapBusy] = useState(false);
+  async function saveCap(value: number | null) {
+    setCapBusy(true);
+    try {
+      const r = await fetch("/api/admin/broadcast/limits", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dailyCap: value }),
+      });
+      if (r.ok) { setCapEdit(null); loadLimits(); }
+    } finally { setCapBusy(false); }
+  }
   const byStatus = (s: string) => (tpls ?? []).filter(t => t.status === s).length;
   const usedPct = limits && limits.dailyCap > 0 ? Math.round((limits.sentToday / limits.dailyCap) * 100) : 0;
   const quality = limits?.quality?.toUpperCase() ?? null;
@@ -468,6 +483,33 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
           )}
           <RailBar label="Used today" count={limits.sentToday} pct={usedPct} color={usedPct >= 90 ? "bg-red-400" : usedPct >= 70 ? "bg-amber-400" : "bg-brand-500"} />
           <StatRow label="Platform cap" value={`${limits.sentToday.toLocaleString()} / ${limits.dailyCap.toLocaleString()}`} tone={usedPct >= 90 ? "bad" : usedPct >= 70 ? "warn" : undefined} />
+          {/* Editable here because Meta will not tell us the real ceiling — the
+              operator reads it in WhatsApp Manager, so they must be able to set
+              it without a redeploy. */}
+          {capEdit === null ? (
+            <button onClick={() => setCapEdit(String(limits.dailyCap))} className="text-[11px] font-bold text-brand-700 underline self-start">
+              Change daily cap
+            </button>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <input autoFocus type="number" min={1} value={capEdit} onChange={e => setCapEdit(e.target.value)}
+                  className="w-24 px-2 py-1 rounded-lg border border-line text-[12px]" />
+                <button disabled={capBusy} onClick={() => { const n = parseInt(capEdit, 10); if (n > 0) saveCap(n); }}
+                  className="px-2 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Save</button>
+                <button disabled={capBusy} onClick={() => setCapEdit(null)} className="text-[11px] text-slate-400">Cancel</button>
+              </div>
+              {limits.capSource === "portal" && (
+                <button disabled={capBusy} onClick={() => saveCap(null)} className="text-[11px] text-slate-400 underline">
+                  Clear — go back to the Meta/env value
+                </button>
+              )}
+              <p className="text-[10px] text-slate-400 leading-snug">
+                Meta shows your real limit under WhatsApp Manager › Account tools › Messaging limits, per number.
+                A value above Meta&apos;s limit is capped to it.
+              </p>
+            </div>
+          )}
           <StatRow label="Meta tier limit" value={
             limits.tier ? (TIER_LABELS[limits.tier] ?? limits.tier)
             : limits.metaError ? "unavailable"
@@ -485,7 +527,9 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
           } />
           {limits.metaError && <p className="text-[11px] text-amber-600">Meta status check failed — {limits.metaError.length > 60 ? "Meta API unreachable right now (likely their outage)." : limits.metaError}</p>}
           <p className="text-[11px] text-slate-400">{
-            limits.capSource === "meta" && limits.metaTierCap
+            limits.capSource === "portal"
+              ? <>Cap of <b>{limits.dailyCap.toLocaleString()}/day</b> was set here in the portal{limits.capClamped ? <> (capped to Meta&apos;s limit)</> : null}. Meta doesn&apos;t expose the real ceiling through its API, so this is the number the app enforces.</>
+            : limits.capSource === "meta" && limits.metaTierCap
               ? <>Cap = <b>{limits.safetyPct}%</b> of your Meta tier ({limits.metaTierCap.toLocaleString()}/day) — kept low for safety, and it rises automatically as Meta lifts your tier.</>
             : limits.capReason === "no_tier_published"
               /* The steady state for a verified, approved WABA — not a failure.
