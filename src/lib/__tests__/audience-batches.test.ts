@@ -17,6 +17,7 @@ let failInsertOn: string | null = null;
 function makeQuery(name: string, rows: Row[]) {
   const filters: ((r: Row) => boolean)[] = [];
   let cols: string[] = [];
+  let rangeFrom = -1, rangeTo = -1;
   const q = {
     select(c?: string, opts?: { count?: string; head?: boolean }) {
       cols = (c ?? "").split(",").map(s => s.trim()).filter(Boolean);
@@ -40,6 +41,7 @@ function makeQuery(name: string, rows: Row[]) {
     },
     order() { return q; },
     limit() { return q; },
+    range(from: number, to: number) { rangeFrom = from; rangeTo = to; return q; },
     async maybeSingle() {
       const hit = rows.filter(r => filters.every(f => f(r)))[0];
       return { data: hit ? { ...hit } : null, error: null };
@@ -54,11 +56,16 @@ function makeQuery(name: string, rows: Row[]) {
       const shaped = list.map(r => {
         if (name === "wa_batch_members" && cols.some(c => c.startsWith("contacts"))) {
           const c = table("contacts").find(x => x.id === r.contact_id);
-          return { contact_id: r.contact_id, contacts: c ? { phone: c.phone, name: c.name, status: c.status } : null };
+          return {
+            contact_id: r.contact_id, added_at: r.added_at ?? null,
+            contacts: c ? { id: c.id, phone: c.phone, name: c.name, status: c.status, optin_at: c.optin_at ?? null } : null,
+          };
         }
         return { ...r };
       });
-      res({ data: shaped as Row[], error: null, count: shaped.length });
+      // count is the FULL matching size; data is only the requested page.
+      const paged = rangeFrom >= 0 ? shaped.slice(rangeFrom, rangeTo + 1) : shaped;
+      res({ data: paged as Row[], error: null, count: shaped.length });
     },
   };
   return q;
@@ -131,7 +138,7 @@ vi.mock("../supabase", () => ({ db: () => fakeDb }));
 
 const {
   createBatch, addBatchMembers, addBatchMembersFromFilter, resolveBatch,
-  batchSize, consentMissing, grantConsentBulk, grantConsent, withdrawConsent,
+  batchSize, consentMissing, grantConsentBulk, grantConsent, withdrawConsent, batchMembers,
 } = await import("../audience");
 
 function contact(id: string, phone: string, extra: Row = {}) {
@@ -193,6 +200,46 @@ describe("batches", () => {
     const b = await createBatch({ name: "From filter" });
     expect(await addBatchMembersFromFilter(b.id, { source: "web_chat" })).toBe(1);
     expect((await resolveBatch(b.id)).map(x => x.phone)).toEqual(["919000000001"]);
+  });
+
+  it("lists members with contact ids, so the detail view can remove them", async () => {
+    contact("c1", "919000000001", { optin_at: "2026-01-01T00:00:00Z" });
+    contact("c2", "919000000002");
+    const b = await createBatch({ name: "Detail" });
+    await addBatchMembers(b.id, ["c1", "c2"]);
+
+    const { members, total } = await batchMembers(b.id);
+    expect(total).toBe(2);
+    // resolveBatch returns only what a SEND needs (phone + name) — a UI built
+    // on that could show members but never remove one.
+    expect(members.map(m => m.id).sort()).toEqual(["c1", "c2"]);
+    expect(members.find(m => m.id === "c1")?.optinAt).toBeTruthy();
+    expect(members.find(m => m.id === "c2")?.optinAt).toBeNull();
+  });
+
+  it("pages members, reporting the full total alongside the page", async () => {
+    for (let i = 1; i <= 5; i++) contact(`c${i}`, `91900000000${i}`);
+    const b = await createBatch({ name: "Paged" });
+    await addBatchMembers(b.id, ["c1", "c2", "c3", "c4", "c5"]);
+
+    const first = await batchMembers(b.id, 0, 2);
+    expect(first.members.length).toBe(2);
+    expect(first.total).toBe(5);            // the WHOLE batch, not the page
+    expect((await batchMembers(b.id, 4, 2)).members.length).toBe(1);
+  });
+
+  it("lists a dynamic batch's members from its filter", async () => {
+    contact("c1", "919000000001", { tags: ["webinar"] });
+    contact("c2", "919000000002", { tags: ["other"] });
+    const b = await createBatch({ name: "Dyn", kind: "dynamic", filter: { tag: "webinar" } });
+    const { members, total } = await batchMembers(b.id);
+    expect(total).toBe(1);
+    expect(members[0].id).toBe("c1");
+    expect(members[0].addedAt).toBeNull();  // membership is implied, not recorded
+  });
+
+  it("returns nothing for a batch that doesn't exist", async () => {
+    expect(await batchMembers("nope")).toEqual({ members: [], total: 0 });
   });
 
   it("rejects a batch with no name", async () => {

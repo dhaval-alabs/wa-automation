@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   getBatch, updateBatch, archiveBatch, addBatchMembers, removeBatchMembers,
-  addBatchMembersFromFilter, resolveBatch, consentMissing, type BatchFilter,
+  addBatchMembersFromFilter, resolveBatch, consentMissing, batchMembers, type BatchFilter,
 } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -12,12 +12,16 @@ export const dynamic = "force-dynamic";
 // a marketing template. Showing the consent shortfall next to the membership is
 // the point: a batch of 500 with 300 unconsented is a 200-person audience, and
 // the person choosing it should see that before sending.
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const url = new URL(req.url);
+  const offset = Math.max(0, parseInt(url.searchParams.get("offset") ?? "0", 10) || 0);
+  const limit = Math.min(200, Math.max(1, parseInt(url.searchParams.get("limit") ?? "50", 10) || 50));
   try {
     const batch = await getBatch(id);
     if (!batch) return NextResponse.json({ error: "Batch not found" }, { status: 404 });
     const recipients = await resolveBatch(id);
+    const page = await batchMembers(id, offset, limit).catch(() => ({ members: [], total: 0 }));
     // Same reasoning as the broadcast preview: a consent-lookup failure must not
     // make a real batch look empty.
     const missing = await consentMissing(recipients.map(r => r.phone)).then(s => s.size).catch(() => null);
@@ -26,8 +30,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       size: recipients.length,
       noConsent: missing,
       marketingReach: missing === null ? null : Math.max(0, recipients.length - missing),
-      // A preview, not the whole audience — 50k rows must not go through the UI.
-      sample: recipients.slice(0, 100),
+      members: page.members,
+      memberTotal: page.total,
+      offset, limit,
     });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });

@@ -800,6 +800,17 @@ function BroadcastTab({ goTo }: { goTo: (t: Tab) => void }) {
 
 // A named broadcast audience (wa_batches). Distinct from BatchRow further down,
 // which is a campaign SEND batch — same word, unrelated thing.
+type BatchDetail = {
+  batch: AudienceBatch;
+  size: number;
+  noConsent: number | null;
+  marketingReach: number | null;
+  members: { id: string; name: string; phone: string; optinAt: string | null; addedAt: string | null }[];
+  memberTotal: number;
+  offset: number;
+  limit: number;
+};
+
 type AudienceBatch = {
   id: string; name: string; description: string | null;
   kind: "static" | "dynamic"; size: number; archivedAt: string | null;
@@ -3854,6 +3865,12 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [showBatches, setShowBatches] = useState(false);
   const [newBatchName, setNewBatchName] = useState("");
   const [newBatchKind, setNewBatchKind] = useState<"static" | "dynamic">("static");
+  // Open batch detail: its people, and a search box to add more without going
+  // back to the contact table and multi-selecting.
+  const [openBatch, setOpenBatch] = useState<BatchDetail | null>(null);
+  const [batchOffset, setBatchOffset] = useState(0);
+  const [addQuery, setAddQuery] = useState("");
+  const [addHits, setAddHits] = useState<ContactRow[]>([]);
   const [consentStats, setConsentStats] = useState<{ granted: number; missing: number; withdrawn: number } | null>(null);
   const [impSource, setImpSource] = useState("");
   const [impMethod, setImpMethod] = useState("");
@@ -3925,7 +3942,39 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     setMsg(res.ok
       ? `Added ${d.added} of ${d.requested} to the batch${d.added < d.requested ? " (the rest were already in it)" : ""}.`
       : (d.error || "Could not add to the batch"));
-    if (res.ok) { setSelected(new Set()); loadBatches(); }
+    if (res.ok) {
+      setSelected(new Set());
+      loadBatches();
+      if (openBatch?.batch.id === id) await openBatchDetail(id, batchOffset);
+    }
+  }
+
+  const openBatchDetail = useCallback(async (id: string, offset = 0) => {
+    const d = await fetch(`/api/admin/batches/${id}?offset=${offset}&limit=50`).then(r => r.json()).catch(() => null);
+    if (d?.batch) { setOpenBatch(d); setBatchOffset(offset); }
+    else setMsg("Could not load that batch.");
+  }, []);
+
+  // Debounced contact lookup for the add box.
+  useEffect(() => {
+    const q = addQuery.trim();
+    if (!openBatch || q.length < 2) { setAddHits([]); return; }
+    const t = setTimeout(() => {
+      fetch(`/api/admin/contacts?search=${encodeURIComponent(q)}&limit=8`)
+        .then(r => r.json()).then(d => setAddHits(d.contacts ?? [])).catch(() => setAddHits([]));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [addQuery, openBatch]);
+
+  async function batchAction(id: string, body: Record<string, unknown>) {
+    const res = await fetch(`/api/admin/batches/${id}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const d = await res.json();
+    if (!res.ok) { setMsg(d.error || "That didn't work."); return null; }
+    await openBatchDetail(id, batchOffset);
+    loadBatches();
+    return d;
   }
 
   async function archiveBatchNow(id: string, name: string) {
@@ -4154,11 +4203,16 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <tbody>
                   {batches.map(b => (
                     <tr key={b.id} className="border-t border-line">
-                      <td className="px-3 py-2 font-semibold text-brand-dark">{b.name}</td>
+                      <td className="px-3 py-2">
+                        <button onClick={() => openBatchDetail(b.id)} className="font-semibold text-brand-dark hover:underline text-left">
+                          {b.name}
+                        </button>
+                      </td>
                       <td className="px-3 py-2 text-xs text-slate-500">{b.kind === "dynamic" ? "Live filter" : "Static"}</td>
                       <td className="px-3 py-2">{b.size.toLocaleString()}</td>
                       <td className="px-3 py-2 text-right">
-                        <button onClick={() => archiveBatchNow(b.id, b.name)} className="text-xs font-bold text-slate-400 hover:text-red-600">Archive</button>
+                        <button onClick={() => openBatchDetail(b.id)} className="text-xs font-bold text-brand-700 hover:underline mr-3">View</button>
+                        <button onClick={() => { if (openBatch?.batch.id === b.id) setOpenBatch(null); archiveBatchNow(b.id, b.name); }} className="text-xs font-bold text-slate-400 hover:text-red-600">Archive</button>
                       </td>
                     </tr>
                   ))}
@@ -4166,6 +4220,121 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               </table>
             </div>
           )}
+
+          {openBatch && (() => {
+            const d = openBatch;
+            const isStatic = d.batch.kind === "static";
+            const from = d.memberTotal === 0 ? 0 : d.offset + 1;
+            const to = Math.min(d.offset + d.limit, d.memberTotal);
+            return (
+              <div className="border-t border-line pt-4 space-y-3">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div>
+                    <p className="text-sm font-bold text-brand-dark">{d.batch.name}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {isStatic ? "Static" : "Dynamic (live filter)"} · {d.size.toLocaleString()} contact{d.size === 1 ? "" : "s"}
+                      {d.noConsent !== null && d.noConsent > 0 && (
+                        <> · <span className="text-amber-700">{d.noConsent.toLocaleString()} without opt-in</span></>
+                      )}
+                      {d.marketingReach !== null && <> · marketing reach <b>{d.marketingReach.toLocaleString()}</b></>}
+                    </p>
+                  </div>
+                  <button onClick={() => { setOpenBatch(null); setAddQuery(""); }} className="text-xs font-bold text-slate-400 hover:text-slate-600">Close</button>
+                </div>
+
+                {isStatic ? (
+                  <div className="space-y-1.5">
+                    <input className={`${inp} w-full`} placeholder="Add someone — search name or number (min 2 characters)"
+                      value={addQuery} onChange={e => setAddQuery(e.target.value)} />
+                    {addHits.length > 0 && (
+                      <div className="border border-line rounded-lg divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                        {addHits.map(c => {
+                          const already = d.members.some(m => m.id === c.id);
+                          return (
+                            <div key={c.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                              <div className="min-w-0">
+                                <p className="text-[13px] font-semibold text-brand-dark truncate">{c.name || "(no name)"}</p>
+                                <p className="text-[11px] text-slate-400 font-mono">{c.phone}</p>
+                              </div>
+                              <button
+                                disabled={already}
+                                onClick={async () => {
+                                  const r = await batchAction(d.batch.id, { action: "addMembers", contactIds: [c.id] });
+                                  if (r) { setMsg(r.added ? `Added ${c.name || c.phone}.` : `${c.name || c.phone} was already in this batch.`); setAddQuery(""); }
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-40 shrink-0">
+                                {already ? "In batch" : "Add"}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {addQuery.trim().length >= 2 && addHits.length === 0 && (
+                      <p className="text-[11px] text-slate-400">No contact matches that. Import them first, then add.</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500 bg-slate-50 border border-line rounded-lg px-3 py-2">
+                    This batch is a live filter, so its people can&apos;t be added or removed one by one — change the filter instead.
+                    Everyone matching it at send time receives the broadcast.
+                  </p>
+                )}
+
+                {d.members.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    No one in this batch yet.{isStatic ? " Search above, or tick contacts in the table and use Add to batch." : ""}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-50 text-slate-500 text-left text-xs">
+                        <tr>
+                          <th className="px-3 py-2">Name</th><th className="px-3 py-2">Number</th>
+                          <th className="px-3 py-2">Opt-in</th>{isStatic && <th className="px-3 py-2"></th>}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {d.members.map(m => (
+                          <tr key={m.id} className="border-t border-line">
+                            <td className="px-3 py-2">{m.name || "(no name)"}</td>
+                            <td className="px-3 py-2 font-mono text-xs">{m.phone}</td>
+                            <td className="px-3 py-2 text-xs">
+                              {m.optinAt
+                                ? <span className="text-brand-700">● on record</span>
+                                : <span className="text-amber-700">● none — skipped on marketing</span>}
+                            </td>
+                            {isStatic && (
+                              <td className="px-3 py-2 text-right">
+                                <button
+                                  onClick={async () => {
+                                    const r = await batchAction(d.batch.id, { action: "removeMembers", contactIds: [m.id] });
+                                    if (r) setMsg(`Removed ${m.name || m.phone} from ${d.batch.name}.`);
+                                  }}
+                                  className="text-xs font-bold text-slate-400 hover:text-red-600">Remove</button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {d.memberTotal > d.limit && (
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>{from.toLocaleString()}–{to.toLocaleString()} of {d.memberTotal.toLocaleString()}</span>
+                    <span className="flex gap-2">
+                      <button disabled={d.offset === 0} onClick={() => openBatchDetail(d.batch.id, Math.max(0, d.offset - d.limit))}
+                        className="font-bold text-brand-700 disabled:opacity-30">← Prev</button>
+                      <button disabled={to >= d.memberTotal} onClick={() => openBatchDetail(d.batch.id, d.offset + d.limit)}
+                        className="font-bold text-brand-700 disabled:opacity-30">Next →</button>
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

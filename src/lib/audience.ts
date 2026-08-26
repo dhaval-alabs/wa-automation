@@ -198,6 +198,59 @@ export async function resolveBatch(batchId: string): Promise<Recipient[]> {
   return out;
 }
 
+export interface BatchMember {
+  id: string;
+  name: string;
+  phone: string;
+  optinAt: string | null;
+  addedAt: string | null;
+}
+
+// One page of a batch's people, for the detail view. Returns contact IDs —
+// resolveBatch deliberately returns only what a SEND needs (phone + name), so
+// a UI built on it could display members but never remove one.
+//
+// Static batches page in the database. Dynamic ones are resolved and sliced in
+// memory: their membership is a query result, so there is no stable ordering to
+// page against, and the AUDIENCE_LIMIT cap already bounds the work.
+export async function batchMembers(
+  batchId: string, offset = 0, limit = 50,
+): Promise<{ members: BatchMember[]; total: number }> {
+  const batch = await getBatch(batchId);
+  if (!batch) return { members: [], total: 0 };
+
+  if (batch.kind === "dynamic") {
+    const rows = await contactsMatching(batch.filter, ["id", "name", "phone", "optin_at"]);
+    return {
+      total: rows.length,
+      members: rows.slice(offset, offset + limit).map(r => ({
+        id: r.id as string,
+        name: (r.name as string) ?? "",
+        phone: (r.phone as string) ?? "",
+        optinAt: (r.optin_at as string) ?? null,
+        addedAt: null,                     // membership is implied by the filter
+      })),
+    };
+  }
+
+  const { data, error, count } = await db().from("wa_batch_members")
+    .select("added_at, contacts!inner(id, name, phone, optin_at, status)", { count: "exact" })
+    .eq("batch_id", batchId)
+    .order("added_at", { ascending: false })
+    .range(offset, offset + limit - 1);
+  if (error) throw error;
+  const members = ((data ?? []) as unknown as {
+    added_at: string; contacts?: { id: string; name?: string; phone?: string; optin_at?: string | null };
+  }[]).flatMap(r => r.contacts ? [{
+    id: r.contacts.id,
+    name: r.contacts.name ?? "",
+    phone: r.contacts.phone ?? "",
+    optinAt: r.contacts.optin_at ?? null,
+    addedAt: r.added_at ?? null,
+  }] : []);
+  return { members, total: count ?? members.length };
+}
+
 // Headline count for the picker. Cheap for static (a count query); for dynamic
 // it resolves, because a filter's reach is only knowable by running it.
 export async function batchSize(batchId: string): Promise<number> {
