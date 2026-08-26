@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
+import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
@@ -972,8 +973,14 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const headerFormat = comps.find(c => c.type === "HEADER")?.format ?? null;
   const needsImage = headerFormat === "IMAGE";
   const bodyPreview = comps.find(c => c.type === "BODY")?.text ?? "";
-  const varCount = selected ? new Set(Array.from(bodyPreview.matchAll(/\{\{(\d+)\}\}/g), m => m[1])).size : 0;
+  // Placeholders may be positional ({{1}}) or NAMED ({{customer_name}}). Only
+  // digits were matched before, so a named template read as having no variables
+  // and the send went out with no body parameters — Meta answers (#132000).
+  const varTokens = selected ? templatePlaceholders(bodyPreview) : [];
+  const varCount = paramCount(varTokens);
   const varsArr = Array.from({ length: varCount }, (_, i) => variables.split(/\r?\n/)[i] ?? "");
+  // A named placeholder is labelled by its name; a positional one by its index.
+  const varLabel = (i: number) => isNamedFormat(varTokens) ? `{{${varTokens[i] ?? ""}}}` : `{{${i + 1}}}`;
   const setVar = (i: number, val: string) => setVariables(varsArr.map((v, j) => (j === i ? val : v)).join("\n"));
 
   function pickTemplate(value: string) {
@@ -984,7 +991,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
     setHeaderImageUrl("");                       // never carry a header into a template that lacks one
     const t = approved.find(x => x.name === n && x.language === l);
     const bt = t?.components?.find(c => c.type === "BODY")?.text ?? "";
-    const nVars = new Set(Array.from(bt.matchAll(/\{\{(\d+)\}\}/g), m => m[1])).size;
+    const nVars = paramCount(templatePlaceholders(bt));
     setVariables(Array.from({ length: nVars }, (_, i) => (i === 0 ? "{name}" : "")).join("\n"));
   }
 
@@ -992,7 +999,9 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   function templateProblem(): string | null {
     if (!templateName.trim()) return "Pick an approved template first.";
     if (selected && needsImage && !headerImageUrl.trim()) return "This template has an image header — add or upload the image first.";
-    if (selected && varCount > 0 && varsArr.some(v => !v.trim())) return `Fill all ${varCount} variable value(s) — the template's text has {{${varCount}}} placeholders.`;
+    if (selected && varCount > 0 && varsArr.some(v => !v.trim())) {
+      return `Fill all ${varCount} variable value(s) — this template's text uses ${varTokens.map(t => `{{${t}}}`).join(", ")}.`;
+    }
     return null;
   }
 
@@ -1120,8 +1129,8 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
             <div className="space-y-1.5">
               {varsArr.map((v, i) => (
                 <div key={i} className="flex items-center gap-2">
-                  <span className="text-xs font-mono text-slate-400 w-12 shrink-0">{`{{${i + 1}}}`}</span>
-                  <input className={`${inp} flex-1`} placeholder={i === 0 ? "{name} — fills each contact's first name" : `Value for {{${i + 1}}}`} value={v} onChange={e => setVar(i, e.target.value)} />
+                  <span className="text-xs font-mono text-slate-400 max-w-[9rem] truncate shrink-0" title={varLabel(i)}>{varLabel(i)}</span>
+                  <input className={`${inp} flex-1`} placeholder={i === 0 ? "{name} — fills each contact's first name" : `Value for ${varLabel(i)}`} value={v} onChange={e => setVar(i, e.target.value)} />
                 </div>
               ))}
               <p className="text-[11px] text-slate-400">Tip: <b>{"{name}"}</b> is replaced with each recipient&apos;s first name automatically.</p>

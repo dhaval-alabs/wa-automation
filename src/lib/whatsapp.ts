@@ -1,6 +1,7 @@
 import { insertLog, optoutSet } from "./store";
 import { consentMissing } from "./audience";
 import { db } from "./supabase";
+import { templatePlaceholders, bodyParameters } from "./template-params";
 import { getTrackedUrls, mintLinks } from "./links";
 import { enqueueCrmSyncBatch } from "./leadsquared";
 import type { ChannelCreds } from "./channels";
@@ -82,23 +83,42 @@ export interface SendResult {
 // Meta. Unknown resolves to MARKETING deliberately: that is fail-CLOSED, and it
 // costs nothing operationally because a contact WITH consent sends either way —
 // only unconsented recipients are affected, which is the whole point.
-async function templateCategory(name: string, channel?: ChannelCreds): Promise<string> {
+// What a send needs to know about a template: its category (for the consent
+// gate) and its body placeholders (for the parameter payload).
+//
+// The placeholders cannot be cached under the category's DB row, because they
+// are what decides POSITIONAL vs NAMED and getting that wrong is a hard Meta
+// rejection ((#132000)). So they come from the live definition, and the DB row
+// stays the fallback for the category alone when Meta is unreachable. One Graph
+// call per campaign, not per recipient.
+async function templateSpec(name: string, language: string | undefined, channel?: ChannelCreds): Promise<{ category: string; tokens: string[] }> {
+  let cachedCategory: string | undefined;
   try {
     const cached = await db().from("wa_template_meta").select("category").eq("template_name", name).maybeSingle();
-    const hit = cached.data?.category as string | undefined;
-    if (hit) return hit;
+    cachedCategory = cached.data?.category as string | undefined;
+  } catch { /* fall through to Meta */ }
+
+  try {
     const list = await fetchTemplates(channel);
-    const found = list.find(t => t.name === name);
-    if (!found?.category) return "MARKETING";
-    // Cache for the next broadcast. Best-effort: a failed cache write must not
-    // stop a send.
-    await db().from("wa_template_meta")
-      .upsert({ template_name: name, category: found.category, updated_at: new Date().toISOString() },
-              { onConflict: "template_name" })
-      .then(() => {}, () => {});
-    return found.category;
+    // Prefer the exact language; a template name can exist in several.
+    const found = list.find(t => t.name === name && (!language || t.language === language))
+      ?? list.find(t => t.name === name);
+    if (!found) return { category: cachedCategory ?? "MARKETING", tokens: [] };
+    const body = (found.components ?? []).find(c => c.type === "BODY");
+    const tokens = templatePlaceholders((body as { text?: string } | undefined)?.text);
+    const category = found.category ?? cachedCategory ?? "MARKETING";
+    if (found.category && found.category !== cachedCategory) {
+      // Best-effort: a failed cache write must not stop a send.
+      await db().from("wa_template_meta")
+        .upsert({ template_name: name, category: found.category, updated_at: new Date().toISOString() },
+                { onConflict: "template_name" })
+        .then(() => {}, () => {});
+    }
+    return { category, tokens };
   } catch {
-    return "MARKETING";
+    // Unknown resolves to MARKETING deliberately: that is fail-CLOSED for the
+    // consent gate. No tokens means the send goes out as it always did.
+    return { category: cachedCategory ?? "MARKETING", tokens: [] };
   }
 }
 
@@ -121,7 +141,8 @@ export async function sendCampaign(params: {
   // the number is not on the suppression list (optouts), and we hold a record of
   // opt-in (consentMissing). Meta exposes no API to verify opt-in, so the record
   // is ours — see audience.ts and migration 0071.
-  const category = (await templateCategory(params.templateName, params.channel)).toUpperCase();
+  const spec = await templateSpec(params.templateName, params.languageCode, params.channel);
+  const category = spec.category.toUpperCase();
   const gateConsent = category === "MARKETING";
   const noConsent = gateConsent
     ? await consentMissing(params.recipients.map(r => r.phone)).catch(() => new Set<string>())
@@ -157,7 +178,10 @@ export async function sendCampaign(params: {
     const vars = params.variables.map(v => v.replace(/\{name\}/gi, firstName(r.fullName)));
     const components: unknown[] = [];
     if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
-    if (vars.length) components.push({ type: "body", parameters: vars.map(t => ({ type: "text", text: t })) });
+    // NAMED templates need each value tagged with its placeholder name; sending
+    // a bare positional array gets (#132000) even when the count is right.
+    const bodyParams = bodyParameters(vars, spec.tokens);
+    if (bodyParams.length) components.push({ type: "body", parameters: bodyParams });
     if (trackedUrls.length) {
       // The template's URL button is dynamic ({SITE}/r/{{1}}), so Meta requires a
       // parameter either way — fall back to "0" (redirects to the site home) if
@@ -238,7 +262,11 @@ export async function sendTemplateTest(params: {
   const vars = params.variables.map(v => v.replace(/\{name\}/gi, firstName(params.name ?? "") || "there"));
   const components: unknown[] = [];
   if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
-  if (vars.length) components.push({ type: "body", parameters: vars.map(t => ({ type: "text", text: t })) });
+  // Resolved the same way as a real send — a test that renders differently from
+  // the broadcast it is testing is worse than no test.
+  const spec = await templateSpec(params.templateName, params.languageCode, params.channel);
+  const bodyParams = bodyParameters(vars, spec.tokens);
+  if (bodyParams.length) components.push({ type: "body", parameters: bodyParams });
   const trackedUrls = await getTrackedUrls(params.templateName).catch(() => []);
   for (const t of trackedUrls) {
     components.push({ type: "button", sub_type: "url", index: String(t.index), parameters: [{ type: "text", text: "0" }] });
@@ -356,14 +384,22 @@ async function sendInteractive(phone: string, interactive: Record<string, unknow
 }
 
 // Sends one approved template to one recipient — the only message type allowed
-// outside the 24h customer-service window. bodyParams fill {{1}}..{{n}} in order;
-// headerImageUrl supplies the media for templates with an IMAGE header.
+// outside the 24h customer-service window. bodyParams fill the template's
+// placeholders in order, positional ({{1}}..{{n}}) or NAMED
+// ({{customer_name}}); headerImageUrl supplies the media for an IMAGE header.
 export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = [], channel?: ChannelCreds, headerImageUrl?: string): Promise<{ id?: string; error?: string }> {
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const components: Record<string, unknown>[] = [];
   if (headerImageUrl?.trim()) components.push({ type: "header", parameters: [{ type: "image", image: { link: headerImageUrl.trim() } }] });
-  if (bodyParams.length) components.push({ type: "body", parameters: bodyParams.map(t => ({ type: "text", text: t })) });
+  // Only look up the parameter format when there is something to substitute —
+  // most single sends (flow steps, notifications) pass no params at all and
+  // must not pay for a Graph call.
+  if (bodyParams.length) {
+    const tokens = (await templateSpec(templateName, languageCode, channel).catch(() => ({ tokens: [] as string[] }))).tokens;
+    const params = bodyParameters(bodyParams, tokens);
+    if (params.length) components.push({ type: "body", parameters: params });
+  }
   try {
     const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
