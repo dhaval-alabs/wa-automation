@@ -21,6 +21,11 @@ export async function GET(req: Request) {
 
   let quality: string | null = null, tier: string | null = null, displayPhone: string | null = null, metaError: string | null = null;
   let throughput: string | null = null;
+  // Meta's health_status is the signal that actually answers "can this number
+  // start a conversation right now?" — it caught all four coexistence WABAs
+  // BLOCKED on a payment-method error (141006) while every other check,
+  // including quality rating, read green. Worth far more than the daily tier.
+  let sendBlocked: { blocked: boolean; reasons: { code: number; description: string; fix: string }[] } | null = null;
   if (token && phoneId) {
     try {
       const r = await fetch(`https://graph.facebook.com/v22.0/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier,throughput`, {
@@ -42,6 +47,26 @@ export async function GET(req: Request) {
     metaError = "WhatsApp credentials not configured";
   }
 
+  // Send health is per-WABA, so it needs its own call against the WABA node.
+  const { wabaId } = getCreds(await credsFor(channelId));
+  if (token && wabaId) {
+    try {
+      const r = await fetch(`https://graph.facebook.com/v22.0/${wabaId}?fields=health_status`, {
+        headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+      });
+      const d = await r.json().catch(() => ({}));
+      const hs = d?.health_status as { can_send_message?: string; entities?: { errors?: { error_code?: number; error_description?: string; possible_solution?: string }[] }[] } | undefined;
+      if (hs?.can_send_message) {
+        const reasons = (hs.entities ?? []).flatMap(e => (e.errors ?? []).map(x => ({
+          code: x.error_code ?? 0,
+          description: x.error_description ?? "",
+          fix: x.possible_solution ?? "",
+        })));
+        sendBlocked = { blocked: hs.can_send_message !== "AVAILABLE", reasons };
+      }
+    } catch { /* health is diagnostic — never break the limits read for it */ }
+  }
+
   // The applied cap: a safe % of the Meta tier, else the env fallback. We also
   // surface the raw Meta ceiling + the safety % so the UI can explain the gap.
   const dailyCap = safeCapFromTier(tier) ?? ENV_FALLBACK;
@@ -60,6 +85,6 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     dailyCap, sentToday, quality, tier, metaTierCap, safetyPct: SAFETY_PCT,
-    capSource, capReason, throughput, envFallback: ENV_FALLBACK, displayPhone, metaError,
+    capSource, capReason, throughput, envFallback: ENV_FALLBACK, displayPhone, metaError, sendBlocked,
   });
 }

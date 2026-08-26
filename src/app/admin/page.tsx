@@ -440,7 +440,7 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
   const a = useAnalytics();
   const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
   const [camps, setCamps] = useState<{ id: string; name?: string | null; templateName: string; status: string; sentCount: number; totalRecipients: number }[] | null>(null);
-  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; capReason?: string; throughput?: string | null; envFallback?: number; displayPhone: string | null; metaError: string | null } | null>(null);
+  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; capReason?: string; throughput?: string | null; envFallback?: number; displayPhone: string | null; metaError: string | null; sendBlocked?: { blocked: boolean; reasons: { code: number; description: string; fix: string }[] } | null } | null>(null);
   useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, []);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCamps((d.campaigns ?? []).slice(0, 4))).catch(() => setCamps([])); }, []);
   useEffect(() => { fetch("/api/admin/broadcast/limits").then(r => r.json()).then(setLimits).catch(() => {}); }, []);
@@ -452,6 +452,20 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
       {preview}
       <RailCard title="Daily sending limit">
         {!limits ? railLoading : <>
+          {/* Meta says this number cannot start conversations at all. That
+              outranks every other number in this card, so it goes first — a
+              blocked WABA with a GREEN quality rating gives no other clue. */}
+          {limits.sendBlocked?.blocked && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 space-y-1">
+              <p className="text-[12px] font-bold text-red-700">Meta has blocked business-initiated messages on this number</p>
+              {limits.sendBlocked.reasons.slice(0, 2).map((r, i) => (
+                <p key={i} className="text-[11px] text-red-700/90 leading-snug">
+                  {r.description}{r.fix ? <> <span className="text-red-600/80">{r.fix}</span></> : null}
+                </p>
+              ))}
+              <p className="text-[11px] text-red-600/80">Replies inside the 24-hour window still work; templates and broadcasts will fail.</p>
+            </div>
+          )}
           <RailBar label="Used today" count={limits.sentToday} pct={usedPct} color={usedPct >= 90 ? "bg-red-400" : usedPct >= 70 ? "bg-amber-400" : "bg-brand-500"} />
           <StatRow label="Platform cap" value={`${limits.sentToday.toLocaleString()} / ${limits.dailyCap.toLocaleString()}`} tone={usedPct >= 90 ? "bad" : usedPct >= 70 ? "warn" : undefined} />
           <StatRow label="Meta tier limit" value={

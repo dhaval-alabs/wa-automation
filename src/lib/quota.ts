@@ -18,8 +18,13 @@ import { getCreds } from "./whatsapp";
 const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
 
 // Meta tier → business-initiated conversations allowed per 24h.
+// Meta's current ladder in WhatsApp Manager is 250 / 2000 / 10000 / 100000 /
+// Unlimited. TIER_2K was missing, so a number actually on that rung would have
+// fallen through to the env cap as if the tier were unreadable. TIER_1K and
+// TIER_50 stay for older accounts still reporting them.
 export const TIER_TO_DAILY: Record<string, number> = {
-  TIER_50: 50, TIER_250: 250, TIER_1K: 1000, TIER_10K: 10000, TIER_100K: 100000, TIER_UNLIMITED: 1_000_000,
+  TIER_50: 50, TIER_250: 250, TIER_1K: 1000, TIER_2K: 2000,
+  TIER_10K: 10000, TIER_100K: 100000, TIER_UNLIMITED: 1_000_000,
 };
 
 export const SAFETY_PCT = Math.min(100, Math.max(5, parseInt(process.env.WA_SAFETY_PCT ?? "80", 10) || 80));
