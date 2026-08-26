@@ -47,6 +47,12 @@ function makeQuery(name: string, rows: Row[]) {
       filters.push(r => String(r[k] ?? "").endsWith(needle));
       return q;
     },
+    // PostgREST or() with like patterns: "phone.like.*123,phone.like.*456"
+    or(expr: string) {
+      const needles = expr.split(",").map(e => e.split(".like.*")[1]).filter(Boolean);
+      filters.push(r => needles.some(n => String(r.phone ?? "").endsWith(n)));
+      return q;
+    },
     async maybeSingle() {
       const hit = rows.filter(r => filters.every(f => f(r)))[0];
       return { data: hit ? { ...hit } : null, error: null };
@@ -315,6 +321,23 @@ describe("consent", () => {
     const missing = await consentMissing(["919000000001", "919000000002"]);
     expect(missing.has("9000000002")).toBe(true);
     expect(missing.has("9000000001")).toBe(false);
+  });
+
+  it("matches a TYPED number against the stored country-coded contact", async () => {
+    // The bug this covers: a pasted recipient "8368872108" was compared with an
+    // exact match against contacts.phone "918368872108", found nothing, and was
+    // skipped as "no opt-in on record" — despite having consented. Every
+    // paste-list broadcast to a 10-digit number sent to nobody.
+    contact("c1", "918368872108", { optin_at: "2026-07-06T00:00:00Z" });
+    expect((await consentMissing(["8368872108"])).size).toBe(0);
+    expect((await consentMissing(["+91 83688 72108"])).size).toBe(0);
+    expect((await consentMissing(["918368872108"])).size).toBe(0);
+  });
+
+  it("still reports a typed number whose contact has NOT opted in", async () => {
+    // The tolerant match must not become a blanket pass.
+    contact("c1", "918368872108");            // no optin_at
+    expect((await consentMissing(["8368872108"])).has("8368872108")).toBe(true);
   });
 
   it("counts a number that isn't a contact at all as missing consent", async () => {

@@ -395,10 +395,28 @@ export async function consentMissing(phones: string[]): Promise<Set<string>> {
 
   const granted = new Set<string>();
   const all = [...wanted.values()];
-  // Chunked so a 50k-recipient broadcast doesn't build one enormous URL.
+  // Fast path. Audience and batch recipients ARE contacts.phone values, so an
+  // exact match resolves practically all of them, cheaply. Chunked so a
+  // 50k-recipient broadcast doesn't build one enormous URL.
   for (let i = 0; i < all.length; i += 500) {
     const { data, error } = await db().from("contacts")
       .select("phone, optin_at").in("phone", all.slice(i, i + 500));
+    if (error) throw error;
+    for (const r of data ?? []) {
+      if (r.optin_at) granted.add(last10(r.phone as string));
+    }
+  }
+  // Tolerant pass over whatever is left. A TYPED number ("8368872108") is not
+  // equal to the stored country-coded row ("918368872108"), so an exact-match
+  // gate reported a pasted recipient as having NO opt-in and skipped them —
+  // even though that contact had consented. Match on the last 10 digits, the
+  // same key the opt-out suppression list uses. Usually runs on zero phones,
+  // so the extra queries only happen for hand-entered lists.
+  const unresolved = [...wanted.keys()].filter(k => !granted.has(k));
+  for (let i = 0; i < unresolved.length; i += 50) {
+    const chunk = unresolved.slice(i, i + 50);
+    const { data, error } = await db().from("contacts")
+      .select("phone, optin_at").or(chunk.map(k => `phone.like.*${k}`).join(","));
     if (error) throw error;
     for (const r of data ?? []) {
       if (r.optin_at) granted.add(last10(r.phone as string));
