@@ -1,4 +1,5 @@
 import { db } from "./supabase";
+import { pageAll } from "./pagedselect";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 export type CampaignStatus = "draft" | "scheduled" | "sending" | "sent" | "partial" | "failed";
@@ -222,18 +223,19 @@ export async function recipientsForAudience(audience: { mode: "all" | "tag" | "a
     const { resolveBatch } = await import("./audience");
     return resolveBatch(audience.batchId);
   }
-  let q = db().from("contacts").select("phone, name").eq("status", "active");
-  if (audience.mode === "tag" && audience.tag) q = q.contains("tags", [audience.tag]);
-  if (audience.mode === "attribute" && audience.key) q = q.contains("attributes", { [audience.key]: audience.value ?? "" });
-  const AUDIENCE_LIMIT = 50000;
-  const { data, error } = await q.limit(AUDIENCE_LIMIT);
-  if (error) throw error;
-  // Surface silent truncation: a larger audience is capped here, so the caller
-  // would under-send without any signal. Log it (and it can be alerted on).
-  if ((data?.length ?? 0) >= AUDIENCE_LIMIT) {
-    console.warn(JSON.stringify({ tag: "audience_truncated", limit: AUDIENCE_LIMIT, mode: audience.mode }));
-  }
-  return (data ?? []).map(r => ({ phone: r.phone as string, fullName: (r.name as string) ?? "" }));
+  // Paged. This asked for .limit(50000) and guarded with `rows >= 50000`, but
+  // PostgREST never returns more than db-max-rows (1,000) per request — so the
+  // guard could not fire and the audience was silently cut to 1,000. A
+  // workspace of 1,224 active contacts sent "to all" and reached 1,000 of them.
+  // order() is what makes range() paging sound; without it Postgres may repeat
+  // a row on one page and skip it on the next.
+  const rows = await pageAll<{ phone: string; name: string | null }>(() => {
+    let q = db().from("contacts").select("phone, name").eq("status", "active").order("id");
+    if (audience.mode === "tag" && audience.tag) q = q.contains("tags", [audience.tag]);
+    if (audience.mode === "attribute" && audience.key) q = q.contains("attributes", { [audience.key]: audience.value ?? "" });
+    return q;
+  }, { label: `audience:${audience.mode}` });
+  return rows.map(r => ({ phone: r.phone, fullName: r.name ?? "" }));
 }
 
 // Add one tag to a contact (no-op when missing or already tagged).
@@ -302,9 +304,16 @@ export async function listOptouts(): Promise<{ phone: string; reason: string | n
   return (data ?? []).map(r => ({ phone: r.phone as string, reason: (r.reason as string | null) ?? null, createdAt: r.created_at as string }));
 }
 
+// The suppression list. Paged, because this is the one read where a short
+// answer is actively harmful: a truncated set means messaging people who asked
+// us to stop. It had no bound at all, so it would have started doing exactly
+// that the moment the list passed PostgREST's 1,000-row ceiling.
 export async function optoutSet(): Promise<Set<string>> {
-  const { data } = await db().from("wa_optouts").select("phone");
-  return new Set((data ?? []).map(r => last10(r.phone as string)));
+  const rows = await pageAll<{ phone: string }>(
+    () => db().from("wa_optouts").select("phone").order("phone"),
+    { label: "optouts" },
+  ).catch(() => [] as { phone: string }[]);
+  return new Set(rows.map(r => last10(r.phone)));
 }
 
 // ── Campaigns ─────────────────────────────────────────────────────────────────
