@@ -13,8 +13,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // skipped. Rows are mutated when the UPDATE resolves, not when it is built,
 // which is what lets two interleaved claims race here the way they do in prod.
 
-interface QRow { id: string; campaign_id: string; phone: string; recipient_name: string; status: string; processed_at: string | null; created_at: string }
-interface LRow { campaign_id: string; phone: string; status: string }
+interface QRow { id: string; campaign_id: string; phone: string; recipient_name: string; status: string; processed_at: string | null; created_at: string; [k: string]: unknown }
+interface LRow { campaign_id: string; phone: string; status: string; [k: string]: unknown }
 
 const h = vi.hoisted(() => ({
   queue: [] as QRow[],

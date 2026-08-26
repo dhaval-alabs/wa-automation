@@ -912,7 +912,11 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       };
       const res = await fetch("/api/admin/broadcast", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json();
-      if (!res.ok || !d.success) setError(d.error || "Failed"); else setResult(d.message);
+      // d.error carries the real reason (Meta rejection, opt-in shortfall, cap).
+      // Falling back to d.message matters: a failed send used to surface as the
+      // bland "Sent to 0 recipients." with the actual cause left in the log.
+      if (!res.ok || !d.success) setError(d.error || d.message || "Failed");
+      else setResult(d.error ? `${d.message} — ${d.error}` : d.message);
     } catch { setError("Connection error"); }
     finally { setSending(false); }
   }

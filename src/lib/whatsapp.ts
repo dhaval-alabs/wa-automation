@@ -65,7 +65,14 @@ const firstName = (n: string) => (n || "").trim().split(/\s+/)[0] || "";
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-export interface SendResult { sentCount: number; failedCount: number; skippedCount: number; errors: string[] }
+export interface SendResult {
+  sentCount: number; failedCount: number; skippedCount: number;
+  errors: string[];
+  // Why recipients were held back, grouped and counted ("12 opted out").
+  // A send that reaches nobody because everyone was skipped is not an error at
+  // Meta, so without this the caller has nothing to show but "Sent to 0".
+  skipReasons: string[];
+}
 
 // Meta requires opt-in before a MARKETING template, but a UTILITY or
 // AUTHENTICATION message (an OTP, an order update) must still go out — gating
@@ -107,7 +114,7 @@ export async function sendCampaign(params: {
   channel?: ChannelCreds;
 }): Promise<SendResult> {
   const { token, phoneId } = getCreds(params.channel);
-  if (!token || !phoneId) return { sentCount: 0, failedCount: params.recipients.length, skippedCount: 0, errors: ["WhatsApp credentials not configured"] };
+  if (!token || !phoneId) return { sentCount: 0, failedCount: params.recipients.length, skippedCount: 0, errors: ["WhatsApp credentials not configured"], skipReasons: [] };
 
   const optouts = await optoutSet();
   // Consent gate. Two independent checks must BOTH pass for a marketing send:
@@ -120,6 +127,8 @@ export async function sendCampaign(params: {
     ? await consentMissing(params.recipients.map(r => r.phone)).catch(() => new Set<string>())
     : new Set<string>();
   const errors: string[] = [];
+  const skips = new Map<string, number>();
+  const skip = (why: string) => skips.set(why, (skips.get(why) ?? 0) + 1);
   let sentCount = 0, failedCount = 0, skippedCount = 0, consecutiveErrors = 0;
   const log: Parameters<typeof insertLog>[0] = [];
 
@@ -131,7 +140,7 @@ export async function sendCampaign(params: {
     const r = params.recipients[i];
     const digitsPhone = (r.phone || "").replace(/\D/g, "");
     if (optouts.has(last10(r.phone))) {
-      skippedCount++;
+      skippedCount++; skip("opted out");
       log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opted out" });
       continue;
     }
@@ -139,7 +148,7 @@ export async function sendCampaign(params: {
     // not to send. The reason is recorded per recipient so the delivery report
     // shows exactly who was held back and why.
     if (noConsent.has(last10(r.phone))) {
-      skippedCount++;
+      skippedCount++; skip("no opt-in on record");
       log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });
       continue;
     }
@@ -205,7 +214,10 @@ export async function sendCampaign(params: {
       payload: { phone: l.phone, direction: "outbound" as const, body: `Broadcast: template "${params.templateName}"`, via: "campaign" as const },
     })),
   ).catch(() => undefined);
-  return { sentCount, failedCount, skippedCount, errors };
+  return {
+    sentCount, failedCount, skippedCount, errors,
+    skipReasons: [...skips.entries()].map(([why, n]) => `${n} ${why}`),
+  };
 }
 
 // One-off test send to any number — renders exactly like a campaign send
