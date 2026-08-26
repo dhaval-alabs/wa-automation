@@ -20,9 +20,10 @@ export async function GET(req: Request) {
   const sentToday = await dailySentCount().catch(() => 0);
 
   let quality: string | null = null, tier: string | null = null, displayPhone: string | null = null, metaError: string | null = null;
+  let throughput: string | null = null;
   if (token && phoneId) {
     try {
-      const r = await fetch(`https://graph.facebook.com/v22.0/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier`, {
+      const r = await fetch(`https://graph.facebook.com/v22.0/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier,throughput`, {
         headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
       });
       const d = await r.json().catch(() => ({}));
@@ -30,6 +31,7 @@ export async function GET(req: Request) {
         quality = (d.quality_rating as string) ?? null;
         tier = (d.messaging_limit_tier as string) ?? null;
         displayPhone = (d.display_phone_number as string) ?? null;
+        throughput = ((d.throughput as { level?: string } | undefined)?.level) ?? null;
       } else {
         metaError = d?.error?.message || `HTTP ${r.status}`;
       }
@@ -46,5 +48,18 @@ export async function GET(req: Request) {
   const metaTierCap = tier ? (TIER_TO_DAILY[tier] ?? null) : null;
   const capSource = safeCapFromTier(tier) !== null ? "meta" : "fallback";
 
-  return NextResponse.json({ dailyCap, sentToday, quality, tier, metaTierCap, safetyPct: SAFETY_PCT, capSource, displayPhone, metaError });
+  // WHY the cap is what it is. Worth being explicit: Meta has stopped returning
+  // messaging_limit_tier for accounts that are business-verified and approved —
+  // it accepts the field name and simply omits it, on both v22 and v23, on the
+  // phone node and in the WABA's phone_numbers list. So "no tier" is the normal
+  // steady state now, not an outage, and the cap is our own WA_DAILY_LIMIT.
+  // Saying so stops the number reading as if Meta had set it.
+  const capReason = capSource === "meta" ? "meta_tier"
+    : metaError ? "meta_unreachable"
+    : "no_tier_published";
+
+  return NextResponse.json({
+    dailyCap, sentToday, quality, tier, metaTierCap, safetyPct: SAFETY_PCT,
+    capSource, capReason, throughput, envFallback: ENV_FALLBACK, displayPhone, metaError,
+  });
 }

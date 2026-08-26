@@ -440,7 +440,7 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
   const a = useAnalytics();
   const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
   const [camps, setCamps] = useState<{ id: string; name?: string | null; templateName: string; status: string; sentCount: number; totalRecipients: number }[] | null>(null);
-  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; displayPhone: string | null; metaError: string | null } | null>(null);
+  const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; capReason?: string; throughput?: string | null; envFallback?: number; displayPhone: string | null; metaError: string | null } | null>(null);
   useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, []);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCamps((d.campaigns ?? []).slice(0, 4))).catch(() => setCamps([])); }, []);
   useEffect(() => { fetch("/api/admin/broadcast/limits").then(r => r.json()).then(setLimits).catch(() => {}); }, []);
@@ -454,7 +454,15 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
         {!limits ? railLoading : <>
           <RailBar label="Used today" count={limits.sentToday} pct={usedPct} color={usedPct >= 90 ? "bg-red-400" : usedPct >= 70 ? "bg-amber-400" : "bg-brand-500"} />
           <StatRow label="Platform cap" value={`${limits.sentToday.toLocaleString()} / ${limits.dailyCap.toLocaleString()}`} tone={usedPct >= 90 ? "bad" : usedPct >= 70 ? "warn" : undefined} />
-          <StatRow label="Meta tier limit" value={limits.tier ? (TIER_LABELS[limits.tier] ?? limits.tier) : limits.metaError ? "unavailable" : "—"} />
+          <StatRow label="Meta tier limit" value={
+            limits.tier ? (TIER_LABELS[limits.tier] ?? limits.tier)
+            : limits.metaError ? "unavailable"
+            : "not published"
+          } />
+          {/* Meta retired per-number daily tiers for verified accounts; throughput
+              (messages per second) is what it publishes now, so show that instead
+              of leaving a permanently blank row. */}
+          {limits.throughput && <StatRow label="Meta throughput" value={limits.throughput === "HIGH" ? "HIGH (≈1000 msg/s)" : `${limits.throughput} (≈80 msg/s)`} />}
           <StatRow label="Number quality" value={
             quality === "GREEN" ? <span className="text-brand-700">● GREEN</span>
             : quality === "YELLOW" ? <span className="text-amber-600">● YELLOW</span>
@@ -462,9 +470,15 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
             : limits.metaError ? "unavailable" : (quality ?? "—")
           } />
           {limits.metaError && <p className="text-[11px] text-amber-600">Meta status check failed — {limits.metaError.length > 60 ? "Meta API unreachable right now (likely their outage)." : limits.metaError}</p>}
-          <p className="text-[11px] text-slate-400">{limits.capSource === "meta" && limits.metaTierCap
-            ? <>Cap = <b>{limits.safetyPct}%</b> of your Meta tier ({limits.metaTierCap.toLocaleString()}/day) — kept low for safety, and it rises automatically as Meta lifts your tier.</>
-            : <>Meta tier unavailable, so using the safe fallback cap. When the cap is reached, sends queue and resume after midnight.</>}</p>
+          <p className="text-[11px] text-slate-400">{
+            limits.capSource === "meta" && limits.metaTierCap
+              ? <>Cap = <b>{limits.safetyPct}%</b> of your Meta tier ({limits.metaTierCap.toLocaleString()}/day) — kept low for safety, and it rises automatically as Meta lifts your tier.</>
+            : limits.capReason === "no_tier_published"
+              /* The steady state for a verified, approved WABA — not a failure.
+                 Saying "your own limit" stops the number looking Meta-issued. */
+              ? <>Meta no longer publishes a daily tier for this number, so <b>{limits.dailyCap.toLocaleString()}/day</b> is <b>your own</b> limit (<code>WA_DAILY_LIMIT</code>), not Meta&apos;s. Meta now governs sending by number quality and throughput instead. When the cap is reached, sends queue and resume after midnight.</>
+              : <>Couldn&apos;t reach Meta, so using your fallback cap of <b>{limits.dailyCap.toLocaleString()}/day</b>. When the cap is reached, sends queue and resume after midnight.</>
+          }</p>
         </>}
       </RailCard>
       <RailCard title="Sending health" action="Analytics" onAction={() => goTo("analytics")}>
@@ -3101,8 +3115,16 @@ function AnalyticsTab() {
   const [brief, setBrief] = useState<ExecBrief | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
   const [briefErr, setBriefErr] = useState<string | null>(null);
+  // The cap the app is REALLY enforcing right now, and whether it came from Meta
+  // or from our own WA_DAILY_LIMIT.
+  const [liveCap, setLiveCap] = useState<number | null>(null);
+  const [capIsOurs, setCapIsOurs] = useState(false);
   useEffect(() => {
     fetch("/api/admin/analytics").then(r => r.json()).then(d => { setData(d.analytics ?? null); setNotice(d.notice ?? null); }).catch(() => {});
+    fetch("/api/admin/broadcast/limits").then(r => r.json()).then(d => {
+      if (typeof d?.dailyCap === "number") setLiveCap(d.dailyCap);
+      setCapIsOurs(d?.capSource !== "meta");
+    }).catch(() => {});
   }, []);
 
   async function genBrief() {
@@ -3130,7 +3152,10 @@ function AnalyticsTab() {
 
   // Secondary KPIs (the first metric is the green hero card below).
   const cards: { label: string; value: string; sub?: string; icon: React.ReactNode }[] = data ? [
-    { label: "Sent today", value: data.messaging.sentToday.toLocaleString(), sub: `cap ${process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900"}`, icon: <Send className="w-[18px] h-[18px]" /> },
+    // The cap comes from the live limits endpoint. It used to read
+    // NEXT_PUBLIC_WA_DAILY_LIMIT — a BUILD-TIME value that never moved, so this
+    // tile could show a cap the running app wasn't actually using.
+    { label: "Sent today", value: data.messaging.sentToday.toLocaleString(), sub: liveCap === null ? "cap —" : `cap ${liveCap.toLocaleString()}${capIsOurs ? " (your limit)" : ""}`, icon: <Send className="w-[18px] h-[18px]" /> },
     { label: "Delivery rate", value: pct(data.messaging.totals.delivered, data.messaging.totals.sent), sub: `${data.messaging.totals.delivered.toLocaleString()} delivered (14d)`, icon: <CircleCheck className="w-[18px] h-[18px]" /> },
     { label: "Read rate", value: pct(data.messaging.totals.read, data.messaging.totals.sent), sub: `${data.messaging.totals.read.toLocaleString()} read (14d)`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     { label: "Campaigns", value: data.campaigns.total.toLocaleString(), sub: `${data.campaigns.automations} automations`, icon: <Send className="w-[18px] h-[18px]" /> },
