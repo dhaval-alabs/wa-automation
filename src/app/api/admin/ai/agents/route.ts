@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { listAgents, saveAgent, deleteAgent } from "@/lib/aihub";
 import { errorMessage } from "@/lib/errors";
+import { isModelAllowed, ALLOWED_CHAT_MODELS } from "@/lib/model-allowlist";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,15 @@ export async function POST(req: Request) {
   let body: { id?: string; name?: string; description?: string; persona?: string; constraintsText?: string; productInfo?: string; model?: string; active?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "name required" }, { status: 400 });
+  // Reject an unapproved model HERE rather than letting it reach the database.
+  // The send path also allowlists it and would fall back safely, but a silent
+  // fallback means the portal shows a model that is not the one being used —
+  // and this field is the widest way to point real spend at an arbitrary model.
+  if (body.model?.trim() && !isModelAllowed(body.model, "chat")) {
+    return NextResponse.json({
+      error: `Model "${body.model.trim()}" is not permitted. Allowed: ${ALLOWED_CHAT_MODELS.join(", ")}.`,
+    }, { status: 400 });
+  }
   try {
     const agent = await saveAgent({ ...body, name: body.name.trim() });
     return NextResponse.json({ agent });

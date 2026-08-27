@@ -3,6 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 import { replaceChunks, setDocStatus, setDocSync, listSyncableUrlDocs, matchChunks, matchChunksByTag, matchChunksText, matchChunksTextByTag, getDocument, getChunks, type KbSourceType, type KbDocument } from "./store";
 import { errorMessage } from "./errors";
 import { safeFetch } from "./ssrf";
+import { resolveModel } from "./model-allowlist";
 
 // pdf-parse / mammoth / cheerio are loaded lazily inside the extract functions:
 // they do native/global work that crashes if evaluated at module load inside a
@@ -10,7 +11,9 @@ import { safeFetch } from "./ssrf";
 
 // Embedding dimension — MUST match the vector(768) column in 0003_kb.sql.
 export const EMBED_DIM = 768;
-const EMBED_MODEL = process.env.GEMINI_EMBED_MODEL || "gemini-embedding-001";
+// Allowlisted: a wrong embedding model writes vectors of a different dimension
+// into the KB and silently corrupts retrieval, so this one matters beyond cost.
+const EMBED_MODEL = resolveModel(process.env.GEMINI_EMBED_MODEL, "embed", "gemini-embedding-001", "env:GEMINI_EMBED_MODEL");
 
 let client: GoogleGenAI | null = null;
 function genai(): GoogleGenAI {

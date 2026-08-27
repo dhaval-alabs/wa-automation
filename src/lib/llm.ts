@@ -1,4 +1,5 @@
 import { GoogleGenAI, type Content, type Part } from "@google/genai";
+import { resolveModel } from "./model-allowlist";
 import { retrieve } from "./kb";
 import { downloadRemoteMedia, visionInlineMime } from "./voice";
 import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEnabled } from "./aihub";
@@ -10,11 +11,13 @@ import { sanitizeOutbound, PUBLIC_CONTACT_EMAIL, type GroundingAction } from "./
 // existing importers (and tests) keep resolving them from "@/lib/llm".
 export { stripLeadingName, scrubContactEmails } from "./guard/sanitize";
 
-const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-3.5-flash";
+// Every model name is filtered through the allowlist, whatever its source —
+// see model-allowlist.ts. An unapproved value falls back and is logged.
+const CHAT_MODEL = resolveModel(process.env.GEMINI_CHAT_MODEL, "chat", "gemini-3.5-flash", "env:GEMINI_CHAT_MODEL");
 // Sales/exec briefs and other one-shot summaries run on the faster, cheaper
 // "lite" model — they don't need full-flash reasoning and this roughly halves
 // the wait the user sees while a brief generates.
-const BRIEF_MODEL = process.env.GEMINI_BRIEF_MODEL || "gemini-2.5-flash-lite";
+const BRIEF_MODEL = resolveModel(process.env.GEMINI_BRIEF_MODEL, "chat", "gemini-2.5-flash-lite", "env:GEMINI_BRIEF_MODEL");
 // How hard the model may THINK on a live customer reply. -1 = dynamic: it reasons
 // only as much as the message needs — ~0 on a greeting, deeper on a course
 // comparison or "which program fits my background". 0 disables thinking entirely
@@ -485,7 +488,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
     return { role: m.role === "assistant" ? "model" : "user", parts };
   });
 
-  const model = agent?.model?.trim() || CHAT_MODEL;
+  const model = resolveModel(agent?.model, "chat", CHAT_MODEL, "wa_ai_agents.model");
   // Zero-cost behaviour read → adapts tone + next step (educate / convert / de-escalate).
   const behavior = behaviorBlock(readBehavior(history));
   const baseSystem = systemPrompt(context, agent, !!tools, profile, askPhone, !!phone && !askPhone, behavior, coverage);
@@ -591,7 +594,7 @@ export async function applyPersonaTone(answer: string, userMessage: string, agen
     if (!agent?.persona?.trim()) return answer;
 
     const res = await genai().models.generateContent({
-      model: agent.model?.trim() || CHAT_MODEL,
+      model: resolveModel(agent.model, "chat", CHAT_MODEL, "wa_ai_agents.model"),
       contents: [{ role: "user", parts: [{ text: `CUSTOMER MESSAGE:\n${userMessage}\n\nFACTUAL ANSWER:\n${answer}` }] }],
       config: {
         systemInstruction: [
