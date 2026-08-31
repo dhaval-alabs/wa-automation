@@ -16,6 +16,8 @@
 
 import { errorMessage } from "./errors";
 import { db } from "./supabase";
+import { pageAll } from "./pagedselect";
+import { crmChatKey, type ChatCrmStatus } from "./crmkey";
 
 function cfg() {
   const accessKey = process.env.LSQ_ACCESS_KEY ?? "";
@@ -914,6 +916,67 @@ export async function retryHeldCrmSessions(): Promise<{ released: number }> {
     console.error("[leadsquared] retryHeldCrmSessions failed:", errorMessage(err));
     return { released: 0 };
   }
+}
+
+// ── Per-conversation push status ──────────────────────────────────────────────
+// The bar at the top of Live Chat answers "is LeadSquared working?". It cannot
+// answer "did THIS chat get through?", which is the question an agent actually
+// has while looking at one conversation — and that gap is why the July outage
+// ran a full day: an aggregate backlog reads as busy, whereas "this customer's
+// last four messages never reached their timeline" reads as broken.
+//
+// One query for the whole inbox rather than one per chat: the buffer is small
+// (one row per in-flight conversation, deleted on a successful post) and the
+// list needs every row anyway.
+export interface CrmChatStatuses {
+  configured: boolean;
+  /** Keyed by crmChatKey() — see crmkey.ts for why it is the last 10 digits. */
+  statuses: Record<string, ChatCrmStatus>;
+  /** Why held chats are failing. Recorded per flush, not per row, so it is shared. */
+  lastError: string;
+}
+
+export async function crmChatStatuses(): Promise<CrmChatStatuses> {
+  if (!lsqConfigured()) return { configured: false, statuses: {}, lastError: "" };
+  const statuses: Record<string, ChatCrmStatus> = {};
+
+  // `lines` is deliberately not selected: it is jsonb of up to SESSION_NOTE_CAP
+  // bytes per row and nothing here reads its contents, only whether the row
+  // exists and whether it has failed.
+  const sessions = await pageAll<{ phone: string; attempts: number; last_message_at: string }>(
+    () => db().from("wa_crm_session").select("phone, attempts, last_message_at").order("phone"),
+    { cap: 20_000, label: "crm_chat_statuses" },
+  );
+  for (const s of sessions) {
+    const key = crmChatKey(s.phone);
+    if (!key) continue;
+    const attempts = s.attempts ?? 0;
+    // last_message_at doubles as the backoff deadline once a row has failed, so
+    // "due at" is the same expression either way: the flush picks up rows whose
+    // last_message_at is older than the quiet gap.
+    const due = new Date(s.last_message_at).getTime() + SESSION_GAP_MS;
+    statuses[key] = {
+      state: attempts > 0 ? "held" : "queued",
+      attempts,
+      dueAt: Number.isFinite(due) ? new Date(due).toISOString() : null,
+    };
+  }
+
+  // Dead queue rows outrank a buffered one: those pushes were abandoned, so the
+  // chat is missing data that no amount of waiting will deliver.
+  const dead = await pageAll<{ payload: unknown }>(
+    () => db().from("wa_crm_sync").select("payload").eq("status", "dead").order("id"),
+    { cap: 5_000, label: "crm_chat_statuses_dead" },
+  );
+  for (const row of dead) {
+    const p = (row.payload ?? {}) as { phone?: string; handle?: string };
+    const key = crmChatKey(p.phone) || crmChatKey(p.handle ? `handle:${p.handle}` : "");
+    if (!key) continue;
+    statuses[key] = { state: "dead", attempts: 0, dueAt: null };
+  }
+
+  const { lastError } = await crmSessionStats();
+  return { configured: true, statuses, lastError };
 }
 
 async function lastSuccessfulPushAt(): Promise<string | null> {

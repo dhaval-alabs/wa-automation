@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
+import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
@@ -1528,6 +1529,91 @@ function agoShort(iso: string): string {
   return `${Math.floor(mins / (24 * 60))}d ago`;
 }
 
+// "in 8m" / "now" — the mirror of agoShort for a deadline that hasn't passed.
+// A due time already behind us means the flush just hasn't reached this row
+// yet, which is "any moment now", not a negative number.
+function untilShort(iso: string | null): string {
+  if (!iso) return "";
+  const mins = Math.round((new Date(iso).getTime() - Date.now()) / 60000);
+  if (!Number.isFinite(mins) || mins <= 0) return "any moment";
+  if (mins < 60) return `in ${mins}m`;
+  if (mins < 24 * 60) return `in ${Math.floor(mins / 60)}h`;
+  return `in ${Math.floor(mins / (24 * 60))}d`;
+}
+
+type CrmChatMap = Record<string, ChatCrmStatus>;
+
+// Which buffer row belongs to this conversation.
+//
+// Tries several identities because one conversation can be reached by more than
+// one: a WhatsApp chat is its phone, an Instagram lead who later shared a number
+// is buffered under that number, and a phone-less IG lead is buffered under its
+// handle. First hit wins; no hit means nothing is waiting, which is the "clear"
+// state rather than "unknown".
+function crmStatusFor(c: Conversation, map: CrmChatMap): ChatCrmStatus {
+  const handle = c.name && c.name.startsWith("@") ? `handle:${c.name}` : null;
+  for (const id of [c.phone, c.leadPhone, handle]) {
+    const k = crmChatKey(id);
+    if (k && map[k]) return map[k];
+  }
+  return { state: "clear", attempts: 0, dueAt: null };
+}
+
+// What each state means in words, so the dot and the pill can never drift apart.
+function crmChatCopy(s: ChatCrmStatus, lastError: string): { tone: string; label: string; title: string } {
+  switch (s.state) {
+    case "held":
+      return {
+        tone: "bg-red-500", label: "Not syncing",
+        title: `This chat is NOT reaching LeadSquared — ${s.attempts} failed attempt${s.attempts === 1 ? "" : "s"}, next try ${untilShort(s.dueAt)}.${lastError ? `\n\n${lastError}` : ""}`,
+      };
+    case "dead":
+      return {
+        tone: "bg-red-600", label: "Gave up",
+        title: "LeadSquared pushes for this chat were abandoned after repeated failures. Nothing will retry on its own.",
+      };
+    case "queued":
+      return {
+        tone: "bg-amber-500", label: "Queued",
+        // Not a fault: messages are batched into ONE timeline note per session
+        // rather than one per message, so a live chat is SUPPOSED to sit here.
+        title: `Waiting to post to LeadSquared. Messages are combined into one timeline note once the chat goes quiet — posts ${untilShort(s.dueAt)}.`,
+      };
+    default:
+      return {
+        tone: "bg-emerald-500", label: "Synced",
+        title: "Nothing is waiting to reach LeadSquared for this chat — every message has been posted.",
+      };
+  }
+}
+
+// Compact marker for the conversation list: one dot per row, no text, so 100
+// chats stay scannable and the eye only stops on the red ones.
+function CrmChatDot({ status, lastError }: { status: ChatCrmStatus; lastError: string }) {
+  const { tone, title } = crmChatCopy(status, lastError);
+  return (
+    <span
+      title={title}
+      className={`w-2 h-2 rounded-full shrink-0 ${tone} ${status.state === "held" || status.state === "dead" ? "animate-pulse" : ""}`}
+    />
+  );
+}
+
+// Spelled-out version for the open chat's header, where there is room to say
+// which system this is and there is only one conversation to describe.
+function CrmChatPill({ status, lastError }: { status: ChatCrmStatus; lastError: string }) {
+  const { tone, label, title } = crmChatCopy(status, lastError);
+  const bg = status.state === "clear" ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+    : status.state === "queued" ? "bg-amber-50 text-amber-800 border-amber-200"
+    : "bg-red-50 text-red-700 border-red-200";
+  return (
+    <span title={title} className={`shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-bold ${bg}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${tone}`} />
+      LSQ · {label}
+    </span>
+  );
+}
+
 function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIntent | null; clearIntent: () => void }) {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -1550,6 +1636,21 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
     return () => clearInterval(t);
   }, [load]);
+
+  // Per-chat CRM markers. Polled a third as often as the conversations: this
+  // state moves on the flush cron's cadence, not the customer's, so matching the
+  // 10s message poll would only add load for no extra freshness.
+  const [crmChats, setCrmChats] = useState<CrmChatMap>({});
+  const [crmOn, setCrmOn] = useState(false);
+  const [crmErr, setCrmErr] = useState("");
+  useEffect(() => {
+    const pull = () => fetch("/api/admin/crm/chat-status").then(r => r.ok ? r.json() : null)
+      .then(d => { if (!d) return; setCrmOn(!!d.configured); setCrmChats(d.statuses ?? {}); setCrmErr(d.lastError ?? ""); })
+      .catch(() => {});
+    pull();
+    const t = setInterval(() => { if (!document.hidden) pull(); }, 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   // Apply a deep-link intent on arrival (Home cards / Pipeline / Contacts).
   // Opening a specific person clears any filter so their chat can't be hidden.
@@ -1670,6 +1771,10 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-[13px] font-semibold text-ink-900 truncate">{contactDisplayName(c)}</p>
+                  {/* Whether THIS chat's messages are reaching LeadSquared.
+                      Hidden entirely when LeadSquared isn't configured, so a
+                      workspace that doesn't use it sees no unexplained dots. */}
+                  {crmOn && <CrmChatDot status={crmStatusFor(c, crmChats)} lastError={crmErr} />}
                   <span className="text-[10px] text-ink-400 shrink-0">{timeAgo(c.lastInboundAt ?? c.lastOutboundAt ?? null)}</span>
                 </div>
                 <p className="text-[12px] text-ink-400 truncate">{c.lastMessage ?? "—"}</p>
@@ -1687,7 +1792,8 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
       </aside>
 
       {selected
-        ? <ChatView key={selected} id={selected} onChanged={load} goTo={goTo} />
+        ? <ChatView key={selected} id={selected} onChanged={load} goTo={goTo}
+                    crm={crmOn ? crmChats : null} crmError={crmErr} />
         : (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-ink-400 bg-canvas/40">
             <div className="w-14 h-14 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center"><MessageSquare className="w-6 h-6" /></div>
@@ -1788,7 +1894,7 @@ function TemplateComposer({ channelId, busy, onSend, onClose }: {
 }
 
 // Middle thread + right contact-info pane for one conversation.
-function ChatView({ id, onChanged, goTo }: { id: string; onChanged: () => void; goTo: (t: Tab) => void }) {
+function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChanged: () => void; goTo: (t: Tab) => void; crm?: CrmChatMap | null; crmError?: string }) {
   const [conv, setConv] = useState<Conversation | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
@@ -1977,6 +2083,10 @@ function ChatView({ id, onChanged, goTo }: { id: string; onChanged: () => void; 
             {/* Which number/account/Page this chat lives on — replies always
                 leave from it, so the agent should see it at a glance. */}
             {conv?.channelId && <ChannelNameBadge channelId={conv.channelId} />}
+            {/* Has this specific conversation landed on the lead's LeadSquared
+                timeline? The bar above answers it for the whole inbox; sales
+                asks it about the person they're looking at. */}
+            {conv && crm && <CrmChatPill status={crmStatusFor(conv, crm)} lastError={crmError ?? ""} />}
           </div>
           {conv && (
             <div className="flex items-center gap-2 shrink-0 text-xs">
