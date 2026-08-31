@@ -34,3 +34,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Confirmation dialog entrance (src/components/confirm-dialog.tsx). Short and
+   small on purpose: the dialog interrupts someone mid-click, so it needs to
+   register as new without making them wait to read it. The reduced-motion
+   block above disables both. */
+@keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
+@keyframes popIn  { from { opacity: 0; transform: translateY(6px) scale(.985) } to { opacity: 1; transform: none } }

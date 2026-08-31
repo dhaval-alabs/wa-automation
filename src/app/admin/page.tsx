@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
+import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
@@ -85,6 +86,7 @@ export default function Admin() {
   }
 
   return (
+    <ConfirmProvider>
     <div className="min-h-screen flex bg-canvas">
       <aside className="w-64 shrink-0 bg-white border-r border-line flex flex-col h-screen sticky top-0">
         {/* Logo block */}
@@ -178,6 +180,7 @@ export default function Admin() {
         </main>
       </div>
     </div>
+    </ConfirmProvider>
   );
 }
 
@@ -819,6 +822,12 @@ type AudienceBatch = {
 };
 
 function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
+  const ask = useConfirm();
+  // Needed only to name the sending number in the confirmation. Picking the
+  // wrong number is the single most expensive broadcast mistake on this
+  // account — templates are WABA-scoped, four of the numbers are payment
+  // blocked — so the confirmation shows it by name, not by id.
+  const channelRows = useChannelList();
   const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "batch" | "recipients">("all");
   const [tag, setTag] = useState("");
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
@@ -893,6 +902,41 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
     setError(null); setResult(null);
     const problem = templateProblem();
     if (problem) { setError(problem); return; }
+
+    // Last stop before real messages leave. This button used to fire straight
+    // from the click, so a stray click on the widest control on the page sent a
+    // marketing template to the entire contact list — no undo, a cost per
+    // message, and the Meta quality rating attached to the number.
+    //
+    // The typed word is the smaller half of the guard. The facts are the bigger
+    // one: 1,739 duplicate sends and a wrong-WABA template both reached
+    // production because nothing ever restated WHAT was about to be sent and
+    // FROM WHERE before it went.
+    const typed = audMode === "recipients" ? parseRecipients().length : count;
+    const reach = typed == null ? "not counted yet" : `${typed.toLocaleString()} ${typed === 1 ? "person" : "people"}`;
+    const from = channelId
+      ? (channelRows.find(c => c.id === channelId)?.name ?? "selected number")
+      : "default number";
+    const facts = [
+      { label: "Sending to", value: reach },
+      { label: "Template", value: `${templateName.trim() || "—"} · ${languageCode.trim() || "en_US"}` },
+      { label: "From", value: from },
+    ];
+    // A shortfall is the thing most worth seeing here: "500 selected, 320 will
+    // actually receive it" is a reason to stop, and it is invisible on the form.
+    if (noConsent && noConsent > 0) {
+      facts.push({ label: "No opt-in", value: `${noConsent.toLocaleString()} will be skipped` });
+    }
+    const ok = await ask({
+      title: "Send this broadcast now?",
+      message: "Messages start going out immediately and cannot be recalled. Each one is charged by Meta and counts towards this number's quality rating.",
+      facts,
+      tone: "caution",
+      typeToConfirm: "SEND",
+      confirmLabel: "Send broadcast",
+    });
+    if (!ok) return;
+
     setSending(true);
     try {
       const body: Record<string, unknown> = {
@@ -2757,6 +2801,7 @@ function TplPreview({ mode, headerType, headerText, headerExample, headerPreview
 }
 
 function TemplatesTab() {
+  const ask = useConfirm();
   const [templates, setTemplates] = useState<WaTemplateRow[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -2912,7 +2957,11 @@ function TemplatesTab() {
   }
 
   async function remove(n: string) {
-    if (!confirm(`Delete template "${n}" (all languages)? This can't be undone.`)) return;
+    if (!(await ask({
+      title: "Delete this template?", tone: "danger", confirmLabel: "Delete template",
+      message: "Every language variant goes with it, and any broadcast or flow still pointing at this name will start failing.",
+      facts: [{ label: "Template", value: n }],
+    }))) return;
     await fetch("/api/admin/templates", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n, channelId }) });
     load();
   }
@@ -3188,6 +3237,7 @@ function FormResponsesPanel() {
 }
 
 function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const ask = useConfirm();
   const [forms, setForms] = useState<WaFormRow[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -3310,7 +3360,11 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // chatbot flow can send it natively from any number (not just the one it was
   // built on). A WhatsApp form is tied to one WABA; this replicates it per WABA.
   async function publishAll(f: WaFormRow) {
-    if (!confirm(`Publish a copy of "${f.name}" to every other connected number, so flows can send this form natively from any number?`)) return;
+    if (!(await ask({
+      title: "Publish this form to every number?", tone: "caution", confirmLabel: "Publish to all",
+      message: "A separate copy is created on each connected number's WhatsApp Business Account. Forms are account-scoped, so this is what lets a flow send it from any number.",
+      facts: [{ label: "Form", value: f.name }],
+    }))) return;
     setBusy("all:" + f.id); setMsg(null);
     try {
       const res = await fetch("/api/admin/waforms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id, publishToAll: true, channelId }) });
@@ -3325,7 +3379,14 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
   }
 
   async function remove(f: WaFormRow) {
-    if (!confirm(`${f.status === "PUBLISHED" ? "Deprecate" : "Delete"} form "${f.name}"?`)) return;
+    if (!(await ask({
+      title: f.status === "PUBLISHED" ? "Deprecate this form?" : "Delete this form?", tone: "danger",
+      confirmLabel: f.status === "PUBLISHED" ? "Deprecate" : "Delete",
+      message: f.status === "PUBLISHED"
+        ? "Flows that send it will stop being able to. Responses already collected are kept."
+        : "It has never been published, so nothing in production is using it yet.",
+      facts: [{ label: "Form", value: f.name }],
+    }))) return;
     await fetch("/api/admin/waforms", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id, channelId }) });
     load();
   }
@@ -3813,6 +3874,7 @@ const CHANNEL_LABEL: Record<string, string> = { whatsapp: "WhatsApp", instagram:
 const chanLabel = (p?: string) => CHANNEL_LABEL[p ?? ""] ?? "WhatsApp";
 
 function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; onClose: () => void; onChanged: () => void; goTo: GoTo }) {
+  const ask = useConfirm();
   const [p, setP] = useState<LeadProfile | null>(null);
   const [busy, setBusy] = useState(false);
   const [tagInput, setTagInput] = useState("");
@@ -3858,7 +3920,11 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
   async function toggleOptout() {
     if (!p) return;
     const active = p.contact.status === "active";
-    if (active && !confirm(`Opt ${p.contact.name || phone} out? They'll stop receiving all broadcasts.`)) return;
+    if (active && !(await ask({
+      title: "Opt this contact out?", tone: "caution", confirmLabel: "Opt out",
+      message: "They stop receiving every broadcast from every number. You can undo this from the Opt-outs tab.",
+      facts: [{ label: "Contact", value: p.contact.name || phone }],
+    }))) return;
     setBusy(true);
     try {
       await fetch("/api/admin/optouts", {
@@ -5229,6 +5295,7 @@ const COND_OPS: { v: UiCond["op"]; label: string }[] = [
 ];
 
 function ApiBroadcasting() {
+  const ask = useConfirm();
   const [rules, setRules] = useState<UiRule[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [templates, setTemplates] = useState<{ name: string; status: string; language: string }[]>([]);
@@ -5281,7 +5348,10 @@ function ApiBroadcasting() {
     load();
   }
   async function removeRule(id: string) {
-    if (!confirm("Delete this rule? Already-queued sends are cancelled.")) return;
+    if (!(await ask({
+      title: "Delete this rule?", tone: "danger", confirmLabel: "Delete rule",
+      message: "Sends already queued by it are cancelled and will not go out.",
+    }))) return;
     await fetch("/api/admin/api-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -5545,6 +5615,7 @@ function AutomationsTab() {
 
 // ── Opt-outs ────────────────────────────────────────────────────────────────────
 function OptoutsTab() {
+  const ask = useConfirm();
   const [list, setList] = useState<{ phone: string; reason: string | null; createdAt?: string }[]>([]);
   const [phone, setPhone] = useState("");
   const [search, setSearch] = useState("");
@@ -5552,7 +5623,11 @@ function OptoutsTab() {
   useEffect(() => { load(); }, [load]);
   async function add() { if (!phone.trim()) return; await fetch("/api/admin/optouts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: phone.trim(), reason: "added by team" }) }); setPhone(""); load(); }
   async function remove(p: string) {
-    if (!confirm(`Remove ${p} from the opt-out list? They will start receiving broadcasts again.`)) return;
+    if (!(await ask({
+      title: "Put this person back on broadcasts?", tone: "caution", confirmLabel: "Remove from opt-outs",
+      message: "They asked to stop, either by replying STOP or by being opted out here. Only do this if they have since asked to be re-subscribed.",
+      facts: [{ label: "Number", value: p }],
+    }))) return;
     await fetch("/api/admin/optouts", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: p }) });
     load();
   }
@@ -5661,6 +5736,7 @@ function deliveryPill(d?: Delivery): { cls: string; label: string } {
 }
 
 function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const ask = useConfirm();
   const [data, setData] = useState<AdsData | null>(null);
   const [preset, setPreset] = useState<"today" | "last_7d" | "last_30d">("last_7d");
   const [accountInput, setAccountInput] = useState("");
@@ -5748,7 +5824,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
           {isAdmin && (c.effectiveStatus === "ACTIVE"
             ? <button disabled={busy === c.id} onClick={() => act(c.id, "pause")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50">Pause</button>
             : c.effectiveStatus === "PAUSED" && <button disabled={busy === c.id} onClick={() => act(c.id, "resume")} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Resume</button>)}
-          {isAdmin && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={() => { if (confirm(`Duplicate "${c.name}"? The copy is created PAUSED.`)) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
+          {isAdmin && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={async () => { if (await ask({ title: "Duplicate this campaign?", tone: "neutral", confirmLabel: "Duplicate", message: "The copy is created paused, so nothing sends until you start it.", facts: [{ label: "Campaign", value: c.name }] })) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
           <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="px-3 py-1 rounded-lg bg-ink-950 text-white text-[11px] font-bold">Open</button>
         </div>
       </div>
@@ -5925,7 +6001,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   <p className="text-[11px] text-slate-400">Last edited {timeAgo(dr.updatedAt)}</p>
                 </div>
                 <button onClick={() => openDraft(dr.id)} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold">Continue</button>
-                <button onClick={() => { if (confirm(`Delete draft "${dr.name}"?`)) deleteDraft(dr.id); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-slate-500 hover:text-red-600 hover:border-red-200"><Trash2 className="w-3 h-3" /></button>
+                <button onClick={async () => { if (await ask({ title: "Delete this draft?", tone: "danger", confirmLabel: "Delete draft", facts: [{ label: "Draft", value: dr.name }] })) deleteDraft(dr.id); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-slate-500 hover:text-red-600 hover:border-red-200"><Trash2 className="w-3 h-3" /></button>
               </div>
             ))}
           </div>
@@ -7598,6 +7674,7 @@ function AdNodeDetail({ node, preset, currency, isAdmin, onBack, onOpen }: {
   preset: "today" | "last_7d" | "last_30d"; currency: string; isAdmin: boolean;
   onBack: () => void; onOpen: (level: "campaign" | "adset" | "ad", id: string, name: string) => void;
 }) {
+  const ask = useConfirm();
   const [full, setFull] = useState<NodeFull | null>(null);
   const [adsets, setAdsets] = useState<ChildRow[]>([]);
   const [ads, setAds] = useState<ChildRow[]>([]);
@@ -7704,7 +7781,7 @@ function AdNodeDetail({ node, preset, currency, isAdmin, onBack, onOpen }: {
             <div className="flex items-center gap-2 shrink-0">
               <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${deliveryPill(full.delivery).cls}`}>{deliveryPill(full.delivery).label}</span>
               {isAdmin && <button disabled={busy === full.id} onClick={() => act(full.id, full.effectiveStatus === "ACTIVE" ? "pause" : "resume")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas">{full.effectiveStatus === "ACTIVE" ? "Pause" : "Resume"}</button>}
-              {isAdmin && node.level === "campaign" && <button disabled={busy === full.id} onClick={() => { if (confirm(`Duplicate "${full.name}"? The copy is created PAUSED.`)) act(full.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas"><Copy className="w-3 h-3" /></button>}
+              {isAdmin && node.level === "campaign" && <button disabled={busy === full.id} onClick={async () => { if (await ask({ title: "Duplicate this campaign?", tone: "neutral", confirmLabel: "Duplicate", message: "The copy is created paused, so nothing sends until you start it.", facts: [{ label: "Campaign", value: full.name }] })) act(full.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas"><Copy className="w-3 h-3" /></button>}
             </div>
           </div>
 
@@ -7780,6 +7857,7 @@ const RULE_METRICS: [string, string][] = [
 const RULE_WINDOWS: [string, string][] = [["today", "today"], ["last_7d", "last 7 days"], ["last_30d", "last 30 days"]];
 
 function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: string; name: string }[]; isAdmin: boolean; currency: string }) {
+  const ask = useConfirm();
   const [rules, setRules] = useState<AdRuleRow[] | null>(null);
   const [form, setForm] = useState<{ name: string; scopeCampaignId: string; metric: string; op: string; threshold: string; windowPreset: string; action: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -7828,7 +7906,7 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
           </div>
           {isAdmin && <>
             <button onClick={() => toggle(r)} className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${r.active ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>{r.active ? "● ON" : "○ OFF"}</button>
-            <button onClick={async () => { if (confirm(`Delete rule "${r.name}"?`)) { await fetch("/api/admin/meta/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id }) }); load(); } }} className="p-1 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
+            <button onClick={async () => { if (await ask({ title: "Delete this ad rule?", tone: "danger", confirmLabel: "Delete rule", facts: [{ label: "Rule", value: r.name }] })) { await fetch("/api/admin/meta/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id }) }); load(); } }} className="p-1 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
           </>}
         </div>
       ))}
@@ -7880,6 +7958,7 @@ type SweepStatus = {
 };
 
 function EscalationSweepCard({ isAdmin }: { isAdmin: boolean }) {
+  const ask = useConfirm();
   const [s, setS] = useState<SweepStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -7903,7 +7982,13 @@ function EscalationSweepCard({ isAdmin }: { isAdmin: boolean }) {
 
   async function runNow() {
     if (!s) return;
-    if (!confirm(`Reset ${s.dueNow} chat(s) escalated ${s.staleAfterDays}+ days back to Active and turn their bot back on?\n\nThis can't be undone.`)) return;
+    if (!(await ask({
+      title: "Hand these chats back to the bot?", tone: "caution", confirmLabel: "Reset chats", typeToConfirm: "RESET",
+      message: "Each one goes back to Active with its bot switched on, so the assistant may reply to any of them. This cannot be undone in bulk.",
+      facts: [
+        { label: "Chats", value: `${s.dueNow} escalated ${s.staleAfterDays}+ days ago` },
+      ],
+    }))) return;
     setBusy(true); setMsg(null);
     try {
       const d = await fetch("/api/admin/escalation-sweep", {
@@ -7992,6 +8077,7 @@ type AwayS = { enabled: boolean; text: string; startHour: number; endHour: numbe
 type TeamUserRow = { id: string; email: string; name: string; title: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null };
 
 function TeamManager() {
+  const ask = useConfirm();
   const [users, setUsers] = useState<TeamUserRow[]>([]);
   const [owner, setOwner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -8018,7 +8104,11 @@ function TeamManager() {
   }
 
   async function remove(u: TeamUserRow) {
-    if (!confirm(`Remove ${u.email}? They'll be signed out and can't log in again.`)) return;
+    if (!(await ask({
+      title: "Remove this person's access?", tone: "danger", confirmLabel: "Remove access",
+      message: "They are signed out immediately and cannot log in again until you re-invite them.",
+      facts: [{ label: "Account", value: u.email }],
+    }))) return;
     await fetch("/api/admin/team", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: u.id, email: u.email }) });
     load();
   }
@@ -8162,6 +8252,7 @@ async function fetchKbTags(): Promise<string[]> {
 }
 
 function ChannelsManager() {
+  const ask = useConfirm();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [envMode, setEnvMode] = useState(false);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
@@ -8235,7 +8326,10 @@ function ChannelsManager() {
   }
 
   async function remove(id: string) {
-    if (!confirm("Remove this number? Its conversations stay but will reply via the default credentials.")) return;
+    if (!(await ask({
+      title: "Remove this number?", tone: "danger", confirmLabel: "Remove number",
+      message: "Its conversations stay, but replies will go out through the default credentials instead — which may be a different WhatsApp Business Account, where this number's templates do not exist.",
+    }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -8425,6 +8519,7 @@ type CannedRow = { id: string; label: string; templateName: string; language: st
 type CannedTpl = { name: string; status: string; language: string; components: { type: string; format?: string; text?: string }[] };
 
 function CannedTemplatesCard() {
+  const ask = useConfirm();
   const [list, setList] = useState<CannedRow[] | null>(null);
   const [tpls, setTpls] = useState<CannedTpl[]>([]);
   const [browse, setBrowse] = useState("");     // which number's WABA the picker lists
@@ -8504,7 +8599,7 @@ function CannedTemplatesCard() {
             <p className="text-[11px] text-ink-400 font-mono truncate">{c.templateName} · {c.language}{c.params.length ? ` · ${c.params.join(" · ")}` : ""}</p>
           </div>
           <button onClick={() => { setForm({ ...c, params: [...c.params] }); setMsg(null); }} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
-          <button onClick={() => { if (confirm(`Delete the "${c.label}" canned template? Counselors lose the button immediately.`)) save(list.filter(x => x.id !== c.id)); }} disabled={busy} className="p-1 text-ink-400 hover:text-red-500 shrink-0"><X className="w-4 h-4" /></button>
+          <button onClick={async () => { if (await ask({ title: "Delete this canned reply?", tone: "danger", confirmLabel: "Delete reply", message: "The button disappears from Live Chat for every counselor straight away.", facts: [{ label: "Reply", value: c.label }] })) save(list.filter(x => x.id !== c.id)); }} disabled={busy} className="p-1 text-ink-400 hover:text-red-500 shrink-0"><X className="w-4 h-4" /></button>
         </div>
       ))}
       {!list.length && !form && <p className="text-xs text-ink-400">None yet — add “RNR” and “Post-call follow-up” to give counselors one-click sends.</p>}
@@ -9058,6 +9153,7 @@ function StageDripsPanel({ seqs }: { seqs: SeqRow[] }) {
 const LSQ_OPS: [string, string][] = [["eq", "equals"], ["contains", "contains"], ["gt", "after / greater"], ["lt", "before / less"]];
 const LSQ_FIELDS = ["ProspectStage", "Source", "Owner", "OwnerIdName", "mx_City", "CreatedOn", "EmailAddress"];
 function LsqDripPanel({ seqs }: { seqs: SeqRow[] }) {
+  const ask = useConfirm();
   const [conds, setConds] = useState<{ field: string; op: string; value: string }[]>([{ field: "ProspectStage", op: "eq", value: "" }]);
   const [seqId, setSeqId] = useState("");
   const [preview, setPreview] = useState<{ count: number; scanned: number; truncated: boolean; sample: string[] } | null>(null);
@@ -9070,7 +9166,11 @@ function LsqDripPanel({ seqs }: { seqs: SeqRow[] }) {
   async function run(action: "preview" | "enroll") {
     if (action === "enroll") {
       if (!seqId) { setMsg({ ok: false, text: "Pick a sequence to enroll into." }); return; }
-      if (!confirm(`Enroll ${preview?.count ?? "the matching"} lead(s) into this drip? They'll receive its messages on schedule.`)) return;
+      if (!(await ask({
+        title: "Enrol these leads into the drip?", tone: "caution", confirmLabel: "Enrol leads", typeToConfirm: "ENROL",
+        message: "Everyone enrolled starts receiving this sequence's messages on its schedule. Enrolments cannot be un-sent once a message has gone.",
+        facts: [{ label: "Leads", value: preview?.count != null ? `${preview.count.toLocaleString()} matching` : "all matching leads" }],
+      }))) return;
     }
     setBusy(action); setMsg(null); if (action === "preview") setPreview(null);
     try {
@@ -9223,6 +9323,7 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
 }
 
 function SequencesTab() {
+  const ask = useConfirm();
   const [seqs, setSeqs] = useState<SeqRow[]>([]);
   const [form, setForm] = useState<SeqDraft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -9247,7 +9348,10 @@ function SequencesTab() {
     } finally { setBusy(false); }
   }
   async function remove(id: string) {
-    if (!confirm("Delete this sequence? Active enrollments stop.")) return;
+    if (!(await ask({
+      title: "Delete this sequence?", tone: "danger", confirmLabel: "Delete sequence",
+      message: "Anyone part-way through it stops receiving the rest of its messages.",
+    }))) return;
     await fetch("/api/admin/sequences", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -9358,6 +9462,7 @@ function ImgFallback({ url, imgClass, boxClass, icon }: { url: string; imgClass:
 }
 
 function CatalogTab() {
+  const ask = useConfirm();
   const [products, setProducts] = useState<ProductRow[]>([]);
   const [form, setForm] = useState<typeof EMPTY_PRODUCT | null>(null);
   const [busy, setBusy] = useState(false);
@@ -9392,7 +9497,7 @@ function CatalogTab() {
     } finally { setBusy(false); }
   }
   async function remove(id: string) {
-    if (!confirm("Delete this product?")) return;
+    if (!(await ask({ title: "Delete this product?", tone: "danger", confirmLabel: "Delete product" }))) return;
     await fetch("/api/admin/products", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -9516,6 +9621,7 @@ function StageManager({ stages, seqs, onChange }: { stages: PStage[]; seqs: { id
 // One editable stage row in the "Manage stages" panel. Reorder is driven by the
 // parent (onReorder) so the closure over the full stage list stays clean.
 function StageRowWithReorder({ stage, seqs, first, last, onReorder, onSaved }: { stage: PStage; seqs: { id: string; name: string }[]; first: boolean; last: boolean; onReorder: (dir: -1 | 1) => void; onSaved: () => void }) {
+  const ask = useConfirm();
   const [s, setS] = useState<PStage>(stage);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setS(stage); }, [stage]);
@@ -9526,7 +9632,11 @@ function StageRowWithReorder({ stage, seqs, first, last, onReorder, onSaved }: {
     setBusy(false); onSaved();
   }
   async function del() {
-    if (!confirm(`Delete the "${stage.name}" stage? Its leads stay as contacts but drop off the board.`)) return;
+    if (!(await ask({
+      title: "Delete this pipeline stage?", tone: "danger", confirmLabel: "Delete stage",
+      message: "Its leads stay as contacts but drop off the board, and which stage they were in is not kept.",
+      facts: [{ label: "Stage", value: stage.name }],
+    }))) return;
     await fetch("/api/admin/pipeline/stages", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: stage.id }) }).catch(() => {});
     onSaved();
   }
@@ -9684,6 +9794,7 @@ const GROWTH_KINDS: [string, string][] = [["ref_link", "Referral link"], ["qr", 
 const EMPTY_GROWTH = { id: undefined as string | undefined, name: "", kind: "ref_link", slug: "", prefill: "", number: "", igUsername: "", url: "", tag: "", sequenceId: "", active: true };
 
 function GrowthTab() {
+  const ask = useConfirm();
   const [tools, setTools] = useState<GrowthRow[]>([]);
   const [seqs, setSeqs] = useState<{ id: string; name: string }[]>([]);
   const [form, setForm] = useState<typeof EMPTY_GROWTH | null>(null);
@@ -9706,7 +9817,7 @@ function GrowthTab() {
     } finally { setBusy(false); }
   }
   async function remove(id: string) {
-    if (!confirm("Delete this growth tool?")) return;
+    if (!(await ask({ title: "Delete this growth tool?", tone: "danger", confirmLabel: "Delete tool" }))) return;
     await fetch("/api/admin/growth", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -9808,6 +9919,7 @@ const HH_KINDS: [string, string][] = [["ad", "Paid ad"], ["listing", "Listing / 
 const EMPTY_HH_DRAFT = { label: "", number: "", handle: "", greeting: "" };
 
 function HandleHubTab() {
+  const ask = useConfirm();
   const [entryPoints, setEntryPoints] = useState<HHEntryPoint[]>([]);
   const [newEp, setNewEp] = useState(EMPTY_HH_DRAFT);
   const [editDraft, setEditDraft] = useState<Record<string, typeof EMPTY_HH_DRAFT>>({});
@@ -9852,7 +9964,14 @@ function HandleHubTab() {
     } finally { setBusy(false); }
   }
   async function removeEntryPoint(ep: HHEntryPoint) {
-    if (!confirm(`Delete "${ep.label}"? This also deletes its ${ep.sources.length} tracked link(s) — new chats from them will no longer be attributed.`)) return;
+    if (!(await ask({
+      title: "Delete this entry point?", tone: "danger", confirmLabel: "Delete entry point",
+      message: "Its tracked links go too. Links already shared keep working as plain chat links, but new chats from them will no longer be attributed to any source.",
+      facts: [
+        { label: "Entry point", value: ep.label },
+        { label: "Tracked links", value: `${ep.sources.length} will be deleted` },
+      ],
+    }))) return;
     await fetch(`/api/admin/handle-hub?entryPointId=${encodeURIComponent(ep.id)}`, { method: "DELETE" });
     load();
   }
@@ -9868,7 +9987,10 @@ function HandleHubTab() {
     } finally { setBusy(false); }
   }
   async function removeSource(id: string) {
-    if (!confirm("Delete this tracked link? New chats from it will no longer be attributed.")) return;
+    if (!(await ask({
+      title: "Delete this tracked link?", tone: "danger", confirmLabel: "Delete link",
+      message: "The link keeps working as a plain chat link, but new chats from it will no longer be attributed to any source.",
+    }))) return;
     await fetch(`/api/admin/handle-hub?sourceId=${encodeURIComponent(id)}`, { method: "DELETE" });
     load();
   }
@@ -10024,6 +10146,7 @@ type IgPost = { id: string; caption: string; permalink: string; thumbnail: strin
 const BLANK_RULE: CommentRule = { channelId: null, name: "", enabled: true, postId: null, postCaption: null, postPermalink: null, postThumbnail: null, keyword: "", dmMessage: "", buttonLabel: "", buttonUrl: "", publicReply: "", requireFollow: false, followPrompt: "" };
 
 function InstagramManager() {
+  const ask = useConfirm();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
   const [kbTags, setKbTags] = useState<string[]>([]);
@@ -10075,7 +10198,10 @@ function InstagramManager() {
   }
 
   async function remove(id: string) {
-    if (!confirm("Disconnect this Instagram account? Its conversations stay.")) return;
+    if (!(await ask({
+      title: "Disconnect this Instagram account?", tone: "danger", confirmLabel: "Disconnect",
+      message: "Its conversations stay in Live Chat, but the app stops answering comments and DMs on it. You will need the access token again to reconnect.",
+    }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -10096,7 +10222,10 @@ function InstagramManager() {
     loadRules();
   }
   async function delRule(id?: string) {
-    if (!id || !confirm("Delete this comment rule?")) return;
+    if (!id || !(await ask({
+      title: "Delete this comment rule?", tone: "danger", confirmLabel: "Delete rule",
+      message: "Comments matching it stop getting a reply or a DM.",
+    }))) return;
     await fetch("/api/admin/ig-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
     loadRules();
   }
@@ -10279,6 +10408,7 @@ type FbPost = { id: string; caption: string; permalink: string; thumbnail: strin
 const BLANK_FB_RULE: FbCommentRule = { channelId: null, name: "", enabled: true, postId: null, postCaption: null, postPermalink: null, postThumbnail: null, keyword: "", dmMessage: "", buttonLabel: "", buttonUrl: "", publicReply: "" };
 
 function MessengerCard() {
+  const ask = useConfirm();
   const [pages, setPages] = useState<ChannelRow[]>([]);
   const [form, setForm] = useState<typeof EMPTY_FB_PAGE | null>(null);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
@@ -10325,7 +10455,10 @@ function MessengerCard() {
     } finally { setBusy(false); }
   }
   async function remove(id: string) {
-    if (!confirm("Remove this Facebook Page? Its conversations stay but it will stop replying.")) return;
+    if (!(await ask({
+      title: "Remove this Facebook Page?", tone: "danger", confirmLabel: "Remove Page",
+      message: "Its conversations stay in Live Chat, but the app stops replying to comments and messages on it. You will need the Page access token again to reconnect.",
+    }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -10346,7 +10479,10 @@ function MessengerCard() {
     loadRules();
   }
   async function delRule(id?: string) {
-    if (!id || !confirm("Delete this comment rule?")) return;
+    if (!id || !(await ask({
+      title: "Delete this comment rule?", tone: "danger", confirmLabel: "Delete rule",
+      message: "Comments matching it stop getting a reply or a DM.",
+    }))) return;
     await fetch("/api/admin/fb-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
     loadRules();
   }
@@ -10509,6 +10645,7 @@ type WcForm = { id?: string; name: string; origins: string; active: boolean; age
 const BLANK_WC: WcForm = { name: "", origins: "", active: true, agentId: "", kbTag: "", color: "#0f7a4d", title: "Chat with us", welcome: "", position: "right", iconUrl: "", logoFit: "cover", badgeColor: "#ffffff", logoScale: 100, offsetSide: "", offsetBottom: "" };
 
 function WebchatCard() {
+  const ask = useConfirm();
   const [list, setList] = useState<WcRow[]>([]);
   const [form, setForm] = useState<WcForm | null>(null);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
@@ -10556,7 +10693,10 @@ function WebchatCard() {
     } finally { setBusy(false); }
   }
   async function remove(id: string) {
-    if (!confirm("Remove this web-chat widget? The embed snippet will stop working.")) return;
+    if (!(await ask({
+      title: "Remove this web-chat widget?", tone: "danger", confirmLabel: "Remove widget",
+      message: "The embed snippet already on the site stops working, so the chat bubble disappears for visitors.",
+    }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     load();
   }
@@ -11094,6 +11234,7 @@ function flowPlatformBadge(p?: string): { label: string; cls: string } {
 }
 
 function FlowsTab() {
+  const ask = useConfirm();
   const router = useRouter();
   const [flows, setFlows] = useState<FlowSummary[]>([]);
   const [name, setName] = useState("");
@@ -11117,7 +11258,10 @@ function FlowsTab() {
   }
 
   async function remove(id: string) {
-    if (!confirm("Delete this flow?")) return;
+    if (!(await ask({
+      title: "Delete this flow?", tone: "danger", confirmLabel: "Delete flow",
+      message: "Anyone part-way through it stops where they are, and any rule or keyword pointing at it stops working.",
+    }))) return;
     await fetch(`/api/admin/flows/${id}`, { method: "DELETE" });
     load();
   }
