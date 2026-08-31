@@ -16,6 +16,9 @@ const h = vi.hoisted(() => ({
   syncDead: 0,
   heldSessions: 0,
   flushHealth: null as Record<string, unknown> | null,
+  lastUpdate: null as Record<string, unknown> | null,
+  lastFilter: "",
+  updateShouldFail: false,
 }));
 
 vi.mock("../supabase", () => ({
@@ -34,6 +37,18 @@ vi.mock("../supabase", () => ({
         },
         eq: () => b,
         gt: () => b,
+        update: (patch: Record<string, unknown>) => {
+          h.lastUpdate = patch;
+          const u: Record<string, unknown> = {
+            gt: (col: string, v: number) => { h.lastFilter = `${col}>${v}`; return u; },
+            select: () => Promise.resolve(
+              h.updateShouldFail
+                ? { data: null, error: { message: "boom" } }
+                : { data: Array.from({ length: h.heldSessions }, (_, i) => ({ id: `s${i}` })), error: null },
+            ),
+          };
+          return u;
+        },
         maybeSingle: () => Promise.resolve({ data: h.flushHealth ? { value: h.flushHealth } : null, error: null }),
         upsert: () => Promise.resolve({ error: null }),
       };
@@ -53,6 +68,7 @@ beforeEach(() => {
     process.env.LSQ_API_HOST = "https://api.example.com"; process.env.LSQ_ACTIVITY_CODE = "210";
   }
   h.syncPending = 0; h.syncDead = 0; h.heldSessions = 0; h.flushHealth = null;
+  h.lastUpdate = null; h.lastFilter = ""; h.updateShouldFail = false;
 });
 
 const health = async () => (await import("../leadsquared")).crmPushHealth();
@@ -138,5 +154,37 @@ describe("not configured", () => {
     delete process.env.LSQ_ACCESS_KEY;
     h.syncDead = 99;                       // would force "failing" if it were read
     expect((await health()).state).toBe("off");
+  });
+});
+
+// ── Recovery ────────────────────────────────────────────────────────────────
+// Reactivating the activity type in LeadSquared fixes the CAUSE, but the held
+// conversations are still parked at the slowest backoff tier — 24 hours out,
+// because a permanent rejection deliberately stops re-asking every few minutes.
+// So without a release the backlog trickles back over a day after the problem
+// is already fixed. This is the step that makes the fix take effect now.
+describe("releasing held conversations after the CRM is fixed", () => {
+  it("makes every held row due immediately and resets its attempt count", async () => {
+    h.heldSessions = 159;
+    const { retryHeldCrmSessions } = await import("../leadsquared");
+    const r = await retryHeldCrmSessions();
+    expect(r.released).toBe(159);
+    // Due-now must be OLDER than the quiet window, since last_message_at
+    // doubles as both the quiet marker and the backoff deadline.
+    expect(h.lastUpdate?.attempts).toBe(0);
+    expect(new Date(h.lastUpdate?.last_message_at as string).getTime()).toBeLessThan(Date.now() - 10 * 60_000);
+  });
+
+  it("only touches rows that have actually failed", async () => {
+    h.heldSessions = 3;
+    const { retryHeldCrmSessions } = await import("../leadsquared");
+    await retryHeldCrmSessions();
+    expect(h.lastFilter).toBe("attempts>0");
+  });
+
+  it("reports 0 rather than throwing when the update fails", async () => {
+    h.updateShouldFail = true;
+    const { retryHeldCrmSessions } = await import("../leadsquared");
+    await expect(retryHeldCrmSessions()).resolves.toEqual({ released: 0 });
   });
 });

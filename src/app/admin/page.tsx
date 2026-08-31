@@ -1445,13 +1445,33 @@ function subtitleIsPhone(c: { phone: string; platform?: string | null; leadPhone
 // opens.
 function CrmStatusBar() {
   const [h, setH] = useState<CrmHealth | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    fetch("/api/admin/crm/health").then(r => r.ok ? r.json() : null)
+      .then(d => { if (d) setH(d); }).catch(() => {});
+  }, []);
+
+  // Once the CRM side is fixed, held conversations are still parked up to 24h
+  // out by the permanent-failure backoff. This pulls them all back to due-now so
+  // the next cron tick clears the backlog instead of trickling it over a day.
+  async function retryNow() {
+    setRetrying(true); setNote(null);
+    try {
+      const d = await fetch("/api/admin/crm/health", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "retry" }),
+      }).then(r => r.json());
+      if (d.success) {
+        setNote(`${d.released} queued for immediate retry`);
+        if (d.health) setH(d.health);
+      } else setNote(d.error || "Retry failed");
+    } catch { setNote("Connection error"); }
+    finally { setRetrying(false); }
+  }
 
   useEffect(() => {
-    const load = () => {
-      fetch("/api/admin/crm/health").then(r => r.ok ? r.json() : null)
-        .then(d => { if (d) setH(d); }).catch(() => {});
-    };
-    load();
     // Slower than the 10s conversation poll: sync state changes on the cron's
     // cadence, not the customer's, so a faster poll would only add load.
     const t = setInterval(() => { if (!document.hidden) load(); }, 30_000);
@@ -1475,10 +1495,21 @@ function CrmStatusBar() {
       <span className={`${tone.text} truncate`}>{h.detail}</span>
       {/* Dead pushes never retry themselves — they are the part a person has to
           act on, so they get their own count rather than hiding inside detail. */}
-      {h.dead > 0 && (
+      {note && <span className="shrink-0 text-ink-500">· {note}</span>}
+      {h.held > 0 && (
+        <button
+          onClick={retryNow}
+          disabled={retrying}
+          title="Release every held conversation so the next sync retries them immediately"
+          className="ml-auto shrink-0 px-2 py-0.5 rounded-control border border-current/25 font-bold hover:bg-white/60 disabled:opacity-50"
+        >
+          {retrying ? "Retrying…" : `Retry ${h.held} now`}
+        </button>
+      )}
+      {h.held === 0 && h.dead > 0 && (
         <span className="ml-auto shrink-0 font-bold text-red-700">{h.dead} gave up</span>
       )}
-      {h.dead === 0 && h.lastOkAt && (
+      {h.held === 0 && h.dead === 0 && h.lastOkAt && (
         <span className="ml-auto shrink-0 text-ink-400" title={new Date(h.lastOkAt).toLocaleString()}>
           last push {agoShort(h.lastOkAt)}
         </span>

@@ -886,6 +886,36 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
            detail: "Every chat has been pushed to LeadSquared." };
 }
 
+// Pull every held conversation back to "due now" so the next cron tick retries
+// the whole backlog at once.
+//
+// Needed because of how the hold works. A PERMANENT rejection — LeadSquared
+// refusing the request itself, e.g. a deactivated activity event code — parks a
+// row at the slowest backoff tier, 24 hours out. That is right while the CRM is
+// still broken and exactly wrong the moment someone fixes it: the operator has
+// just repaired the config and wants their backlog now, not trickling back over
+// the next day. Nothing else in the system can shorten that wait.
+//
+// Sets last_message_at older than the quiet window (that column doubles as the
+// backoff deadline) and clears attempts, so a row that fails again gets the
+// gentle ramp from the start rather than staying pinned at 24h.
+export async function retryHeldCrmSessions(): Promise<{ released: number }> {
+  try {
+    const dueNow = new Date(Date.now() - SESSION_GAP_MS - 60_000).toISOString();
+    const { data, error } = await db().from("wa_crm_session")
+      .update({ attempts: 0, last_message_at: dueNow })
+      .gt("attempts", 0)          // only rows that have actually failed
+      .select("id");
+    if (error) throw error;
+    const released = (data ?? []).length;
+    console.warn(JSON.stringify({ tag: "crm_sessions_released", released }));
+    return { released };
+  } catch (err) {
+    console.error("[leadsquared] retryHeldCrmSessions failed:", errorMessage(err));
+    return { released: 0 };
+  }
+}
+
 async function lastSuccessfulPushAt(): Promise<string | null> {
   try {
     const { data } = await db().from("wa_settings").select("value").eq("key", "crm_session_flush_health").maybeSingle();

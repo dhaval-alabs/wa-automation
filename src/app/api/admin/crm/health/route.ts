@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
-import { crmPushHealth } from "@/lib/leadsquared";
+import { crmPushHealth, retryHeldCrmSessions } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -24,5 +24,23 @@ export async function GET() {
       lastOkAt: null, lastError: errorMessage(err),
       detail: `Couldn't read the sync status — ${errorMessage(err)}`,
     });
+  }
+}
+
+// POST { action: "retry" } — release every held conversation for immediate retry.
+//
+// The recovery step after fixing the CRM side. A permanent rejection parks held
+// rows 24 hours out, so without this the backlog trickles back over a day even
+// though the problem is already fixed.
+export async function POST(req: Request) {
+  if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let body: { action?: string };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  if (body.action !== "retry") return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+  try {
+    const { released } = await retryHeldCrmSessions();
+    return NextResponse.json({ success: true, released, health: await crmPushHealth() });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
 }
