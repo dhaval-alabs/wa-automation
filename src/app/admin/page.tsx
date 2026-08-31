@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
+import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
@@ -992,14 +993,14 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       // ("healthy ecosystem engagement", error 131049), and the drop arrives by
       // webhook seconds later. A test send records nothing, so there is no row
       // for that webhook to update and the failure is invisible — saying
-      // "check the phone" on its own sent people hunting for an app bug.
+      // "check WhatsApp" on its own sent people hunting for an app bug.
       // `selected` is declared below in the same component body; sendTest only
       // ever runs after render, so it is initialised by then.
       const isMarketing = (selected?.category ?? "MARKETING").toUpperCase() === "MARKETING";
       setTestMsg(res.ok && d.success
         ? {
             ok: true,
-            text: `Accepted by Meta ✓ — check the phone.${isMarketing
+            text: `Accepted by Meta ✓ — check WhatsApp on that number.${isMarketing
               ? " If it doesn't arrive, Meta most likely capped it: a MARKETING template is dropped for a recipient who has had too many recently. A utility template to the same number is not capped."
               : ""}`,
           }
@@ -1215,7 +1216,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
 
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
         <p className="text-xs font-bold text-slate-400 uppercase">Test before sending</p>
-        <p className="text-xs text-slate-500">Sends this exact message to one number — not saved as a campaign, contact, or log entry.</p>
+        <p className="text-xs text-slate-500">Sends this exact template to one WhatsApp number — not saved as a campaign, contact, or log entry.</p>
         <div className="flex items-center gap-2">
           <input
             className={`${inp} flex-1`} placeholder="919876543210, Name (optional)"
@@ -1448,20 +1449,24 @@ function isHandle(phone: string): boolean { return (phone || "").startsWith("wa:
 // Resolve the channel from the phone sentinel FIRST — a web:<uuid> is web chat
 // even if the platform column is null/mis-stored (store.ts defaults null →
 // "whatsapp") — then fall back to the platform column.
-function contactChannel(c: { phone: string; platform?: string | null }): "whatsapp" | "instagram" | "messenger" | "webchat" {
+function contactChannel(c: { phone: string; platform?: string | null }): Platform {
   if ((c.phone || "").startsWith("web:")) return "webchat";
   const p = c.platform ?? "whatsapp";
   return p === "instagram" || p === "messenger" || p === "webchat" ? p : "whatsapp";
 }
-function channelLabel(k: string): string {
-  return k === "instagram" ? "Instagram user" : k === "messenger" ? "Messenger user" : k === "webchat" ? "Website visitor" : "WhatsApp";
+// A stand-in NAME for someone we have no name for — not a channel name. Kept
+// separate from channelLabel() in lib/channel-label.ts, which names the channel
+// itself ("WhatsApp", "Facebook Messenger"): the two read almost the same but
+// one goes where a person's name goes, and "WhatsApp" is not a person.
+function anonymousName(k: Platform): string {
+  return k === "instagram" ? "Instagram user" : k === "messenger" ? "Messenger user" : k === "webchat" ? "Website visitor" : "WhatsApp user";
 }
 // A human name for the contact — never a raw web:<uuid> / IG-scoped id / PSID.
 function contactDisplayName(c: { name?: string | null; phone: string; platform?: string | null }): string {
   if (c.name?.trim()) return c.name.trim();
   const k = contactChannel(c);
   if (k === "whatsapp") return isHandle(c.phone) ? "@" + c.phone.slice(3) : formatPhone(c.phone);
-  return channelLabel(k);
+  return anonymousName(k);
 }
 // The sub-line under the name in the chat header: the number / @handle for
 // WhatsApp, a friendly channel label (plus any captured phone) otherwise — so
@@ -1469,7 +1474,7 @@ function contactDisplayName(c: { name?: string | null; phone: string; platform?:
 function contactSubtitle(c: { phone: string; platform?: string | null; leadPhone?: string | null }): string {
   const k = contactChannel(c);
   if (k === "whatsapp") return isHandle(c.phone) ? "@" + c.phone.slice(3) : formatPhone(c.phone);
-  return c.leadPhone ? `${channelLabel(k)} · ${formatPhone(c.leadPhone)}` : channelLabel(k);
+  return c.leadPhone ? `${channelShort(k)} · ${formatPhone(c.leadPhone)}` : channelShort(k);
 }
 // Monospace only when the subtitle is an actual number (a real phone / captured
 // lead phone) — not an @handle or a channel label.
@@ -2101,9 +2106,17 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     const ok = await act({ action: "template", ...p });
     if (ok) setShowTemplate(false);
   }
-  // Free-form replies only deliver inside Meta's 24h window; outside it the agent
-  // must send an approved template. WhatsApp only — IG has no template path.
-  const windowClosed = !!conv && conv.platform !== "instagram" &&
+  // Free-form replies only deliver inside Meta's 24h window. Which channels
+  // that applies to, and what re-opens the chat, are two different questions:
+  //   WhatsApp  — window applies, and an approved template re-opens it.
+  //   Messenger — window applies, but there is no template path at all.
+  //   Instagram — no template path either, and no banner today.
+  //   Web chat  — OUR OWN widget. There is no window, so warning about one is
+  //               simply false; it used to show here because the check was
+  //               written as "not Instagram".
+  const windowApplies = conv?.platform === "whatsapp" || conv?.platform === "messenger";
+  const canReopenWithTemplate = conv?.platform === "whatsapp";
+  const windowClosed = !!conv && windowApplies &&
     (!conv.lastInboundAt || Date.now() - new Date(conv.lastInboundAt).getTime() > 24 * 60 * 60 * 1000);
   // Tap-react on a message — WhatsApp only, mirrors what the customer can do.
   const canReact = !!conv && conv.platform !== "instagram" && conv.platform !== "messenger" && conv.platform !== "webchat";
@@ -2252,7 +2265,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
         <div className="px-5 py-3 border-t border-line space-y-2 bg-white">
           {actError && (
             <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-2">
-              ⚠ {actError}{/Invalid OAuth|access token|credentials not configured/i.test(actError) ? " — WhatsApp (Meta) credentials are not set yet, so messages can't actually send." : ""}
+              ⚠ {actError}{/Invalid OAuth|access token|credentials not configured/i.test(actError) ? ` — ${channelLabel(conv?.platform)} credentials are not set yet, so messages can't actually send.` : ""}
             </p>
           )}
           {/* One-click canned templates (RNR, post-call follow-up…). WhatsApp only —
@@ -2270,8 +2283,10 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
           )}
           {windowClosed && (
             <div className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-3 py-2 flex items-center justify-between gap-2">
-              <span>⏱ Outside WhatsApp&apos;s 24-hour window — free-form replies won&apos;t deliver. Send an approved template to re-open the chat (a paid, business-initiated message).</span>
-              {!showTemplate && <button onClick={() => setShowTemplate(true)} className="shrink-0 px-2 py-1 rounded-control bg-amber-600 text-white font-bold hover:bg-amber-700">Send template</button>}
+              <span>⏱ Outside {channelLabel(conv?.platform)}&apos;s 24-hour window — free-form replies won&apos;t deliver. {canReopenWithTemplate
+                ? "Send an approved template to re-open the chat (a paid, business-initiated message)."
+                : `${channelLabel(conv?.platform)} has no template path, so the chat can only re-open when this person messages again.`}</span>
+              {canReopenWithTemplate && !showTemplate && <button onClick={() => setShowTemplate(true)} className="shrink-0 px-2 py-1 rounded-control bg-amber-600 text-white font-bold hover:bg-amber-700">Send template</button>}
             </div>
           )}
           {showTemplate && conv && (

@@ -223,7 +223,7 @@ async function aiRespond(channel: Channel, conv: Conversation, userText: string,
   const askPhone = !commentId && !conv.leadPhone;
   // Conversation pin / flow-stamped KB tag → this IG account's persona +
   // allocated KB → global (used to hardcode a null KB scope and skip the pin).
-  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), askPhone);
+  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), askPhone, "instagram");
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
   if (!(await deliver(r.reply))) return;

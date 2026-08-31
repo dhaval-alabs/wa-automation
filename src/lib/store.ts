@@ -1,5 +1,6 @@
 import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
+import type { Platform } from "./channel-label";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 export type CampaignStatus = "draft" | "scheduled" | "sending" | "sent" | "partial" | "failed";
@@ -631,7 +632,10 @@ export async function markScheduled(id: string, status: "sent" | "skipped" | "fa
 export type ConvStatus = "active" | "paused" | "escalated";
 // The channel a conversation arrived on. messenger = Facebook Page DMs;
 // webchat = the website widget (visitor id, no phone).
-export type ConvPlatform = "whatsapp" | "instagram" | "messenger" | "webchat";
+// Alias, not a second definition. This union used to be declared here AND in
+// channel-label.ts, which is how a channel can be added to one and missed in
+// the other — the drift that let the assistant call every chat a WhatsApp chat.
+export type ConvPlatform = Platform;
 
 export interface Conversation {
   id: string;

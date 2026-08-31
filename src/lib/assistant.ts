@@ -146,7 +146,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
     if (lastUserMsg && !lastHasMedia) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag });
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag, platform: conv.platform });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
         const sent = await sendSmart(conv.phone, routed.answer, channel);
@@ -160,7 +160,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── RAG + agent persona + function-calling pipeline ──
     // Resolution: auto-routed/pinned agent → globally active agent.
-    const result = await generateReply(history, conv.phone, agentId, kbTag);
+    const result = await generateReply(history, conv.phone, agentId, kbTag, false, conv.platform);
 
     if (result.escalate || !result.reply) {
       await setConversationStatus(conversationId, "escalated");

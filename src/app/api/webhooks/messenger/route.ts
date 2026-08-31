@@ -215,7 +215,7 @@ async function aiRespond(channel: Channel, conv: Conversation, _userText: string
   const history = await getConvHistory(conv.id, 20);
   // Conversation pin / flow-stamped KB tag → this Page's persona + allocated KB
   // → global (used to hardcode a null KB scope and skip the conversation pin).
-  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel));
+  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), false, "messenger");
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
   if (!(await deliver(r.reply))) return;

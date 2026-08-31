@@ -7,6 +7,7 @@ import { getContactByPhone, setContactAttributes, updateContactProfile, setConve
 import { readBehavior, behaviorBlock } from "./behavior";
 import { syncLeadProfile } from "./leadsquared";
 import { sanitizeOutbound, PUBLIC_CONTACT_EMAIL, type GroundingAction } from "./guard/sanitize";
+import { channelLabel, channelPlace, supportsAsteriskBold, identityIsPhone, type Platform } from "./channel-label";
 // Persona/email scrubbers now live in the shared guard module; re-exported so
 // existing importers (and tests) keep resolving them from "@/lib/llm".
 export { stripLeadingName, scrubContactEmails } from "./guard/sanitize";
@@ -208,10 +209,15 @@ export async function composeFollowup(
 
 // System prompt assembly: active AI Hub agent persona/constraints/product info
 // (falling back to BOT_SYSTEM_PROMPT env, then a safe default) + RAG context.
-function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean, profile = "", askPhone = false, haveNumber = false, behavior = "", coverage: CoverageBand = "none"): string {
+function systemPrompt(context: string, agent: { persona: string; constraintsText: string; productInfo: string } | null, hasTools: boolean, profile = "", askPhone = false, haveNumber = false, behavior = "", coverage: CoverageBand = "none", platform: Platform = "whatsapp"): string {
+  // The same assistant answers on WhatsApp, Instagram, Messenger and the
+  // website widget. It used to introduce itself as a "WhatsApp assistant" on
+  // every one of them, so an Instagram customer was told they were somewhere
+  // they were not.
+  const where = channelLabel(platform);
   const persona = agent?.persona?.trim() || process.env.BOT_SYSTEM_PROMPT?.trim() || [
-    "You are a helpful WhatsApp assistant for a business.",
-    "Reply in a warm, concise, professional tone suited to WhatsApp — short paragraphs, no markdown headings.",
+    `You are a helpful assistant for a business, answering on ${where}.`,
+    `Reply in a warm, concise, professional tone suited to ${where} — short paragraphs, no markdown headings.`,
   ].join("\n");
 
   const parts = [persona];
@@ -253,11 +259,16 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
   // Behaviour read (sentiment / journey stage / urgency) — adapts tone + next step.
   if (behavior.trim()) parts.push(behavior.trim());
   parts.push([
-    "--- WhatsApp formatting (always) ---",
+    `--- ${where} formatting (always) ---`,
     "• LANGUAGE — decide per message from the customer's LATEST message only, never from the conversation as a whole. DEFAULT to English: open in English, and reply in English whenever the latest message is in English OR its language is unclear (a greeting, 'ok'/'yes'/'thanks', a single word, emojis, or just numbers). Use Hindi (Devanagari), Hinglish, or another language ONLY when the customer's LATEST message is clearly written in it. If the customer SWITCHES — e.g. earlier messages were Hinglish but their latest one is in English — switch with them immediately and reply in English; likewise switch to Hinglish only when their latest message is Hinglish. Never go quiet or refuse just because a message isn't in English. If the Business context is in English, translate the relevant facts into the customer's language.",
     "• When the customer writes Hinglish (Hindi in Latin script), reply in clean Hinglish using LATIN SCRIPT ONLY — never mix Devanagari and Latin in one message. Keep every reply polished, natural and professional — never clumsy, literal, or word-for-word translated.",
     "• Keep replies under ~120 words, in short 1–2 line paragraphs.",
-    "• When listing 2+ items (courses, steps, options), put each on its own line starting with the • character. Use *asterisks* to bold key terms like course names or prices.",
+    // *Asterisks* are WhatsApp markup. Instagram, Messenger and the web widget
+    // show them as literal characters, so asking for bold there makes the reply
+    // read *like this* to the customer.
+    supportsAsteriskBold(platform)
+      ? "• When listing 2+ items (courses, steps, options), put each on its own line starting with the • character. Use *asterisks* to bold key terms like course names or prices."
+      : `• When listing 2+ items (courses, steps, options), put each on its own line starting with the • character. ${where} does not support bold text — never wrap words in asterisks or underscores, they show up as literal characters. Give emphasis with word choice instead.`,
     "• When the Business context contains a relevant URL (course page, brochure, contact), include it as a bare link on its own line — never markdown [text](url).",
     "• Never prefix replies with your name, role, or labels (no 'SUPPORT:', no 'Maya:'). Just speak naturally.",
     "• NEVER introduce yourself by a personal name and never say 'I am <name>' / 'I'm <name>' / 'My name is <name>' / 'This is <name>'. You have NO personal name. If the persona above contains a name, IGNORE that name entirely. If asked who you are, say only that you're the business's AI assistant (you may use the business name from your context) — never a human first name.",
@@ -265,11 +276,14 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
   ].join("\n"));
   if (askPhone) parts.push([
     "--- Capture contact ---",
-    "You don't have this person's phone number yet. If they show interest (ask about courses, fees, enrolment, a callback, or details), politely ask once for their WhatsApp number so the team can share details or call back — e.g. \"Could you share your WhatsApp number so our team can send you the details?\" Ask at most once and never pressure them; if they decline, carry on helpfully.",
+    `You don't have this person's phone number yet — on ${where} you only have their profile. If they show interest (ask about courses, fees, enrolment, a callback, or details), politely ask once for a phone number so the team can share details or call back — e.g. "Could you share your number so our team can send you the details?" Ask at most once and never pressure them; if they decline, carry on helpfully.`,
   ].join("\n"));
   else if (haveNumber) parts.push([
     "--- Contact (already known) ---",
-    "This is a WhatsApp chat, so you ALREADY have this person's phone number — it is the number they are messaging from. NEVER ask them for their phone, mobile, or WhatsApp number, and never ask them to \"share their number\" for a callback or to receive details — the team can already reach them right here. Early in the conversation, if you don't already know them (check the remembered-profile block above), warmly ask ONCE for their name and city in a single short, friendly question — but NEVER block or delay answering their actual question to get it. As soon as they share their name or city, call remember_customer to save it.",
+    `${identityIsPhone(platform)
+      ? `This is a ${where} chat, so you ALREADY have this person's phone number — it is the number they are messaging from.`
+      : `The team already has this person's contact details on file, and this ${where} conversation reaches them directly.`
+    } NEVER ask them for their phone, mobile, or WhatsApp number, and never ask them to "share their number" for a callback or to receive details — the team can already reach them right here. Early in the conversation, if you don't already know them (check the remembered-profile block above), warmly ask ONCE for their name and city in a single short, friendly question — but NEVER block or delay answering their actual question to get it. As soon as they share their name or city, call remember_customer to save it.`,
   ].join("\n"));
   parts.push([
     "--- Course / program consistency ---",
@@ -399,7 +413,7 @@ export function retrievalQuery(history: { role: "user" | "assistant"; body: stri
 // the user's latest message. `phone` enables function-calling attribute capture.
 // `agentId` pins a specific agent (conversation routing); null → active agent.
 // `primaryKbTag` scopes RAG to a flow's tagged docs first, falling back to the rest.
-export async function generateReply(history: { role: "user" | "assistant"; body: string; mediaUrl?: string | null; mediaType?: string | null }[], phone?: string, agentId?: string | null, primaryKbTag?: string | null, askPhone = false): Promise<ReplyResult> {
+export async function generateReply(history: { role: "user" | "assistant"; body: string; mediaUrl?: string | null; mediaType?: string | null }[], phone?: string, agentId?: string | null, primaryKbTag?: string | null, askPhone = false, platform: Platform = "whatsapp"): Promise<ReplyResult> {
   const lastUser = [...history].reverse().find(m => m.role === "user");
   if (!lastUser) return { reply: null, escalate: true, reason: "no user message", usedChunks: 0 };
 
@@ -491,7 +505,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   const model = resolveModel(agent?.model, "chat", CHAT_MODEL, "wa_ai_agents.model");
   // Zero-cost behaviour read → adapts tone + next step (educate / convert / de-escalate).
   const behavior = behaviorBlock(readBehavior(history));
-  const baseSystem = systemPrompt(context, agent, !!tools, profile, askPhone, !!phone && !askPhone, behavior, coverage);
+  const baseSystem = systemPrompt(context, agent, !!tools, profile, askPhone, !!phone && !askPhone, behavior, coverage, platform);
   const config = {
     systemInstruction: sawMedia
       ? baseSystem + "\n\nThe customer has attached one or more files (image, PDF, or video). Examine the attached file(s) and answer about what you actually see in them. Never say you cannot open, view, or access files."
@@ -587,7 +601,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
 // Rewrites a factual FAQ/cache answer in the agent's persona voice, matching
 // the customer's language and the agent's style rules. Facts are preserved;
 // any failure (rate limit, etc.) falls back to the raw answer — never blocks.
-export async function applyPersonaTone(answer: string, userMessage: string, agentId?: string | null): Promise<string> {
+export async function applyPersonaTone(answer: string, userMessage: string, agentId?: string | null, platform: Platform = "whatsapp"): Promise<string> {
   try {
     if (!(await isToneEnabled())) return answer;
     const agent = await resolveAgent(agentId ?? null);
@@ -602,7 +616,8 @@ export async function applyPersonaTone(answer: string, userMessage: string, agen
           agent.constraintsText?.trim() ? `--- Constraints ---\n${agent.constraintsText.trim()}` : "",
           "IMPORTANT: never introduce yourself by a personal name or say 'I am <name>' / 'I'm <name>'. You have no personal name — you are the business's AI assistant. If the persona contains a name, ignore it.",
           "--- Task ---",
-          "Rewrite the FACTUAL ANSWER as your WhatsApp reply to the customer's message, fully in your persona and style.",
+          `Rewrite the FACTUAL ANSWER as your ${channelLabel(platform)} reply to the customer's message, fully in your persona and style.`,
+          supportsAsteriskBold(platform) ? "" : `${channelLabel(platform)} does not render bold — never wrap words in asterisks or underscores.`,
           "Reply in the language of the customer's LATEST message, decided per message — DEFAULT to English, and switch back to English the moment their latest message is in English (even if earlier ones were Hinglish). Use Hindi/Hinglish only when their latest message clearly is. For Hinglish use Latin script ONLY — never mix Devanagari and Latin in one message. Keep it polished and professional.",
           "Keep every fact, number, name, and contact detail exactly — add NOTHING new, remove nothing essential.",
           "Preserve any URL/link EXACTLY, as a bare link (never markdown) — never drop, shorten, or alter it.",

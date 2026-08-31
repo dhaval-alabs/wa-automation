@@ -47,7 +47,7 @@ function NodeUpload({ onUploaded, accept = "image/*" }: { onUploaded: (url: stri
 
 // ── Block metadata (toolbox + node chrome share this) ─────────────────────────
 const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: string }> = {
-  message: { label: "Message", icon: <MessageSquare className="w-[18px] h-[18px]" />, hint: "Send a text message" },
+  message: { label: "Message", icon: <MessageSquare className="w-[18px] h-[18px]" />, hint: "Send a plain text reply" },
   sequence: { label: "Multi-send", icon: <Layers className="w-[18px] h-[18px]" />, hint: "Several messages in one go" },
   media: { label: "Media", icon: <ImageIcon className="w-[18px] h-[18px]" />, hint: "Image, video or PDF" },
   template: { label: "Template", icon: <LayoutTemplate className="w-[18px] h-[18px]" />, hint: "Send an approved template" },
