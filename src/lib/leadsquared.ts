@@ -820,13 +820,77 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
 // failing and why. Best-effort: a settings write must never break the flush.
 async function recordSessionFlushHealth(flushed: number, deferred: number, lastError: string): Promise<void> {
   if (!flushed && !deferred) return;   // nothing due this tick — leave the last verdict alone
+  const now = new Date().toISOString();
   try {
+    // Carry the previous lastOkAt forward. `at` moves on every attempt, so it
+    // answers "when did we last try", not "when did a push last SUCCEED" — and
+    // during the July outage the difference between those two was the whole
+    // story. Only a flush that actually delivered something advances lastOkAt.
+    const prev = await db().from("wa_settings").select("value").eq("key", "crm_session_flush_health").maybeSingle();
+    const carried = ((prev.data?.value ?? {}) as { lastOkAt?: string }).lastOkAt ?? null;
     await db().from("wa_settings").upsert({
       key: "crm_session_flush_health",
-      value: { at: new Date().toISOString(), flushed, deferred, lastError: lastError.slice(0, 400) },
-      updated_at: new Date().toISOString(),
+      value: {
+        at: now, flushed, deferred,
+        lastError: lastError.slice(0, 400),
+        lastOkAt: flushed > 0 ? now : carried,
+      },
+      updated_at: now,
     }, { onConflict: "key" });
   } catch { /* diagnostic only */ }
+}
+
+export interface CrmPushHealth {
+  configured: boolean;
+  state: "ok" | "syncing" | "failing" | "off";
+  pending: number;     // queued, will retry on its own
+  dead: number;        // permanently failed — needs a person
+  held: number;        // conversations buffered with a failed attempt behind them
+  lastOkAt: string | null;
+  lastError: string;
+  detail: string;      // one sentence for a human
+}
+
+// Whether chat data is actually reaching LeadSquared right now.
+//
+// DB reads ONLY — no network. lsqHealthCheck() probes LeadSquared over HTTP with
+// a 6s timeout, which is fine for a settings page but far too heavy for a bar
+// that polls while someone works the inbox. It also answers the wrong question:
+// it proves we can READ from LeadSquared, and it stayed green through a total
+// WRITE outage. What matters here is whether pushes are landing, which is
+// exactly what these counters record.
+export async function crmPushHealth(): Promise<CrmPushHealth> {
+  if (!lsqConfigured()) {
+    return { configured: false, state: "off", pending: 0, dead: 0, held: 0, lastOkAt: null, lastError: "",
+             detail: "LeadSquared isn't configured, so nothing is being pushed." };
+  }
+  const [queue, session] = await Promise.all([crmSyncStats(), crmSessionStats()]);
+  const { pending, dead } = queue;
+  const { held, lastError } = session;
+  const lastOkAt = await lastSuccessfulPushAt();
+
+  // A held conversation WITH an error behind it means LeadSquared is rejecting
+  // writes; dead rows mean pushes were abandoned. Either is a real failure a
+  // person has to act on, so they outrank a mere backlog.
+  if ((held > 0 && lastError) || dead > 0) {
+    const why = lastError || `${dead} push${dead === 1 ? "" : "es"} gave up after repeated failures`;
+    return { configured: true, state: "failing", pending, dead, held, lastOkAt, lastError,
+             detail: `Not reaching LeadSquared — ${why}` };
+  }
+  if (pending > 0 || held > 0) {
+    const n = pending + held;
+    return { configured: true, state: "syncing", pending, dead, held, lastOkAt, lastError,
+             detail: `${n} update${n === 1 ? "" : "s"} waiting to sync — retrying automatically.` };
+  }
+  return { configured: true, state: "ok", pending, dead, held, lastOkAt, lastError,
+           detail: "Every chat has been pushed to LeadSquared." };
+}
+
+async function lastSuccessfulPushAt(): Promise<string | null> {
+  try {
+    const { data } = await db().from("wa_settings").select("value").eq("key", "crm_session_flush_health").maybeSingle();
+    return ((data?.value ?? {}) as { lastOkAt?: string }).lastOkAt ?? null;
+  } catch { return null; }
 }
 
 // How many buffered sessions are stuck, and why — for the health sweep / setup page.

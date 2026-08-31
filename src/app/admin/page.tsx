@@ -1211,6 +1211,13 @@ function ImageUpload({ onUploaded }: { onUploaded: (url: string) => void }) {
 
 // ── AI Assistant ───────────────────────────────────────────────────────────────
 type KbDoc = { id: string; title: string; sourceType: "pdf" | "docx" | "text" | "url"; status: "processing" | "ready" | "failed"; chunkCount: number; error?: string | null; createdAt: string; lastSyncedAt?: string | null; tag?: string | null };
+// Mirrors CrmPushHealth in lib/leadsquared.ts (DB counters, no network probe).
+type CrmHealth = {
+  configured: boolean;
+  state: "ok" | "syncing" | "failing" | "off";
+  pending: number; dead: number; held: number;
+  lastOkAt: string | null; lastError: string; detail: string;
+};
 type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; channelId?: string | null; platform?: "whatsapp" | "instagram" | "messenger" | "webchat"; avatarUrl?: string | null; isComment?: boolean; leadPhone?: string | null };
 
 // Avatar that shows the profile image when available, falling back to the
@@ -1428,6 +1435,68 @@ function subtitleIsPhone(c: { phone: string; platform?: string | null; leadPhone
 }
 
 // ── Live Chat: 3-pane chat workspace (list / thread / contact info) ──────────
+// LeadSquared push status, shown across the top of Live Chat.
+//
+// The July 2026 outage ran for a full day before anyone noticed: LeadSquared
+// kept answering lead LOOKUPS while rejecting every activity Create, so the
+// settings page said "Connected" while nothing reached a single timeline. The
+// only honest signal is whether pushes are LANDING, which is what this shows —
+// and it shows it where the work happens rather than on a settings page nobody
+// opens.
+function CrmStatusBar() {
+  const [h, setH] = useState<CrmHealth | null>(null);
+
+  useEffect(() => {
+    const load = () => {
+      fetch("/api/admin/crm/health").then(r => r.ok ? r.json() : null)
+        .then(d => { if (d) setH(d); }).catch(() => {});
+    };
+    load();
+    // Slower than the 10s conversation poll: sync state changes on the cron's
+    // cadence, not the customer's, so a faster poll would only add load.
+    const t = setInterval(() => { if (!document.hidden) load(); }, 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Nothing to say before the first response, and nothing worth nagging about
+  // on a workspace that doesn't use LeadSquared at all.
+  if (!h || h.state === "off") return null;
+
+  const tone = {
+    ok:      { dot: "bg-emerald-500", text: "text-ink-600",    bg: "bg-emerald-50/60 border-emerald-100" },
+    syncing: { dot: "bg-amber-500",   text: "text-amber-800",  bg: "bg-amber-50 border-amber-200" },
+    failing: { dot: "bg-red-500",     text: "text-red-800",    bg: "bg-red-50 border-red-200" },
+  }[h.state === "ok" ? "ok" : h.state === "syncing" ? "syncing" : "failing"];
+
+  return (
+    <div className={`shrink-0 flex items-center gap-2 px-4 py-1.5 border-b text-[12px] ${tone.bg}`}>
+      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tone.dot} ${h.state === "failing" ? "animate-pulse" : ""}`} />
+      <span className="font-bold text-ink-900 shrink-0">LeadSquared</span>
+      <span className={`${tone.text} truncate`}>{h.detail}</span>
+      {/* Dead pushes never retry themselves — they are the part a person has to
+          act on, so they get their own count rather than hiding inside detail. */}
+      {h.dead > 0 && (
+        <span className="ml-auto shrink-0 font-bold text-red-700">{h.dead} gave up</span>
+      )}
+      {h.dead === 0 && h.lastOkAt && (
+        <span className="ml-auto shrink-0 text-ink-400" title={new Date(h.lastOkAt).toLocaleString()}>
+          last push {agoShort(h.lastOkAt)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+// Compact relative time for the status bar ("3m", "2h", "4d").
+function agoShort(iso: string): string {
+  const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (!Number.isFinite(mins) || mins < 0) return "just now";
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 24 * 60) return `${Math.floor(mins / 60)}h ago`;
+  return `${Math.floor(mins / (24 * 60))}d ago`;
+}
+
 function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIntent | null; clearIntent: () => void }) {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -1496,7 +1565,9 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   };
 
   return (
-    <div className="-m-6 h-[calc(100vh-64px)] flex bg-white overflow-hidden">
+    <div className="-m-6 h-[calc(100vh-64px)] flex flex-col bg-white overflow-hidden">
+      <CrmStatusBar />
+      <div className="flex-1 flex min-h-0">
       {/* Conversation list */}
       <aside className="w-80 shrink-0 border-r border-line flex flex-col min-h-0">
         <div className="p-4 pb-3 space-y-3 border-b border-line">
@@ -1592,6 +1663,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
             <p className="text-sm font-medium">Select a conversation to start chatting</p>
           </div>
         )}
+      </div>
     </div>
   );
 }
