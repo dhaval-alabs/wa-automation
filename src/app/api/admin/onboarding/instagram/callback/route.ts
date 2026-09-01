@@ -79,7 +79,11 @@ export async function GET(req: Request) {
   // Reconnecting must update the row IN PLACE. A second row with the same
   // ig_user_id breaks inbound routing — getChannelByIgId does a .maybeSingle()
   // that errors on duplicates, so every DM would then fail to match.
-  const prior = await getChannelByIgId(live.id).catch(() => null);
+  // Either id: a row written before the resolver was fixed holds the APP-SCOPED
+  // id, so matching only the (correct) webhook id would miss it and insert a
+  // second row — leaving the broken one behind to keep swallowing DMs.
+  const prior = (await getChannelByIgId(live.id).catch(() => null))
+    ?? (live.appScopedId ? await getChannelByIgId(live.appScopedId).catch(() => null) : null);
   if (prior) console.log(TAG, "updating existing channel in place", { channelId: prior.id, igUserId: live.id });
 
   try {
@@ -107,11 +111,12 @@ export async function GET(req: Request) {
     }
     // null means Meta didn't report the list — unknown, not missing.
     const commentsGranted = granted?.length ? granted.includes(IG_COMMENT_SCOPE) : null;
-    console.log(TAG, "connected", { actor, channelId: channel.id, igUserId: channel.igUserId, granted, commentsGranted, webhook: webhook.ok ? "full" : webhook.detail });
+    console.log(TAG, "connected", { actor, channelId: channel.id, igUserId: channel.igUserId, granted, commentsGranted, webhook: webhook.ok ? (webhook.degraded ? "degraded" : "full") : webhook.detail });
 
     if (!webhook.ok) {
       return html({ ok: true, warn: true, detail: `The account is saved, but Meta refused to switch on message delivery, so no DM will reach Live Chat yet: ${webhook.detail}` });
     }
+    if (webhook.degraded) return html({ ok: true, warn: true, detail: webhook.detail });
     if (commentsGranted === false) {
       return html({ ok: true, warn: true, detail: `@${live.username ?? live.id} is connected and DMs will arrive — but comment access wasn't granted, so comment-to-DM rules can never fire on this account. Connect again and leave every permission switched on at Instagram's screen.` });
     }

@@ -1,7 +1,7 @@
 export const maxDuration = 180;   // inline transcription + LLM reply — match WhatsApp so a slow turn isn't killed
 import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
-import { getChannelByIgId, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
+import { getChannelByIgId, repairIgChannelId, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
 import {
   getOrCreateConversation, appendConvMessage, touchInbound, getConvHistory, getContactByPhone, setConversationLeadPhone, landCapturedLead,
   addOptout, optoutSet, incAiReplies, escalateConversation, setConversationAvatar, setConversationComment, touchOutbound, claimWebhookEvent, logSendFailure, type Conversation,
@@ -53,9 +53,15 @@ export async function POST(req: Request) {
     const body = JSON.parse(raw);
     for (const entry of body.entry ?? []) {
       // entry.id is the IG professional account id → resolves the channel.
-      const channel = await getChannelByIgId(String(entry.id ?? ""));
+      const entryId = String(entry.id ?? "");
+      let channel = await getChannelByIgId(entryId);
+      // A channel saved with the APP-SCOPED id can never match entry.id, so the
+      // account reads as connected and receives nothing at all. Rather than drop
+      // the events, prove which stored token owns this account and correct the
+      // row — once, after which it matches directly.
+      if (!channel) channel = await repairIgChannelId(entryId);
       if (!channel || !channel.active) {
-        console.warn(`[ig webhook] received events for IG account ${entry.id} but no ACTIVE Instagram channel matches that account id — check the Instagram channel in the portal (and that its token hasn't expired).`);
+        console.warn(`[ig webhook] received events for IG account ${entryId} but no ACTIVE Instagram channel matches that account id — check the Instagram channel in the portal (and that its token hasn't expired).`);
         continue;
       }
 

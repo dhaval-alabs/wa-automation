@@ -425,28 +425,92 @@ export async function subscribePageToApp(pageId: string, pageToken: string): Pro
 // but getChannelByIgId does an exact match on inbound — so a stale/wrong id
 // here means every DM/comment silently fails to match and gets dropped. Ask
 // Graph directly instead of trusting hand-typed input.
-export async function resolveIgAccountId(igToken: string): Promise<{ id?: string; username?: string; error?: string }> {
+export async function resolveIgAccountId(igToken: string): Promise<{ id?: string; appScopedId?: string; username?: string; error?: string }> {
   try {
     const GRAPH = `https://graph.instagram.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
-    const res = await fetch(`${GRAPH}/me?fields=id,username&access_token=${encodeURIComponent(igToken)}`);
-    const data = (await res.json().catch(() => null)) as { id?: string; username?: string; error?: { message?: string } } | null;
-    if (res.ok && data?.id) return { id: data.id, username: data.username };
+    // /me returns TWO ids on the Instagram-login API and they are NOT the same:
+    //   id      — app-scoped, unique to this app+user pairing (28135…)
+    //   user_id — the Instagram professional account id (17841…)
+    // Inbound webhooks stamp entry.id with user_id, and getChannelByIgId matches
+    // it EXACTLY. Asking only for `id` stored the app-scoped one, so every DM
+    // arrived, matched no channel and was dropped with a warning — the account
+    // read as connected and stayed silent. Prefer user_id; keep the app-scoped
+    // id so a row saved under the wrong one can be repaired in place.
+    const res = await fetch(`${GRAPH}/me?fields=user_id,id,username&access_token=${encodeURIComponent(igToken)}`);
+    const data = (await res.json().catch(() => null)) as { user_id?: string | number; id?: string; username?: string; error?: { message?: string } } | null;
+    const webhookId = data?.user_id != null ? String(data.user_id) : undefined;
+    if (res.ok && (webhookId || data?.id)) {
+      return { id: webhookId ?? (data!.id as string), appScopedId: data?.id, username: data?.username };
+    }
     return { error: data?.error?.message || `HTTP ${res.status}` };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
 }
 
+// Self-repair for channels saved with the APP-SCOPED id instead of the Instagram
+// professional account id (see resolveIgAccountId). Those rows can never match an
+// inbound webhook, so the account looks connected and silently receives nothing —
+// and nobody has any way to know a reconnect would fix it.
+//
+// Called ONLY when a webhook found no channel, and capped at 25 candidates, so it
+// costs nothing on the normal path and is self-terminating: a repaired row matches
+// the incoming id directly and never reaches this again.
+export async function repairIgChannelId(webhookIgId: string): Promise<Channel | null> {
+  if (!webhookIgId) return null;
+  const GRAPH = `https://graph.instagram.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
+  try {
+    // Any active Instagram row that ISN'T already the incoming id is a candidate.
+    const { data } = await db().from("wa_channels").select("*")
+      .eq("kind", "instagram").eq("active", true)
+      .neq("ig_user_id", webhookIgId).limit(25);
+    for (const row of (data ?? []) as Record<string, unknown>[]) {
+      const ch = mapChannel(row);
+      if (!ch.token) continue;
+      // Ask whether THIS token can read THAT account — a direct authorization
+      // test, not a comparison of ids. That matters because the whole bug is not
+      // knowing which id /me hands back, so identifying the channel with the very
+      // call that was wrong would just repeat the mistake. Graph answers 200 only
+      // for the account the token belongs to.
+      const probe = await fetch(`${GRAPH}/${encodeURIComponent(webhookIgId)}?fields=id,username&access_token=${encodeURIComponent(ch.token)}`)
+        .then(r => r.json().catch(() => null) as Promise<{ id?: string; error?: unknown } | null>)
+        .catch(() => null);
+      if (!probe?.id) continue;
+      const { error } = await db().from("wa_channels").update({ ig_user_id: webhookIgId }).eq("id", ch.id);
+      if (error) { console.error("[ig repair] could not rewrite ig_user_id", { channelId: ch.id, error: error.message }); return null; }
+      console.log("[ig repair] channel id corrected", { channelId: ch.id, from: ch.igUserId, to: webhookIgId });
+      return { ...ch, igUserId: webhookIgId };
+    }
+    console.warn("[ig repair] no stored Instagram token can read account", webhookIgId, "— candidates checked:", (data ?? []).length);
+  } catch (err) {
+    console.error("[ig repair] failed", err);
+  }
+  return null;
+}
+
 // Instagram flavour of the same requirement (Instagram-login API): the IG
 // professional account itself must be subscribed to the app for DM/comment
 // webhooks to flow.
-export async function subscribeIgToApp(igUserId: string, igToken: string): Promise<{ ok: boolean; detail: string }> {
-  try {
-    const GRAPH = `https://graph.instagram.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
-    const res = await fetch(`${GRAPH}/${encodeURIComponent(igUserId)}/subscribed_apps?subscribed_fields=${encodeURIComponent("messages,comments")}&access_token=${encodeURIComponent(igToken)}`, { method: "POST" });
+export async function subscribeIgToApp(igUserId: string, igToken: string): Promise<{ ok: boolean; detail: string; degraded?: boolean }> {
+  const GRAPH = `https://graph.instagram.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
+  const attempt = async (fields: string) => {
+    const res = await fetch(`${GRAPH}/${encodeURIComponent(igUserId)}/subscribed_apps?subscribed_fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(igToken)}`, { method: "POST" });
     const data = (await res.json().catch(() => null)) as { success?: boolean; error?: { message?: string } } | null;
-    if (res.ok && data?.success) return { ok: true, detail: "Instagram account subscribed to the app's webhooks." };
-    return { ok: false, detail: data?.error?.message || `HTTP ${res.status}` };
+    return { ok: res.ok && !!data?.success, detail: data?.error?.message || `HTTP ${res.status}` };
+  };
+  try {
+    // `comments` needs instagram_business_manage_comments — a separate App Review
+    // from instagram_business_manage_messages. Meta rejects the WHOLE subscription
+    // when one field isn't permitted, so asking for both at once meant a missing
+    // comments permission silently cost the account its DMs too. Fall back to
+    // messages alone: DMs work now, comments when the review clears.
+    const full = await attempt("messages,comments");
+    if (full.ok) return { ok: true, detail: "Instagram account subscribed to messages and comments." };
+    const messages = await attempt("messages");
+    if (messages.ok) {
+      return { ok: true, degraded: true, detail: `Instagram DMs are on. Comment automations are not — Meta refused the "comments" field (${full.detail}); that needs instagram_business_manage_comments approved.` };
+    }
+    return { ok: false, detail: full.detail };
   } catch (err) {
     return { ok: false, detail: err instanceof Error ? err.message : String(err) };
   }
