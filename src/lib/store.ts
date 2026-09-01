@@ -1479,24 +1479,44 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
   ]);
 
   // Send-log rows for the window, aggregated in JS (internal-tool scale).
-  const ANALYTICS_LIMIT = 20000;
-  let logQ = db().from("wa_send_log").select("status, sent_at");
-  if (sinceIso) logQ = logQ.gte("sent_at", sinceIso);
-  const { data: logRows } = await logQ.order("sent_at", { ascending: false }).limit(ANALYTICS_LIMIT);
-  // Past this cap the chart under-counts silently — flag the scale cliff (move
+  //
+  // pageAll, NOT a plain .limit(): PostgREST caps every response at 1,000 rows
+  // and asking for 20,000 does not raise that ceiling. That silently truncated
+  // the whole range filter. With 3,327 log rows whose newest 1,000 all sit
+  // inside the last 18 days, "30 days", "90 days" and "all time" each received
+  // the SAME newest 1,000 rows — identical totals, an identical chart, and an
+  // "all time" span computed from the 1,000th row rather than the oldest, so
+  // 77 days of history rendered as 18 days of daily bars. Only 7d and 14d,
+  // which match fewer than 1,000 rows, responded to the picker at all.
+  // 50 pages. Deliberately not higher: paging is sequential, so a cap of 200k
+  // would spend ~16s in round-trips and hit the platform timeout BEFORE the
+  // warning below could ever log. This cap is reachable, so the cliff is visible.
+  const ANALYTICS_CAP = 50_000;
+  const logRows = await pageAll<{ status: string; sent_at: string | null }>(
+    () => {
+      let q = db().from("wa_send_log").select("status, sent_at");
+      if (sinceIso) q = q.gte("sent_at", sinceIso);
+      // sent_at alone is not a stable sort: a bulk send can write many rows on
+      // the same timestamp, and pageAll would then repeat some rows on one page
+      // and miss others on the next. id breaks the tie.
+      return q.order("sent_at", { ascending: false }).order("id", { ascending: false });
+    },
+    { cap: ANALYTICS_CAP, label: `analytics:${rangeKey}` },
+  );
+  // Past this cap the chart under-counts — flag the scale cliff (move the
   // aggregation into a Postgres function when this starts firing). "All time"
   // reaches it first, which is exactly when a silent under-count would be least
   // noticeable, so the warning names the range.
-  if ((logRows?.length ?? 0) >= ANALYTICS_LIMIT) {
-    console.warn(JSON.stringify({ tag: "analytics_truncated", limit: ANALYTICS_LIMIT, range: rangeKey }));
+  if (logRows.length >= ANALYTICS_CAP) {
+    console.warn(JSON.stringify({ tag: "analytics_truncated", cap: ANALYTICS_CAP, range: rangeKey }));
   }
 
   // Bucket span. For a bounded range it is the range; for "all time" it starts
   // at the OLDEST row we actually have, so the chart doesn't open with a run of
   // empty buckets stretching back to whenever the account was created.
-  const oldestIso = (logRows ?? []).length
-    ? (logRows![logRows!.length - 1].sent_at as string)
-    : now.toISOString();
+  // Rows are newest-first, so the oldest is last. Fall back to now when the log
+  // is empty, or when the oldest row has no timestamp to start from.
+  const oldestIso = logRows[logRows.length - 1]?.sent_at ?? now.toISOString();
   const from = since ?? new Date(oldestIso);
   const spanDays = Math.max(1, Math.ceil((now.getTime() - from.getTime()) / 86400_000));
   const granularity = granularityFor(spanDays);
@@ -1507,8 +1527,9 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
   }
   const totals = { sent: 0, delivered: 0, read: 0, failed: 0 };
   let sentToday = 0;
-  for (const r of logRows ?? []) {
-    const bucket = byDay.get(bucketKey(r.sent_at as string, granularity));
+  for (const r of logRows) {
+    if (!r.sent_at) continue;                 // never sent — not a data point
+    const bucket = byDay.get(bucketKey(r.sent_at, granularity));
     const s = r.status as string;
     // read implies delivered implies sent
     const inc = (k: "sent" | "delivered" | "read" | "failed") => { if (bucket) bucket[k]++; totals[k]++; };
@@ -1516,7 +1537,7 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
     else if (s === "delivered") { inc("sent"); inc("delivered"); }
     else if (s === "sent") inc("sent");
     else if (s === "failed") inc("failed");
-    if (s !== "failed" && s !== "skipped" && new Date(r.sent_at as string) >= todayStart) sentToday++;
+    if (s !== "failed" && s !== "skipped" && new Date(r.sent_at) >= todayStart) sentToday++;
   }
 
   // Storyline metrics: engagement, conversation health, automation, growth.

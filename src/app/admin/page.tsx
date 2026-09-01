@@ -621,7 +621,7 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
         {!a ? railLoading : <>
           <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
           <StatRow label="Opted out (auto-skipped)" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
-          <StatRow label="Failed (14 days)" value={a.messaging.totals.failed} tone={a.messaging.totals.failed > 0 ? "warn" : undefined} />
+          <StatRow label={`Failed (${a.range.short})`} value={a.messaging.totals.failed} tone={a.messaging.totals.failed > 0 ? "warn" : undefined} />
         </>}
       </RailCard>
       <RailCard title="Templates" action="Manage" onAction={() => goTo("templates")}>
@@ -3717,7 +3717,10 @@ function AnalyticsTab() {
   async function genBrief() {
     setBriefBusy(true); setBriefErr(null);
     try {
-      const d = await fetch("/api/admin/analytics/brief", { method: "POST" }).then(r => r.json());
+      const d = await fetch("/api/admin/analytics/brief", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ range }),
+      }).then(r => r.json());
       if (d.brief) setBrief(d.brief); else setBriefErr(d.error || "Could not generate the brief.");
     } catch { setBriefErr("Connection error."); }
     finally { setBriefBusy(false); }
@@ -3739,7 +3742,7 @@ function AnalyticsTab() {
     const dpct = prev.sent > 0 ? Math.round(((cur.sent - prev.sent) / prev.sent) * 100) : (cur.sent > 0 ? 100 : 0);
     // Name the halves from the real bucket size instead of always saying "week".
     const unit = data.range.granularity === "month" ? "months" : data.range.granularity === "week" ? "weeks" : "days";
-    return { prev, cur, dpct, label: `Latest ${half} ${unit} vs the ${half} before` };
+    return { prev, cur, dpct, unit, half, label: `Latest ${half} ${unit} vs the ${half} before` };
   })() : null;
   const r0 = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
   const healthStyle = (h: string) => h === "strong" ? "bg-brand-100 text-brand-700" : h === "at-risk" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700";
@@ -3750,8 +3753,8 @@ function AnalyticsTab() {
     // NEXT_PUBLIC_WA_DAILY_LIMIT — a BUILD-TIME value that never moved, so this
     // tile could show a cap the running app wasn't actually using.
     { label: "Sent today", value: data.messaging.sentToday.toLocaleString(), sub: liveCap === null ? "cap —" : `cap ${liveCap.toLocaleString()}${capIsOurs ? " (your limit)" : ""}`, icon: <Send className="w-[18px] h-[18px]" /> },
-    { label: "Delivery rate", value: pct(data.messaging.totals.delivered, data.messaging.totals.sent), sub: `${data.messaging.totals.delivered.toLocaleString()} delivered (14d)`, icon: <CircleCheck className="w-[18px] h-[18px]" /> },
-    { label: "Read rate", value: pct(data.messaging.totals.read, data.messaging.totals.sent), sub: `${data.messaging.totals.read.toLocaleString()} read (14d)`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
+    { label: "Delivery rate", value: pct(data.messaging.totals.delivered, data.messaging.totals.sent), sub: `${data.messaging.totals.delivered.toLocaleString()} delivered · ${data.range.short}`, icon: <CircleCheck className="w-[18px] h-[18px]" /> },
+    { label: "Read rate", value: pct(data.messaging.totals.read, data.messaging.totals.sent), sub: `${data.messaging.totals.read.toLocaleString()} read · ${data.range.short}`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     { label: "Campaigns", value: data.campaigns.total.toLocaleString(), sub: `${data.campaigns.automations} automations`, icon: <Send className="w-[18px] h-[18px]" /> },
     { label: "Conversations", value: data.conversations.total.toLocaleString(), sub: `${data.conversations.escalated} escalated · ${data.conversations.needsReply} awaiting`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     { label: `Failed (${data.range.short})`, value: data.messaging.totals.failed.toLocaleString(), icon: <AlertTriangle className="w-[18px] h-[18px]" /> },
@@ -3786,7 +3789,7 @@ function AnalyticsTab() {
             {wow && (
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 {[
-                  { label: "Sent this week", value: wow.cur.sent.toLocaleString(), delta: wow.dpct },
+                  { label: `Sent · latest ${wow.half} ${wow.unit}`, value: wow.cur.sent.toLocaleString(), delta: wow.dpct },
                   { label: "Read rate", value: `${r0(wow.cur.read, wow.cur.sent)}%`, delta: r0(wow.cur.read, wow.cur.sent) - r0(wow.prev.read, wow.prev.sent) },
                   { label: "Delivery rate", value: `${r0(wow.cur.delivered, wow.cur.sent)}%`, delta: r0(wow.cur.delivered, wow.cur.sent) - r0(wow.prev.delivered, wow.prev.sent) },
                   { label: "Failures", value: wow.cur.failed.toLocaleString(), delta: wow.cur.failed - wow.prev.failed, invert: true },
@@ -3809,7 +3812,7 @@ function AnalyticsTab() {
             {/* AI brief. */}
             {briefErr && <p className="text-xs text-red-600">{briefErr}</p>}
             {!brief && !briefBusy && !briefErr && <p className="text-xs text-ink-500">Tap <b>Generate brief</b> for an AI read of the whole platform — what&apos;s working, what&apos;s lacking, and the highest-impact next steps.</p>}
-            {briefBusy && !brief && <p className="text-xs text-ink-500 flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Analysing this week&apos;s performance…</p>}
+            {briefBusy && !brief && <p className="text-xs text-ink-500 flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Analysing {data.range.short} of performance…</p>}
             {brief && (
               <div className="space-y-3">
                 <div className="flex items-start gap-2">
