@@ -17,8 +17,8 @@ There are two different Meta products here, and they are not interchangeable:
 |---|---|---|
 | authorize | `facebook.com/dialog/oauth` | `instagram.com/oauth/authorize` |
 | exchange | `graph.facebook.com/oauth` | `api.instagram.com/oauth/access_token` |
-| app id | `META_WA_APP_ID` | `META_INSTAGRAM_APP_ID` |
-| secret | `META_APP_SECRET` | `META_INSTAGRAM_APP_SECRET` |
+| app id | `META_WA_APP_ID` | `INSTAGRAM_APP_ID` |
+| secret | `META_APP_SECRET` | `INSTAGRAM_APP_SECRET` |
 | permissions | `instagram_basic`, `pages_*` | `instagram_business_*` |
 | mechanism | `FB.login()` popup | redirect + callback |
 
@@ -47,12 +47,21 @@ The runtime was always on this side of the line — `lib/instagram.ts` sends via
 
 ## Step 2 — Env vars
 
+Set these in **Vercel** (Settings → Environment Variables). `.env.local` is the
+local dev file only — production never reads it, which is exactly how the button
+comes to report a variable "missing" that is sitting in the repo.
+
 | Env var | Value |
 |---|---|
-| `META_INSTAGRAM_APP_ID` | Instagram app ID (Step 1) |
-| `META_INSTAGRAM_APP_SECRET` | Instagram app secret (Step 1) |
-| `META_INSTAGRAM_SCOPES` | *see below* |
-| `META_INSTAGRAM_REDIRECT_URI` | optional — pins the callback when a proxy rewrites the host |
+| `INSTAGRAM_APP_ID` | Instagram app ID (Step 1) |
+| `INSTAGRAM_APP_SECRET` | Instagram app secret (Step 1) — the **same** variable the Instagram webhook verifies signatures with, so if inbound DMs already work this is set |
+| `INSTAGRAM_SCOPES` | *see below* |
+| `INSTAGRAM_REDIRECT_URI` | optional — pins the callback when a proxy rewrites the host |
+
+The `META_INSTAGRAM_*` spellings are accepted as aliases (the SaaS build uses
+them), but prefer the unprefixed names here: `INSTAGRAM_APP_SECRET` is already
+what `/api/webhooks/instagram` reads, and one app secret under two names is a
+silent mismatch waiting to happen.
 
 `ADMIN_JWT_SECRET` is reused to sign the CSRF state; it is already required for
 sessions, so nothing new.
@@ -64,7 +73,7 @@ one requested scope. `instagram_business_manage_comments` is still in App Review
 so leaving the default in place fails **DM connect too** — not just comments:
 
 ```
-META_INSTAGRAM_SCOPES=instagram_business_basic,instagram_business_manage_messages
+INSTAGRAM_SCOPES=instagram_business_basic,instagram_business_manage_messages
 ```
 
 Drop the override once the comments permission clears review. Comment-to-DM rules

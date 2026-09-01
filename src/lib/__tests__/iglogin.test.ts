@@ -21,8 +21,12 @@ const SECRET = "z".repeat(40);
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv("ADMIN_JWT_SECRET", SECRET);
-  vi.stubEnv("META_INSTAGRAM_APP_ID", "ig-app-1");
-  vi.stubEnv("META_INSTAGRAM_APP_SECRET", "ig-secret-1");
+  vi.stubEnv("INSTAGRAM_APP_ID", "ig-app-1");
+  vi.stubEnv("INSTAGRAM_APP_SECRET", "ig-secret-1");
+  vi.stubEnv("INSTAGRAM_REDIRECT_URI", "");
+  vi.stubEnv("INSTAGRAM_SCOPES", "");
+  vi.stubEnv("META_INSTAGRAM_APP_ID", "");
+  vi.stubEnv("META_INSTAGRAM_APP_SECRET", "");
   vi.stubEnv("META_INSTAGRAM_REDIRECT_URI", "");
   vi.stubEnv("META_INSTAGRAM_SCOPES", "");
 });
@@ -61,7 +65,7 @@ describe("which Meta product this is", () => {
     // Instagram rejects the ENTIRE authorize when one scope isn't approved, so
     // while the comments permission is in review it has to be droppable from env
     // — otherwise an unapproved extra takes DM connect down with it.
-    vi.stubEnv("META_INSTAGRAM_SCOPES", "instagram_business_basic,instagram_business_manage_messages");
+    vi.stubEnv("INSTAGRAM_SCOPES", "instagram_business_basic,instagram_business_manage_messages");
     const { IG_SCOPES } = await load();
     expect(IG_SCOPES).toEqual(["instagram_business_basic", "instagram_business_manage_messages"]);
     expect(IG_SCOPES).not.toContain("instagram_business_manage_comments");
@@ -70,16 +74,36 @@ describe("which Meta product this is", () => {
 
 describe("readiness", () => {
   it("names the missing env instead of failing obscurely", async () => {
-    vi.stubEnv("META_INSTAGRAM_APP_ID", "");
+    vi.stubEnv("INSTAGRAM_APP_ID", "");
     const { igLoginReady, igLoginMissing } = await load();
     expect(igLoginReady()).toBe(false);
-    expect(igLoginMissing()).toEqual(["META_INSTAGRAM_APP_ID"]);
+    expect(igLoginMissing()).toEqual(["INSTAGRAM_APP_ID"]);
+  });
+
+  it("reads the SAME variables the Instagram webhook already verifies with", async () => {
+    // The webhook checks X-Hub-Signature-256 against INSTAGRAM_APP_SECRET. There
+    // is one Instagram app, so onboarding reading a parallel META_INSTAGRAM_*
+    // pair would mean setting one secret twice and a silent mismatch if they
+    // ever drifted.
+    const { igAppId, igLoginReady } = await load();
+    expect(igAppId()).toBe("ig-app-1");
+    expect(igLoginReady()).toBe(true);
+  });
+
+  it("still accepts the META_-prefixed spelling the SaaS build uses", async () => {
+    vi.stubEnv("INSTAGRAM_APP_ID", "");
+    vi.stubEnv("INSTAGRAM_APP_SECRET", "");
+    vi.stubEnv("META_INSTAGRAM_APP_ID", "ig-app-2");
+    vi.stubEnv("META_INSTAGRAM_APP_SECRET", "ig-secret-2");
+    const { igAppId, igLoginReady } = await load();
+    expect(igAppId()).toBe("ig-app-2");
+    expect(igLoginReady()).toBe(true);
   });
 
   it("uses its own app id, NOT the WhatsApp app's", async () => {
     // Two different Meta products, two different app ids. Reusing META_WA_APP_ID
     // here is a silent authentication failure.
-    vi.stubEnv("META_INSTAGRAM_APP_ID", "");
+    vi.stubEnv("INSTAGRAM_APP_ID", "");
     vi.stubEnv("META_WA_APP_ID", "wa-app-9");
     const { igAppId, igLoginReady } = await load();
     expect(igAppId()).toBe("");
@@ -95,7 +119,7 @@ describe("redirect uri", () => {
   });
 
   it("can be pinned for a proxy that rewrites the host", async () => {
-    vi.stubEnv("META_INSTAGRAM_REDIRECT_URI", "https://pinned.example.in/api/admin/onboarding/instagram/callback/");
+    vi.stubEnv("INSTAGRAM_REDIRECT_URI", "https://pinned.example.in/api/admin/onboarding/instagram/callback/");
     const { igRedirectUri } = await load();
     // Trailing slash stripped: Meta matches the whitelist byte-for-byte, so
     // "…/callback/" and "…/callback" are two different URIs to Meta.
@@ -194,13 +218,13 @@ describe("token exchange", () => {
   });
 
   it("refuses to try at all when the app isn't configured", async () => {
-    vi.stubEnv("META_INSTAGRAM_APP_SECRET", "");
+    vi.stubEnv("INSTAGRAM_APP_SECRET", "");
     const spy = vi.fn();
     vi.stubGlobal("fetch", spy);
     const { exchangeIgCode } = await load();
     const r = await exchangeIgCode("c", "https://x.test/cb");
     expect(r.ok).toBe(false);
-    expect(r.error).toContain("META_INSTAGRAM_APP_SECRET");
+    expect(r.error).toContain("INSTAGRAM_APP_SECRET");
     expect(spy).not.toHaveBeenCalled();
   });
 

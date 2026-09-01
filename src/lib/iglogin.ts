@@ -6,8 +6,8 @@
 //                    Facebook Login for Business   Business Login for Instagram
 //   authorize        facebook.com/dialog/oauth     instagram.com/oauth/authorize
 //   exchange         graph.facebook.com/oauth      api.instagram.com/oauth/access_token
-//   app id           META_WA_APP_ID                META_INSTAGRAM_APP_ID
-//   secret           META_APP_SECRET               META_INSTAGRAM_APP_SECRET
+//   app id           META_WA_APP_ID                INSTAGRAM_APP_ID
+//   secret           META_APP_SECRET               INSTAGRAM_APP_SECRET
 //   permissions      instagram_basic, pages_*      instagram_business_*
 //   mechanism        FB.login() popup              redirect + callback
 //
@@ -33,7 +33,7 @@ const GRAPH = "https://graph.instagram.com";
 // Overridable because a scope the app is not approved for makes Instagram reject
 // the WHOLE authorize — so while instagram_business_manage_comments is still in
 // review, connecting must be able to drop it without a deploy.
-export const IG_SCOPES = (process.env.META_INSTAGRAM_SCOPES ||
+export const IG_SCOPES = ((process.env.INSTAGRAM_SCOPES || process.env.META_INSTAGRAM_SCOPES || "").trim() ||
   "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments")
   .split(",").map(s => s.trim()).filter(Boolean);
 
@@ -50,8 +50,23 @@ export const igScopesKey = (channelId: string) => `ig_scopes:${channelId}`;
 /** Where a channel's last successful token refresh is remembered (wa_settings). */
 export const igTokenRefreshedKey = (channelId: string) => `ig_token_refreshed_at:${channelId}`;
 
-export const igAppId = () => (process.env.META_INSTAGRAM_APP_ID || "").trim();
-const igAppSecret = () => (process.env.META_INSTAGRAM_APP_SECRET || "").trim();
+// INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET are the names this repo already uses:
+// the Instagram webhook verifies its X-Hub-Signature-256 with
+// INSTAGRAM_APP_SECRET. There is ONE Instagram app, so onboarding must read the
+// same variables rather than inventing a parallel META_INSTAGRAM_* pair that has
+// to be kept in sync with them — one app secret under two names is a silent
+// mismatch waiting to happen. The META_-prefixed spellings are still accepted
+// because the SaaS build uses them.
+const env = (...names: string[]) => {
+  for (const n of names) {
+    const v = (process.env[n] || "").trim();
+    if (v) return v;
+  }
+  return "";
+};
+
+export const igAppId = () => env("INSTAGRAM_APP_ID", "META_INSTAGRAM_APP_ID");
+const igAppSecret = () => env("INSTAGRAM_APP_SECRET", "META_INSTAGRAM_APP_SECRET");
 
 export function igLoginReady(): boolean {
   return !!igAppId() && !!igAppSecret();
@@ -59,7 +74,7 @@ export function igLoginReady(): boolean {
 
 /** Which env vars are absent, for a message that names the fix. */
 export function igLoginMissing(): string[] {
-  return [!igAppId() && "META_INSTAGRAM_APP_ID", !igAppSecret() && "META_INSTAGRAM_APP_SECRET"].filter(Boolean) as string[];
+  return [!igAppId() && "INSTAGRAM_APP_ID", !igAppSecret() && "INSTAGRAM_APP_SECRET"].filter(Boolean) as string[];
 }
 
 // Meta matches the redirect URI EXACTLY against the whitelist, so it must be
@@ -67,7 +82,7 @@ export function igLoginMissing(): string[] {
 // request keeps preview deployments working; the env var pins it when the app
 // sits behind a proxy that rewrites the host.
 export function igRedirectUri(requestUrl: string): string {
-  const pinned = (process.env.META_INSTAGRAM_REDIRECT_URI || "").trim();
+  const pinned = env("INSTAGRAM_REDIRECT_URI", "META_INSTAGRAM_REDIRECT_URI");
   if (pinned) return pinned.replace(/\/+$/, "");
   return `${new URL(requestUrl).origin}/api/admin/onboarding/instagram/callback`;
 }
