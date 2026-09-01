@@ -10323,6 +10323,9 @@ function InstagramManager() {
   const [ruleForm, setRuleForm] = useState<CommentRule | null>(null);
   const [pickAccount, setPickAccount] = useState(false);
   const [ruleBusy, setRuleBusy] = useState(false);
+  // Connect/save outcomes are not all failures: a saved-but-degraded Page has to
+  // look different from a clean success and from an error.
+  const [msgTone, setMsgTone] = useState<"error" | "ok" | "warn">("error");
   const [connecting, setConnecting] = useState(false);
   const loadRules = useCallback(() => { fetch("/api/admin/ig-comment-rules").then(r => r.json()).then(d => setRules(d.rules ?? [])).catch(() => {}); }, []);
 
@@ -10405,7 +10408,7 @@ function InstagramManager() {
   function connectWithInstagram() {
     setMsg(null);
     const w = window.open("/api/admin/onboarding/instagram/start", "alabs-ig-login", "width=620,height=760,menubar=no,toolbar=no");
-    if (!w) { setMsg("Your browser blocked the Instagram window. Allow pop-ups for this site and try again."); return; }
+    if (!w) { setMsgTone("error"); setMsg("Your browser blocked the Instagram window. Allow pop-ups for this site and try again."); return; }
     setConnecting(true);
 
     const onMessage = (e: MessageEvent) => {
@@ -10413,8 +10416,8 @@ function InstagramManager() {
       const d = e.data as { source?: string; ok?: boolean; warn?: boolean; error?: string; detail?: string } | null;
       if (!d || d.source !== "alabs-ig-login") return;
       cleanup();
-      if (d.ok) { setMsg(d.detail ?? "Instagram connected."); load(); }
-      else setMsg(d.error || "Couldn't connect Instagram.");
+      if (d.ok) { setMsgTone(d.warn ? "warn" : "ok"); setMsg(d.detail ?? "Instagram connected."); load(); }
+      else { setMsgTone("error"); setMsg(d.error || "Couldn't connect Instagram."); }
     };
     // The popup can also just be closed. Without this the button would spin
     // forever on the most ordinary outcome there is.
@@ -10444,6 +10447,17 @@ function InstagramManager() {
           <button onClick={() => { setForm({ ...EMPTY_IG }); setMsg(null); }} className="px-3 py-1.5 rounded-control border border-line text-ink-600 hover:bg-canvas text-xs font-semibold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add manually</button>
         </div>
       </div>
+
+      {/* Connect outcomes render HERE, at card level. They used to be inside the
+          {form && …} block, so a failure with no form open set a message that was
+          never displayed — the Facebook flow could fail with a precise diagnostic
+          and the screen just sat there unchanged. */}
+      {msg && (
+        <p className={`text-xs rounded-control px-3 py-2 ${
+          msgTone === "ok" ? "bg-brand-50 text-brand-700"
+          : msgTone === "warn" ? "bg-amber-50 text-amber-800"
+          : "bg-red-50 text-red-700"}`}>{msg}</p>
+      )}
 
       {channels.map(c => (
         <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
@@ -10483,7 +10497,6 @@ function InstagramManager() {
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
           <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Needs an IG <b>professional</b> account and an Instagram user token carrying <code className="font-mono">instagram_business_manage_messages</code> — the Instagram-Login family, not the Facebook-Login <code className="font-mono">instagram_*</code> one, which this app cannot use. <b>Connect with Instagram</b> gets all of this right on its own; paste by hand only if that flow isn&apos;t available to you.</p>
-          {msg && <p className="text-xs text-red-500">{msg}</p>}
         </div>
       )}
       {!channels.length && !form && <p className="text-xs text-ink-400">No Instagram accounts connected yet.</p>}
@@ -10616,6 +10629,9 @@ function MessengerCard() {
   const ask = useConfirm();
   const [pages, setPages] = useState<ChannelRow[]>([]);
   const [form, setForm] = useState<typeof EMPTY_FB_PAGE | null>(null);
+  // Connect/save outcomes are not all failures: a saved-but-degraded Page has to
+  // look different from a clean success and from an error.
+  const [msgTone, setMsgTone] = useState<"error" | "ok" | "warn">("error");
   const [connecting, setConnecting] = useState(false);
   // Held only for the length of a Page choice, so picking needs no second login.
   const [fbToken, setFbToken] = useState<string | null>(null);
@@ -10702,7 +10718,7 @@ function MessengerCard() {
   async function connectWithFacebook(pageId?: string) {
     setMsg(null);
     if (!facebookSignupReady()) {
-      setMsg(`Facebook connect isn't switched on for this deployment yet — missing ${facebookSignupMissing().join(" + ")}. Use “Add Page” meanwhile.`);
+      setMsgTone("error"); setMsg(`Facebook connect isn't switched on for this deployment yet — missing ${facebookSignupMissing().join(" + ")}. Use “Add Page” meanwhile.`);
       return;
     }
     setConnecting(true);
@@ -10710,7 +10726,7 @@ function MessengerCard() {
       // Re-use the token from the first popup when the admin is choosing a Page,
       // so picking costs no second sign-in.
       const token = pageId ? fbToken : (await launchFacebookSignup()).token;
-      if (!token) { setMsg("That Page choice expired. Click Connect with Facebook again."); return; }
+      if (!token) { setMsgTone("error"); setMsg("That Page choice expired. Click Connect with Facebook again."); return; }
       if (!pageId) setFbToken(token);
 
       const d = await fetch("/api/admin/onboarding/messenger", {
@@ -10722,12 +10738,13 @@ function MessengerCard() {
       if (d.needsPageChoice) { setPagePick(d.pages ?? []); return; }
       setPagePick(null);
       setFbToken(null);
-      if (!d.success) { setMsg(d.error || "Couldn't connect the Page."); return; }
+      if (!d.success) { setMsgTone("error"); setMsg(d.error || "Couldn't connect the Page."); return; }
       // A degraded connect is NOT a clean one: DMs work, comment rules cannot.
+      setMsgTone(d.webhook?.degraded ? "warn" : "ok");
       setMsg(d.webhook?.degraded ? d.webhook.detail : `${d.channel?.name ?? "Page"} is connected and receiving.`);
       load();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : "Couldn't connect the Page.");
+      setMsgTone("error"); setMsg(e instanceof Error ? e.message : "Couldn't connect the Page.");
     } finally { setConnecting(false); }
   }
 
@@ -10747,6 +10764,17 @@ function MessengerCard() {
           <button onClick={() => { setForm({ ...EMPTY_FB_PAGE }); setMsg(null); }} className="px-3 py-1.5 rounded-control bg-white border border-line hover:bg-canvas text-ink-700 text-xs font-semibold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add Page</button>
         </div>
       </div>
+
+      {/* Connect outcomes render HERE, at card level. They used to be inside the
+          {form && …} block, so a failure with no form open set a message that was
+          never displayed — the Facebook flow could fail with a precise diagnostic
+          and the screen just sat there unchanged. */}
+      {msg && (
+        <p className={`text-xs rounded-control px-3 py-2 ${
+          msgTone === "ok" ? "bg-brand-50 text-brand-700"
+          : msgTone === "warn" ? "bg-amber-50 text-amber-800"
+          : "bg-red-50 text-red-700"}`}>{msg}</p>
+      )}
 
       {/* Several Pages on this login. Asking beats guessing: connecting the wrong
           Page means DMs arriving for an audience nobody is watching. */}
@@ -10808,7 +10836,6 @@ function MessengerCard() {
             <button onClick={save} disabled={busy} className="px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save Page"}</button>
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
-          {msg && <p className="text-xs text-red-500">{msg}</p>}
         </div>
       )}
       {!pages.length && !form && <p className="text-xs text-ink-400">No Facebook Pages connected yet. Subscribe your Page to the <code className="font-mono">messenger</code> webhook at <code className="font-mono">/api/webhooks/messenger</code>.</p>}
