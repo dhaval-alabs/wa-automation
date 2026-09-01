@@ -907,3 +907,66 @@ export async function fetchTemplates(channel?: ChannelCreds): Promise<WaTemplate
   if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
   return (data.data ?? []) as WaTemplate[];
 }
+
+// ── Pre-flight: can this number actually send this template? ───────────────────
+//
+// Templates are scoped to a WhatsApp Business Account, not to the app. This
+// account has three numbers across two WABAs with 6, 80 and 88 templates
+// respectively, so a name that is perfectly valid on one number does not exist
+// on another. Picking the template first and changing the number afterwards
+// leaves a selection the target WABA has never heard of.
+//
+// The failure mode is what makes this worth a network call. Meta rejects those
+// sends with (#132001) "Template name does not exist in the translation" — but
+// per message, during the queue drain, minutes after the composer has already
+// said "Sent to 1,224 recipients." Nothing is delivered and nothing on screen
+// says so.
+export interface TemplateCheck {
+  ok: boolean;
+  /** One sentence naming the problem and what to do — safe to show a sender. */
+  reason?: string;
+}
+
+export async function checkTemplateSendable(
+  name: string,
+  language: string,
+  channel?: ChannelCreds,
+): Promise<TemplateCheck> {
+  const wanted = name.trim();
+  const lang = language.trim() || "en_US";
+  if (!wanted) return { ok: false, reason: "No template name given." };
+
+  const all = await fetchTemplates(channel);            // throws — caller decides
+  const sameName = all.filter(t => t.name === wanted);
+
+  if (sameName.length === 0) {
+    // The common case: right template, wrong number.
+    const near = all.filter(t => t.status === "APPROVED").slice(0, 3).map(t => t.name);
+    return {
+      ok: false,
+      reason: `The template "${wanted}" doesn't exist on this number's WhatsApp Business Account, so Meta would reject every message (#132001). Templates belong to one account — pick a template from this number's list, or switch back to the number you chose it on.`
+        + (near.length ? ` Approved here: ${near.join(", ")}${all.length > near.length ? ", …" : ""}.` : ""),
+    };
+  }
+
+  const exact = sameName.find(t => t.language === lang);
+  if (!exact) {
+    const langs = sameName.map(t => t.language).join(", ");
+    return {
+      ok: false,
+      reason: `"${wanted}" exists on this number but not in ${lang}. Available languages: ${langs}.`,
+    };
+  }
+
+  if (exact.status !== "APPROVED") {
+    // PENDING / REJECTED / PAUSED / DISABLED all fail to send, each for its own
+    // reason, so say which one rather than a generic "not approved".
+    const why = exact.rejected_reason ? ` (${exact.rejected_reason})` : "";
+    return {
+      ok: false,
+      reason: `"${wanted}" is ${exact.status} on this number, not APPROVED${why}, so Meta won't deliver it. Wait for approval or pick an approved template.`,
+    };
+  }
+
+  return { ok: true };
+}

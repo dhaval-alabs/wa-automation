@@ -1,4 +1,7 @@
 import { createCampaign, getCampaign, recipientsForAudience, type Campaign } from "./store";
+import { checkTemplateSendable } from "./whatsapp";
+import { credsFor, explicitDefaultChannel } from "./channels";
+import { errorMessage } from "./errors";
 import { startSend } from "./campaign";
 
 export type BroadcastMode = "campaign" | "audience" | "recipients";
@@ -77,6 +80,26 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
   }
 
   assert(recipients.length > 0, "No recipients matched.");
+
+  // Pre-flight the template against the number it will actually leave from.
+  //
+  // This is the last point at which nothing has been created or queued. Past
+  // here a campaign row exists and messages go into the send queue, and a
+  // wrong-account template fails PER MESSAGE during the drain — minutes after
+  // the composer has already reported success. Checking once, up front, turns
+  // that into a refusal the sender can act on.
+  //
+  // A failure to CHECK is not a failure of the template: if the Graph call
+  // itself falls over (token, network, Meta being Meta), broadcasting must not
+  // stop. Log it and let the send proceed exactly as it did before.
+  const creds = (await credsFor(input.channelId ?? null)) ?? (await explicitDefaultChannel());
+  try {
+    const check = await checkTemplateSendable(input.templateName!.trim(), languageCode, creds ?? undefined);
+    if (!check.ok) throw new BroadcastError(check.reason ?? "This template can't be sent from the selected number.", 400);
+  } catch (err) {
+    if (err instanceof BroadcastError) throw err;
+    console.warn(JSON.stringify({ tag: "template_precheck_skipped", template: input.templateName, error: errorMessage(err) }));
+  }
 
   // Schedule (audience mode only).
   if (input.scheduledFor) {
