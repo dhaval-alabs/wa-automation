@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
+import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
@@ -335,10 +336,42 @@ function HomeTab({ goTo }: { goTo: GoTo }) {
 // AI Knowledge Base — live numbers + jump-offs to the deeper feature screens.
 
 // (AnalyticsData type is declared above AnalyticsTab — same payload shape.)
-function useAnalytics(): AnalyticsData | null {
+function useAnalytics(range: RangeKey = DEFAULT_RANGE): AnalyticsData | null {
   const [a, setA] = useState<AnalyticsData | null>(null);
-  useEffect(() => { fetch("/api/admin/analytics").then(r => r.json()).then(d => setA(d.analytics ?? null)).catch(() => {}); }, []);
+  useEffect(() => {
+    // Clear on range change so the previous window's numbers can't sit under a
+    // new label while the fetch is in flight — a dashboard briefly showing 7-day
+    // figures headed "All time" is worse than showing a spinner.
+    setA(null);
+    fetch(`/api/admin/analytics?range=${range}`).then(r => r.json()).then(d => setA(d.analytics ?? null)).catch(() => {});
+  }, [range]);
   return a;
+}
+
+// The dashboard's date-window control. One component so Home and Analytics can
+// never offer different options or label the same window differently.
+// X-axis label for one chart bucket. Weeks are labelled by their Monday, which
+// is why they read as a date rather than a week number.
+function bucketAxisLabel(key: string, g: "day" | "week" | "month"): string {
+  if (g === "month") {
+    const [y, m] = key.split("-");
+    const name = new Date(Number(y), Number(m) - 1, 1).toLocaleString(undefined, { month: "short" });
+    return Number(m) === 1 ? `${name} ${y.slice(2)}` : name;   // mark the year turn
+  }
+  return key.slice(5);
+}
+
+function RangePicker({ value, onChange, className }: { value: RangeKey; onChange: (r: RangeKey) => void; className?: string }) {
+  return (
+    <select
+      value={value}
+      onChange={e => onChange(e.target.value as RangeKey)}
+      title="Which period these figures cover"
+      className={className ?? "border border-line rounded-control px-2.5 py-1.5 text-[12px] font-semibold bg-white text-ink-900"}
+    >
+      {RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}
+    </select>
+  );
 }
 
 function RailCard({ title, action, onAction, children }: { title: string; action?: string; onAction?: () => void; children: React.ReactNode }) {
@@ -378,9 +411,17 @@ const railLoading = <Loader2 className="w-4 h-4 animate-spin text-slate-300" />;
 
 // Home: inbox pulse, 14-day delivery funnel, audience health, quick actions.
 function HomeRail({ goTo }: { goTo: GoTo }) {
-  const a = useAnalytics();
+  const [range, setRange] = useState<RangeKey>(DEFAULT_RANGE);
+  const a = useAnalytics(range);
   const t = a?.messaging.totals;
-  const pct = (n: number) => t && t.sent ? Math.round((n / t.sent) * 100) : 0;
+  // Delivered and Read are SUBSETS of sent, so they are a share of sent.
+  // Failed is not: a failed message never counted as sent (see getAnalytics —
+  // "failed" increments only `failed`). Dividing it by sent produced bars over
+  // 100% — 5 sent with 7 failed rendered as "140%". Its denominator is everything
+  // that was ATTEMPTED.
+  const pctOfSent = (n: number) => t && t.sent ? Math.round((n / t.sent) * 100) : 0;
+  const attempted = t ? t.sent + t.failed : 0;
+  const pctFailed = attempted ? Math.round((t!.failed / attempted) * 100) : 0;
   return (
     <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
       <RailCard title="Inbox pulse" action="Live Chat" onAction={() => goTo("livechat")}>
@@ -390,21 +431,29 @@ function HomeRail({ goTo }: { goTo: GoTo }) {
           <StatRow label="Active conversations" value={a.conversations.active} onClick={() => goTo("livechat", { filter: "all" })} />
         </>}
       </RailCard>
-      <GroundingRail goTo={goTo} />
-      <RailCard title="Delivery — last 14 days" action="Analytics" onAction={() => goTo("analytics")}>
-        {!t ? railLoading : t.sent === 0
-          ? <p className="text-xs text-slate-400">No sends yet — this fills in after your first broadcast.</p>
+      <GroundingRail goTo={goTo} range={range} />
+      <RailCard title="Delivery" action="Analytics" onAction={() => goTo("analytics")}>
+        {/* The range control lives on the delivery card because that is the one
+            people question first, and it drives every window-scoped figure in
+            the rail — one period for the whole dashboard, not per card. */}
+        <RangePicker value={range} onChange={setRange} className="w-full border border-line rounded-control px-2 py-1.5 text-[11px] font-semibold bg-white text-ink-900 mb-1" />
+        {!t ? railLoading : attempted === 0
+          ? <p className="text-xs text-slate-400">No sends in this period{range === "all" ? " yet — this fills in after your first broadcast" : " — try a longer range"}.</p>
           : <div className="space-y-2">
-              <RailBar label="Sent" count={t.sent} pct={100} color="bg-ink-900" />
-              <RailBar label="Delivered" count={t.delivered} pct={pct(t.delivered)} color="bg-brand-500" />
-              <RailBar label="Read" count={t.read} pct={pct(t.read)} color="bg-brand-700" />
-              <RailBar label="Failed" count={t.failed} pct={pct(t.failed)} color="bg-red-400" />
+              <RailBar label="Sent" count={t.sent} pct={t.sent ? 100 : 0} color="bg-ink-900" />
+              <RailBar label="Delivered" count={t.delivered} pct={pctOfSent(t.delivered)} color="bg-brand-500" />
+              <RailBar label="Read" count={t.read} pct={pctOfSent(t.read)} color="bg-brand-700" />
+              <RailBar label="Failed" count={t.failed} pct={pctFailed} color="bg-red-400" />
+              {t.failed > 0 && (
+                <p className="text-[10px] text-ink-400 pt-0.5">Failed is a share of all {attempted.toLocaleString()} attempted; delivered and read are shares of sent.</p>
+              )}
             </div>}
       </RailCard>
       <RailCard title="Audience" action="Contacts" onAction={() => goTo("contacts")}>
         {!a ? railLoading : <>
           <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
           <StatRow label="Opted out" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
+          <StatRow label={`New (${a.range.short})`} value={a.contacts.newInRange} onClick={() => goTo("contacts")} />
           <StatRow label="Sent today" value={a.messaging.sentToday} />
         </>}
       </RailCard>
@@ -426,13 +475,16 @@ type GroundingData = {
   stats: { deferred: number; flagged: number; audited: number };
   flagged: { id: string; conversationId: string; question: string; reply: string; coverageBand: string | null; unsupportedClaims: unknown; createdAt: string; contactName: string | null; phone: string | null }[];
 };
-function GroundingRail({ goTo }: { goTo: GoTo }) {
+function GroundingRail({ goTo, range }: { goTo: GoTo; range: RangeKey }) {
   const [g, setG] = useState<GroundingData | null>(null);
-  useEffect(() => { fetch("/api/admin/grounding").then(r => r.json()).then(setG).catch(() => undefined); }, []);
+  useEffect(() => {
+    setG(null);
+    fetch(`/api/admin/grounding?range=${range}`).then(r => r.json()).then(setG).catch(() => undefined);
+  }, [range]);
   if (!g) return null;
   const claims = (c: unknown): string[] => Array.isArray(c) ? c.filter(x => typeof x === "string") : [];
   return (
-    <RailCard title="Grounding health · 7d" action="Live Chat" onAction={() => goTo("livechat", { filter: "escalated" })}>
+    <RailCard title={`Grounding health · ${RANGES.find(r => r.key === range)?.short ?? ""}`} action="Live Chat" onAction={() => goTo("livechat", { filter: "escalated" })}>
       <StatRow label="Specifics deferred" value={g.stats.deferred} tone={g.stats.deferred > 0 ? "warn" : undefined} />
       <StatRow label="Replies flagged" value={g.stats.flagged} tone={g.stats.flagged > 0 ? "bad" : undefined} />
       {g.stats.audited === 0 && g.stats.deferred === 0 && (
@@ -3623,11 +3675,14 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
 // ── Analytics ─────────────────────────────────────────────────────────────────
 type AnalyticsData = {
-  contacts: { active: number; optedOut: number; new14d: number };
+  // Mirrors Analytics in lib/store.ts. `range` is what every window-scoped label
+  // reads from, so a figure and its period can't drift apart.
+  range: { key: RangeKey; label: string; short: string; granularity: "day" | "week" | "month" };
+  contacts: { active: number; optedOut: number; newInRange: number };
   campaigns: { total: number; automations: number };
   conversations: { total: number; active: number; escalated: number; needsReply: number; botOn: number; whatsapp: number; instagram: number };
   kb: { documents: number; ready: number };
-  messaging: { sentToday: number; totals: { sent: number; delivered: number; read: number; failed: number }; replied14d: number; aiReplies14d: number };
+  messaging: { sentToday: number; totals: { sent: number; delivered: number; read: number; failed: number }; repliedInRange: number; aiRepliesInRange: number };
   automation: { flows: number; flowsActive: number; sequences: number; sequencesActive: number; activeEnrollments: number };
   recentCampaigns: { name: string; sent: number; total: number; status: string }[];
   daily: { date: string; sent: number; delivered: number; read: number; failed: number }[];
@@ -3636,6 +3691,7 @@ type AnalyticsData = {
 type ExecBrief = { health: "strong" | "steady" | "at-risk"; headline: string; working: string[]; lacking: string[]; steps: { action: string; why: string }[] };
 
 function AnalyticsTab() {
+  const [range, setRange] = useState<RangeKey>(DEFAULT_RANGE);
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [brief, setBrief] = useState<ExecBrief | null>(null);
@@ -3646,7 +3702,12 @@ function AnalyticsTab() {
   const [liveCap, setLiveCap] = useState<number | null>(null);
   const [capIsOurs, setCapIsOurs] = useState(false);
   useEffect(() => {
-    fetch("/api/admin/analytics").then(r => r.json()).then(d => { setData(d.analytics ?? null); setNotice(d.notice ?? null); }).catch(() => {});
+    // Cleared on range change so a stale window's figures never sit under a new
+    // period's heading.
+    setData(null);
+    fetch(`/api/admin/analytics?range=${range}`).then(r => r.json()).then(d => { setData(d.analytics ?? null); setNotice(d.notice ?? null); }).catch(() => {});
+  }, [range]);
+  useEffect(() => {
     fetch("/api/admin/broadcast/limits").then(r => r.json()).then(d => {
       if (typeof d?.dailyCap === "number") setLiveCap(d.dailyCap);
       setCapIsOurs(d?.capSource !== "meta");
@@ -3665,13 +3726,20 @@ function AnalyticsTab() {
   const pct = (n: number, d: number) => (d > 0 ? `${Math.round((n / d) * 100)}%` : "—");
   const maxDay = Math.max(1, ...(data?.daily ?? []).map(d => d.sent));
 
-  // Week-over-week (this week = last 7 of the 14-day series vs the prior 7).
+  // Recent half vs the half before it. This used to hard-code slice(0,7) and
+  // slice(7), which only meant anything while the series was always exactly 14
+  // daily buckets — on a 90-day or all-time range it silently compared two
+  // arbitrary weeks. Splitting down the middle holds for any length, and an odd
+  // bucket count drops the middle one rather than double-counting it.
   const sumWeek = (rows: { sent: number; delivered: number; read: number; failed: number }[]) =>
     rows.reduce((a, x) => ({ sent: a.sent + x.sent, delivered: a.delivered + x.delivered, read: a.read + x.read, failed: a.failed + x.failed }), { sent: 0, delivered: 0, read: 0, failed: 0 });
-  const wow = data ? (() => {
-    const prev = sumWeek(data.daily.slice(0, 7)), cur = sumWeek(data.daily.slice(7));
+  const wow = data && data.daily.length >= 2 ? (() => {
+    const half = Math.floor(data.daily.length / 2);
+    const prev = sumWeek(data.daily.slice(0, half)), cur = sumWeek(data.daily.slice(-half));
     const dpct = prev.sent > 0 ? Math.round(((cur.sent - prev.sent) / prev.sent) * 100) : (cur.sent > 0 ? 100 : 0);
-    return { prev, cur, dpct };
+    // Name the halves from the real bucket size instead of always saying "week".
+    const unit = data.range.granularity === "month" ? "months" : data.range.granularity === "week" ? "weeks" : "days";
+    return { prev, cur, dpct, label: `Latest ${half} ${unit} vs the ${half} before` };
   })() : null;
   const r0 = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
   const healthStyle = (h: string) => h === "strong" ? "bg-brand-100 text-brand-700" : h === "at-risk" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700";
@@ -3686,15 +3754,18 @@ function AnalyticsTab() {
     { label: "Read rate", value: pct(data.messaging.totals.read, data.messaging.totals.sent), sub: `${data.messaging.totals.read.toLocaleString()} read (14d)`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     { label: "Campaigns", value: data.campaigns.total.toLocaleString(), sub: `${data.campaigns.automations} automations`, icon: <Send className="w-[18px] h-[18px]" /> },
     { label: "Conversations", value: data.conversations.total.toLocaleString(), sub: `${data.conversations.escalated} escalated · ${data.conversations.needsReply} awaiting`, icon: <MessageSquare className="w-[18px] h-[18px]" /> },
-    { label: "Failed (14d)", value: data.messaging.totals.failed.toLocaleString(), icon: <AlertTriangle className="w-[18px] h-[18px]" /> },
+    { label: `Failed (${data.range.short})`, value: data.messaging.totals.failed.toLocaleString(), icon: <AlertTriangle className="w-[18px] h-[18px]" /> },
     { label: "KB documents", value: data.kb.documents.toLocaleString(), sub: `${data.kb.ready} ready`, icon: <Database className="w-[18px] h-[18px]" /> },
   ] : [];
 
   return (
     <div className="max-w-5xl space-y-5">
-      <div>
-        <h2 className="text-xl font-semibold text-ink-900">Overview</h2>
-        <p className="text-[13px] text-ink-400">Messaging performance across your WhatsApp platform</p>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-ink-900">Overview</h2>
+          <p className="text-[13px] text-ink-400">Messaging performance across your WhatsApp platform{data ? ` · ${data.range.label.toLowerCase()}` : ""}</p>
+        </div>
+        <RangePicker value={range} onChange={setRange} />
       </div>
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-control px-4 py-3 text-sm text-amber-800">{notice}</div>}
       {data && (
@@ -3704,7 +3775,7 @@ function AnalyticsTab() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><TrendingUp className="w-4 h-4 text-brand-700" /> Executive overview</p>
-                <p className="text-[11px] text-ink-400">This week vs last — with an AI read on what to fix.</p>
+                <p className="text-[11px] text-ink-400">{wow ? wow.label : "Period over period"} — with an AI read on what to fix.</p>
               </div>
               <button onClick={genBrief} disabled={briefBusy} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
                 {briefBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />} {brief ? "Refresh brief" : "Generate brief"}
@@ -3794,7 +3865,7 @@ function AnalyticsTab() {
           </div>
 
           <section className="bg-white rounded-card border border-line p-5">
-            <p className="text-sm font-semibold text-ink-900 mb-4">Messages sent <span className="font-normal text-ink-400">— last 14 days</span></p>
+            <p className="text-sm font-semibold text-ink-900 mb-4">Messages sent <span className="font-normal text-ink-400">— {data.range.short}{data.range.granularity !== "day" ? `, by ${data.range.granularity}` : ""}</span></p>
             <div className="flex items-end gap-1.5 h-36">
               {data.daily.map(d => {
                 const h = Math.max(2, (d.sent / maxDay) * 110);
@@ -3804,7 +3875,10 @@ function AnalyticsTab() {
                     <span className="text-[9px] text-ink-400 opacity-0 group-hover:opacity-100">{d.sent}</span>
                     {/* Inactive bars: faded green gradient; peak bar: solid deep green. */}
                     <div className={`w-full rounded-t-md ${peak ? "bg-gradient-to-b from-brand-700 to-brand-900" : "bg-gradient-to-b from-brand-100 to-brand-50"}`} style={{ height: `${h}px` }} />
-                    <span className="text-[9px] text-ink-400">{d.date.slice(5)}</span>
+                    {/* Bucket keys are YYYY-MM-DD for days and weeks, YYYY-MM for
+                        months, so the axis label has to know which it is — a raw
+                        slice(5) turned "2026-01" into a bare "01". */}
+                    <span className="text-[9px] text-ink-400">{bucketAxisLabel(d.date, data.range.granularity)}</span>
                   </div>
                 );
               })}
@@ -3813,7 +3887,7 @@ function AnalyticsTab() {
 
           {/* ── Engagement funnel: sent → delivered → read → replied ── */}
           <section className="bg-white rounded-card border border-line p-5">
-            <p className="text-sm font-semibold text-ink-900 mb-1">Engagement funnel <span className="font-normal text-ink-400">— last 14 days</span></p>
+            <p className="text-sm font-semibold text-ink-900 mb-1">Engagement funnel <span className="font-normal text-ink-400">— {data.range.short}</span></p>
             <p className="text-[11px] text-ink-400 mb-4">How far your messages travel — and where people drop off.</p>
             {(() => {
               const t = data.messaging.totals;
@@ -3822,7 +3896,7 @@ function AnalyticsTab() {
                 { label: "Sent", n: t.sent, color: "bg-brand-700" },
                 { label: "Delivered", n: t.delivered, color: "bg-brand-600" },
                 { label: "Read", n: t.read, color: "bg-brand-500" },
-                { label: "Replied", n: data.messaging.replied14d, color: "bg-brand-400" },
+                { label: "Replied", n: data.messaging.repliedInRange, color: "bg-brand-400" },
               ];
               return (
                 <div className="space-y-2">
@@ -3871,7 +3945,7 @@ function AnalyticsTab() {
                         <div className="bg-canvas rounded-full h-2.5 overflow-hidden"><div className={`${x.c} h-full rounded-full`} style={{ width: `${Math.max(2, (x.n / tot) * 100)}%` }} /></div>
                       </div>
                     ))}
-                    <p className="text-[11px] text-ink-400">{data.messaging.aiReplies14d.toLocaleString()} AI replies sent in the last 14 days.</p>
+                    <p className="text-[11px] text-ink-400">{data.messaging.aiRepliesInRange.toLocaleString()} AI replies sent in the {data.range.short}.</p>
                   </div>
                 );
               })()}
@@ -3886,7 +3960,7 @@ function AnalyticsTab() {
                 { l: "Chatbot flows", v: `${data.automation.flowsActive}/${data.automation.flows}`, s: "active / total" },
                 { l: "Drip sequences", v: `${data.automation.sequencesActive}/${data.automation.sequences}`, s: "active / total" },
                 { l: "Active drips", v: data.automation.activeEnrollments.toLocaleString(), s: "people enrolled" },
-                { l: "AI replies (14d)", v: data.messaging.aiReplies14d.toLocaleString() },
+                { l: `AI replies (${data.range.short})`, v: data.messaging.aiRepliesInRange.toLocaleString() },
               ].map(x => (
                 <div key={x.l} className="bg-canvas rounded-control p-3">
                   <p className="text-xl font-bold tnum text-ink-900">{x.v}</p>
@@ -3903,7 +3977,7 @@ function AnalyticsTab() {
               <p className="text-sm font-semibold text-ink-900 mb-3 flex items-center gap-1.5"><Users className="w-4 h-4 text-brand-700" /> Audience</p>
               <div className="grid grid-cols-3 gap-3 text-sm">
                 <div className="bg-canvas rounded-control p-3"><p className="text-xl font-bold tnum text-ink-900">{data.contacts.active.toLocaleString()}</p><p className="text-[11px] text-ink-500 font-medium">Active</p></div>
-                <div className="bg-canvas rounded-control p-3"><p className="text-xl font-bold tnum text-brand-700">+{data.contacts.new14d.toLocaleString()}</p><p className="text-[11px] text-ink-500 font-medium">New (14d)</p></div>
+                <div className="bg-canvas rounded-control p-3"><p className="text-xl font-bold tnum text-brand-700">+{data.contacts.newInRange.toLocaleString()}</p><p className="text-[11px] text-ink-500 font-medium">New ({data.range.short})</p></div>
                 <div className="bg-canvas rounded-control p-3"><p className="text-xl font-bold tnum text-ink-900">{r0(data.contacts.optedOut, data.contacts.active + data.contacts.optedOut)}%</p><p className="text-[11px] text-ink-500 font-medium">Opt-out rate</p></div>
               </div>
             </section>

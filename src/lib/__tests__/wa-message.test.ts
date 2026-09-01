@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { messageText, formAnswers } from "../wa-message";
+import { messageText, formAnswers, findMessageBody } from "../wa-message";
 
 // Every type below is a real Meta Cloud API inbound/echo payload shape.
 // Before this, messageText handled only text/button/interactive/reaction and
@@ -51,7 +51,7 @@ describe("messageText", () => {
   it("shows the new text of an edited message, whichever shape Meta uses", () => {
     expect(messageText({ type: "edit", edit: { body: "Fees are 80,240" } })).toBe("✏️ (edited) Fees are 80,240");
     expect(messageText({ type: "edit", text: { body: "corrected" } })).toBe("✏️ (edited) corrected");
-    expect(messageText({ type: "edit" })).toBe("✏️ (edited an earlier message)");
+    expect(messageText({ type: "edit" })).toBe("✏️ (edited an earlier message — content not provided by WhatsApp)");
   });
 
   it("renders location, contacts, orders and system notices readably", () => {
@@ -105,5 +105,65 @@ describe("formAnswers", () => {
   it("returns null for non-form interactives and malformed json", () => {
     expect(formAnswers({ type: "interactive", interactive: { button_reply: { title: "Hi" } } })).toBeNull();
     expect(formAnswers({ type: "interactive", interactive: { nfm_reply: { response_json: "{oops" } } })).toBeNull();
+  });
+});
+
+// Edited and deleted messages, reported from a real inbox: the bubble read
+// "✏️ (edited an earlier message)" and "[revoke message]" with no content, so a
+// counselor could see that something changed but not what it now said.
+//
+// Meta has moved the edited text between fields more than once, and the response
+// to that was to add another guessed field name each time. These tests pin the
+// behaviour that replaced guessing: try the known paths, then scan the payload,
+// and if the text genuinely isn't there, say so instead of implying it is.
+describe("edited and deleted messages", () => {
+  it("shows the new text from the shape Meta documents today", () => {
+    expect(messageText({ type: "edit", edit: { body: "fees are 45,000" } }))
+      .toBe("✏️ (edited) fees are 45,000");
+  });
+
+  it("finds the new text when it arrives somewhere unpredicted", () => {
+    // The reported case: none of the known paths matched, so the counselor got a
+    // bare placeholder. Nesting here is deliberately NOT one of the hard-coded
+    // paths — that is the whole point.
+    expect(messageText({ type: "edit", message_edit: { new_message: { text: { body: "kal 5 baje" } } } }))
+      .toBe("✏️ (edited) kal 5 baje");
+  });
+
+  it("admits when WhatsApp really did not send the new text", () => {
+    // Better than "(edited an earlier message)", which reads as though the text
+    // exists and the app chose not to show it.
+    expect(messageText({ type: "edit", context: { id: "wamid.ORIGINAL" } }))
+      .toContain("content not provided by WhatsApp");
+  });
+
+  it("never mistakes an id or metadata for the customer's words", () => {
+    // A wamid in a bubble is worse than an honest placeholder.
+    const out = messageText({ type: "edit", context: { id: "wamid.HBgMOTE4MzY4ODcyMTA4" }, errors: [{ title: "x" }] });
+    expect(out).not.toContain("wamid");
+    expect(out).not.toContain("x");
+  });
+
+  it("says a message was deleted instead of leaking Meta's word for it", () => {
+    // "[revoke message]" is internal vocabulary reaching a counselor's inbox.
+    expect(messageText({ type: "revoke" })).toBe("🚫 (this message was deleted)");
+    expect(messageText({ type: "message_revoke" })).toBe("🚫 (this message was deleted)");
+  });
+});
+
+describe("findMessageBody", () => {
+  it("prefers a content field at the shallowest depth", () => {
+    expect(findMessageBody({ text: { body: "deep" }, caption: "shallow" })).toBe("shallow");
+  });
+
+  it("refuses ids, and keeps looking past them", () => {
+    expect(findMessageBody({ context: { body: "should be skipped" }, text: { body: "real" } })).toBe("real");
+    expect(findMessageBody({ text: { body: "wamid.ABC123_=-" } })).toBe("");
+  });
+
+  it("returns empty rather than digging forever", () => {
+    let deep: Record<string, unknown> = { text: { body: "buried" } };
+    for (let i = 0; i < 8; i++) deep = { nested: deep };
+    expect(findMessageBody(deep)).toBe("");
   });
 });

@@ -2,6 +2,7 @@ import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
+import { DEFAULT_RANGE, bucketKey, bucketKeys, granularityFor, rangeLabel, rangeShort, rangeStart, type Granularity, type RangeKey } from "./analytics-range";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 export type CampaignStatus = "draft" | "scheduled" | "sending" | "sent" | "partial" | "failed";
@@ -1436,13 +1437,16 @@ export async function matchChunksTextByTag(queryText: string, k: number, tag: st
 
 // ── Analytics ─────────────────────────────────────────────────────────────────
 export interface Analytics {
-  contacts: { active: number; optedOut: number; new14d: number };
+  /** Which window these figures cover — the UI labels itself from this. */
+  range: { key: RangeKey; label: string; short: string; granularity: Granularity };
+  contacts: { active: number; optedOut: number; newInRange: number };
   campaigns: { total: number; automations: number };
   conversations: { total: number; active: number; escalated: number; needsReply: number; botOn: number; whatsapp: number; instagram: number; webchat: number; messenger: number };
   kb: { documents: number; ready: number };
-  messaging: { sentToday: number; totals: { sent: number; delivered: number; read: number; failed: number }; replied14d: number; aiReplies14d: number };
+  messaging: { sentToday: number; totals: { sent: number; delivered: number; read: number; failed: number }; repliedInRange: number; aiRepliesInRange: number };
   automation: { flows: number; flowsActive: number; sequences: number; sequencesActive: number; activeEnrollments: number };
   recentCampaigns: { name: string; sent: number; total: number; status: string }[];
+  /** One entry per bucket. Buckets are days, weeks or months — see range.granularity. */
   daily: { date: string; sent: number; delivered: number; read: number; failed: number }[];
 }
 
@@ -1453,8 +1457,12 @@ async function countWhere(table: string, filters: Record<string, unknown> = {}):
   return count ?? 0;
 }
 
-export async function getAnalytics(): Promise<Analytics> {
-  const since = new Date(); since.setDate(since.getDate() - 13); since.setHours(0, 0, 0, 0);
+export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<Analytics> {
+  const now = new Date();
+  // null for "all time" — every gte() below becomes unbounded rather than being
+  // silently clamped to some very old date, which would still be a lie.
+  const since = rangeStart(rangeKey, now);
+  const sinceIso = since?.toISOString();
   const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
 
   const [active, optedOut, campaignsTotal, automations, convTotal, convActive, convEscalated, convNeedsReply, kbTotal, kbReady] = await Promise.all([
@@ -1470,27 +1478,37 @@ export async function getAnalytics(): Promise<Analytics> {
     countWhere("kb_documents", { status: "ready" }),
   ]);
 
-  // Last 14 days of send-log rows, aggregated per day in JS (internal-tool scale).
+  // Send-log rows for the window, aggregated in JS (internal-tool scale).
   const ANALYTICS_LIMIT = 20000;
-  const { data: logRows } = await db().from("wa_send_log")
-    .select("status, sent_at").gte("sent_at", since.toISOString())
-    .order("sent_at", { ascending: false }).limit(ANALYTICS_LIMIT);
-  // Past this cap the 14-day chart under-counts silently — flag the scale cliff
-  // (move aggregation into a Postgres function when this starts firing).
+  let logQ = db().from("wa_send_log").select("status, sent_at");
+  if (sinceIso) logQ = logQ.gte("sent_at", sinceIso);
+  const { data: logRows } = await logQ.order("sent_at", { ascending: false }).limit(ANALYTICS_LIMIT);
+  // Past this cap the chart under-counts silently — flag the scale cliff (move
+  // aggregation into a Postgres function when this starts firing). "All time"
+  // reaches it first, which is exactly when a silent under-count would be least
+  // noticeable, so the warning names the range.
   if ((logRows?.length ?? 0) >= ANALYTICS_LIMIT) {
-    console.warn(JSON.stringify({ tag: "analytics_truncated", limit: ANALYTICS_LIMIT }));
+    console.warn(JSON.stringify({ tag: "analytics_truncated", limit: ANALYTICS_LIMIT, range: rangeKey }));
   }
 
+  // Bucket span. For a bounded range it is the range; for "all time" it starts
+  // at the OLDEST row we actually have, so the chart doesn't open with a run of
+  // empty buckets stretching back to whenever the account was created.
+  const oldestIso = (logRows ?? []).length
+    ? (logRows![logRows!.length - 1].sent_at as string)
+    : now.toISOString();
+  const from = since ?? new Date(oldestIso);
+  const spanDays = Math.max(1, Math.ceil((now.getTime() - from.getTime()) / 86400_000));
+  const granularity = granularityFor(spanDays);
+
   const byDay = new Map<string, { sent: number; delivered: number; read: number; failed: number }>();
-  for (let i = 0; i < 14; i++) {
-    const d = new Date(since); d.setDate(since.getDate() + i);
-    byDay.set(d.toISOString().slice(0, 10), { sent: 0, delivered: 0, read: 0, failed: 0 });
+  for (const k of bucketKeys(from, now, granularity)) {
+    byDay.set(k, { sent: 0, delivered: 0, read: 0, failed: 0 });
   }
   const totals = { sent: 0, delivered: 0, read: 0, failed: 0 };
   let sentToday = 0;
   for (const r of logRows ?? []) {
-    const day = (r.sent_at as string).slice(0, 10);
-    const bucket = byDay.get(day);
+    const bucket = byDay.get(bucketKey(r.sent_at as string, granularity));
     const s = r.status as string;
     // read implies delivered implies sent
     const inc = (k: "sent" | "delivered" | "read" | "failed") => { if (bucket) bucket[k]++; totals[k]++; };
@@ -1503,7 +1521,8 @@ export async function getAnalytics(): Promise<Analytics> {
 
   // Storyline metrics: engagement, conversation health, automation, growth.
   const countSince = async (table: string, eq: Record<string, unknown> = {}): Promise<number> => {
-    let q = db().from(table).select("*", { count: "exact", head: true }).gte("created_at", since.toISOString());
+    let q = db().from(table).select("*", { count: "exact", head: true });
+    if (sinceIso) q = q.gte("created_at", sinceIso);
     for (const [k, v] of Object.entries(eq)) q = q.eq(k, v);
     const { count } = await q; return count ?? 0;
   };
@@ -1530,12 +1549,13 @@ export async function getAnalytics(): Promise<Analytics> {
   }));
 
   return {
-    contacts: { active, optedOut, new14d },
+    range: { key: rangeKey, label: rangeLabel(rangeKey), short: rangeShort(rangeKey), granularity },
+    contacts: { active, optedOut, newInRange: new14d },
     campaigns: { total: campaignsTotal, automations },
     // whatsapp = everything not explicitly another platform (covers legacy rows with a null platform).
     conversations: { total: convTotal, active: convActive, escalated: convEscalated, needsReply: convNeedsReply, botOn, whatsapp: Math.max(0, convTotal - igConv - webConv - fbConv), instagram: igConv, webchat: webConv, messenger: fbConv },
     kb: { documents: kbTotal, ready: kbReady },
-    messaging: { sentToday, totals, replied14d, aiReplies14d },
+    messaging: { sentToday, totals, repliedInRange: replied14d, aiRepliesInRange: aiReplies14d },
     automation: { flows, flowsActive, sequences, sequencesActive, activeEnrollments },
     recentCampaigns,
     daily: [...byDay.entries()].map(([date, v]) => ({ date, ...v })),
