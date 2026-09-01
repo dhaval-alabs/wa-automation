@@ -10286,10 +10286,9 @@ function InstagramTab() {
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">Before you connect</p>
         <ol className="space-y-2 text-sm text-ink-700">
-          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">1</span><span>An Instagram <b>Professional</b> account (Business or Creator), <b>linked to a Facebook Page</b>. In the IG app: Settings → Account type → switch to Professional, then link your Page.</span></li>
-          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">2</span><span>In <b>Instagram → Settings → Messages → Connected Tools</b>, turn ON <i>“Allow access to messages”</i> so the API can read/reply to DMs.</span></li>
-          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">3</span><span>On your Meta app, add the <code className="font-mono text-[12px]">instagram_manage_messages</code> permission (and <code className="font-mono text-[12px]">instagram_manage_comments</code> for comment-to-DM), and subscribe the Instagram webhook to <code className="font-mono text-[12px]">/api/webhooks/instagram</code> (fields: <i>messages</i>, <i>comments</i>) using your existing verify token.</span></li>
-          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">4</span><span>Grab two things to paste below: the <b>Instagram account id</b> (the IG professional account / IGSID) and an <b>access token</b> with <code className="font-mono text-[12px]">instagram_manage_messages</code>. The Page id is optional.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">1</span><span>An Instagram <b>Professional</b> account (Business or Creator). In the IG app: Settings → Account type → switch to Professional. <b>No Facebook Page needed</b> — this connects through Instagram directly.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">2</span><span>In <b>Instagram → Settings → Messages → Connected Tools</b>, turn ON <i>“Allow access to messages”</i> so the API can read and reply to DMs.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">3</span><span>Click <b>Connect with Instagram</b> below. You sign in on instagram.com and approve the permissions — nothing to copy, no access token to create.</span></li>
         </ol>
         <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Heads-up on Meta&apos;s rules (enforced automatically): you can only DM someone within <b>24 hours</b> of their last message, never cold-DM, and a comment reply is a single message. Staying inside these keeps the account safe from blocks.</p>
       </section>
@@ -10324,6 +10323,7 @@ function InstagramManager() {
   const [ruleForm, setRuleForm] = useState<CommentRule | null>(null);
   const [pickAccount, setPickAccount] = useState(false);
   const [ruleBusy, setRuleBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const loadRules = useCallback(() => { fetch("/api/admin/ig-comment-rules").then(r => r.json()).then(d => setRules(d.rules ?? [])).catch(() => {}); }, []);
 
   const load = useCallback(async () => {
@@ -10395,6 +10395,38 @@ function InstagramManager() {
     loadRules();
   }
 
+  // Business Login for Instagram — a redirect flow, not FB.login().
+  //
+  // Instagram's own permissions (instagram_business_*) cannot even be selected in
+  // a Facebook Login for Business configuration, so there is no popup SDK call to
+  // make here: the window opens our /start route, which redirects to
+  // instagram.com and comes back through /callback. That callback page posts the
+  // outcome back to us and closes itself.
+  function connectWithInstagram() {
+    setMsg(null);
+    const w = window.open("/api/admin/onboarding/instagram/start", "alabs-ig-login", "width=620,height=760,menubar=no,toolbar=no");
+    if (!w) { setMsg("Your browser blocked the Instagram window. Allow pop-ups for this site and try again."); return; }
+    setConnecting(true);
+
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;              // only our own callback page
+      const d = e.data as { source?: string; ok?: boolean; warn?: boolean; error?: string; detail?: string } | null;
+      if (!d || d.source !== "alabs-ig-login") return;
+      cleanup();
+      if (d.ok) { setMsg(d.detail ?? "Instagram connected."); load(); }
+      else setMsg(d.error || "Couldn't connect Instagram.");
+    };
+    // The popup can also just be closed. Without this the button would spin
+    // forever on the most ordinary outcome there is.
+    const poll = window.setInterval(() => { if (w.closed) { cleanup(); } }, 700);
+    function cleanup() {
+      window.removeEventListener("message", onMessage);
+      window.clearInterval(poll);
+      setConnecting(false);
+    }
+    window.addEventListener("message", onMessage);
+  }
+
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between">
@@ -10402,7 +10434,15 @@ function InstagramManager() {
           <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1.5"><Instagram className="w-3.5 h-3.5 text-pink-600" /> Instagram</p>
           <p className="text-xs text-slate-500 mt-0.5">Connect an Instagram professional account to auto-reply to DMs and turn post comments into DMs — all within Meta&apos;s rules (24-hour window, no cold DMs).</p>
         </div>
-        <button onClick={() => { setForm({ ...EMPTY_IG }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Connect account</button>
+        <div className="shrink-0 flex items-center gap-2">
+          <button onClick={connectWithInstagram} disabled={connecting} className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5">
+            {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Instagram className="w-3.5 h-3.5" />} Connect with Instagram
+          </button>
+          {/* Kept for the cases the popup can't serve: a deployment where the
+              Instagram app isn't configured yet, or an account whose token was
+              issued elsewhere. */}
+          <button onClick={() => { setForm({ ...EMPTY_IG }); setMsg(null); }} className="px-3 py-1.5 rounded-control border border-line text-ink-600 hover:bg-canvas text-xs font-semibold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add manually</button>
+        </div>
       </div>
 
       {channels.map(c => (
@@ -10434,7 +10474,7 @@ function InstagramManager() {
               {form.kbTag && !kbTags.includes(form.kbTag) && <option value={form.kbTag}>Knowledge: {form.kbTag}</option>}
             </select>
           </div>
-          <input className={`${inp} w-full font-mono`} placeholder={form.id ? "Access token — leave blank to keep the current one" : "Access token (instagram_manage_messages)"} value={form.token} onChange={e => setForm({ ...form, token: e.target.value.trim() })} />
+          <input className={`${inp} w-full font-mono`} placeholder={form.id ? "Access token — leave blank to keep the current one" : "Access token (instagram_business_manage_messages)"} value={form.token} onChange={e => setForm({ ...form, token: e.target.value.trim() })} />
           <div className="flex items-center gap-3 flex-wrap">
             <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.isDefault} onChange={e => setForm({ ...form, isDefault: e.target.checked })} /> default for sends</label>
             <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
@@ -10442,7 +10482,7 @@ function InstagramManager() {
             <button onClick={save} disabled={busy} className="px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save account"}</button>
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
-          <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Needs an IG <b>professional</b> account linked to a Facebook Page, the <code className="font-mono">instagram_manage_messages</code> permission on your Meta app, and the IG webhook pointed at <code className="font-mono">/api/webhooks/instagram</code>.</p>
+          <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Needs an IG <b>professional</b> account and an Instagram user token carrying <code className="font-mono">instagram_business_manage_messages</code> — the Instagram-Login family, not the Facebook-Login <code className="font-mono">instagram_*</code> one, which this app cannot use. <b>Connect with Instagram</b> gets all of this right on its own; paste by hand only if that flow isn&apos;t available to you.</p>
           {msg && <p className="text-xs text-red-500">{msg}</p>}
         </div>
       )}

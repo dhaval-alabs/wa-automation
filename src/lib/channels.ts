@@ -452,6 +452,17 @@ export async function subscribeIgToApp(igUserId: string, igToken: string): Promi
   }
 }
 
+// Rotate just the access token, leaving every other column alone.
+//
+// Deliberately not saveInstagramChannel(): that builds a whole row, so it would
+// need every existing value passed back in and would silently reset anything
+// forgotten — the persona, the KB topic, the default flag. A refresh sweep must
+// touch one column.
+export async function updateChannelToken(id: string, token: string): Promise<void> {
+  const { error } = await db().from("wa_channels").update({ access_token: token.trim() }).eq("id", id);
+  if (error) throw error;
+}
+
 export async function deleteChannel(id: string): Promise<void> {
   const { error } = await db().from("wa_channels").delete().eq("id", id);
   if (error) throw error;

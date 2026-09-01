@@ -13,6 +13,7 @@ import { drainHealthAlerts } from "@/lib/health";
 import { drainEscalationSweep } from "@/lib/escalations";
 import { drainAbandonedCarts } from "@/lib/commerce";
 import { refreshDueUrlDocuments } from "@/lib/kb";
+import { drainIgTokenRefresh } from "@/lib/igtokens";
 import { respondToConversation } from "@/lib/assistant";
 
 // Vercel Cron invokes paths with a GET and an "Authorization: Bearer <CRON_SECRET>"
@@ -121,6 +122,15 @@ export async function POST(req: Request) {
       try { kbSync = await refreshDueUrlDocuments({ olderThanHours: 6, max: 3 }); } catch (e) { console.error("[cron] kbsync", e); }
     }
 
+    // Instagram token upkeep. A long-lived IG token lasts 60 days and dies
+    // invisibly — the channel still reads active while inbound stops — so this
+    // extends each one. Self-gated to once a day per channel; the per-minute
+    // schedule is not what paces it.
+    let igTokens = { checked: 0, refreshed: 0, failed: 0 };
+    if (Date.now() - startedAt < DEADLINE) {
+      try { igTokens = await drainIgTokenRefresh(); } catch (e) { console.error("[cron] igtokens", e); }
+    }
+
     // CRM sync queue — replay LeadSquared pushes that failed retriably (outage,
     // rate limit, expired key) and pace campaign-blast timeline records.
     let crmSync = { replayed: 0, deferred: 0, dead: 0, pending: 0, deadTotal: 0 };
@@ -158,7 +168,7 @@ export async function POST(req: Request) {
     // Housekeeping: prune expired dedup + login-throttle rows (unbounded growth).
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, crmSync, crmSessions, health, escalationSweep });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, health, escalationSweep });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
