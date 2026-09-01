@@ -13,7 +13,18 @@ vi.mock("../supabase", () => ({
         const call = { patch, id: "", allowedFrom: [] as string[] };
         const b = {
           eq(_k: string, v: string) { call.id = v; return b; },
-          in(_k: string, v: string[]) { call.allowedFrom = v; h.updates.push(call); return Promise.resolve({ error: null }); },
+          // updateLogByMessageId now chains .select("campaign_id") so a late
+          // failure can be rolled up to the campaign, so this has to be both
+          // awaitable AND selectable. Returning no rows keeps these tests about
+          // the receipt rules; the roll-up itself is covered by
+          // campaign-late-failure.test.ts.
+          in(_k: string, v: string[]) {
+            call.allowedFrom = v; h.updates.push(call);
+            return {
+              select: async () => ({ data: [], error: null }),
+              then: (res: (v: { error: null }) => unknown) => Promise.resolve(res({ error: null })),
+            };
+          },
         };
         return b;
       },

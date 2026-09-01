@@ -1,6 +1,7 @@
 import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import type { Platform } from "./channel-label";
+import { errorMessage } from "./errors";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 export type CampaignStatus = "draft" | "scheduled" | "sending" | "sent" | "partial" | "failed";
@@ -602,7 +603,48 @@ export async function updateLogByMessageId(metaMessageId: string, status: "deliv
   // "failed" is only ever accepted from "sent" for the same reason: something
   // already delivered or read must never be rewritten as a failure.
   const allowedFrom = status === "read" ? ["sent", "delivered"] : ["sent"];
-  await db().from("wa_send_log").update(row).eq("meta_message_id", metaMessageId).in("status", allowedFrom);
+  const { data } = await db().from("wa_send_log").update(row)
+    .eq("meta_message_id", metaMessageId).in("status", allowedFrom)
+    .select("campaign_id");
+
+  // A post-acceptance failure has to reach the CAMPAIGN, not just its log row.
+  //
+  // Meta answers the send API with a message id, the campaign is written as
+  // "sent", and the drop arrives by webhook seconds later. Recording it only in
+  // wa_send_log left the campaign reading status="sent", error_summary=null
+  // forever — so History showed a clean send, Analytics counted deliveries that
+  // never happened, and the reason sat one table away. Proven on 2026-09-01:
+  // two broadcasts reported "Sent to 1 recipient." while both messages were
+  // dropped under the marketing frequency cap (131049).
+  if (status === "failed") {
+    const campaignId = (data ?? [])[0]?.campaign_id as string | undefined;
+    if (campaignId) await rollUpCampaignOutcome(campaignId, errorDetail);
+  }
+}
+
+/**
+ * Re-derives a campaign's counts from its send log after a late status arrives.
+ *
+ * Best-effort: a webhook must never fail because a summary could not be written,
+ * and a missed roll-up is a stale number rather than lost data — the log rows
+ * are the record.
+ */
+export async function rollUpCampaignOutcome(campaignId: string, reason?: string): Promise<void> {
+  try {
+    const { sent, failed } = await logCounts(campaignId);
+    const patch: Parameters<typeof updateCampaign>[1] = { sentCount: sent, failedCount: failed };
+    if (failed > 0) {
+      // Keep the campaign "sent" when anything actually landed — a partial send
+      // is not a failed one — but never let it stay silent about the shortfall.
+      patch.status = sent > 0 ? "sent" : "failed";
+      patch.errorSummary = sent > 0
+        ? `${failed} of ${sent + failed} not delivered${reason ? ` — ${reason}` : ""}`
+        : `Not delivered${reason ? ` — ${reason}` : ""}`;
+    }
+    await updateCampaign(campaignId, patch);
+  } catch (err) {
+    console.error("[store] rollUpCampaignOutcome failed:", errorMessage(err));
+  }
 }
 
 export async function dailySentCount(): Promise<number> {
