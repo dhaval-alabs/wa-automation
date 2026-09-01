@@ -10,7 +10,7 @@ import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
-import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
+import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
 type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
 
@@ -10616,6 +10616,10 @@ function MessengerCard() {
   const ask = useConfirm();
   const [pages, setPages] = useState<ChannelRow[]>([]);
   const [form, setForm] = useState<typeof EMPTY_FB_PAGE | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  // Held only for the length of a Page choice, so picking needs no second login.
+  const [fbToken, setFbToken] = useState<string | null>(null);
+  const [pagePick, setPagePick] = useState<{ id: string; name: string }[] | null>(null);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
   const [kbTags, setKbTags] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -10692,6 +10696,41 @@ function MessengerCard() {
     loadRules();
   }
 
+  // Facebook Login for Business → one POST. The popup hands back a short-lived
+  // USER token; the server upgrades it, derives each Page's own token and
+  // subscribes the Page. Page tokens never touch the browser.
+  async function connectWithFacebook(pageId?: string) {
+    setMsg(null);
+    if (!facebookSignupReady()) {
+      setMsg(`Facebook connect isn't switched on for this deployment yet — missing ${facebookSignupMissing().join(" + ")}. Use “Add Page” meanwhile.`);
+      return;
+    }
+    setConnecting(true);
+    try {
+      // Re-use the token from the first popup when the admin is choosing a Page,
+      // so picking costs no second sign-in.
+      const token = pageId ? fbToken : (await launchFacebookSignup()).token;
+      if (!token) { setMsg("That Page choice expired. Click Connect with Facebook again."); return; }
+      if (!pageId) setFbToken(token);
+
+      const d = await fetch("/api/admin/onboarding/messenger", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, ...(pageId ? { pageId } : {}) }),
+      }).then(r => r.json());
+
+      // Several Pages on this login — ask which one rather than guessing.
+      if (d.needsPageChoice) { setPagePick(d.pages ?? []); return; }
+      setPagePick(null);
+      setFbToken(null);
+      if (!d.success) { setMsg(d.error || "Couldn't connect the Page."); return; }
+      // A degraded connect is NOT a clean one: DMs work, comment rules cannot.
+      setMsg(d.webhook?.degraded ? d.webhook.detail : `${d.channel?.name ?? "Page"} is connected and receiving.`);
+      load();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Couldn't connect the Page.");
+    } finally { setConnecting(false); }
+  }
+
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -10699,8 +10738,37 @@ function MessengerCard() {
           <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1.5"><Facebook className="w-3.5 h-3.5 text-blue-600" /> Facebook Messenger</p>
           <p className="text-xs text-slate-500 mt-0.5">Connect a Facebook Page to auto-reply to Messenger DMs with your AI — within Meta&apos;s rules (24-hour window, no cold messages). Page DMs land in the same Live Chat inbox.</p>
         </div>
-        <button onClick={() => { setForm({ ...EMPTY_FB_PAGE }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-white border border-line hover:bg-canvas text-ink-700 text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add Page</button>
+        <div className="shrink-0 flex items-center gap-2">
+          <button onClick={() => connectWithFacebook()} disabled={connecting} className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5">
+            {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Facebook className="w-3.5 h-3.5" />} Connect with Facebook
+          </button>
+          {/* Kept for the cases the popup can't serve: a deployment without the
+              Messenger login configuration, or a Page token issued elsewhere. */}
+          <button onClick={() => { setForm({ ...EMPTY_FB_PAGE }); setMsg(null); }} className="px-3 py-1.5 rounded-control bg-white border border-line hover:bg-canvas text-ink-700 text-xs font-semibold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add Page</button>
+        </div>
       </div>
+
+      {/* Several Pages on this login. Asking beats guessing: connecting the wrong
+          Page means DMs arriving for an audience nobody is watching. */}
+      {pagePick && (
+        <div className="border border-brand-200 bg-brand-50/40 rounded-control p-3 space-y-2">
+          <p className="text-xs font-bold text-ink-900">Which Page should we connect?</p>
+          <p className="text-[11px] text-ink-500">Facebook gave us access to {pagePick.length} Pages. Picking one needs no second sign-in.</p>
+          <div className="space-y-1.5">
+            {pagePick.map(pg => (
+              <button key={pg.id} onClick={() => connectWithFacebook(pg.id)} disabled={connecting}
+                className="w-full text-left px-3 py-2 rounded-control bg-white border border-line hover:border-brand-500 disabled:opacity-50 flex items-center gap-2.5">
+                <Facebook className="w-4 h-4 text-blue-600 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-ink-900 truncate">{pg.name}</span>
+                  <span className="block text-[11px] text-ink-400 font-mono truncate">page {pg.id}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          <button onClick={() => { setPagePick(null); setFbToken(null); }} className="text-[11px] font-semibold text-ink-400 hover:text-ink-600">Cancel</button>
+        </div>
+      )}
 
       {pages.map(c => (
         <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
@@ -11092,9 +11160,9 @@ function FacebookTab() {
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <p className="text-xs font-bold text-slate-400 uppercase">Before you connect</p>
         <ol className="space-y-2 text-sm text-ink-700">
-          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">1</span><span>A <b>Facebook Page</b> you manage (the same Meta app you use for WhatsApp/Instagram).</span></li>
-          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">2</span><span>On your Meta app, add the <code className="font-mono text-[12px]">pages_messaging</code> permission (and <code className="font-mono text-[12px]">pages_manage_engagement</code> + <code className="font-mono text-[12px]">pages_read_engagement</code> for comment-to-DM), and subscribe the <b>messenger</b> webhook to <code className="font-mono text-[12px]">/api/webhooks/messenger</code> (fields: <i>messages</i>, <i>feed</i>) using your existing verify token.</span></li>
-          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">3</span><span>Grab two things to paste below: the <b>Facebook Page ID</b> and a <b>Page access token</b> with <code className="font-mono text-[12px]">pages_messaging</code>.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">1</span><span>A <b>Facebook Page</b> you manage, with a role that can read and reply to its messages.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">2</span><span>Click <b>Connect with Facebook</b> below and pick the Page. Nothing to copy — no Page ID, no access token. If the login can reach several Pages, we ask which one.</span></li>
+          <li className="flex gap-2.5"><span className="shrink-0 w-5 h-5 rounded-full bg-brand-50 text-brand-700 text-[11px] font-bold flex items-center justify-center">3</span><span>The Page is subscribed to the <code className="font-mono text-[12px]">messenger</code> webhook automatically. Comment-to-DM additionally needs <code className="font-mono text-[12px]">pages_read_user_content</code> approved on the Meta app — until then DMs work and comment rules stay dormant, and the connect says so.</span></li>
         </ol>
         <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Heads-up on Meta&apos;s rules (enforced automatically): you can only message someone within <b>24 hours</b> of their last message, and never cold-message. Comment-to-DM is the exception — a comment is an opt-in, so we may send <b>one</b> private reply per comment. Staying inside these keeps the Page safe from blocks.</p>
       </section>

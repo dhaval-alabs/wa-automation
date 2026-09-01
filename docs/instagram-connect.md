@@ -1,5 +1,7 @@
 # Instagram — one-click connect
 
+(For the Facebook Page equivalent see `docs/facebook-connect.md`.)
+
 Goal: an admin clicks **Connect with Instagram** in the portal, signs in on
 instagram.com, and the account is live — no IGSID to look up, no access token to
 create, no Facebook Page required.

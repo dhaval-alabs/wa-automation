@@ -404,14 +404,30 @@ export async function resolvePageId(pageToken: string): Promise<{ id?: string; n
 // skip this, so a freshly added Facebook Page stored its creds but never
 // received a single event ("added it but it didn't work"). Called on every
 // Messenger channel save; idempotent (re-subscribing is a no-op for Meta).
-export async function subscribePageToApp(pageId: string, pageToken: string): Promise<{ ok: boolean; detail: string }> {
-  try {
-    const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
-    const fields = "messages,messaging_postbacks,messaging_optins,message_deliveries,feed";
+export async function subscribePageToApp(pageId: string, pageToken: string): Promise<{ ok: boolean; detail: string; degraded?: boolean }> {
+  const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
+  const MESSAGING = "messages,messaging_postbacks,messaging_optins,message_deliveries";
+  const attempt = async (fields: string) => {
     const res = await fetch(`${GRAPH}/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(pageToken)}`, { method: "POST" });
     const data = (await res.json().catch(() => null)) as { success?: boolean; error?: { message?: string } } | null;
-    if (res.ok && data?.success) return { ok: true, detail: "Page subscribed to the app's webhooks." };
-    return { ok: false, detail: data?.error?.message || `HTTP ${res.status}` };
+    return { ok: res.ok && !!data?.success, detail: data?.error?.message || `HTTP ${res.status}` };
+  };
+  try {
+    // Meta rejects the WHOLE subscription when one field isn't permitted, so the
+    // messaging fields are retried alone rather than letting a `feed` problem
+    // take Messenger DMs down with it — the thing the Page was connected for.
+    //
+    // `feed` (comment events) leans on pages_read_user_content, which is not
+    // approved on this app. Subscribing to feed can also succeed and still
+    // deliver nothing, so treat the subscription as necessary-not-sufficient and
+    // don't infer a permission answer from it either way.
+    const full = await attempt(`${MESSAGING},feed`);
+    if (full.ok) return { ok: true, detail: "Page subscribed to messages and comments." };
+    const messaging = await attempt(MESSAGING);
+    if (messaging.ok) {
+      return { ok: true, degraded: true, detail: `Messenger DMs are on. Comment events are not — Meta refused the "feed" field (${full.detail}). That needs pages_read_user_content; replying to comments additionally needs pages_manage_engagement.` };
+    }
+    return { ok: false, detail: full.detail };
   } catch (err) {
     return { ok: false, detail: err instanceof Error ? err.message : String(err) };
   }
