@@ -883,6 +883,52 @@ export async function reassignConversationChannel(id: string, channelId: string,
   await logOwnerChange(id, channelId, changedBy, reason ?? null);
 }
 
+// Auto hand-over: a customer writing to a COUNSELLOR'S OWN LINE moves the lead
+// to that counsellor.
+//
+// Ownership is otherwise sticky, and deliberately so — see the long note in
+// getOrCreateConversation. Overwriting channel_id on every inbound was a real
+// bug: it sent one counsellor's portal reply out through whichever colleague's
+// number the customer had written to most recently.
+//
+// The discriminator is the ARRIVING NUMBER'S MODE, not recency. A `manual`
+// channel is a counsellor's 1:1 line, so a customer messaging it IS the
+// marketing → sales hand-off; a shared line (Organic, PPC SM, an API number)
+// never claims a lead this way, which is what keeps the old bug dead — a
+// broadcast reply landing on the marketing number can't pull a lead away from
+// the counsellor working it.
+//
+// This also keeps Meta's 24-hour window honest. The window is per-NUMBER, but a
+// portal reply leaves from the owner: with the lead stuck on PPC SM while the
+// customer writes to Divesh, the reply went out from a number that had no open
+// conversation with them at all.
+//
+// Returns the conversation as it should now be used, so a reply composed later
+// in the same request leaves from the new owner. Takes the arriving channel
+// itself rather than an id — the webhook already resolved it, and no extra
+// lookup keeps this decidable from its arguments alone.
+export async function autoHandoverToCounselorLine(
+  conv: Conversation,
+  incoming: { id: string; mode?: string | null; name?: string | null } | null | undefined,
+): Promise<Conversation> {
+  if (!incoming?.id) return conv;                          // env-era / unknown number
+  if (conv.channelId === incoming.id) return conv;         // already the owner
+  // A conversation with no owner is filled in by getOrCreateConversation and
+  // logged as "first known number" — that is not a hand-over.
+  if (!conv.channelId) return conv;
+  if ((conv.platform ?? "whatsapp") !== "whatsapp") return conv;   // counsellor lines are a WhatsApp concept
+  if (incoming.mode !== "manual") return conv;             // shared line — stays sticky
+  try {
+    await reassignConversationChannel(
+      conv.id, incoming.id, "system",
+      `Auto: customer messaged ${incoming.name ?? "this counsellor line"} directly`,
+    );
+    return { ...conv, channelId: incoming.id };
+  } catch {
+    return conv;   // never let a hand-over failure drop an inbound message
+  }
+}
+
 // Read-only lookup by phone — used by the CRM panel, which must not create
 // empty conversations just because an agent opened the tab.
 export async function getConversationByPhone(phone: string): Promise<Conversation | null> {

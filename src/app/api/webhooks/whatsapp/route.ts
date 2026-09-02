@@ -7,7 +7,7 @@ import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import {
   updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
-  getOrCreateConversation, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting,
+  getOrCreateConversation, autoHandoverToCounselorLine, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting,
   setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound,
 } from "@/lib/store";
 import { parseRef, stripRef, resolveRef, recordTouch } from "@/lib/handlehub";
@@ -251,7 +251,12 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
     if (fEmail || fCity) void syncLeadProfile({ phone: from, email: fEmail, city: fCity, name: profileName });
   }
 
-  const conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
+  let conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
+  // A customer writing to a counsellor's own line hands them the lead. Placed on
+  // the INBOUND path only — the coexistence echo path (handleEcho) must not move
+  // ownership, or a counsellor forwarding something from their phone app would
+  // claim a lead nobody handed them.
+  conv = await autoHandoverToCounselorLine(conv, channel ?? null);
   const savedInbound = await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound", channelId: channel?.id ?? null, mediaUrl, mediaType });
   await touchInbound(conv.id, text);
 
