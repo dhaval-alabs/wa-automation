@@ -8778,6 +8778,26 @@ function SystemHealthCard() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  // Release every held CRM conversation for immediate retry.
+  //
+  // A permanent LeadSquared rejection parks held rows 24 hours out, which is
+  // right while the CRM is still broken and wrong the moment it is fixed. The
+  // action already existed but only on the Live Chat status bar — so the panel
+  // that REPORTS the failure offered no way to clear it, and the backlog sat
+  // there until someone happened to find the button somewhere else.
+  async function retryCrm() {
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/crm/health", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "retry" }),
+      }).then(r => r.json());
+      if (d.error) setMsg(d.error);
+      else setMsg(`${d.released} conversation(s) queued for immediate retry — the next cron tick (within a minute) pushes them.`);
+    } catch { setMsg("Connection error"); }
+    finally { setBusy(false); await load(); }
+  }
+
   async function saveAlertPhone() {
     setBusy(true); setMsg(null);
     try {
@@ -8804,12 +8824,23 @@ function SystemHealthCard() {
 
       {checks === null && <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
       {checks?.map(c => (
-        <div key={c.key} className="flex items-center gap-3 border border-line rounded-control px-3 py-2">
-          {pill(c)}
+        <div key={c.key} className="flex items-start gap-3 border border-line rounded-control px-3 py-2">
+          <div className="pt-0.5">{pill(c)}</div>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink-900 truncate">{c.label}</p>
-            <p className={`text-[11px] truncate ${!c.ok ? "text-red-600" : "text-ink-400"}`} title={c.detail}>{c.detail}</p>
+            {/* A FAILING detail wraps. It used to be truncated like every other
+                row, so the one message worth reading — the reason — was clipped
+                to a hover tooltip. Healthy rows stay on one line. */}
+            <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.detail}</p>
           </div>
+          {/* The recovery step, on the row that reports the problem. */}
+          {c.key === "lsq" && !c.ok && (
+            <button onClick={retryCrm} disabled={busy}
+              title="Pull every held conversation back to due-now so the next cron tick retries the whole backlog instead of trickling it over 24 hours"
+              className="shrink-0 px-2.5 py-1 rounded-control border border-red-300 text-red-700 text-xs font-bold hover:bg-red-50 disabled:opacity-60">
+              {busy ? "…" : "Retry now"}
+            </button>
+          )}
         </div>
       ))}
 
