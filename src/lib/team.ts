@@ -4,6 +4,7 @@
 
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { db } from "./supabase";
+import { asTeam, type Team } from "./teams";
 
 export interface TeamUser {
   id: string;
@@ -15,6 +16,7 @@ export interface TeamUser {
   tokenVersion: number;
   lastLoginAt: string | null;
   createdAt: string;
+  team: Team | null;         // which team's numbers this member may work (0073)
 }
 
 function mapUser(r: Record<string, unknown>): TeamUser {
@@ -28,20 +30,35 @@ function mapUser(r: Record<string, unknown>): TeamUser {
     tokenVersion: (r.token_version as number) ?? 0,
     lastLoginAt: (r.last_login_at as string | null) ?? null,
     createdAt: r.created_at as string,
+    team: asTeam(r.team),
   };
 }
 
 // Live auth state for a member, read on every request by verifySession so that
 // deactivation and role changes take effect immediately (not at token expiry).
 // Returns null when the user is gone/inactive or the table is missing.
-export interface MemberAuthState { role: "admin" | "member"; tokenVersion: number }
+export interface MemberAuthState { role: "admin" | "member"; tokenVersion: number; team: Team | null }
 export async function getMemberAuthState(email: string): Promise<MemberAuthState | null> {
+  const key = email.trim().toLowerCase();
+  const read = async (cols: string) =>
+    db().from("wa_users").select(cols).eq("email", key).maybeSingle();
   try {
-    const { data } = await db().from("wa_users")
-      .select("role, active, token_version")
-      .eq("email", email.trim().toLowerCase()).maybeSingle();
-    if (!data || !(data.active as boolean)) return null;
-    return { role: (data.role as "admin" | "member") ?? "member", tokenVersion: (data.token_version as number) ?? 0 };
+    // `team` is the newest optional column (0073). Selecting a column that does
+    // not exist yet throws — and this function returning null LOGS THE MEMBER
+    // OUT, so a deploy that landed before the migration would sign out the whole
+    // team. Retry without it and treat them as unrestricted until it exists.
+    let { data, error } = await read("role, active, token_version, team");
+    if (error && (error.code === "42703" || error.code === "PGRST204")) {
+      ({ data, error } = await read("role, active, token_version"));
+    }
+    if (error) throw error;
+    const row = data as Record<string, unknown> | null;
+    if (!row || !(row.active as boolean)) return null;
+    return {
+      role: (row.role as "admin" | "member") ?? "member",
+      tokenVersion: (row.token_version as number) ?? 0,
+      team: asTeam(row.team),
+    };
   } catch {
     return null;
   }
@@ -71,13 +88,16 @@ export async function listUsers(): Promise<TeamUser[]> {
   } catch { return []; }     // table missing → owner-only mode
 }
 
-export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: "admin" | "member"; password?: string; active?: boolean }): Promise<TeamUser> {
+export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: "admin" | "member"; password?: string; active?: boolean; team?: Team | null }): Promise<TeamUser> {
   const row: Record<string, unknown> = {
     email: input.email.trim().toLowerCase(),
     name: input.name.trim(),
     title: (input.title ?? "").trim(),
     role: input.role,
     active: input.active ?? true,
+    // Only written when the caller sends it, so a client that predates 0073
+    // keeps saving members instead of 500ing on an unknown column.
+    ...(input.team !== undefined ? { team: input.team } : {}),
   };
   if (input.password?.trim()) row.password_hash = hashPassword(input.password.trim());
   if (!input.id && !row.password_hash) throw new Error("Password is required for a new member");
@@ -85,6 +105,11 @@ export async function saveUser(input: { id?: string; email: string; name: string
     ? db().from("wa_users").update(r).eq("id", input.id).select().single()
     : db().from("wa_users").insert(r).select().single();
   let { data, error } = await run(row);
+  // 0073 not applied yet — drop just `team` and keep the member editable.
+  if (error && (error.code === "42703" || error.code === "PGRST204") && "team" in row) {
+    delete row.team;
+    ({ data, error } = await run(row));
+  }
   if (error && /title/i.test(error.message)) {
     // Pre-0015 schema (no title column) — save the rest so nothing blocks.
     delete row.title;

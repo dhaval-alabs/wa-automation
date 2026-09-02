@@ -14,6 +14,7 @@ import { credsFor, getChannel, effectiveAgentId, effectiveKbTag } from "@/lib/ch
 import { pushWaActivity, pushIgActivity, phoneFromAttributes, getLeadIdByPhone, updateLeadStage } from "@/lib/leadsquared";
 import { getCannedTemplates, resolveCannedParams } from "@/lib/canned";
 import { currentUser } from "@/lib/auth";
+import { visibleChannelIds, canSeeConversation } from "@/lib/teams";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { contactIdForPhone, batchesForContact, addBatchMembers, removeBatchMembers, getBatch } from "@/lib/audience";
@@ -26,6 +27,11 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   try {
     const conversation = await getConversation(id);
     if (!conversation) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    // Team scope (0073). Filtering the inbox list is not enforcement — without
+    // this a member could open any chat by guessing its id.
+    if (!canSeeConversation(await visibleChannelIds(await currentUser()), conversation.channelId ?? null)) {
+      return NextResponse.json({ error: "That chat belongs to another team" }, { status: 403 });
+    }
     const messages = await getConvHistory(id, 200);
     // Ownership trail — where the lead came from and who has had it since.
     const ownerHistory = await getOwnerHistory(id);
@@ -53,6 +59,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   const conv = await getConversation(id);
   if (!conv) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  // Every action below — replying, sending media, reassigning, changing status —
+  // is gated on the same scope as GET, so a member cannot act on another team's
+  // chat even if they never see it listed.
+  const actor = await currentUser();
+  const allowedChannels = await visibleChannelIds(actor);
+  if (!canSeeConversation(allowedChannels, conv.channelId ?? null)) {
+    return NextResponse.json({ error: "That chat belongs to another team" }, { status: 403 });
+  }
 
   try {
     // Agent-assist: draft a KB-grounded reply for the agent to review/edit — NOT
@@ -320,7 +334,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const who = await currentUser();
       await reassignConversationChannel(id, channelId, who?.name || who?.email || "admin", body.reason ?? null);
       logActivity(who, "conversation.reassign", `${conv.name || conv.phone} → ${target.name}`);
-      return NextResponse.json({ success: true });
+      // Handing a lead to the next phase is exactly what reassign is for, so the
+      // TARGET number is deliberately not scope-checked. The consequence is that
+      // the chat may now sit outside the sender's own team — tell them, or it
+      // reads as the conversation having vanished.
+      const handedAway = !canSeeConversation(allowedChannels, channelId);
+      return NextResponse.json({
+        success: true,
+        handedAway,
+        ...(handedAway ? { notice: `Handed to ${target.name}. That number belongs to another team, so this chat has left your inbox.` } : {}),
+      });
     }
     if (body.action === "agent") {
       await setConversationAgent(id, body.agentId ?? null);

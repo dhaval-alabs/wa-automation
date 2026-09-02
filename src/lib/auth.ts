@@ -3,6 +3,9 @@ import { cookies } from "next/headers";
 import { cache } from "react";
 import { timingSafeEqual } from "crypto";
 import { verifyPassword, getMemberAuthState } from "./team";
+// Type-only, so this does NOT create a runtime import cycle with teams.ts
+// (which imports SessionUser from here, also type-only).
+import type { Team } from "./teams";
 
 const COOKIE = "wa_admin_session";
 
@@ -30,6 +33,11 @@ export interface SessionUser {
   name: string;
   role: "admin" | "member";
   tokenVersion?: number;   // revocation epoch embedded in the JWT
+  // Which team's numbers this person works (0073). Deliberately NOT in the JWT:
+  // it is re-read from wa_users on every request alongside role, so moving
+  // somebody between teams takes effect at once instead of at token expiry.
+  // null = unrestricted (the owner, admins, and members not yet assigned).
+  team?: Team | null;
 }
 
 function secret(): Uint8Array {
@@ -59,7 +67,7 @@ export async function verifySession(token: string | undefined): Promise<SessionU
     // owner can be force-logged-out by bumping ADMIN_TOKEN_EPOCH.
     if (isOwnerEmail(email)) {
       if (ver !== ownerEpoch()) return null;
-      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver };
+      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver, team: null };
     }
 
     // Team member: re-read live auth state so deactivation and role changes
@@ -67,7 +75,7 @@ export async function verifySession(token: string | undefined): Promise<SessionU
     const state = await getMemberAuthState(email);
     if (!state) return null;                       // deleted / deactivated → reject
     if (state.tokenVersion !== ver) return null;   // revoked (e.g. password changed)
-    return { email, name: typeof payload.n === "string" ? payload.n : "", role: state.role, tokenVersion: ver };
+    return { email, name: typeof payload.n === "string" ? payload.n : "", role: state.role, tokenVersion: ver, team: state.team ?? null };
   } catch {
     return null;
   }

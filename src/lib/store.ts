@@ -980,9 +980,25 @@ export async function getConversation(id: string): Promise<Conversation | null> 
   return data ? mapConversation(data as Record<string, unknown>) : null;
 }
 
-export async function listConversations(opts: { status?: ConvStatus | null; limit?: number } = {}): Promise<Conversation[]> {
-  let q = db().from("wa_conversations").select("*").order("last_inbound_at", { ascending: false, nullsFirst: false }).limit(Math.min(200, opts.limit ?? 100));
+export async function listConversations(
+  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null } = {},
+): Promise<Conversation[]> {
+  // channelIds is the team/number scope (0073). Three distinct meanings, and
+  // conflating them leaks or hides chats:
+  //   undefined / null → no filter (admins, and the "All numbers" view)
+  //   []               → match nothing (a team that owns no numbers yet)
+  //   [ids…]           → only those numbers
+  //
+  // The filter MUST be applied here rather than in the browser: this query is
+  // capped at 200 rows against 1,000+ conversations, so filtering client-side
+  // would search only the newest page and quietly drop a team's older chats —
+  // the same row-cap trap that broke the analytics range filter.
+  if (opts.channelIds && opts.channelIds.length === 0) return [];
+  let q = db().from("wa_conversations").select("*")
+    .order("last_inbound_at", { ascending: false, nullsFirst: false })
+    .limit(Math.min(200, opts.limit ?? 100));
   if (opts.status) q = q.eq("status", opts.status);
+  if (opts.channelIds) q = q.in("channel_id", opts.channelIds);
   const { data } = await q;
   return (data ?? []).map(r => mapConversation(r as Record<string, unknown>));
 }

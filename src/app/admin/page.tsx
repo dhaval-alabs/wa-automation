@@ -8,6 +8,7 @@ import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
+import { TEAMS, TEAM_LABELS, TEAM_SHORT, type Team } from "@/lib/teams";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
@@ -191,7 +192,7 @@ const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-
 const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-60";
 
 // ── Multi-number channels (shared) ──
-type ChannelRow = { id: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat"; name: string; phoneId: string; wabaId: string; igUserId?: string | null; pageId?: string | null; token: string; appId: string | null; agentId: string | null; kbTag?: string | null; crmSource?: string | null; mode?: "full" | "manual"; coex?: boolean; active: boolean; isDefault: boolean; siteKey?: string | null; allowedOrigins?: string[] };
+type ChannelRow = { id: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat"; name: string; phoneId: string; wabaId: string; igUserId?: string | null; pageId?: string | null; token: string; appId: string | null; agentId: string | null; kbTag?: string | null; crmSource?: string | null; team?: Team | null; mode?: "full" | "manual"; coex?: boolean; active: boolean; isDefault: boolean; siteKey?: string | null; allowedOrigins?: string[] };
 let CHANNELS_CACHE: ChannelRow[] | null = null;
 async function loadChannelList(force = false): Promise<ChannelRow[]> {
   if (!CHANNELS_CACHE || force) {
@@ -1796,15 +1797,29 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   // Narrow further to ONE number/account/Page of the selected platform — only
   // shown when that platform has 2+ connected channels.
   const [channelFilter, setChannelFilter] = useState<string | null>(null);
+  // Set when the signed-in member is pinned to one team (0073) — the inbox then
+  // only ever contains that team's numbers, and we say so rather than letting it
+  // look like chats went missing.
+  const [scopedTeam, setScopedTeam] = useState<Team | null>(null);
+  // phone → pipeline stage, batched by the conversations endpoint so the inbox
+  // can show WHERE each lead is, not only which number it arrived on.
+  const [stages, setStages] = useState<Record<string, { name: string; color: string | null; isWon: boolean; isLost: boolean }>>({});
+  const [stageFilter, setStageFilter] = useState<string>("");
   const channelList = useChannelList();
   const [view, setView] = useState<"chats" | "comments">("chats");
   const [search, setSearch] = useState("");
   const [pendingPhone, setPendingPhone] = useState<string | null>(null);   // deep-link: open this person once loaded
 
+  // The number filter goes to the SERVER, not the browser. This endpoint
+  // returns at most 150 conversations ordered by recency, and two WhatsApp
+  // numbers alone hold 700+ — so filtering client-side would search only the
+  // newest page and quietly hide the rest of that number's chats. Refetching on
+  // change also means the counts and the list agree.
   const load = useCallback(() => {
-    fetch("/api/admin/conversations").then(r => r.ok ? r.json() : { conversations: [] })
-      .then(d => setConvos(d.conversations ?? [])).catch(() => {});
-  }, []);
+    const qs = channelFilter ? `?channelId=${encodeURIComponent(channelFilter)}` : "";
+    fetch(`/api/admin/conversations${qs}`).then(r => r.ok ? r.json() : { conversations: [] })
+      .then(d => { setConvos(d.conversations ?? []); setStages(d.stages ?? {}); setScopedTeam(d.scopedToTeam ?? null); }).catch(() => {});
+  }, [channelFilter]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
@@ -1852,10 +1867,28 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const inView = convos.filter(c => view === "comments" ? !!c.isComment : !c.isComment);
   const visible = inView
     .filter(c => platform === "all" ? true : onPlatform(c, platform))
+    // Belt-and-braces only: the server already applied this. Kept so a list
+    // still in flight from the previous number can't flash the wrong chats.
     .filter(c => !channelFilter || c.channelId === channelFilter)
+    .filter(c => !stageFilter || (stageFilter === "__none" ? !stages[c.phone] : stages[c.phone]?.name === stageFilter))
     .filter(c => filter === "all" ? true : filter === "needs_reply" ? !!c.needsReply : filter === "escalated" ? c.status === "escalated" : !c.botEnabled)
     .filter(c => !q || (c.name ?? "").toLowerCase().includes(q) || c.phone.includes(q));
   const platformChannels = platform === "all" ? [] : channelList.filter(c => (c.kind ?? "whatsapp") === platform);
+  // The number picker's options: every channel on "All", otherwise just the
+  // selected platform's. Built from channelList (what is CONNECTED) rather than
+  // from the loaded conversations, so a number with no chats yet is still
+  // selectable — otherwise a new ops number would be invisible until its first
+  // message, which is exactly when you want to check it.
+  const numberOptions = platform === "all" ? channelList : platformChannels;
+  // Stage names actually present in the loaded page, so the picker never offers
+  // a stage that would return an empty list.
+  const stageNames = [...new Set(inView.map(c => stages[c.phone]?.name).filter(Boolean))] as string[];
+  const numberGroups = (() => {
+    const order: (Team | null)[] = [...TEAMS, null];
+    return order
+      .map(t => [t, numberOptions.filter(c => (c.team ?? null) === t)] as const)
+      .filter(([, chans]) => chans.length > 0);
+  })();
   const waCount = inView.filter(c => onPlatform(c, "whatsapp")).length;
   const igCount = inView.filter(c => onPlatform(c, "instagram")).length;
   const fbCount = inView.filter(c => onPlatform(c, "messenger")).length;
@@ -1914,13 +1947,38 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
             ))}
           </div>
           )}
-          {/* Which specific number/account/Page — appears once a platform with
-              2+ connected channels is selected ("which number is this on?"). */}
-          {platformChannels.length > 1 && (
-            <select className={`${inp} w-full !py-1.5 text-xs`} value={channelFilter ?? ""} onChange={e => setChannelFilter(e.target.value || null)}
-              title={platform === "instagram" ? "Filter by Instagram account" : platform === "messenger" ? "Filter by Facebook Page" : platform === "webchat" ? "Filter by web-chat site" : "Filter by WhatsApp number"}>
-              <option value="">{platform === "instagram" ? "All accounts" : platform === "messenger" ? "All Pages" : platform === "webchat" ? "All sites" : "All numbers"}</option>
-              {platformChannels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          {/* Which specific number/account/Page. Previously this only appeared
+              once a platform was selected, so there was no way to jump straight
+              to one number from the "All" view — the thing you actually want
+              when marketing, sales and ops share an inbox. Now it is always
+              available, and grouped by team so the funnel phases are visible. */}
+          {numberOptions.length > 1 && (
+            <select className={`${inp} w-full !py-1.5 text-xs`} value={channelFilter ?? ""} onChange={e => { setChannelFilter(e.target.value || null); setSelected(null); }}
+              title="Show only the chats that arrived on one number, account or Page">
+              <option value="">{platform === "instagram" ? "All accounts" : platform === "messenger" ? "All Pages" : platform === "webchat" ? "All sites" : platform === "whatsapp" ? "All numbers" : "All numbers & accounts"}</option>
+              {numberGroups.map(([team, chans]) => (
+                <optgroup key={team ?? "unassigned"} label={team ? TEAM_LABELS[team] : "No team assigned"}>
+                  {chans.map(c => <option key={c.id} value={c.id}>{c.name}{platform === "all" ? ` · ${channelShort((c.kind ?? "whatsapp") as Platform)}` : ""}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          )}
+          {/* A pinned member's inbox is a subset by design. Saying so stops it
+              reading as missing data — the failure mode this whole split risks. */}
+          {scopedTeam && (
+            <p className="text-[11px] text-blue-700 bg-blue-50 rounded-control px-2.5 py-1.5">
+              Showing the <b>{TEAM_SHORT[scopedTeam]}</b> team&apos;s numbers only. Other teams&apos; chats are handled in their own inbox.
+            </p>
+          )}
+          {/* Pipeline stage — the "where is this lead" axis, next to the "which
+              number" one. Stages come from the Pipeline tab, so this needs no
+              configuration of its own. */}
+          {stageNames.length > 0 && (
+            <select className={`${inp} w-full !py-1.5 text-xs`} value={stageFilter} onChange={e => { setStageFilter(e.target.value); setSelected(null); }}
+              title="Show only leads sitting at one pipeline stage">
+              <option value="">All stages</option>
+              {stageNames.map(n => <option key={n} value={n}>Stage: {n}</option>)}
+              <option value="__none">No stage set</option>
             </select>
           )}
           <div className="flex gap-1 flex-wrap">
@@ -1956,6 +2014,11 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                   {c.needsReply && <span className="w-2 h-2 rounded-full bg-brand-500" title="awaiting reply" />}
                   {c.status === "escalated" && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-50 text-red-600">ESCALATED</span>}
                   {!c.botEnabled && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-canvas text-ink-400">BOT OFF</span>}
+                  {stages[c.phone] && (
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full"
+                      style={{ backgroundColor: `${stages[c.phone].color ?? "#64748b"}1a`, color: stages[c.phone].color ?? "#64748b" }}
+                      title={`Pipeline stage: ${stages[c.phone].name}`}>{stages[c.phone].name.toUpperCase()}</span>
+                  )}
                   {c.assignedTo && <span className="text-[9px] font-bold text-brand-700 truncate">@{c.assignedTo}</span>}
                 </div>
               </div>
@@ -8239,14 +8302,14 @@ type WelcomeS = { enabled: boolean; text: string };
 type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
 
 // ── Team members + activity log ──
-type TeamUserRow = { id: string; email: string; name: string; title: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null };
+type TeamUserRow = { id: string; email: string; name: string; title: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null; team?: Team | null };
 
 function TeamManager() {
   const ask = useConfirm();
   const [users, setUsers] = useState<TeamUserRow[]>([]);
   const [owner, setOwner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: "admin" | "member"; password: string; active: boolean } | null>(null);
+  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: "admin" | "member"; password: string; active: boolean; team: "" | Team } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -8285,7 +8348,7 @@ function TeamManager() {
           <p className="text-xs font-bold text-slate-400 uppercase">Team members</p>
           <p className="text-xs text-slate-500 mt-0.5">Everyone gets their own login. Admins can manage numbers, team, and settings; members get everything else (inbox, broadcasts, flows…). All actions are recorded in the activity log.</p>
         </div>
-        <button onClick={() => { setForm({ email: "", name: "", title: "", role: "member", password: "", active: true }); setMsg(null); }}
+        <button onClick={() => { setForm({ email: "", name: "", title: "", role: "member", password: "", active: true, team: "" }); setMsg(null); }}
           className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add member</button>
       </div>
 
@@ -8310,10 +8373,14 @@ function TeamManager() {
             <p className="text-sm font-semibold text-ink-900 truncate">
               {u.name || u.email} <span className={`text-[10px] font-bold ${u.role === "admin" ? "text-brand-700" : "text-ink-400"}`}>· {u.role.toUpperCase()}</span>
               {!u.active && <span className="text-[10px] font-bold text-red-500"> · DISABLED</span>}
+              {u.team && <span className="text-[10px] font-bold text-blue-600"> · {TEAM_SHORT[u.team].toUpperCase()}</span>}
+              {/* An unassigned MEMBER sees every number. Admins see everything by
+                  design, so only flag the case that is probably an oversight. */}
+              {!u.team && u.role === "member" && <span className="text-[10px] font-bold text-amber-600" title="This member has no team, so they see every number's chats. Assign a team to scope their inbox."> · ALL NUMBERS</span>}
             </p>
             <p className="text-[11px] text-ink-400 truncate">{u.title ? `${u.title} · ` : ""}{u.email}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
           </div>
-          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, title: u.title ?? "", role: u.role, password: "", active: u.active }); setMsg(null); }}
+          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, title: u.title ?? "", role: u.role, password: "", active: u.active, team: u.team ?? "" }); setMsg(null); }}
             className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
           <button onClick={() => remove(u)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
         </div>
@@ -8330,7 +8397,17 @@ function TeamManager() {
               <option value="admin">Admin — everything incl. numbers & team</option>
             </select>
             <input className={inp} type="password" placeholder={form.id ? "New password (blank = keep current)" : "Password"} value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
+            <select className={inp} value={form.team} onChange={e => setForm({ ...form, team: e.target.value as "" | Team })} title="Pin this person to one team. Their Live Chat then shows only the numbers assigned to that team.">
+              <option value="">Team: all numbers (no restriction)</option>
+              {TEAMS.map(t => <option key={t} value={t}>Team: {TEAM_LABELS[t]}</option>)}
+            </select>
           </div>
+          {form.role === "admin" && form.team && (
+            <p className="text-[11px] text-amber-700 bg-amber-50 rounded-control px-3 py-2">Admins always see every number — the team above will be saved but won&apos;t restrict this person. Change the role to <b>Member</b> for the scope to apply.</p>
+          )}
+          {form.role === "member" && !form.team && (
+            <p className="text-[11px] text-ink-400">No team means this member sees <b>every</b> number&apos;s chats. Pick a team to give them their own inbox.</p>
+          )}
           <div className="flex items-center gap-3">
             <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
             <div className="flex-1" />
@@ -8405,7 +8482,7 @@ function ActivityLog() {
 }
 
 // ── WhatsApp numbers (multi-WABA channels) ──
-const EMPTY_CHANNEL = { id: undefined as string | undefined, name: "", phoneId: "", wabaId: "", token: "", appId: "", agentId: "", kbTag: "", crmSource: "", mode: "full" as "full" | "manual", active: true, isDefault: false };
+const EMPTY_CHANNEL = { id: undefined as string | undefined, name: "", phoneId: "", wabaId: "", token: "", appId: "", agentId: "", kbTag: "", crmSource: "", team: "" as "" | Team, mode: "full" as "full" | "manual", active: true, isDefault: false };
 
 // Distinct KB topic tags for the per-channel knowledge picker — same client-side
 // derivation the flow editor uses (tags live on kb_documents, no dedicated API).
@@ -8464,7 +8541,7 @@ function ChannelsManager() {
     try {
       const res = await fetch("/api/admin/channels", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, agentId: form.agentId || null, kbTag: form.kbTag || null, crmSource: form.crmSource?.trim() || null, appId: form.appId || null }),
+        body: JSON.stringify({ ...form, agentId: form.agentId || null, kbTag: form.kbTag || null, crmSource: form.crmSource?.trim() || null, team: form.team || null, appId: form.appId || null }),
       });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Save failed");
@@ -8556,11 +8633,11 @@ function ChannelsManager() {
           <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
-            <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}</p>
+            <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}{c.team ? ` · ${TEAM_SHORT[c.team]}` : ""}</p>
           </div>
           <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
             className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>
-          <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault }); setMsg(null); setProfileFor(null); }}
+          <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", team: c.team ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault }); setMsg(null); setProfileFor(null); }}
             className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
           <button onClick={() => remove(c.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
         </div>
@@ -8586,6 +8663,13 @@ function ChannelsManager() {
           <div>
             <input className={`${inp} w-full`} placeholder="CRM lead source for this number (e.g. ppc-whatsapp) — optional" value={form.crmSource} onChange={e => setForm({ ...form, crmSource: e.target.value })} title="New CRM leads that first message THIS number are created with this Source, so you can tell which number/campaign a lead came from. Leave blank for the generic 'WhatsApp'. A tracked-link [ref:] source, if present, takes precedence." />
             <p className="text-[11px] text-ink-400 mt-1">New leads that arrive on this number land in LeadSquared under this <b>Source</b> — so a lead from your PPC number vs another is instantly distinguishable. Blank = <span className="font-mono">WhatsApp</span>.</p>
+          </div>
+          <div>
+            <select className={`${inp} w-full`} value={form.team} onChange={e => setForm({ ...form, team: e.target.value as "" | Team })} title="Which team works this number. A member pinned to a team sees only their own numbers in Live Chat.">
+              <option value="">Team: unassigned — visible to everyone</option>
+              {TEAMS.map(t => <option key={t} value={t}>Team: {TEAM_LABELS[t]}</option>)}
+            </select>
+            <p className="text-[11px] text-ink-400 mt-1">Which phase of the funnel this number serves. Members pinned to a team see <b>only</b> their team&apos;s numbers in Live Chat, so marketing, sales and ops stop sharing one inbox. Leave unassigned and everyone sees it.</p>
           </div>
           <div className="flex items-center gap-3 flex-wrap">
             <select className={inp} value={form.agentId} onChange={e => setForm({ ...form, agentId: e.target.value })} title="Default AI persona for this number">

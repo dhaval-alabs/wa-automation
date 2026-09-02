@@ -156,3 +156,34 @@ export async function applyStageEffects(contactId: string, stageId: string): Pro
     if (leadId) await updateLeadStage(leadId, stage.lsqStage).catch(() => {});
   }
 }
+
+// ── Stage lookup for the inbox ────────────────────────────────────────────────
+// Live Chat shows a stage chip on every conversation row, so it needs the stage
+// for up to 150 phones at once. Deliberately ONE batched query per call rather
+// than a lookup per conversation: the inbox polls every 10 seconds, and 150
+// round-trips on that cadence would dominate the page's database traffic.
+//
+// Returns a phone → {name, color} map. Phones with no contact row (every
+// Instagram/Messenger thread, which is keyed by IGSID) or no stage are simply
+// absent, and the caller renders no chip.
+export async function stagesByPhone(phones: string[]): Promise<Record<string, { name: string; color: string | null; isWon: boolean; isLost: boolean }>> {
+  const unique = [...new Set(phones.filter(Boolean))];
+  if (unique.length === 0) return {};
+  const out: Record<string, { name: string; color: string | null; isWon: boolean; isLost: boolean }> = {};
+  try {
+    const [{ data: rows }, stages] = await Promise.all([
+      db().from("contacts").select("phone, pipeline_stage_id").in("phone", unique).not("pipeline_stage_id", "is", null),
+      listStages(),
+    ]);
+    const byId = new Map(stages.map(s => [s.id, s]));
+    for (const r of rows ?? []) {
+      const s = byId.get((r as { pipeline_stage_id: string }).pipeline_stage_id);
+      if (s) out[(r as { phone: string }).phone] = { name: s.name, color: s.color, isWon: s.isWon, isLost: s.isLost };
+    }
+  } catch {
+    // Pipeline tables not migrated, or the column is missing — the inbox must
+    // still render, just without stage chips.
+    return {};
+  }
+  return out;
+}
