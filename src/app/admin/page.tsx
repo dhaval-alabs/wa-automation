@@ -65,6 +65,19 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
     ],
   },
 ];
+// What a MEMBER's portal shows. Counsellors and ops staff work conversations;
+// they do not configure the platform, so the whole Features group, the channel
+// setup tabs (Meta Ads / Instagram / Facebook / Web Chat) and General are
+// admin-only. Admins see everything.
+//
+// One flat set rather than per-team lists: today marketing, sales and ops all
+// need the same seven screens and differ only in WHICH NUMBERS they see, which
+// is handled by team scoping (0073). If a team ever needs its own set, make
+// this a Record<Team, ...> and key off user.team.
+const MEMBER_TABS: ReadonlySet<Tab> = new Set<Tab>([
+  "home", "livechat", "broadcast", "contacts", "pipeline", "campaigns", "analytics",
+]);
+
 const TAB_TITLES: Record<Tab, string> = {
   home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
@@ -82,6 +95,17 @@ export default function Admin() {
   const clearChatIntent = useCallback(() => setChatIntent(null), []);
   const [me, setMe] = useState<{ email: string; name: string; role: string } | null>(null);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setMe(d.user ?? null)).catch(() => {}); }, []);
+
+  // Restricted until proven otherwise. While /me is in flight the role is
+  // unknown, and the two guesses are not symmetric: guessing "admin" would
+  // flash the full admin nav at a member — and let them click it — whereas
+  // guessing "member" only means an admin sees the nav expand a moment later.
+  const isAdmin = me?.role === "admin";
+  const canOpen = useCallback((t: Tab) => isAdmin || MEMBER_TABS.has(t), [isAdmin]);
+  const navGroups = isAdmin
+    ? NAV_GROUPS
+    : NAV_GROUPS.map(g => ({ ...g, items: g.items.filter(n => MEMBER_TABS.has(n.key)) }))
+                .filter(g => g.items.length > 0);
 
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
@@ -105,7 +129,7 @@ export default function Admin() {
 
         {/* Grouped nav */}
         <nav className="flex-1 px-3 py-2 overflow-y-auto">
-          {NAV_GROUPS.map(g => (
+          {navGroups.map(g => (
             <div key={g.group} className="mb-4">
               <p className="px-3 mb-1.5 text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">{g.group}</p>
               <div className="space-y-0.5">
@@ -158,6 +182,16 @@ export default function Admin() {
         </header>
 
         <main className="flex-1 p-6 overflow-x-hidden">
+          {/* One guard for every route into a tab — goTo, the topbar button, and
+              anything added later. Hiding the nav item is presentation; this is
+              what actually stops a member rendering an admin screen. */}
+          {!canOpen(tab) ? (
+            <div className="bg-white rounded-card border border-line p-8 text-center">
+              <p className="text-sm font-semibold text-ink-900">{TAB_TITLES[tab]} isn&apos;t part of your portal</p>
+              <p className="text-xs text-ink-400 mt-1.5 max-w-md mx-auto">This screen is managed by an admin. Your portal covers Live Chat, broadcasts, contacts, the sales pipeline, history and analytics.</p>
+              <button onClick={() => goTo("home")} className="mt-4 px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold">Back to Home</button>
+            </div>
+          ) : (<>
           {tab === "home" && <HomeTab goTo={goTo} />}
           {tab === "livechat" && <LiveChatTab goTo={goTo} intent={chatIntent} clearIntent={clearChatIntent} />}
           {tab === "broadcast" && <BroadcastTab goTo={goTo} />}
@@ -180,6 +214,7 @@ export default function Admin() {
           {tab === "campaigns" && <CampaignsTab goTo={goTo} />}
           {tab === "optouts" && <OptoutsTab />}
           {tab === "settings" && <SettingsTab goTo={goTo} />}
+          </>)}
         </main>
       </div>
     </div>
