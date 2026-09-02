@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   syncDead: 0,
   heldSessions: 0,
   flushHealth: null as Record<string, unknown> | null,
+  // The oldest HELD row (0074): the durable copy of why a session is stuck.
+  oldestHeld: null as { last_error?: string | null; created_at?: string } | null,
   lastUpdate: null as Record<string, unknown> | null,
   lastFilter: "",
   updateShouldFail: false,
@@ -37,6 +39,8 @@ vi.mock("../supabase", () => ({
         },
         eq: () => b,
         gt: () => b,
+        order: () => b,
+        limit: () => Promise.resolve({ data: h.oldestHeld ? [h.oldestHeld] : [], error: null }),
         update: (patch: Record<string, unknown>) => {
           h.lastUpdate = patch;
           const u: Record<string, unknown> = {
@@ -67,7 +71,7 @@ beforeEach(() => {
     process.env.LSQ_ACCESS_KEY = "a"; process.env.LSQ_SECRET_KEY = "b";
     process.env.LSQ_API_HOST = "https://api.example.com"; process.env.LSQ_ACTIVITY_CODE = "210";
   }
-  h.syncPending = 0; h.syncDead = 0; h.heldSessions = 0; h.flushHealth = null;
+  h.syncPending = 0; h.syncDead = 0; h.heldSessions = 0; h.flushHealth = null; h.oldestHeld = null;
   h.lastUpdate = null; h.lastFilter = ""; h.updateShouldFail = false;
 });
 
@@ -186,5 +190,60 @@ describe("releasing held conversations after the CRM is fixed", () => {
     h.updateShouldFail = true;
     const { retryHeldCrmSessions } = await import("../leadsquared");
     await expect(retryHeldCrmSessions()).resolves.toEqual({ released: 0 });
+  });
+});
+
+// ── The 2 Sep shape: rows stuck for a week, error string blanked ──────────────
+//
+// wa_crm_session recorded `attempts` but not WHY, and the only copy of the
+// reason lived in crm_session_flush_health.lastError — a single row rewritten by
+// every flush tick that had work. So one successful push for a fresh lead wiped
+// the explanation for nine sessions held since 26 Aug (activity type 210 had
+// been deactivated), and both health surfaces then reported no failure.
+//
+// Observed live: the Settings panel showed "timeline pushes are FAILING — 9
+// conversation(s) buffered", and a minute later lastError was "" with the same
+// nine rows still stuck. It flapped on whether the latest tick happened to
+// include a held row or a working one.
+describe("held rows whose error string has been wiped", () => {
+  it("still reports FAILING when the hold is old, even with no error anywhere", async () => {
+    const { crmPushHealth: health } = await import("../leadsquared");
+    h.heldSessions = 9;
+    h.flushHealth = { flushed: 1, deferred: 0, lastError: "", lastOkAt: "2026-09-02T13:03:15Z" };
+    h.oldestHeld = { last_error: null, created_at: "2026-08-26T09:00:00Z" };
+    const r = await health();
+    expect(r.state).toBe("failing");          // NOT "syncing — retrying automatically"
+    expect(r.held).toBe(9);
+    expect(r.detail).toContain("2026-08-26");
+  });
+
+  it("prefers the per-row reason over the per-tick one", async () => {
+    const { crmPushHealth: health } = await import("../leadsquared");
+    h.heldSessions = 4;
+    h.flushHealth = { lastError: "", lastOkAt: null };
+    h.oldestHeld = { last_error: "HTTP 500 (event 210): MXInvalidActivityException", created_at: "2026-08-26T09:00:00Z" };
+    const r = await health();
+    expect(r.state).toBe("failing");
+    expect(r.detail).toContain("MXInvalidActivityException");
+    expect(r.detail).toContain("210");        // names the activity code a person must fix
+  });
+
+  it("falls back to the per-tick error when the row has none (pre-0074)", async () => {
+    const { crmPushHealth: health } = await import("../leadsquared");
+    h.heldSessions = 2;
+    h.flushHealth = { lastError: "Invalid event code", lastOkAt: null };
+    h.oldestHeld = null;
+    expect((await health()).detail).toContain("Invalid event code");
+  });
+
+  it("leaves a genuinely FRESH hold as a backlog, not a failure", async () => {
+    // The backoff ramp is 5/15/60m. A hold inside that window really is
+    // retrying on its own, and calling it a failure would cry wolf on every
+    // transient LeadSquared blip.
+    const { crmPushHealth: health } = await import("../leadsquared");
+    h.heldSessions = 3;
+    h.flushHealth = { lastError: "", lastOkAt: "2026-09-02T13:00:00Z" };
+    h.oldestHeld = { last_error: null, created_at: new Date(Date.now() - 5 * 60_000).toISOString() };
+    expect((await health()).state).toBe("syncing");
   });
 });

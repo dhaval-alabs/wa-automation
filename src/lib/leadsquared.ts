@@ -804,7 +804,23 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
       const backoffMin = SESSION_BACKOFF_MIN[tier];
       const nextAt = new Date(Date.now() + backoffMin * 60_000).toISOString();
       console.error(`[leadsquared] session flush held (attempt ${attempts}, retrying in ${backoffMin}m): ${r.error}`);
-      await db().from("wa_crm_session").update({ attempts, last_message_at: nextAt }).eq("id", row.id).eq("last_message_at", lease);
+      // Persist the reason ON THE ROW (0074). It used to live only in the
+      // per-tick health record, which any successful flush overwrote — so the
+      // explanation for a permanently-stuck row vanished the moment an
+      // unrelated lead pushed fine.
+      const holdRow: Record<string, unknown> = {
+        attempts, last_message_at: nextAt,
+        last_error: (r.error ?? "unknown error").slice(0, 500),
+        last_attempt_at: new Date().toISOString(),
+      };
+      let heldUpd = await db().from("wa_crm_session").update(holdRow).eq("id", row.id).eq("last_message_at", lease);
+      if (heldUpd.error && (heldUpd.error.code === "42703" || heldUpd.error.code === "PGRST204")) {
+        // 0074 not applied yet — the hold itself must still happen, or the row
+        // keeps its lease timestamp and never becomes due again.
+        delete holdRow.last_error; delete holdRow.last_attempt_at;
+        heldUpd = await db().from("wa_crm_session").update(holdRow).eq("id", row.id).eq("last_message_at", lease);
+      }
+      if (heldUpd.error) console.error(`[leadsquared] could not record the hold for row ${row.id}: ${heldUpd.error.message}`);
       lastError = r.error ?? "unknown error";
       deferred++;
     }
@@ -874,8 +890,16 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
   // A held conversation WITH an error behind it means LeadSquared is rejecting
   // writes; dead rows mean pushes were abandoned. Either is a real failure a
   // person has to act on, so they outrank a mere backlog.
-  if ((held > 0 && lastError) || dead > 0) {
-    const why = lastError || `${dead} push${dead === 1 ? "" : "es"} gave up after repeated failures`;
+  // A row still held after an hour has already been through the gentle backoff
+  // ramp (5/15/60m), so it is not "retrying automatically" in any useful sense —
+  // it is stuck. Treating it as a mere backlog is how a dead write path reported
+  // "syncing" while nothing moved for a week.
+  const STUCK_MS = 60 * 60_000;
+  const stuck = !!session.heldSince && Date.now() - new Date(session.heldSince).getTime() > STUCK_MS;
+  if ((held > 0 && (lastError || stuck)) || dead > 0) {
+    const why = lastError
+      || (dead > 0 ? `${dead} push${dead === 1 ? "" : "es"} gave up after repeated failures` : "")
+      || `${held} conversation(s) held since ${session.heldSince?.slice(0, 10)} with no reason recorded — apply 0074_crm_session_last_error.sql`;
     return { configured: true, state: "failing", pending, dead, held, lastOkAt, lastError,
              detail: `Not reaching LeadSquared — ${why}` };
   }
@@ -987,15 +1011,36 @@ async function lastSuccessfulPushAt(): Promise<string | null> {
 }
 
 // How many buffered sessions are stuck, and why — for the health sweep / setup page.
-export async function crmSessionStats(): Promise<{ held: number; lastError: string }> {
+export async function crmSessionStats(): Promise<{ held: number; lastError: string; heldSince: string | null }> {
+  let held = 0;
+  // Per-row reason (0074) — the DURABLE copy. Read in its own try so a missing
+  // column, or anything else going wrong here, degrades to the settings row
+  // below instead of losing the error entirely.
+  let rowError = "", heldSince: string | null = null;
+  try {
+    const { data } = await db().from("wa_crm_session")
+      .select("last_error, created_at").gt("attempts", 0)
+      .order("created_at", { ascending: true }).limit(1);
+    const oldest = (data ?? [])[0] as { last_error?: string | null; created_at?: string } | undefined;
+    rowError = oldest?.last_error ?? "";
+    heldSince = oldest?.created_at ?? null;
+  } catch { /* pre-0074, or an unavailable table — fall through */ }
+
+  // Count, plus the per-tick error as a FALLBACK only. That settings row is
+  // rewritten by every flush tick that had work, so one successful push for a
+  // fresh lead blanks it — which is how nine permanently-unsent conversations
+  // read as healthy. The row copy above outranks it.
+  let tickError = "";
   try {
     const [{ count }, { data }] = await Promise.all([
       db().from("wa_crm_session").select("id", { count: "exact", head: true }).gt("attempts", 0),
       db().from("wa_settings").select("value").eq("key", "crm_session_flush_health").maybeSingle(),
     ]);
-    const v = (data?.value ?? {}) as { lastError?: string };
-    return { held: count ?? 0, lastError: v.lastError ?? "" };
-  } catch { return { held: 0, lastError: "" }; }
+    held = count ?? 0;
+    tickError = ((data?.value ?? {}) as { lastError?: string }).lastError ?? "";
+  } catch { return { held, lastError: rowError, heldSince }; }
+
+  return { held, lastError: rowError || tickError, heldSince };
 }
 
 // Queue health for the setup/health surfaces: how much is waiting / dead.
@@ -1026,9 +1071,17 @@ export async function lsqHealthCheck(): Promise<{ ok: boolean; detail: string }>
       // lookups while rejecting every activity Create (e.g. the custom activity
       // type was deactivated, so the event code no longer resolves) — this probe
       // reported "Connected" for a full day while nothing reached the timeline.
-      const { held, lastError } = await crmSessionStats();
-      if (held > 0 && lastError) {
-        return { ok: false, detail: `Connected, but timeline pushes are FAILING — ${held} conversation(s) buffered and unsent. LeadSquared says: ${lastError}` };
+      // Held rows alone are the failure signal. Requiring a non-empty error too
+      // made this check flap: the error string came from the last flush tick, so
+      // it was blank whenever the most recent tick happened to succeed, and the
+      // panel then showed OK with nine conversations still unsent.
+      const { held, lastError, heldSince } = await crmSessionStats();
+      if (held > 0) {
+        const since = heldSince ? ` since ${heldSince.slice(0, 10)}` : "";
+        const why = lastError
+          ? ` LeadSquared says: ${lastError}`
+          : " No error recorded yet — apply migration 0074_crm_session_last_error.sql to capture the reason, or check the cron logs.";
+        return { ok: false, detail: `Connected for reads, but timeline pushes are FAILING — ${held} conversation(s) buffered and unsent${since}.${why}` };
       }
       return { ok: true, detail: "Connected — timeline sync active." };
     }
