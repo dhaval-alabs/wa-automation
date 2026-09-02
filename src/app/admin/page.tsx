@@ -8496,10 +8496,16 @@ async function fetchKbTags(): Promise<string[]> {
 function ChannelsManager() {
   const ask = useConfirm();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
-  // Whether the team split has been started at all. Used to flag the numbers
-  // still missing a team — silent on a fresh install, actionable once assigning
-  // has begun.
-  const anyTeamAssigned = channels.some(c => !!c.team);
+  // WhatsApp numbers grouped by team, teams in funnel order and unassigned
+  // last. Empty sections are dropped so a workspace that never uses `api`
+  // doesn't carry a permanently empty heading.
+  const waGroups = (() => {
+    const wa = channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp");
+    const order: (Team | null)[] = [...TEAMS, null];
+    return order
+      .map(t => [t, wa.filter(c => (c.team ?? null) === t)] as const)
+      .filter(([, chans]) => chans.length > 0);
+  })();
   const [envMode, setEnvMode] = useState(false);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
   const [kbTags, setKbTags] = useState<string[]>([]);
@@ -8632,20 +8638,36 @@ function ChannelsManager() {
 
       {envMode && <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Currently running on the <code className="font-mono">META_WA_*</code> env credentials. Use <b>Manage in portal</b> above to edit your primary number here (token, WABA, AI persona) without redeploying. Adding numbers switches inbound routing to per-number.</p>}
 
-      {channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp").map(c => (
-        <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
-          <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{c.team && <span className="text-[10px] font-bold text-blue-600" title={`${TEAM_LABELS[c.team]} — only members on this team see this number's chats`}> · {TEAM_SHORT[c.team].toUpperCase()}</span>}{/* Only once SOME number has a team: on a fresh install every number is
-                unassigned and flagging all of them says nothing. Once the split
-                has started, the ones still missing a team are the actionable list. */}{!c.team && anyTeamAssigned && <span className="text-[10px] font-bold text-amber-600" title="No team — every member can see this number's chats. Edit it to assign one."> · NO TEAM</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
-            <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}</p>
+      {/* Grouped by team, not one flat list. Marketing, sales and ops each own
+          different numbers, and the point of the split is being able to SEE
+          which is which without opening six edit forms. Unassigned numbers get
+          their own section at the bottom so the remaining work is obvious. */}
+      {waGroups.map(([team, chans]) => (
+        <div key={team ?? "unassigned"} className="space-y-2">
+          <div className="flex items-center gap-2 pt-1">
+            <p className={`text-[11px] font-bold uppercase tracking-wide ${team ? "text-ink-600" : "text-amber-700"}`}>
+              {team ? TEAM_LABELS[team] : "Not assigned to a team"}
+            </p>
+            <span className="text-[10px] font-bold text-ink-400 bg-canvas rounded-full px-1.5 py-0.5">{chans.length}</span>
+            <div className="flex-1 h-px bg-line" />
           </div>
-          <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
-            className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>
-          <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", team: c.team ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault }); setMsg(null); setProfileFor(null); }}
-            className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
-          <button onClick={() => remove(c.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+          {!team && (
+            <p className="text-[11px] text-ink-400">Every member can see these numbers&apos; chats. Open <b>Edit</b> on a number and set its <b>Team</b> to move it into a section above.</p>
+          )}
+          {chans.map(c => (
+            <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
+              <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
+                <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}</p>
+              </div>
+              <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
+                className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>
+              <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", team: c.team ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault }); setMsg(null); setProfileFor(null); }}
+                className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
+              <button onClick={() => remove(c.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+            </div>
+          ))}
         </div>
       ))}
 
