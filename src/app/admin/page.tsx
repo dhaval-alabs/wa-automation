@@ -8496,6 +8496,10 @@ async function fetchKbTags(): Promise<string[]> {
 function ChannelsManager() {
   const ask = useConfirm();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
+  // Whether the team split has been started at all. Used to flag the numbers
+  // still missing a team — silent on a fresh install, actionable once assigning
+  // has begun.
+  const anyTeamAssigned = channels.some(c => !!c.team);
   const [envMode, setEnvMode] = useState(false);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
   const [kbTags, setKbTags] = useState<string[]>([]);
@@ -8632,8 +8636,10 @@ function ChannelsManager() {
         <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
           <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
-            <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}{c.team ? ` · ${TEAM_SHORT[c.team]}` : ""}</p>
+            <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{c.team && <span className="text-[10px] font-bold text-blue-600" title={`${TEAM_LABELS[c.team]} — only members on this team see this number's chats`}> · {TEAM_SHORT[c.team].toUpperCase()}</span>}{/* Only once SOME number has a team: on a fresh install every number is
+                unassigned and flagging all of them says nothing. Once the split
+                has started, the ones still missing a team are the actionable list. */}{!c.team && anyTeamAssigned && <span className="text-[10px] font-bold text-amber-600" title="No team — every member can see this number's chats. Edit it to assign one."> · NO TEAM</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
+            <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}</p>
           </div>
           <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
             className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>
