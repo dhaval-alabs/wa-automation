@@ -247,3 +247,4 @@ describe("held rows whose error string has been wiped", () => {
     expect((await health()).state).toBe("syncing");
   });
 });
+

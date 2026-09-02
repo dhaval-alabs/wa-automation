@@ -772,7 +772,7 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
       .select("*").lte("last_message_at", cutoff).order("last_message_at").limit(limit);
     if (error) throw error;
 
-    for (const row of (data ?? []) as { id: string; lead_id: string; lines: string[]; attempts: number; last_message_at: string }[]) {
+    for (const row of (data ?? []) as { id: string; lead_id: string; phone: string; lines: string[]; attempts: number; last_message_at: string }[]) {
       if (deadlineAt && Date.now() > deadlineAt) break;
       const lease = new Date(Date.now() + 5 * 60_000).toISOString();
       const claim = await db().from("wa_crm_session")
@@ -782,7 +782,33 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
 
       let note = row.lines.join("\n");
       if (note.length > SESSION_NOTE_CAP) note = "…[earlier messages truncated]…\n" + note.slice(-SESSION_NOTE_CAP);
-      const r = await postActivity(row.lead_id, note);
+      let r = await postActivity(row.lead_id, note);
+
+      // A PERMANENT rejection is usually a dead RelatedProspectId, not a bad
+      // note. lead_id is captured when the FIRST message of a session arrives
+      // and reused at flush time, which can be hours later — and LeadSquared
+      // merges duplicate leads (their Meta lead-form integration creates a
+      // second lead for the same phone, so the same person exists twice). A
+      // merge keeps one ProspectID and discards the other, and if ours was the
+      // discarded one every push for that session fails forever.
+      //
+      // Observed 2 Sep: nine sessions held since 26 Aug, and ALL NINE stored a
+      // ProspectID that no longer matched what LeadSquared returned for the
+      // same phone. Re-resolve and retry ONCE. Only on the non-retriable path,
+      // so the happy case still costs no extra LeadSquared call.
+      if (!r.ok && !r.retriable) {
+        const fresh = await getLeadIdByPhone(row.phone);
+        if (fresh && fresh !== row.lead_id) {
+          console.warn(`[leadsquared] stale lead id for ${row.phone.slice(-4)} — LSQ now resolves it to a different lead; retrying`);
+          const retry = await postActivity(fresh, note);
+          if (retry.ok) {
+            // Persist it so the next line of this conversation, and any other
+            // session for the same lead, stops using the dead id.
+            await db().from("wa_crm_session").update({ lead_id: fresh }).eq("id", row.id).then(() => {}, () => {});
+            r = retry;
+          }
+        }
+      }
 
       if (r.ok) {
         const del = await db().from("wa_crm_session").delete().eq("id", row.id).eq("last_message_at", lease);
