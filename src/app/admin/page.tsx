@@ -9,11 +9,12 @@ import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { TEAMS, TEAM_LABELS, TEAM_SHORT, type Team } from "@/lib/teams";
+import { canOpenTab, tabsForMember, type Tab } from "@/lib/portal-tabs";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 
-type Tab = "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat" | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub" | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns" | "optouts" | "settings";
+
 
 // A deep-link "intent" carried alongside a tab switch, so Home stat cards, the
 // Sales Pipeline, and Contacts can open Live Chat already focused on a specific
@@ -65,19 +66,6 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
     ],
   },
 ];
-// What a MEMBER's portal shows. Counsellors and ops staff work conversations;
-// they do not configure the platform, so the whole Features group, the channel
-// setup tabs (Meta Ads / Instagram / Facebook / Web Chat) and General are
-// admin-only. Admins see everything.
-//
-// One flat set rather than per-team lists: today marketing, sales and ops all
-// need the same seven screens and differ only in WHICH NUMBERS they see, which
-// is handled by team scoping (0073). If a team ever needs its own set, make
-// this a Record<Team, ...> and key off user.team.
-const MEMBER_TABS: ReadonlySet<Tab> = new Set<Tab>([
-  "home", "livechat", "broadcast", "contacts", "pipeline", "campaigns", "analytics",
-]);
-
 const TAB_TITLES: Record<Tab, string> = {
   home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
@@ -93,7 +81,7 @@ export default function Admin() {
   const [chatIntent, setChatIntent] = useState<ChatIntent | null>(null);
   const goTo = useCallback<GoTo>((t, intent) => { setChatIntent(intent ?? null); setTab(t); }, []);
   const clearChatIntent = useCallback(() => setChatIntent(null), []);
-  const [me, setMe] = useState<{ email: string; name: string; role: string } | null>(null);
+  const [me, setMe] = useState<{ email: string; name: string; role: string; team?: Team | null } | null>(null);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setMe(d.user ?? null)).catch(() => {}); }, []);
 
   // Restricted until proven otherwise. While /me is in flight the role is
@@ -101,10 +89,11 @@ export default function Admin() {
   // flash the full admin nav at a member — and let them click it — whereas
   // guessing "member" only means an admin sees the nav expand a moment later.
   const isAdmin = me?.role === "admin";
-  const canOpen = useCallback((t: Tab) => isAdmin || MEMBER_TABS.has(t), [isAdmin]);
+  const allowedTabs = tabsForMember(me?.team);
+  const canOpen = useCallback((t: Tab) => canOpenTab(me, t), [me]);
   const navGroups = isAdmin
     ? NAV_GROUPS
-    : NAV_GROUPS.map(g => ({ ...g, items: g.items.filter(n => MEMBER_TABS.has(n.key)) }))
+    : NAV_GROUPS.map(g => ({ ...g, items: g.items.filter(n => allowedTabs.has(n.key)) }))
                 .filter(g => g.items.length > 0);
 
   async function logout() {
@@ -188,7 +177,7 @@ export default function Admin() {
           {!canOpen(tab) ? (
             <div className="bg-white rounded-card border border-line p-8 text-center">
               <p className="text-sm font-semibold text-ink-900">{TAB_TITLES[tab]} isn&apos;t part of your portal</p>
-              <p className="text-xs text-ink-400 mt-1.5 max-w-md mx-auto">This screen is managed by an admin. Your portal covers Live Chat, broadcasts, contacts, the sales pipeline, history and analytics.</p>
+              <p className="text-xs text-ink-400 mt-1.5 max-w-md mx-auto">This screen is managed by an admin. Your portal covers the screens in the menu on the left.</p>
               <button onClick={() => goTo("home")} className="mt-4 px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold">Back to Home</button>
             </div>
           ) : (<>

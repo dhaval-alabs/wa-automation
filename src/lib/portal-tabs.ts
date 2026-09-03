@@ -1,0 +1,55 @@
+// Which screens a person's portal shows.
+//
+// Members work conversations; they do not configure the platform, so the
+// Features group (knowledge base, flows, sequences, templates…) and General
+// (opt-outs, settings) are admin-only for every team. Admins see everything.
+//
+// Lives here rather than in the admin page so the rule is testable on its own —
+// it is a policy, not markup.
+//
+// NOTE: this governs the PORTAL, not the API. Most /api/admin/* routes are
+// gated to "signed in" by the middleware and never check role, so hiding a tab
+// is presentation plus a render guard, not access control. The chat data itself
+// IS enforced server-side — see teams.ts.
+
+import type { Team } from "./teams";
+
+export type Tab =
+  | "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat"
+  | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub"
+  | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns"
+  | "optouts" | "settings";
+
+// Handling a lead end to end — every member gets these.
+export const BASE_MEMBER_TABS: Tab[] = [
+  "home", "livechat", "broadcast", "contacts", "pipeline", "campaigns", "analytics",
+];
+
+// Sales additionally owns the channels themselves: they run the ads and answer
+// the social inboxes, so Meta Ads, Instagram, Facebook and Web Chat are theirs.
+// Ops services already-converted customers and needs none of that.
+//
+// Marketing, api and unassigned members sit on the base set — that is the
+// absence of a stated requirement, not a considered decision about what they
+// need. Moving a team is one line.
+export const TEAM_TABS: Record<Team, readonly Tab[]> = {
+  marketing: BASE_MEMBER_TABS,
+  sales: [...BASE_MEMBER_TABS, "ads", "instagram", "facebook", "webchat"],
+  ops: BASE_MEMBER_TABS,
+  api: BASE_MEMBER_TABS,
+};
+
+// A member with no team gets the smallest set — the same "restricted until
+// proven otherwise" rule the admin shell uses while the role is still loading.
+export function tabsForMember(team: Team | null | undefined): ReadonlySet<Tab> {
+  return new Set<Tab>((team && TEAM_TABS[team]) || BASE_MEMBER_TABS);
+}
+
+// The single question the shell asks: may this person open this screen?
+export function canOpenTab(
+  user: { role?: string; team?: Team | null } | null | undefined,
+  tab: Tab,
+): boolean {
+  if (user?.role === "admin") return true;
+  return tabsForMember(user?.team).has(tab);
+}
