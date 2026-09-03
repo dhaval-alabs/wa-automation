@@ -4,14 +4,14 @@
 
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { db } from "./supabase";
-import { asTeam, type Team } from "./teams";
+import { asTeam, asRole, type Team, type Role } from "./teams";
 
 export interface TeamUser {
   id: string;
   email: string;
   name: string;
   title: string;             // role/persona label, e.g. "Sales Counsellor"
-  role: "admin" | "member";
+  role: Role;
   active: boolean;
   tokenVersion: number;
   lastLoginAt: string | null;
@@ -26,7 +26,7 @@ function mapUser(r: Record<string, unknown>): TeamUser {
     email: r.email as string,
     name: (r.name as string) ?? "",
     title: (r.title as string) ?? "",
-    role: (r.role as TeamUser["role"]) ?? "member",
+    role: asRole(r.role),
     active: (r.active as boolean) ?? true,
     tokenVersion: (r.token_version as number) ?? 0,
     lastLoginAt: (r.last_login_at as string | null) ?? null,
@@ -39,7 +39,7 @@ function mapUser(r: Record<string, unknown>): TeamUser {
 // Live auth state for a member, read on every request by verifySession so that
 // deactivation and role changes take effect immediately (not at token expiry).
 // Returns null when the user is gone/inactive or the table is missing.
-export interface MemberAuthState { role: "admin" | "member"; tokenVersion: number; team: Team | null }
+export interface MemberAuthState { role: Role; tokenVersion: number; team: Team | null }
 export async function getMemberAuthState(email: string): Promise<MemberAuthState | null> {
   const key = email.trim().toLowerCase();
   const read = async (cols: string) =>
@@ -57,7 +57,7 @@ export async function getMemberAuthState(email: string): Promise<MemberAuthState
     const row = data as Record<string, unknown> | null;
     if (!row || !(row.active as boolean)) return null;
     return {
-      role: (row.role as "admin" | "member") ?? "member",
+      role: asRole(row.role),
       tokenVersion: (row.token_version as number) ?? 0,
       team: asTeam(row.team),
     };
@@ -90,7 +90,12 @@ export async function listUsers(): Promise<TeamUser[]> {
   } catch { return []; }     // table missing → owner-only mode
 }
 
-export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: "admin" | "member"; password?: string; active?: boolean; team?: Team | null; channelId?: string | null }): Promise<TeamUser> {
+export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: Role; password?: string; active?: boolean; team?: Team | null; channelId?: string | null }): Promise<TeamUser> {
+  // A lead is scoped through their team, so a lead without one comes back
+  // UNRESTRICTED from visibleChannelIds — the whole inbox, which is the exact
+  // opposite of what the role means. Refused here as well as by 0076's
+  // constraint, because the constraint may not be applied yet.
+  if (input.role === "lead" && !input.team) throw new Error("A team lead must be pinned to a team — pick one above.");
   const row: Record<string, unknown> = {
     email: input.email.trim().toLowerCase(),
     name: input.name.trim(),
@@ -117,6 +122,12 @@ export async function saveUser(input: { id?: string; email: string; name: string
   if (error && (error.code === "42703" || error.code === "PGRST204") && "team" in row) {
     delete row.team;
     ({ data, error } = await run(row));
+  }
+  // 0076 not applied yet — the old check constraint still says ('admin','member'),
+  // so a lead is rejected by the database. Say that, rather than surfacing a
+  // bare constraint name to whoever is editing the team.
+  if (error && (error.code === "23514" || /role_check|lead_needs_team/i.test(error.message ?? "")) && input.role === "lead") {
+    throw new Error("Team leads need migration 0076_team_lead_role.sql applied first. Until then, save this person as a Member.");
   }
   if (error && /title/i.test(error.message)) {
     // Pre-0015 schema (no title column) — save the rest so nothing blocks.

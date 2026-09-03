@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listUsers, saveUser, deleteUser, logActivity } from "@/lib/team";
-import { asTeam } from "@/lib/teams";
+import { asTeam, asRole } from "@/lib/teams";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export async function GET() {
 // POST — create/update a member. Body: { id?, email, name, role, password?, active?, team?, channelId? }
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { id?: string; email?: string; name?: string; title?: string; role?: "admin" | "member"; password?: string; active?: boolean; team?: string | null; channelId?: string | null };
+  let body: { id?: string; email?: string; name?: string; title?: string; role?: string; password?: string; active?: boolean; team?: string | null; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.email?.trim()) return NextResponse.json({ error: "email required" }, { status: 400 });
   try {
@@ -28,7 +28,7 @@ export async function POST(req: Request) {
       email: body.email,
       name: body.name ?? "",
       title: body.title ?? "",
-      role: body.role === "admin" ? "admin" : "member",
+      role: asRole(body.role),   // anything unrecognised falls to member, never up to admin
       password: body.password,
       active: body.active,
       // Only forwarded when the client actually sent the field, so an older
@@ -39,7 +39,11 @@ export async function POST(req: Request) {
     logActivity(await currentUser(), body.id ? "team.update" : "team.add", `${user.email} (${user.role}${user.team ? ` · ${user.team}` : ""})`);
     return NextResponse.json({ success: true, user });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — is migration 0014_team.sql applied?` }, { status: 500 });
+    // Our own validation messages are already written for the person editing
+    // the team; the schema hint below would only confuse them.
+    const msg = errorMessage(err);
+    if (/must be pinned to a team|migration 0076/i.test(msg)) return NextResponse.json({ error: msg }, { status: 400 });
+    return NextResponse.json({ error: `${msg} — is migration 0014_team.sql applied?` }, { status: 500 });
   }
 }
 

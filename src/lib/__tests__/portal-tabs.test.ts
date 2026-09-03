@@ -13,6 +13,7 @@ import { canOpenTab, tabsForMember, BASE_MEMBER_TABS, TEAM_TABS, type Tab } from
 
 const admin = { role: "admin", team: null };
 const member = (team: string | null) => ({ role: "member", team: team as never });
+const lead = (team: string | null) => ({ role: "lead", team: team as never });
 
 const FEATURES: Tab[] = ["assistant", "flows", "sequences", "catalog", "growth", "handlehub", "aihub", "templates", "forms"];
 const GENERAL: Tab[] = ["optouts", "settings"];
@@ -92,5 +93,54 @@ describe("every team keeps the work of handling a lead", () => {
 
   it("declares a set for every team in TEAM_TABS, so adding a team can't silently blank a portal", () => {
     expect(Object.keys(TEAM_TABS).sort()).toEqual(["api", "marketing", "ops", "sales"]);
+  });
+});
+
+
+// ── Team leads (0076) ────────────────────────────────────────────────────────
+//
+// One extra screen, not a different portal. A lead runs a team; they do not
+// configure the platform, so everything under Features and General stays out of
+// reach — and that is enforced server-side by requireRoleAdmin, not by this list.
+describe("team leads", () => {
+  it("gets their team's screens plus Team Progress", () => {
+    for (const t of ["marketing", "sales", "ops", "api"] as const) {
+      for (const tab of TEAM_TABS[t]) expect(canOpenTab(lead(t), tab)).toBe(true);
+      expect(canOpenTab(lead(t), "team")).toBe(true);
+    }
+  });
+
+  it("still cannot open a single admin screen", () => {
+    for (const t of [...FEATURES, ...GENERAL]) expect(canOpenTab(lead("sales"), t)).toBe(false);
+  });
+
+  it("does not inherit another team's channel screens", () => {
+    // Sales owns the social inboxes; the ops lead is senior on ops, not on sales.
+    for (const t of CHANNELS) expect(canOpenTab(lead("ops"), t)).toBe(false);
+  });
+
+  it("keeps Team Progress away from members", () => {
+    expect(canOpenTab(member("sales"), "team")).toBe(false);
+    expect(canOpenTab(member(null), "team")).toBe(false);
+  });
+
+  it("gives an admin Team Progress too — it is the overall view", () => {
+    expect(canOpenTab(admin, "team")).toBe(true);
+  });
+});
+
+describe("tabsFor", () => {
+  it("returns null for an admin — no restriction, not an empty allow-list", async () => {
+    const { tabsFor } = await import("../portal-tabs");
+    expect(tabsFor(admin)).toBeNull();
+  });
+
+  it("agrees with canOpenTab for every role and tab", async () => {
+    const { tabsFor } = await import("../portal-tabs");
+    const ALL: Tab[] = [...BASE_MEMBER_TABS, ...CHANNELS, ...FEATURES, ...GENERAL, "team"];
+    for (const u of [member("sales"), member("ops"), member(null), lead("sales"), lead("ops")]) {
+      const set = tabsFor(u)!;
+      for (const t of ALL) expect(set.has(t)).toBe(canOpenTab(u, t));
+    }
   });
 });

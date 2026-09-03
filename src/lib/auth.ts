@@ -5,7 +5,7 @@ import { timingSafeEqual } from "crypto";
 import { verifyPassword, getMemberAuthState } from "./team";
 // Type-only, so this does NOT create a runtime import cycle with teams.ts
 // (which imports SessionUser from here, also type-only).
-import type { Team } from "./teams";
+import type { Team, Role } from "./teams";
 
 const COOKIE = "wa_admin_session";
 
@@ -31,7 +31,7 @@ function ownerEpoch(): number {
 export interface SessionUser {
   email: string;
   name: string;
-  role: "admin" | "member";
+  role: Role;
   tokenVersion?: number;   // revocation epoch embedded in the JWT
   // Which team's numbers this person works (0073). Deliberately NOT in the JWT:
   // it is re-read from wa_users on every request alongside role, so moving

@@ -30,6 +30,57 @@ export const TEAM_SHORT: Record<Team, string> = {
   api: "API",
 };
 
+// ── Roles ─────────────────────────────────────────────────────────────────────
+//
+// Three rungs, and the difference between them is scope, not seniority:
+//
+//   admin  — super admin. Every number, every setting. Sees all teams and can
+//            filter between them.
+//   lead   — runs one team. That team's numbers, plus the Team progress view
+//            over them. NOT the platform: settings, numbers, tokens and team
+//            management stay with the super admin (requireRoleAdmin).
+//   member — works that team's numbers.
+//
+// A lead is scoped exactly like a member: visibleChannelIds sends everyone who
+// is not an admin through the team lookup. So a lead with no team would come
+// back unrestricted — the one combination that must not exist. 0076 makes it
+// unrepresentable in the database and the API refuses it too.
+export const ROLES = ["admin", "lead", "member"] as const;
+export type Role = (typeof ROLES)[number];
+
+export const ROLE_LABELS: Record<Role, string> = {
+  admin: "Super admin — every number, every setting",
+  lead: "Team lead — their team's numbers + team progress",
+  member: "Member — their team's inbox, broadcasts, campaigns",
+};
+
+export const ROLE_SHORT: Record<Role, string> = { admin: "Super admin", lead: "Team lead", member: "Member" };
+
+export function isRole(v: unknown): v is Role {
+  return typeof v === "string" && (ROLES as readonly string[]).includes(v);
+}
+
+// Anything unrecognised becomes the LEAST privileged role. A stale client or a
+// hand-written payload must not be able to mint an admin by sending a typo, and
+// "member" is the safe direction to fail in.
+export function asRole(v: unknown): Role {
+  return isRole(v) ? v : "member";
+}
+
+// Sees every team, and may switch between them.
+export function isSuperAdmin(user: { role?: string | null } | null | undefined): boolean {
+  return user?.role === "admin";
+}
+
+// May watch a team's progress: its lead, or a super admin looking at any team.
+export function canWatchTeam(
+  user: { role?: string | null; team?: Team | null } | null | undefined,
+  team: Team,
+): boolean {
+  if (isSuperAdmin(user)) return true;
+  return user?.role === "lead" && user.team === team;
+}
+
 export function isTeam(v: unknown): v is Team {
   return typeof v === "string" && (TEAMS as readonly string[]).includes(v);
 }
@@ -50,7 +101,10 @@ export function asTeam(v: unknown): Team | null {
 // Collapsing the two would hand that member the entire inbox.
 export async function visibleChannelIds(user: SessionUser | null): Promise<string[] | null> {
   if (!user) return [];                    // unauthenticated → nothing
-  if (user.role === "admin") return null;  // owner + admins see every number
+  if (user.role === "admin") return null;  // super admins see every number
+  // Leads and members are scoped identically: a lead runs a team, they do not
+  // see outside it. What a lead gets extra is the Team progress view over these
+  // same numbers, not a wider set of them.
   const team = user.team ?? null;
   if (!team) return null;                  // unassigned member → legacy full access
   const { data } = await db().from("wa_channels").select("id").eq("team", team);

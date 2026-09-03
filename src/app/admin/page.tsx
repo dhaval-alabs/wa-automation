@@ -8,8 +8,8 @@ import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
-import { TEAMS, TEAM_LABELS, TEAM_SHORT, nextTeam, type Team } from "@/lib/teams";
-import { canOpenTab, tabsForMember, type Tab } from "@/lib/portal-tabs";
+import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, type Team, type Role } from "@/lib/teams";
+import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
@@ -38,6 +38,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
       { key: "pipeline", label: "Sales Pipeline", icon: <KanbanSquare className="w-[18px] h-[18px]" /> },
       { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
       { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
+      { key: "team", label: "Team Progress", icon: <UserCheck className="w-[18px] h-[18px]" /> },
       { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
       { key: "instagram", label: "Instagram", icon: <Instagram className="w-[18px] h-[18px]" /> },
       { key: "facebook", label: "Facebook", icon: <Facebook className="w-[18px] h-[18px]" /> },
@@ -70,7 +71,7 @@ const TAB_TITLES: Record<Tab, string> = {
   home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
-  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", optouts: "Opt-outs", settings: "Settings",
+  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings",
 };
 
 export default function Admin() {
@@ -81,7 +82,7 @@ export default function Admin() {
   const [chatIntent, setChatIntent] = useState<ChatIntent | null>(null);
   const goTo = useCallback<GoTo>((t, intent) => { setChatIntent(intent ?? null); setTab(t); }, []);
   const clearChatIntent = useCallback(() => setChatIntent(null), []);
-  const [me, setMe] = useState<{ email: string; name: string; role: string; team?: Team | null } | null>(null);
+  const [me, setMe] = useState<{ email: string; name: string; role: Role; team?: Team | null } | null>(null);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setMe(d.user ?? null)).catch(() => {}); }, []);
 
   // Restricted until proven otherwise. While /me is in flight the role is
@@ -89,9 +90,11 @@ export default function Admin() {
   // flash the full admin nav at a member — and let them click it — whereas
   // guessing "member" only means an admin sees the nav expand a moment later.
   const isAdmin = me?.role === "admin";
-  const allowedTabs = tabsForMember(me?.team);
+  // tabsFor, not tabsForMember: a team lead's nav has one entry a member's does
+  // not, and deriving it separately here is how the nav and canOpenTab drift.
+  const allowedTabs = tabsFor(me);
   const canOpen = useCallback((t: Tab) => canOpenTab(me, t), [me]);
-  const navGroups = isAdmin
+  const navGroups = allowedTabs === null
     ? NAV_GROUPS
     : NAV_GROUPS.map(g => ({ ...g, items: g.items.filter(n => allowedTabs.has(n.key)) }))
                 .filter(g => g.items.length > 0);
@@ -144,11 +147,11 @@ export default function Admin() {
               </div>
               <div className="min-w-0">
                 <p className="text-[12px] font-semibold text-ink-900 truncate leading-tight">{me.name || me.email}</p>
-                <p className="text-[10px] text-ink-400 leading-tight">{me.role === "member" ? "Member" : "Admin"}</p>
+                <p className="text-[10px] text-ink-400 leading-tight">{ROLE_SHORT[me.role] ?? "Member"}{me.role === "lead" && me.team ? ` · ${TEAM_SHORT[me.team]}` : ""}</p>
               </div>
             </div>
           )}
-          {me?.role !== "member" && (
+          {isAdmin && (
             <a href="/admin/setup" className="w-full flex items-center gap-3 h-9 px-3 rounded-full text-[12px] font-medium text-ink-400 hover:bg-canvas hover:text-ink-700 transition-colors" title="Internal setup & diagnostics">
               <Settings className="w-4 h-4" /> System setup
             </a>
@@ -198,6 +201,7 @@ export default function Admin() {
           {tab === "templates" && <TemplatesTab />}
           {tab === "forms" && <FormsTab goTo={goTo} />}
           {tab === "analytics" && <AnalyticsTab />}
+          {tab === "team" && <TeamProgressTab me={me} goTo={goTo} />}
           {tab === "contacts" && <ContactsTab goTo={goTo} />}
           {tab === "pipeline" && <PipelineTab goTo={goTo} />}
           {tab === "campaigns" && <CampaignsTab goTo={goTo} />}
@@ -208,6 +212,146 @@ export default function Admin() {
       </div>
     </div>
     </ConfirmProvider>
+  );
+}
+
+// ── Team Progress ────────────────────────────────────────────────────────────
+//
+// What a team lead opens to answer one question: is my team keeping up, and who
+// is behind. A super admin gets the same board across every team, with a filter.
+//
+// Rows are per NUMBER, because that is how work is actually attributable — see
+// the note at the top of teamprogress.ts. A number with somebody attached shows
+// their name; a shared line shows the line, so the totals still add up instead
+// of quietly dropping chats nobody owns.
+type ProgressRow = {
+  key: string; team: Team; who: string; channelName: string; shared: boolean;
+  open: number; waiting: number; escalated: number; activeInRange: number;
+  repliedInRange: number; humanReplies: number; won: number; lost: number;
+};
+type ProgressResp = {
+  scope?: "all" | "team"; team?: Team | null; rows?: ProgressRow[];
+  totals?: Omit<ProgressRow, "key" | "team" | "who" | "channelName" | "shared">;
+  days?: number; canFilter?: boolean; teams?: Team[]; note?: string | null; error?: string;
+};
+
+function TeamProgressTab({ me, goTo }: { me: { role: Role; team?: Team | null } | null; goTo: (t: Tab) => void }) {
+  const isSuper = me?.role === "admin";
+  const [scope, setScope] = useState<"all" | Team>(isSuper ? "all" : (me?.team ?? "sales"));
+  const [days, setDays] = useState(7);
+  const [data, setData] = useState<ProgressResp | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // A lead's scope follows their team once /me lands — the initial guess above
+  // runs before the role is known.
+  useEffect(() => { if (!isSuper && me?.team) setScope(me.team); }, [isSuper, me?.team]);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    fetch(`/api/admin/team/progress?team=${scope}&days=${days}`)
+      .then(r => r.json()).then(setData).catch(() => setData({ error: "Could not reach the server" }))
+      .finally(() => setLoading(false));
+  }, [scope, days]);
+  useEffect(() => { load(); }, [load]);
+
+  const rows = data?.rows ?? [];
+  const t = data?.totals;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-end justify-between gap-3 flex-wrap">
+        <div>
+          <h2 className="text-lg font-semibold text-ink-900">Team Progress</h2>
+          <p className="text-xs text-ink-400 mt-0.5">
+            {isSuper
+              ? "Every team, or one at a time. Each row is a number — with the person who works it, when one is attached."
+              : `Your team's numbers over the last ${days} days. Each row is one line and the person who works it.`}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {data?.canFilter && (
+            <select value={scope} onChange={e => setScope(e.target.value as "all" | Team)}
+              className="border border-line rounded-control px-2.5 py-1.5 text-xs bg-white font-semibold text-ink-900">
+              <option value="all">All teams</option>
+              {(data.teams ?? TEAMS).map(tm => <option key={tm} value={tm}>{TEAM_LABELS[tm]}</option>)}
+            </select>
+          )}
+          <select value={days} onChange={e => setDays(Number(e.target.value))}
+            className="border border-line rounded-control px-2.5 py-1.5 text-xs bg-white font-semibold text-ink-900">
+            {[1, 7, 14, 30, 90].map(d => <option key={d} value={d}>Last {d} {d === 1 ? "day" : "days"}</option>)}
+          </select>
+        </div>
+      </div>
+
+      {data?.error && <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-2">{data.error}</p>}
+
+      {t && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {/* Waiting leads first — it is the only number on this board that is
+              somebody's problem right now. */}
+          <StatCard label="Waiting on us" value={t.waiting} tone={t.waiting > 0 ? "warn" : "plain"} hint="Customer spoke last and nobody has replied" />
+          <StatCard label="Open chats" value={t.open} hint="Conversations still active" />
+          <StatCard label="Human replies" value={t.humanReplies} hint={`Sent by a person in the last ${days} days — bot replies excluded`} />
+          <StatCard label="Won / lost" value={`${t.won} / ${t.lost}`} hint={`Moved to a won or lost stage in the last ${days} days`} />
+        </div>
+      )}
+
+      <div className="bg-white rounded-card border border-line overflow-x-auto">
+        <table className="w-full text-sm min-w-[820px]">
+          <thead>
+            <tr className="text-left text-[11px] font-bold text-ink-400 uppercase tracking-[0.06em] border-b border-line">
+              <th className="px-4 py-2.5">Who</th>
+              {scope === "all" && <th className="px-3 py-2.5">Team</th>}
+              <th className="px-3 py-2.5 text-right" title="Customer spoke last and nobody has replied">Waiting</th>
+              <th className="px-3 py-2.5 text-right">Open</th>
+              <th className="px-3 py-2.5 text-right">Escalated</th>
+              <th className="px-3 py-2.5 text-right" title={`Heard from the customer in the last ${days} days`}>Active</th>
+              <th className="px-3 py-2.5 text-right" title="Messages a person sent, bot replies excluded">Replies</th>
+              <th className="px-3 py-2.5 text-right">Won</th>
+              <th className="px-3 py-2.5 text-right">Lost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(r => (
+              <tr key={r.key} className="border-b border-line last:border-0 hover:bg-canvas">
+                <td className="px-4 py-2.5">
+                  <p className="font-semibold text-ink-900">{r.who}</p>
+                  <p className="text-[11px] text-ink-400">
+                    {r.shared ? "Shared line — nobody assigned" : r.channelName}
+                  </p>
+                </td>
+                {scope === "all" && <td className="px-3 py-2.5 text-[11px] font-bold text-blue-600">{TEAM_SHORT[r.team]}</td>}
+                <td className={`px-3 py-2.5 text-right font-bold ${r.waiting > 0 ? "text-amber-600" : "text-ink-400"}`}>{r.waiting}</td>
+                <td className="px-3 py-2.5 text-right text-ink-900">{r.open}</td>
+                <td className={`px-3 py-2.5 text-right ${r.escalated > 0 ? "text-red-600 font-bold" : "text-ink-400"}`}>{r.escalated}</td>
+                <td className="px-3 py-2.5 text-right text-ink-600">{r.activeInRange}</td>
+                <td className="px-3 py-2.5 text-right text-ink-600">{r.humanReplies}</td>
+                <td className="px-3 py-2.5 text-right text-brand-700 font-semibold">{r.won}</td>
+                <td className="px-3 py-2.5 text-right text-ink-400">{r.lost}</td>
+              </tr>
+            ))}
+            {!rows.length && !loading && (
+              <tr><td colSpan={9} className="px-4 py-8 text-center text-xs text-ink-400">
+                {data?.note ?? "No numbers on this team yet."}
+              </td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {loading && <p className="text-xs text-ink-400 flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading…</p>}
+
+      {data?.note && !!rows.length && (
+        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-control px-3 py-2">{data.note}</p>
+      )}
+
+      <p className="text-[11px] text-ink-400 leading-relaxed">
+        Work is counted by <b>number</b>, not by the &ldquo;Assigned to&rdquo; label — that label is matched by display
+        name and is empty on most chats. Attach each counsellor to their own line in Settings → Team and their name
+        appears here.{" "}
+        <button onClick={() => goTo("livechat")} className="text-brand-700 font-semibold hover:underline">Open Live Chat</button>
+      </p>
+    </div>
   );
 }
 
@@ -416,6 +560,19 @@ function StatRow({ label, value, tone, onClick }: { label: string; value: React.
     <div onClick={onClick} className={`flex items-center justify-between py-0.5 ${onClick ? "cursor-pointer hover:bg-canvas rounded-md px-1 -mx-1" : ""}`}>
       <span className="text-xs text-slate-500">{label}</span>
       <span className={`text-sm font-bold ${tone === "bad" ? "text-red-600" : tone === "warn" ? "text-amber-600" : "text-ink-900"}`}>{value}</span>
+    </div>
+  );
+}
+
+// Headline number on a card, with the definition attached. The hint is not
+// decoration: "waiting" and "open" are easy to read as the same thing, and a
+// lead acting on the wrong one chases the wrong people.
+function StatCard({ label, value, hint, tone }: { label: string; value: React.ReactNode; hint?: string; tone?: "warn" | "bad" | "plain" }) {
+  return (
+    <div className="bg-white rounded-card border border-line p-4">
+      <p className="text-[11px] font-bold text-ink-400 uppercase tracking-[0.06em]">{label}</p>
+      <p className={`text-2xl font-semibold mt-1 ${tone === "bad" ? "text-red-600" : tone === "warn" ? "text-amber-600" : "text-ink-900"}`}>{value}</p>
+      {hint && <p className="text-[11px] text-ink-400 mt-1 leading-snug">{hint}</p>}
     </div>
   );
 }
@@ -6091,7 +6248,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [detail, setDetail] = useState<{ level: "campaign" | "adset" | "ad"; id: string; name: string } | null>(null);
   const [pageInput, setPageInput] = useState("");
   const [blocked, setBlocked] = useState(false);
-  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role === "admin")).catch(() => {}); }, []);
 
   const loadDrafts = useCallback(() => { fetch("/api/admin/meta/drafts").then(r => r.json()).then(d => setDrafts(d.drafts ?? [])).catch(() => {}); }, []);
   useEffect(() => { loadDrafts(); }, [loadDrafts]);
@@ -8414,7 +8571,7 @@ type WelcomeS = { enabled: boolean; text: string };
 type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
 
 // ── Team members + activity log ──
-type TeamUserRow = { id: string; email: string; name: string; title: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null; team?: Team | null; channelId?: string | null };
+type TeamUserRow = { id: string; email: string; name: string; title: string; role: Role; active: boolean; lastLoginAt: string | null; team?: Team | null; channelId?: string | null };
 
 function TeamManager() {
   const ask = useConfirm();
@@ -8422,7 +8579,7 @@ function TeamManager() {
   const [users, setUsers] = useState<TeamUserRow[]>([]);
   const [owner, setOwner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: "admin" | "member"; password: string; active: boolean; team: "" | Team; channelId: string } | null>(null);
+  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: Role; password: string; active: boolean; team: "" | Team; channelId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -8484,12 +8641,12 @@ function TeamManager() {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink-900 truncate">
-              {u.name || u.email} <span className={`text-[10px] font-bold ${u.role === "admin" ? "text-brand-700" : "text-ink-400"}`}>· {u.role.toUpperCase()}</span>
+              {u.name || u.email} <span className={`text-[10px] font-bold ${u.role === "admin" ? "text-brand-700" : u.role === "lead" ? "text-blue-600" : "text-ink-400"}`}>· {ROLE_SHORT[u.role]?.toUpperCase() ?? "MEMBER"}</span>
               {!u.active && <span className="text-[10px] font-bold text-red-500"> · DISABLED</span>}
               {u.team && <span className="text-[10px] font-bold text-blue-600"> · {TEAM_SHORT[u.team].toUpperCase()}</span>}
               {/* An unassigned MEMBER sees every number. Admins see everything by
                   design, so only flag the case that is probably an oversight. */}
-              {!u.team && u.role === "member" && <span className="text-[10px] font-bold text-amber-600" title="This member has no team, so they see every number's chats. Assign a team to scope their inbox."> · ALL NUMBERS</span>}
+              {!u.team && u.role !== "admin" && <span className="text-[10px] font-bold text-amber-600" title="No team, so they see every number's chats. Assign a team to scope their inbox."> · ALL NUMBERS</span>}
             </p>
             <p className="text-[11px] text-ink-400 truncate">{u.title ? `${u.title} · ` : ""}{u.email}{u.channelId ? ` · works ${channels.find(c => c.id === u.channelId)?.name ?? "a number"}` : ""}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
           </div>
@@ -8505,9 +8662,8 @@ function TeamManager() {
             <input className={inp} placeholder="email@company.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} disabled={!!form.id} />
             <input className={inp} placeholder="Full name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Role / persona — e.g. Sales Counsellor, Support Lead" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
-            <select className={inp} value={form.role} onChange={e => setForm({ ...form, role: e.target.value as "admin" | "member" })}>
-              <option value="member">Member — inbox, broadcasts, flows, templates</option>
-              <option value="admin">Admin — everything incl. numbers & team</option>
+            <select className={inp} value={form.role} onChange={e => setForm({ ...form, role: e.target.value as Role })}>
+              {ROLES.map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
             </select>
             <input className={inp} type="password" placeholder={form.id ? "New password (blank = keep current)" : "Password"} value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
             <select className={inp} value={form.team} onChange={e => setForm({ ...form, team: e.target.value as "" | Team })} title="Pin this person to one team. Their Live Chat then shows only the numbers assigned to that team.">
@@ -8545,7 +8701,16 @@ function TeamManager() {
             <p className="text-[11px] text-amber-700 bg-amber-50 rounded-control px-3 py-2">That number belongs to <b>{TEAM_SHORT[channels.find(c => c.id === form.channelId)!.team!]}</b> but this person is on <b>{TEAM_SHORT[form.team]}</b>. They won&apos;t see its chats in Live Chat — team scoping decides that, not this field.</p>
           )}
           {form.role === "admin" && form.team && (
-            <p className="text-[11px] text-amber-700 bg-amber-50 rounded-control px-3 py-2">Admins always see every number — the team above will be saved but won&apos;t restrict this person. Change the role to <b>Member</b> for the scope to apply.</p>
+            <p className="text-[11px] text-amber-700 bg-amber-50 rounded-control px-3 py-2">Super admins always see every number — the team above will be saved but won&apos;t restrict this person. Use <b>Team lead</b> for someone who runs one team.</p>
+          )}
+          {/* A lead is scoped THROUGH their team, so a lead with no team comes
+              back unrestricted. Refused by the API and by 0076 as well; said
+              here so it is caught before the save. */}
+          {form.role === "lead" && !form.team && (
+            <p className="text-[11px] text-red-600 bg-red-50 rounded-control px-3 py-2">A team lead must be pinned to a team — pick one above, or their portal would show every number.</p>
+          )}
+          {form.role === "lead" && form.team && (
+            <p className="text-[11px] text-ink-400">Sees <b>{TEAM_SHORT[form.team]}</b>&apos;s numbers and everyone&apos;s chats on them, plus <b>Team Progress</b> for that team. Not settings, numbers or team management — those stay with a super admin.</p>
           )}
           {form.role === "member" && !form.team && (
             <p className="text-[11px] text-ink-400">No team means this member sees <b>every</b> number&apos;s chats. Pick a team to give them their own inbox.</p>
@@ -11522,7 +11687,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [remOn, setRemOn] = useState<boolean | null>(null);
   const [remSteps, setRemSteps] = useState<{ minutes: number; text: string }[]>([]);
   const [isAdmin, setIsAdmin] = useState(true);
-  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role !== "member")).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role === "admin")).catch(() => {}); }, []);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);

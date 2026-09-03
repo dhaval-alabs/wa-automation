@@ -55,6 +55,7 @@ beforeEach(() => {
 
 const admin = { email: "a@x.com", name: "A", role: "admin" as const, team: null };
 const member = (team: string | null) => ({ email: "m@x.com", name: "M", role: "member" as const, team: team as never });
+const lead = (team: string | null) => ({ email: "l@x.com", name: "L", role: "lead" as const, team: team as never });
 
 describe("visibleChannelIds", () => {
   it("returns null (no restriction) for an admin, even one carrying a team", async () => {
@@ -175,5 +176,71 @@ describe("team vocabulary", () => {
     expect(asTeam(undefined)).toBeNull();
     expect(asTeam("finance")).toBeNull();        // a stale client must not fail the save
     expect(isTeam("ops")).toBe(true);
+  });
+});
+
+
+// ── Roles (0076) ─────────────────────────────────────────────────────────────
+//
+// A team lead runs one team. Running it is not the same as being trusted with
+// every other team's conversations, so scope-wise a lead IS a member — the
+// extra they get is the Team Progress view over these same numbers.
+describe("team leads", () => {
+  it("sees exactly their own team's numbers — no wider than a member", async () => {
+    const { visibleChannelIds } = await import("../teams");
+    expect(await visibleChannelIds(lead("sales") as never)).toEqual(["ch-pooja", "ch-sabrish"]);
+    expect(await visibleChannelIds(lead("marketing") as never)).toEqual(["ch-organic", "ch-ppc"]);
+  });
+
+  it("sees nothing when their team owns no number yet", async () => {
+    const { visibleChannelIds } = await import("../teams");
+    expect(await visibleChannelIds(lead("ops") as never)).toEqual([]);
+  });
+
+  it("cannot reach into another team", async () => {
+    const { visibleChannelIds, resolveChannelScope } = await import("../teams");
+    const allowed = await visibleChannelIds(lead("sales") as never);
+    expect(resolveChannelScope(allowed, "ch-organic")).toEqual({ ids: [], denied: true });
+  });
+});
+
+describe("canWatchTeam", () => {
+  it("lets a super admin watch any team", async () => {
+    const { canWatchTeam } = await import("../teams");
+    for (const t of ["marketing", "sales", "ops", "api"] as const) {
+      expect(canWatchTeam(admin, t)).toBe(true);
+    }
+  });
+
+  it("lets a lead watch only their own", async () => {
+    const { canWatchTeam } = await import("../teams");
+    expect(canWatchTeam(lead("sales"), "sales")).toBe(true);
+    expect(canWatchTeam(lead("sales"), "ops")).toBe(false);
+  });
+
+  it("never lets a member watch a team — not even their own", async () => {
+    const { canWatchTeam } = await import("../teams");
+    expect(canWatchTeam(member("sales"), "sales")).toBe(false);
+  });
+
+  it("refuses a lead with no team rather than defaulting them somewhere", async () => {
+    const { canWatchTeam } = await import("../teams");
+    expect(canWatchTeam(lead(null), "sales")).toBe(false);
+  });
+});
+
+describe("asRole", () => {
+  it("falls DOWN to member for anything unrecognised, never up to admin", async () => {
+    const { asRole } = await import("../teams");
+    for (const v of ["Admin", "superadmin", "owner", "", null, undefined, 1, {}]) {
+      expect(asRole(v)).toBe("member");
+    }
+  });
+
+  it("passes the three real roles through", async () => {
+    const { asRole } = await import("../teams");
+    expect(asRole("admin")).toBe("admin");
+    expect(asRole("lead")).toBe("lead");
+    expect(asRole("member")).toBe("member");
   });
 });
