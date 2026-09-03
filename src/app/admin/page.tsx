@@ -6200,13 +6200,115 @@ function OptoutsRail({ list }: { list: { reason: string | null }[] }) {
 }
 
 // ── Meta Ads: campaigns, insights, and CTWA lead attribution ──────────────────
+// ── Your own copy of the ad history ──────────────────────────────────────────
+//
+// Meta drops ad data three ways, none of them loud: a hard 37-month cliff
+// (error #3018, no data at all), auto-archiving that removes a campaign from
+// the list Meta still has numbers for, and deletion in Ads Manager. This card
+// is the one place that says what the portal has kept, because an archive
+// nobody can see the state of is an archive nobody trusts.
+function AdsArchiveCard({ isAdmin, stats, onChanged }: {
+  isAdmin: boolean;
+  stats: { rows: number; campaigns: number; earliestDay: string | null; latestDay: string | null; lastCaptureAt: string | null; lastCaptureStored: number | null } | null;
+  onChanged: () => void;
+}) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/admin/meta/archive").then(r => r.json()).then(d => setEnabled(d.enabled === true)).catch(() => {});
+  }, []);
+
+  async function post(action: string, months?: number) {
+    setBusy(action); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/meta/archive", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ...(months ? { months } : {}) }),
+      }).then(r => r.json());
+      if (d.error) { setMsg(d.error); return; }
+      if (typeof d.enabled === "boolean") setEnabled(d.enabled);
+      if (d.stored != null) setMsg(`Stored ${d.stored.toLocaleString()} days of data (${d.since} → ${d.until}).${d.errors?.length ? ` Some levels failed: ${d.errors.join("; ")}` : ""}`);
+      onChanged();
+    } catch { setMsg("Could not reach the server"); }
+    finally { setBusy(""); }
+  }
+
+  const held = stats?.rows ?? 0;
+  const ago = (iso: string | null) => {
+    if (!iso) return "never";
+    const h = Math.floor((Date.now() - Date.parse(iso)) / 3_600_000);
+    return h < 1 ? "just now" : h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
+  };
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-2">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <p className="text-xs font-bold text-slate-400 uppercase">Your own copy of the ad data</p>
+          <p className="text-xs text-slate-500 mt-0.5 max-w-2xl leading-relaxed">
+            Meta stops serving ad data <b>37 months</b> back, drops long-idle campaigns out of its list, and loses a
+            campaign entirely once it&apos;s deleted in Ads Manager. This keeps a day-by-day copy here, so spend and
+            results stay in the portal after Meta has let go of them.
+          </p>
+        </div>
+        {isAdmin && (enabled === null
+          ? <Loader2 className="w-4 h-4 animate-spin text-slate-300 shrink-0" />
+          : <button onClick={() => post(enabled ? "disable" : "enable")} disabled={!!busy}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 disabled:opacity-60 ${enabled ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
+              {enabled ? "ON" : "OFF"}
+            </button>)}
+      </div>
+
+      {held > 0 ? (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">
+          {[
+            ["Days stored", held.toLocaleString()],
+            ["Campaign-days", (stats?.campaigns ?? 0).toLocaleString()],
+            ["Oldest day", stats?.earliestDay ?? "—"],
+            ["Last backup", ago(stats?.lastCaptureAt ?? null)],
+          ].map(([l, v]) => (
+            <div key={l} className="bg-canvas rounded-control py-1.5 text-center">
+              <p className="text-sm font-bold text-ink-900">{v}</p>
+              <p className="text-[10px] text-slate-400 font-semibold">{l}</p>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-control px-3 py-2">
+          Nothing stored yet. <b>Back up all history</b> captures everything Meta will still hand over — worth doing
+          now, because the oldest month falls off Meta&apos;s 37-month limit every month and does not come back.
+        </p>
+      )}
+
+      {isAdmin && (
+        <div className="flex items-center gap-2 flex-wrap pt-1">
+          <button onClick={() => post("backfill")} disabled={!!busy}
+            className="px-3 py-1.5 rounded-control bg-ink-950 hover:bg-ink-800 text-white text-[11px] font-bold disabled:opacity-60">
+            {busy === "backfill" ? "Backing up… (can take a minute)" : "Back up all history"}
+          </button>
+          <button onClick={() => post("snapshot")} disabled={!!busy}
+            className="px-3 py-1.5 rounded-control border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-60">
+            {busy === "snapshot" ? "Backing up…" : "Back up last 28 days"}
+          </button>
+          {enabled === false && <span className="text-[11px] text-slate-400">Turn ON to keep backing up every 6 hours.</span>}
+        </div>
+      )}
+
+      {msg && <p className="text-[11px] text-ink-600 bg-canvas border border-line rounded-control px-3 py-2 leading-relaxed">{msg}</p>}
+    </section>
+  );
+}
+
 type AdsData = {
   connected: boolean;
   accountId: string;
   pageId: string;
   account: { name: string; currency: string; status: number } | null;
   error: string | null;
-  campaigns: { id: string; name: string; effectiveStatus: string; delivery?: Delivery; objective: string; dailyBudget: number | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number; results: number; resultLabel: string }[];
+  campaigns: { id: string; name: string; effectiveStatus: string; delivery?: Delivery; objective: string; dailyBudget: number | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number; results: number; resultLabel: string; source?: "live" | "stored" }[];
+  archive?: { rows: number; campaigns: number; earliestDay: string | null; latestDay: string | null; lastCaptureAt: string | null; lastCaptureStored: number | null } | null;
   attribution: { adId: string; headline: string; contacts: number; leads: number }[];
   portalCampaignIds?: string[];
 };
@@ -6317,11 +6419,16 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <p className="text-[11px] text-slate-400">{c.objective.toLowerCase().replace(/_/g, " ")}</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {/* Recovered from our own copy: Meta no longer returns this campaign,
+              so its numbers are real history but nothing here can act on it. */}
+          {c.source === "stored" && (
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600" title="Meta no longer returns this campaign — these numbers come from the portal's own archive.">From archive</span>
+          )}
           <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${deliveryPill(c.delivery).cls}`}>{deliveryPill(c.delivery).label}</span>
-          {isAdmin && (c.effectiveStatus === "ACTIVE"
+          {isAdmin && c.source !== "stored" && (c.effectiveStatus === "ACTIVE"
             ? <button disabled={busy === c.id} onClick={() => act(c.id, "pause")} className="px-3 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50">Pause</button>
             : c.effectiveStatus === "PAUSED" && <button disabled={busy === c.id} onClick={() => act(c.id, "resume")} className="px-3 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-50">Resume</button>)}
-          {isAdmin && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={async () => { if (await ask({ title: "Duplicate this campaign?", tone: "neutral", confirmLabel: "Duplicate", message: "The copy is created paused, so nothing sends until you start it.", facts: [{ label: "Campaign", value: c.name }] })) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
+          {isAdmin && c.source !== "stored" && <button disabled={busy === c.id} title="Duplicate (copy created paused)" onClick={async () => { if (await ask({ title: "Duplicate this campaign?", tone: "neutral", confirmLabel: "Duplicate", message: "The copy is created paused, so nothing sends until you start it.", facts: [{ label: "Campaign", value: c.name }] })) act(c.id, "duplicate"); }} className="px-2 py-1 rounded-lg border border-line text-[11px] font-bold text-ink-600 hover:bg-canvas disabled:opacity-50"><Copy className="w-3 h-3" /></button>}
           <button onClick={() => setDetail({ level: "campaign", id: c.id, name: c.name })} className="px-3 py-1 rounded-lg bg-ink-950 text-white text-[11px] font-bold">Open</button>
         </div>
       </div>
@@ -6336,7 +6443,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
           </div>
         ))}
       </button>
-      {isAdmin && (
+      {isAdmin && c.source !== "stored" && (
         <div className="flex items-center gap-2 text-[11px] text-slate-500">
           Daily budget:
           {budgetEdit?.id === c.id ? (
@@ -6504,6 +6611,8 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
           </div>
         </section>
       )}
+
+      <AdsArchiveCard isAdmin={isAdmin} stats={data.archive ?? null} onChanged={load} />
 
       {(() => {
         const portalIds = new Set(data.portalCampaignIds ?? []);

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getAdsAccountId, setAdsAccountId, getAdsPageId, setAdsPageId, getAdAccount, listAdCampaigns, adAttribution, type DatePreset } from "@/lib/ads";
 import { listPortalCampaignIds } from "@/lib/adsmeta";
+import { missingFromLive, archiveStats, presetRange } from "@/lib/adsarchive";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -20,11 +21,21 @@ export async function GET(req: Request) {
   // campaign insight windows to it (so "today" is included and matches the account).
   const acct = await getAdAccount(accountId);
   const tz = acct.account?.timezoneName;
-  const [camps, attribution, portalIds] = await Promise.all([
+  const [camps, attribution, portalIds, archive] = await Promise.all([
     listAdCampaigns(accountId, preset, tz),
     adAttribution().catch(() => []),
     listPortalCampaignIds().catch(() => []),
+    archiveStats(accountId).catch(() => null),
   ]);
+
+  // Anything the archive has for this window that Meta did not return: a
+  // campaign deleted in Ads Manager, or one aged past Meta's 37-month cliff.
+  // Without this the spend simply vanishes from every total the portal reports,
+  // which is indistinguishable from never having happened.
+  const { since, until } = presetRange(preset);
+  const recovered = camps.ok
+    ? await missingFromLive(accountId, camps.campaigns.map(c => c.id), since, until).catch(() => [])
+    : [];
 
   return NextResponse.json({
     connected: acct.ok,
@@ -32,9 +43,15 @@ export async function GET(req: Request) {
     pageId,
     account: acct.account ?? null,
     error: acct.ok ? (camps.ok ? null : camps.error) : acct.error,
-    campaigns: camps.campaigns,
+    // `source` tells the UI which rows Meta can no longer confirm, so a
+    // recovered campaign is labelled rather than passed off as live.
+    campaigns: [
+      ...camps.campaigns.map(c => ({ ...c, source: "live" as const })),
+      ...recovered.map(c => ({ ...c, source: "stored" as const })),
+    ],
     attribution,
     portalCampaignIds: portalIds,
+    archive,
   });
 }
 

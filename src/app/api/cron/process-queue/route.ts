@@ -10,6 +10,7 @@ import { drainSequences, drainInactiveLeads } from "@/lib/sequences";
 import { drainAiFollowups } from "@/lib/followups";
 import { drainCrmSync, crmSyncStats, flushCrmSessions } from "@/lib/leadsquared";
 import { drainCrmOwnerSync } from "@/lib/handover";
+import { drainAdsSnapshot } from "@/lib/adsarchive";
 import { drainHealthAlerts } from "@/lib/health";
 import { drainEscalationSweep } from "@/lib/escalations";
 import { drainAbandonedCarts } from "@/lib/commerce";
@@ -162,6 +163,16 @@ export async function POST(req: Request) {
       try { crmOwners = await drainCrmOwnerSync(15); } catch (e) { console.error("[cron] crmowners", e); }
     }
 
+    // Ad archive — copy Meta's daily ad insights into our own table, so the
+    // history survives Meta's 37-month cliff, auto-archiving, and a campaign
+    // deleted in Ads Manager. Self-throttled to every 6 hours over a trailing
+    // 28-day window (Meta restates attribution for weeks), and OFF until
+    // switched on in the Ads tab.
+    let adsArchive = { ran: false, stored: 0 } as Awaited<ReturnType<typeof drainAdsSnapshot>>;
+    if (Date.now() - startedAt < DEADLINE) {
+      try { adsArchive = await drainAdsSnapshot(); } catch (e) { console.error("[cron] adsarchive", e); }
+    }
+
     // Hourly health sweep — Meta token/webhook-subscription checks + CRM backlog;
     // WhatsApps NEW failures to the configured alert phone (state transitions only).
     let health = { checked: false, alerts: 0, failing: 0 };
@@ -180,7 +191,7 @@ export async function POST(req: Request) {
     // Housekeeping: prune expired dedup + login-throttle rows (unbounded growth).
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, health, escalationSweep });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, adsArchive, health, escalationSweep });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

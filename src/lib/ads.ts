@@ -37,6 +37,34 @@ async function graphGet(path: string, params: Record<string, string> = {}): Prom
   }
 }
 
+// Follows Meta's `paging.next` cursors and concatenates `data`.
+//
+// The campaign list used to ask for limit=50 and read one page. This account is
+// at 35 campaigns — one good quarter from silently losing the rest, with no
+// error and no gap in the UI to notice. Same trap as PostgREST's 1,000-row cap
+// (see pagedselect.ts): a truncated answer that looks exactly like a complete one.
+async function graphGetAll(path: string, params: Record<string, string> = {}, cap = 20): Promise<{ ok: boolean; rows: Record<string, unknown>[]; error?: string }> {
+  const rows: Record<string, unknown>[] = [];
+  let r = await graphGet(path, params);
+  for (let page = 0; page < cap; page++) {
+    if (!r.ok || !r.data) return { ok: false, rows, error: r.error };
+    rows.push(...((r.data.data as Record<string, unknown>[]) ?? []));
+    const next = (r.data.paging as { next?: string } | undefined)?.next;
+    if (!next) return { ok: true, rows };
+    const token = adsToken();
+    try {
+      const res = await fetch(next, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      const d = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) return { ok: false, rows, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${res.status}` };
+      r = { ok: true, data: d };
+    } catch (err) {
+      return { ok: false, rows, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  console.warn(JSON.stringify({ tag: "ads_paging_capped", path, cap }));
+  return { ok: true, rows };
+}
+
 async function graphPost(path: string, params: Record<string, string>): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
   const token = adsToken();
   if (!token) return { ok: false, error: "No Meta access token configured" };
@@ -71,6 +99,11 @@ export interface AdAccountInfo { name: string; currency: string; status: number;
 // what Ads Manager shows ("Learning", "Active", "Learning limited", …).
 export type DeliveryPhase = "active" | "learning" | "limited" | "off" | "review" | "error" | "other";
 export interface Delivery { label: string; phase: DeliveryPhase }
+
+// Exported as deliveryFor so the archive can render a stored status with the
+// same pill the live list uses — two ways of colouring the same state would
+// read as two different states.
+export function deliveryFor(effectiveStatus: string | undefined): Delivery { return deliveryOf(effectiveStatus); }
 
 function deliveryOf(effectiveStatus: string | undefined, learning?: string): Delivery {
   const es = (effectiveStatus || "").toUpperCase();
@@ -175,13 +208,30 @@ export async function getAccountTimezone(accountId: string): Promise<string | un
   return (r.data?.timezone_name as string) || undefined;
 }
 
+// Every status Meta will report on. The default act_<id>/campaigns edge omits
+// ARCHIVED, which is how a campaign leaves the portal's list while Meta still
+// holds its numbers — five of this account's campaigns were missing for exactly
+// that reason. Asking explicitly brings them back.
+const ALL_CAMPAIGN_STATUSES = JSON.stringify([{
+  field: "campaign.effective_status", operator: "IN",
+  value: ["ACTIVE", "PAUSED", "DELETED", "ARCHIVED", "IN_PROCESS", "WITH_ISSUES"],
+}]);
+
 export async function listAdCampaigns(accountId: string, preset: DatePreset, tz?: string): Promise<{ ok: boolean; campaigns: AdCampaign[]; error?: string }> {
-  const r = await graphGet(`act_${accountId}/campaigns`, {
+  const r = await graphGetAll(`act_${accountId}/campaigns`, {
     fields: `name,effective_status,objective,daily_budget,insights.${dateFilter(preset, tz)}{spend,impressions,clicks,ctr,cpc,actions}`,
-    limit: "50",
+    filtering: ALL_CAMPAIGN_STATUSES,
+    limit: "100",
   });
-  if (!r.ok || !r.data) return { ok: false, campaigns: [], error: r.error };
-  const rows = (r.data.data as Record<string, unknown>[]) ?? [];
+  if (!r.ok) return { ok: false, campaigns: [], error: r.error };
+  // An archived campaign that never spent anything is a discarded draft, not
+  // history — surfacing those would bury the real list under old test rows. One
+  // that DID spend is exactly what we were losing, so it stays.
+  const rows = r.rows.filter(c => {
+    if ((c.effective_status as string) !== "ARCHIVED") return true;
+    const ins = ((c.insights as Record<string, unknown>)?.data as Record<string, unknown>[])?.[0];
+    return !!ins && (Number(ins.spend ?? 0) > 0 || Number(ins.impressions ?? 0) > 0);
+  });
   const campaigns = rows.map(c => {
     const ins = ((c.insights as Record<string, unknown>)?.data as Record<string, unknown>[])?.[0] ?? {};
     const actions = (ins.actions as { action_type: string; value: string }[]) ?? [];
@@ -205,6 +255,88 @@ export async function listAdCampaigns(accountId: string, preset: DatePreset, tz?
     };
   });
   return { ok: true, campaigns };
+}
+
+// One day, one entity, as Meta reports it. `actions` stays raw — see 0077.
+export interface DailyInsightRow {
+  level: "campaign" | "adset" | "ad";
+  entityId: string;
+  day: string;               // YYYY-MM-DD
+  name: string | null;
+  objective: string | null;
+  campaignId: string | null;
+  adsetId: string | null;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  reach: number | null;
+  actions: { action_type: string; value: string }[];
+}
+
+// Daily insights for the whole account at one level, in a single paged call.
+//
+// This is the account-level /insights edge, NOT the /campaigns edge, and the
+// difference is the point: /insights reports on whatever SPENT in the window,
+// including campaigns that have since been archived or deleted. It is the only
+// way to see money that belongs to something no longer listed.
+export async function fetchDailyInsights(
+  accountId: string,
+  level: "campaign" | "adset" | "ad",
+  since: string,
+  until: string,
+): Promise<{ ok: boolean; rows: DailyInsightRow[]; error?: string }> {
+  const nameField = `${level}_name`;
+  const idField = `${level}_id`;
+  const fields = [idField, nameField, "spend", "impressions", "clicks", "reach", "actions", "date_start"];
+  if (level !== "campaign") fields.push("campaign_id", "campaign_name");
+  if (level === "ad") fields.push("adset_id");
+  if (level === "campaign") fields.push("objective");
+
+  const r = await graphGetAll(`act_${accountId}/insights`, {
+    level,
+    time_increment: "1",
+    time_range: JSON.stringify({ since, until }),
+    fields: fields.join(","),
+    limit: "500",
+  });
+  if (!r.ok) return { ok: false, rows: [], error: r.error };
+
+  const rows: DailyInsightRow[] = [];
+  for (const raw of r.rows) {
+    const entityId = raw[idField] as string | undefined;
+    const day = raw.date_start as string | undefined;
+    if (!entityId || !day) continue;                     // no key → nothing to upsert against
+    rows.push({
+      level, entityId, day,
+      name: (raw[nameField] as string) ?? null,
+      objective: (raw.objective as string) ?? null,
+      campaignId: (raw.campaign_id as string) ?? (level === "campaign" ? entityId : null),
+      adsetId: (raw.adset_id as string) ?? (level === "adset" ? entityId : null),
+      spend: Number(raw.spend ?? 0) || 0,
+      impressions: Number(raw.impressions ?? 0) || 0,
+      clicks: Number(raw.clicks ?? 0) || 0,
+      reach: raw.reach == null ? null : Number(raw.reach) || 0,
+      actions: (raw.actions as { action_type: string; value: string }[]) ?? [],
+    });
+  }
+  return { ok: true, rows };
+}
+
+// Current status per campaign, for stamping the archive. Cheap (no insights),
+// and includes archived/deleted so a stored row can say what became of it.
+export async function campaignStatuses(accountId: string): Promise<Map<string, { name: string; status: string; objective: string }>> {
+  const r = await graphGetAll(`act_${accountId}/campaigns`, {
+    fields: "name,effective_status,objective", filtering: ALL_CAMPAIGN_STATUSES, limit: "100",
+  });
+  const out = new Map<string, { name: string; status: string; objective: string }>();
+  for (const c of r.rows) {
+    out.set(c.id as string, {
+      name: (c.name as string) ?? "",
+      status: (c.effective_status as string) ?? "UNKNOWN",
+      objective: (c.objective as string) ?? "",
+    });
+  }
+  return out;
 }
 
 export async function setCampaignStatus(campaignId: string, status: "ACTIVE" | "PAUSED"): Promise<{ ok: boolean; error?: string }> {
