@@ -8,7 +8,7 @@ import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
-import { TEAMS, TEAM_LABELS, TEAM_SHORT, type Team } from "@/lib/teams";
+import { TEAMS, TEAM_LABELS, TEAM_SHORT, nextTeam, type Team } from "@/lib/teams";
 import { canOpenTab, tabsForMember, type Tab } from "@/lib/portal-tabs";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
@@ -2192,6 +2192,11 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   const [showTools, setShowTools] = useState(false);
   const [aiAgents, setAiAgents] = useState<{ id: string; name: string; active: boolean }[]>([]);
   const [actError, setActError] = useState("");
+  // Outcome of a hand-off / CRM owner sync. Kept apart from actError because
+  // both succeed loudly: handing a lead to another team REMOVES this chat from
+  // the sender's inbox, and a sync that decides to move nothing still has to
+  // say why, or it reads as a dead button.
+  const [handNotice, setHandNotice] = useState("");
   const [showTemplate, setShowTemplate] = useState(false);
   const [reactMsgId, setReactMsgId] = useState<string | null>(null);
   const [canned, setCanned] = useState<{ id: string; label: string; stage?: string }[]>([]);
@@ -2291,6 +2296,41 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     } catch { setActError("Could not reach the server"); return false; }
     finally { setBusy(false); }
   }
+  // Push this lead to the next phase. Its own fetch rather than act(), because
+  // the server's answer matters here: which number took it, whether it has left
+  // this person's inbox, and — when a team works several numbers — the list to
+  // choose from instead of a guess.
+  async function handToTeam(team: Team, channelId?: string) {
+    setBusy(true); setActError(""); setHandNotice("");
+    try {
+      const res = await fetch(`/api/admin/conversations/${id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "handToTeam", team, ...(channelId ? { channelId } : {}) }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setActError(d.error ?? `Failed (HTTP ${res.status})`); return; }
+      setHandNotice(d.alreadyThere ? `Already on a ${TEAM_SHORT[team]} number.` : (d.notice ?? "Handed over."));
+      load(); onChanged();
+    } catch { setActError("Could not reach the server"); }
+    finally { setBusy(false); }
+  }
+
+  // Ask LeadSquared who owns this lead right now and apply it.
+  async function syncCrmOwner() {
+    setBusy(true); setActError(""); setHandNotice("");
+    try {
+      const res = await fetch(`/api/admin/conversations/${id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "syncCrmOwner" }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setActError(d.error ?? `Failed (HTTP ${res.status})`); return; }
+      setHandNotice(d.moved ? `Moved — ${d.note}` : `No change — ${d.note}`);
+      load(); onChanged();
+    } catch { setActError("Could not reach the server"); }
+    finally { setBusy(false); }
+  }
+
   async function sendReply() {
     if (!reply.trim()) return;
     const buttons = btns.map(b => b.trim()).filter(Boolean);
@@ -2657,6 +2697,54 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                           Hand over to {channelName(offOwnerChannel) ?? "that number"}
                         </button>
                       </div>
+                    )}
+
+                    {/* Hand the lead to the NEXT PHASE. The funnel is
+                        marketing → sales → ops, so this offers only the step
+                        forward; sideways or backwards moves stay on the picker
+                        below, where the person is choosing a number knowingly. */}
+                    {(() => {
+                      const curTeam = channelList.find(c => c.id === conv.channelId)?.team ?? null;
+                      const to = nextTeam(curTeam);
+                      if (!to) return null;
+                      const targets = owners.filter(c => c.team === to);
+                      if (!targets.length) return null;
+                      return (
+                        <div className="mb-2">
+                          {targets.length === 1 ? (
+                            <button
+                              disabled={busy}
+                              onClick={() => handToTeam(to)}
+                              title={`Move this lead onto ${targets[0].name}, the ${TEAM_SHORT[to]} number. Replies then go out from there.`}
+                              className="w-full px-2.5 py-1.5 rounded-control bg-ink-900 hover:bg-ink-800 text-white text-[11px] font-bold disabled:opacity-60">
+                              Hand to {TEAM_SHORT[to]} → {targets[0].name}
+                            </button>
+                          ) : (
+                            <select
+                              disabled={busy}
+                              defaultValue=""
+                              onChange={e => { if (e.target.value) { void handToTeam(to, e.target.value); e.target.value = ""; } }}
+                              className="w-full border border-ink-900 rounded-control px-2.5 py-1.5 text-xs font-bold text-ink-900 bg-white focus:outline-none">
+                              <option value="">Hand to {TEAM_SHORT[to]} …</option>
+                              {targets.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                            </select>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {conv.platform === "whatsapp" && (
+                      <button
+                        disabled={busy}
+                        onClick={() => void syncCrmOwner()}
+                        title="Read this lead's owner from LeadSquared and move the chat onto that person's number."
+                        className="mb-2 w-full px-2.5 py-1.5 rounded-control border border-line text-[11px] font-semibold text-ink-600 hover:bg-ink-50 disabled:opacity-60">
+                        Sync owner from LeadSquared
+                      </button>
+                    )}
+
+                    {handNotice && (
+                      <p className="mb-2 text-[11px] text-ink-600 bg-ink-50 border border-line rounded-control px-2.5 py-1.5 leading-relaxed">{handNotice}</p>
                     )}
 
                     <label className="text-[11px] text-ink-400">Replies go out from</label>
@@ -11441,12 +11529,17 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [qrShortcut, setQrShortcut] = useState("");
   const [qrBody, setQrBody] = useState("");
 
+  // Follow LeadSquared ownership. null = still loading; false is a real value
+  // here (unlike the other toggles it defaults OFF), so `!== false` would be wrong.
+  const [crmOwnerOn, setCrmOwnerOn] = useState<boolean | null>(null);
+
   const loadQr = useCallback(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
   useEffect(() => {
     fetch("/api/admin/settings").then(r => r.json()).then(d => {
       setWelcome(d.welcome); setAway(d.away); setAiOn(d.ai?.enabled !== false);
       setNudgeOn(d.flowNudge?.enabled !== false); setNudgeVars((d.flowNudge?.variations ?? []) as string[]);
       setRemOn(d.flowReminders?.enabled !== false); setRemSteps((d.flowReminders?.steps ?? []) as { minutes: number; text: string }[]);
+      setCrmOwnerOn(d.crmOwnerSync?.enabled === true);
     }).catch(() => {});
     loadQr();
   }, [loadQr]);
@@ -11509,6 +11602,17 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   }
   function toggleReminders() { if (remOn === null) return; const next = !remOn; setRemOn(next); void persistReminders(next); }
 
+  // Follow LeadSquared ownership — moves chats between teams' inboxes, so it
+  // persists instantly and is logged, like the AI master switch.
+  async function toggleCrmOwner() {
+    if (crmOwnerOn === null) return;
+    const next = !crmOwnerOn; setCrmOwnerOn(next); setSaving(true);
+    try {
+      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ crmOwnerSync: { enabled: next } }) });
+      setSavedAt(Date.now());
+    } finally { setSaving(false); }
+  }
+
   async function addQr() {
     if (!qrShortcut.trim() || !qrBody.trim()) return;
     await fetch("/api/admin/quick-replies", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shortcut: qrShortcut, body: qrBody }) });
@@ -11527,6 +11631,41 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {isAdmin && <SystemHealthCard />}
       {isAdmin && <OtpServiceCard />}
       {isAdmin && <TeamManager />}
+
+      {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}
+      {isAdmin && (
+        <section className="bg-white rounded-card border border-line p-5 space-y-1">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-slate-400 uppercase">Follow LeadSquared ownership</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                When a lead changes owner in LeadSquared, move its chat onto that person&apos;s number here — so a
+                sales → ops hand-off in the CRM lands in the ops inbox without anybody re-doing it. Matches the CRM
+                owner&apos;s email to a team member, then to the number set against them in Team above.
+              </p>
+            </div>
+            {crmOwnerOn === null ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : (
+              <button onClick={toggleCrmOwner} disabled={saving}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold disabled:opacity-60 shrink-0 ${crmOwnerOn ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
+                {crmOwnerOn ? "ON" : "OFF"}
+              </button>
+            )}
+          </div>
+          {crmOwnerOn === false && (
+            <p className="text-[11px] text-slate-500">
+              Off — chats only change hands when someone presses <b>Hand to</b> in Live Chat, or LeadSquared posts an
+              owner-changed webhook. Turning this on also checks recently active chats every 10 minutes.
+            </p>
+          )}
+          {crmOwnerOn === true && (
+            <p className="text-[11px] text-amber-600">
+              On — LeadSquared decides who owns a lead. A chat handed over by hand stays put until the CRM owner
+              actually changes; a member with no number of their own moves nothing.
+            </p>
+          )}
+        </section>
+      )}
+
       {isAdmin && <ActivityLog />}
 
       {/* AI auto-replies — the ONE master switch for the AI on every channel */}

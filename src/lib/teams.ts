@@ -80,3 +80,17 @@ export function canSeeConversation(allowed: string[] | null, channelId: string |
   if (allowed === null) return true;
   return !!channelId && allowed.includes(channelId);
 }
+
+// The funnel, in order. Marketing works the cold lead, sales converts it, ops
+// takes it after conversion. `api` is not a phase — it is machine traffic with
+// no human inbox, so it never appears as a hand-off destination.
+export const TEAM_FLOW: readonly Team[] = ["marketing", "sales", "ops"] as const;
+
+// The team a lead moves to next. null when the current team is unknown, `api`,
+// or already at the end of the funnel — the caller then offers a free choice
+// instead of a one-click push.
+export function nextTeam(team: Team | null | undefined): Team | null {
+  if (!team) return null;
+  const i = TEAM_FLOW.indexOf(team);
+  return i >= 0 && i < TEAM_FLOW.length - 1 ? TEAM_FLOW[i + 1] : null;
+}

@@ -358,6 +358,7 @@ export interface CrmLead {
   id: string;
   stage: string | null;
   owner: string | null;
+  ownerEmail: string | null;   // OwnerIdEmailAddress — the join key to a portal member (handover.ts)
   score: number | null;
   source: string | null;
   fields: { label: string; value: string }[];   // a few extra useful fields when present
@@ -459,6 +460,7 @@ export async function fetchLeadDetails(phone: string): Promise<CrmLead | null> {
         id: String(l.ProspectID),
         stage: g("ProspectStage"),
         owner: g("OwnerIdName") ?? g("Owner") ?? g("OwnerName"),
+        ownerEmail: (g("OwnerIdEmailAddress") ?? g("OwnerEmailAddress"))?.toLowerCase() ?? null,
         score: scoreRaw != null && !isNaN(Number(scoreRaw)) ? Number(scoreRaw) : null,
         source: g("Source"),
         fields: extras,

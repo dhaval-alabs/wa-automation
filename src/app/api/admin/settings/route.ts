@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { setSetting } from "@/lib/store";
+import { setSetting, getSetting } from "@/lib/store";
 import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, getFlowNudge, setFlowNudge, getFlowReminders, setFlowReminders, type WelcomeSetting, type AwaySetting, type FlowNudgeSetting, type FlowRemindersSetting } from "@/lib/messaging-settings";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -10,8 +10,8 @@ export const dynamic = "force-dynamic";
 // GET — messaging settings (AI master switch + welcome + away/working hours).
 export async function GET() {
   try {
-    const [welcome, away, aiEnabled, flowNudge, flowReminders] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders()]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders });
+    const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false)]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true } });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
@@ -19,7 +19,7 @@ export async function GET() {
 
 // POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...}, flowNudge?: {...}, flowReminders?: {...} }
 export async function POST(req: Request) {
-  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting>; flowReminders?: Partial<FlowRemindersSetting> };
+  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting>; flowReminders?: Partial<FlowRemindersSetting>; crmOwnerSync?: { enabled?: boolean } };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
     // Global AI switch — a deliberate human action (logged below), never automated.
@@ -49,9 +49,13 @@ export async function POST(req: Request) {
         steps: Array.isArray(body.flowReminders.steps) ? body.flowReminders.steps : current.steps,
       });
     }
-    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.welcome && "welcome", body.away && "away", body.flowNudge && "flow nudge", body.flowReminders && "flow reminders"].filter(Boolean).join(" + "));
-    const [welcome, away, aiEnabled, flowNudge, flowReminders] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders()]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders });
+    // Following LeadSquared ownership MOVES conversations between numbers, so
+    // it is off until somebody turns it on deliberately — and the flip is
+    // logged like the AI master switch.
+    if (body.crmOwnerSync && typeof body.crmOwnerSync.enabled === "boolean") await setSetting("crm_owner_sync_enabled", body.crmOwnerSync.enabled);
+    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.crmOwnerSync && `follow LeadSquared owner ${body.crmOwnerSync.enabled ? "ON" : "OFF"}`, body.welcome && "welcome", body.away && "away", body.flowNudge && "flow nudge", body.flowReminders && "flow reminders"].filter(Boolean).join(" + "));
+    const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false)]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true } });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }

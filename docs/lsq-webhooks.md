@@ -3,7 +3,7 @@
 The portal already pushes every WhatsApp message **to** LeadSquared. This is the
 other direction: LeadSquared tells the portal when something happens to a lead —
 a new lead arrives, a counselor (owner) is assigned, or the stage changes — so
-the portal can keep the contact in sync and **auto-assign the lead's WhatsApp
+the portal can keep the contact in sync and **hand the lead's WhatsApp
 conversation to the right counselor** in Live Chat.
 
 - Endpoint: `POST https://waba.analytixlabs.co.in/api/webhooks/leadsquared`
@@ -20,13 +20,24 @@ phone):
 1. **Contact upsert** — the lead exists in the portal before their first
    message (name/email filled if provided; source `leadsquared`).
 2. **Attributes stamped** on the contact: `lsq_lead_id`, `lsq_stage`,
-   `lsq_owner`, `lsq_source` (later values overwrite earlier ones).
-3. **Counselor auto-assignment** — if the payload's owner email matches a
-   portal team member (Settings → Team, matched by email, active only), the
-   lead's WhatsApp conversation is assigned to them (shows as `@Name` in Live
-   Chat and in the "assigned" filter). If the lead hasn't messaged yet there is
-   no conversation — the owner is still stored as an attribute and the response
-   says so.
+   `lsq_owner`, `lsq_owner_email`, `lsq_source` (later values overwrite earlier
+   ones).
+3. **Counselor auto-assignment, and the hand-over that goes with it** — if the
+   payload's owner email matches a portal team member (Settings → Team, matched
+   by email, active only), the lead's WhatsApp conversation is labelled with
+   their name (`@Name` in Live Chat and the "assigned" filter) **and moved onto
+   their number**, which is what puts the chat inside their team's inbox. The
+   number comes from the member's own line (Settings → Team → the number set
+   against them); failing that, from their team, but only when that team works
+   exactly one number. Ambiguous cases label the chat and leave it where it is —
+   the response says which, and why.
+
+   If the lead hasn't messaged yet there is no conversation — the owner is
+   stored as an attribute and the response says so.
+
+   The same rules run without this webhook: **Settings → Follow LeadSquared
+   ownership** turns on a sweep that re-checks recently active chats every 10
+   minutes, and **Sync owner from LeadSquared** in Live Chat does one on demand.
 
 No message is ever sent to the lead from this endpoint.
 

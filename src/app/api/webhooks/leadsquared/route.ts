@@ -2,13 +2,13 @@ export const maxDuration = 30;
 import { NextResponse } from "next/server";
 import { constEq } from "@/lib/apiauth";
 import { parseLsqWebhook } from "@/lib/lsqwebhook";
-import { upsertContacts, setContactAttributes, getContactByPhoneLoose, getConversationByPhone, assignConversation, optoutSet, armFlow } from "@/lib/store";
+import { upsertContacts, setContactAttributes, getContactByPhoneLoose, optoutSet, armFlow } from "@/lib/store";
+import { syncOwnerByPhone } from "@/lib/handover";
 import { getStageDrips, stageTransition } from "@/lib/stagedrips";
 import { getLeadWelcome, shouldWelcome, toWaNumber } from "@/lib/leadwelcome";
 import { enroll, stopEnrollment } from "@/lib/sequences";
 import { sendTemplateSingle } from "@/lib/whatsapp";
 import { getDefaultChannel } from "@/lib/channels";
-import { listUsers } from "@/lib/team";
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
@@ -22,7 +22,8 @@ export const dynamic = "force-dynamic";
 //   • upserts the contact (so the lead exists in the portal BEFORE any message)
 //   • stores lsq_lead_id / lsq_stage / lsq_owner as contact attributes
 //   • owner email matching a portal team member → the lead's WhatsApp
-//     conversation is auto-assigned to that counselor (visible in Live Chat)
+//     conversation is labelled with that counselor AND moved onto their number,
+//     which is what puts it inside their team's inbox (see handover.ts)
 //
 // Auth: shared secret (env LSQ_WEBHOOK_SECRET) via `x-lsq-secret` header or
 // `?secret=` query (LSQ webhook configs can't always set headers). Fails closed
@@ -112,27 +113,32 @@ export async function POST(req: Request) {
     }
   } catch (e) { console.error("[lsq_webhook] lead-welcome", e); }
 
-  // 3) Owner → counselor assignment. assigned_to stores the team member's NAME
-  //    (that's what the inbox filters/labels use), matched by email.
+  // 3) Owner → the portal's own idea of ownership.
+  //
+  //    LSQ owns a lead by PERSON; the portal owns it by NUMBER, and the number
+  //    is what team scoping reads. So this both labels the chat (assigned_to,
+  //    a display name) and, where the owner maps to a line, MOVES it — which is
+  //    what actually lets the receiving team open it. Writing only the name was
+  //    the old bug: a chat could read "Divesh" while sitting on a sales number
+  //    Divesh's team could not see.
+  //
+  //    `lsq_owner_email` remembers who we last acted on, so a later sweep can
+  //    tell a genuine re-owning apart from a replayed webhook.
   let assigned: string | false = false;
+  let moved = false;
   let assignNote: string | undefined;
   if (ev.ownerEmail) {
-    const user = (await listUsers().catch(() => []))
-      .find(u => u.active && u.email.toLowerCase() === ev.ownerEmail);
-    if (!user) assignNote = "owner email has no portal team member";
-    else if (!user.name.trim()) assignNote = "team member has no display name — set one in Settings → Team";   // "" would UNassign
-    else {
-      const conv = await getConversationByPhone(canonical).catch(() => null);
-      if (!conv) assignNote = "no conversation yet — attribute stored, will show once the lead messages";
-      else {
-        await assignConversation(conv.id, user.name).catch(() => undefined);
-        assigned = user.name;
-      }
+    const r = await syncOwnerByPhone(canonical, ev.ownerEmail, "leadsquared").catch(() => null);
+    if (r) {
+      assigned = r.assigned ?? false;
+      moved = r.moved;
+      assignNote = r.note;
+      await setContactAttributes(canonical, { lsq_owner_email: ev.ownerEmail }).catch(() => undefined);
     }
   }
 
-  console.log(JSON.stringify({ tag: "lsq_webhook", event: ev.event, phone: `…${ev.phone.slice(-4)}`, stage: ev.stage ?? undefined, assigned: assigned || undefined, drip, welcomed: welcomed || undefined, note: assignNote }));
-  return NextResponse.json({ handled: true, event: ev.event, phone: `…${ev.phone.slice(-4)}`, attributes: Object.keys(attrs), assigned, ...(drip ? { drip } : {}), ...(welcomed ? { welcomed } : {}), ...(assignNote ? { note: assignNote } : {}) });
+  console.log(JSON.stringify({ tag: "lsq_webhook", event: ev.event, phone: `…${ev.phone.slice(-4)}`, stage: ev.stage ?? undefined, assigned: assigned || undefined, moved: moved || undefined, drip, welcomed: welcomed || undefined, note: assignNote }));
+  return NextResponse.json({ handled: true, event: ev.event, phone: `…${ev.phone.slice(-4)}`, attributes: Object.keys(attrs), assigned, ...(moved ? { moved } : {}), ...(drip ? { drip } : {}), ...(welcomed ? { welcomed } : {}), ...(assignNote ? { note: assignNote } : {}) });
 }
 
 // LSQ's "Test" button sometimes probes with GET — confirm reachability without

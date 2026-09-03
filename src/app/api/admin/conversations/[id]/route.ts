@@ -14,7 +14,9 @@ import { credsFor, getChannel, effectiveAgentId, effectiveKbTag } from "@/lib/ch
 import { pushWaActivity, pushIgActivity, phoneFromAttributes, getLeadIdByPhone, updateLeadStage } from "@/lib/leadsquared";
 import { getCannedTemplates, resolveCannedParams } from "@/lib/canned";
 import { currentUser } from "@/lib/auth";
-import { visibleChannelIds, canSeeConversation } from "@/lib/teams";
+import { visibleChannelIds, canSeeConversation, asTeam } from "@/lib/teams";
+import { listChannels } from "@/lib/channels";
+import { resolveTeamTarget, syncOwnerFromCrm } from "@/lib/handover";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { contactIdForPhone, batchesForContact, addBatchMembers, removeBatchMembers, getBatch } from "@/lib/audience";
@@ -54,7 +56,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 //   { action: "bot", enabled }           → toggle the per-conversation bot
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; templateName?: string; languageCode?: string; bodyParams?: string[]; preview?: string; url?: string; kind?: "image" | "video" | "document"; mediaType?: string; caption?: string; cannedId?: string; targetMessageId?: string; emoji?: string; channelId?: string; reason?: string; batchId?: string };
+  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; templateName?: string; languageCode?: string; bodyParams?: string[]; preview?: string; url?: string; kind?: "image" | "video" | "document"; mediaType?: string; caption?: string; cannedId?: string; targetMessageId?: string; emoji?: string; channelId?: string; reason?: string; batchId?: string; team?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const conv = await getConversation(id);
@@ -345,6 +347,50 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         ...(handedAway ? { notice: `Handed to ${target.name}. That number belongs to another team, so this chat has left your inbox.` } : {}),
       });
     }
+    // Hand this lead on to the NEXT PHASE — the sales → ops push. Same
+    // machinery as reassignChannel, but addressed by team instead of by number,
+    // because that is how the funnel is actually described: a counsellor knows
+    // the lead is converted, not which of ops' lines should carry it.
+    //
+    // Never guesses between a team's numbers. Several → 400 with the list, and
+    // the UI asks; picking one at random would send the next reply from a line
+    // the customer has never seen and burn a fresh 24-hour window.
+    if (body.action === "handToTeam") {
+      const team = asTeam(body.team);
+      if (!team) return NextResponse.json({ error: "team required" }, { status: 400 });
+      const channels = await listChannels();
+      const picked = body.channelId?.trim();
+      const r = resolveTeamTarget(team, channels, { channelId: conv.channelId, platform: conv.platform });
+      if (!picked && r.error) {
+        return NextResponse.json({ error: r.error, choices: r.choices.map(c => ({ id: c.id, name: c.name })) }, { status: 400 });
+      }
+      const channelId = picked || r.channelId;
+      if (!channelId) return NextResponse.json({ success: true, alreadyThere: true });   // already on that team's number
+      const target = r.choices.find(c => c.id === channelId);
+      if (!target) return NextResponse.json({ error: "That number isn't on that team." }, { status: 400 });
+      const who = await currentUser();
+      const actorName = who?.name || who?.email || "admin";
+      await reassignConversationChannel(id, channelId, actorName, `Handed to ${team} by ${actorName}`);
+      logActivity(who, "conversation.handToTeam", `${conv.name || conv.phone} → ${team} (${target.name})`);
+      const handedAway = !canSeeConversation(allowedChannels, channelId);
+      return NextResponse.json({
+        success: true, channelId, handedAway,
+        notice: handedAway
+          ? `Handed to ${target.name}. That number belongs to another team, so this chat has left your inbox.`
+          : `Handed to ${target.name}.`,
+      });
+    }
+
+    // Pull LeadSquared's answer for who owns this lead and apply it now.
+    // `force` because a person clicking this is asking for the CRM's current
+    // answer, not for whatever changed since the last sweep.
+    if (body.action === "syncCrmOwner") {
+      const who = await currentUser();
+      const out = await syncOwnerFromCrm(conv, { force: true, changedBy: who?.name || who?.email || "admin" });
+      if (out.moved) logActivity(who, "conversation.crmOwnerSync", `${conv.name || conv.phone}: ${out.note}`);
+      return NextResponse.json({ success: true, ...out });
+    }
+
     if (body.action === "agent") {
       await setConversationAgent(id, body.agentId ?? null);
       return NextResponse.json({ success: true });

@@ -9,6 +9,7 @@ import { drainAdRules } from "@/lib/adrules";
 import { drainSequences, drainInactiveLeads } from "@/lib/sequences";
 import { drainAiFollowups } from "@/lib/followups";
 import { drainCrmSync, crmSyncStats, flushCrmSessions } from "@/lib/leadsquared";
+import { drainCrmOwnerSync } from "@/lib/handover";
 import { drainHealthAlerts } from "@/lib/health";
 import { drainEscalationSweep } from "@/lib/escalations";
 import { drainAbandonedCarts } from "@/lib/commerce";
@@ -150,6 +151,17 @@ export async function POST(req: Request) {
       try { crmSessions = await flushCrmSessions(100, startedAt + DEADLINE); } catch (e) { console.error("[cron] crmsessions", e); }
     }
 
+    // LeadSquared ownership sweep — mirror who owns each lead in the CRM onto
+    // the number that carries it here, so a sales → ops hand-off in LSQ lands in
+    // the portal even when nobody configured the LSQ automation webhook. Reads
+    // only; writes nothing unless an owner actually changed. Self-throttled to
+    // every 10 minutes on a rolling cursor, and OFF until switched on in
+    // Settings — it moves conversations between teams' inboxes.
+    let crmOwners = { ran: false, checked: 0, moved: 0 } as Awaited<ReturnType<typeof drainCrmOwnerSync>>;
+    if (Date.now() - startedAt < DEADLINE) {
+      try { crmOwners = await drainCrmOwnerSync(15); } catch (e) { console.error("[cron] crmowners", e); }
+    }
+
     // Hourly health sweep — Meta token/webhook-subscription checks + CRM backlog;
     // WhatsApps NEW failures to the configured alert phone (state transitions only).
     let health = { checked: false, alerts: 0, failing: 0 };
@@ -168,7 +180,7 @@ export async function POST(req: Request) {
     // Housekeeping: prune expired dedup + login-throttle rows (unbounded growth).
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
-    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, health, escalationSweep });
+    return NextResponse.json({ scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, health, escalationSweep });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
