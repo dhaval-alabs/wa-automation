@@ -16,10 +16,10 @@ export async function GET() {
   }
 }
 
-// POST — create/update a member. Body: { id?, email, name, role, password?, active?, team? }
+// POST — create/update a member. Body: { id?, email, name, role, password?, active?, team?, channelId? }
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { id?: string; email?: string; name?: string; title?: string; role?: "admin" | "member"; password?: string; active?: boolean; team?: string | null };
+  let body: { id?: string; email?: string; name?: string; title?: string; role?: "admin" | "member"; password?: string; active?: boolean; team?: string | null; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.email?.trim()) return NextResponse.json({ error: "email required" }, { status: 400 });
   try {
@@ -34,6 +34,7 @@ export async function POST(req: Request) {
       // Only forwarded when the client actually sent the field, so an older
       // client can still edit a member without silently clearing their team.
       ...("team" in body ? { team: asTeam(body.team) } : {}),
+      ...("channelId" in body ? { channelId: body.channelId || null } : {}),
     });
     logActivity(await currentUser(), body.id ? "team.update" : "team.add", `${user.email} (${user.role}${user.team ? ` · ${user.team}` : ""})`);
     return NextResponse.json({ success: true, user });

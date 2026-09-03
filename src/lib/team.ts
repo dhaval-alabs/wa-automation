@@ -17,6 +17,7 @@ export interface TeamUser {
   lastLoginAt: string | null;
   createdAt: string;
   team: Team | null;         // which team's numbers this member may work (0073)
+  channelId: string | null;  // the number this member personally works (0075); null = shared lines / no line
 }
 
 function mapUser(r: Record<string, unknown>): TeamUser {
@@ -31,6 +32,7 @@ function mapUser(r: Record<string, unknown>): TeamUser {
     lastLoginAt: (r.last_login_at as string | null) ?? null,
     createdAt: r.created_at as string,
     team: asTeam(r.team),
+    channelId: (r.channel_id as string | null) ?? null,
   };
 }
 
@@ -88,7 +90,7 @@ export async function listUsers(): Promise<TeamUser[]> {
   } catch { return []; }     // table missing → owner-only mode
 }
 
-export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: "admin" | "member"; password?: string; active?: boolean; team?: Team | null }): Promise<TeamUser> {
+export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: "admin" | "member"; password?: string; active?: boolean; team?: Team | null; channelId?: string | null }): Promise<TeamUser> {
   const row: Record<string, unknown> = {
     email: input.email.trim().toLowerCase(),
     name: input.name.trim(),
@@ -98,6 +100,7 @@ export async function saveUser(input: { id?: string; email: string; name: string
     // Only written when the caller sends it, so a client that predates 0073
     // keeps saving members instead of 500ing on an unknown column.
     ...(input.team !== undefined ? { team: input.team } : {}),
+    ...(input.channelId !== undefined ? { channel_id: input.channelId || null } : {}),
   };
   if (input.password?.trim()) row.password_hash = hashPassword(input.password.trim());
   if (!input.id && !row.password_hash) throw new Error("Password is required for a new member");
@@ -105,6 +108,11 @@ export async function saveUser(input: { id?: string; email: string; name: string
     ? db().from("wa_users").update(r).eq("id", input.id).select().single()
     : db().from("wa_users").insert(r).select().single();
   let { data, error } = await run(row);
+  // 0075 not applied yet — drop just `channel_id` and keep the member editable.
+  if (error && (error.code === "42703" || error.code === "PGRST204") && "channel_id" in row) {
+    delete row.channel_id;
+    ({ data, error } = await run(row));
+  }
   // 0073 not applied yet — drop just `team` and keep the member editable.
   if (error && (error.code === "42703" || error.code === "PGRST204") && "team" in row) {
     delete row.team;

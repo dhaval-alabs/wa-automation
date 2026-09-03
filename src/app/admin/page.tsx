@@ -8326,14 +8326,15 @@ type WelcomeS = { enabled: boolean; text: string };
 type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
 
 // ── Team members + activity log ──
-type TeamUserRow = { id: string; email: string; name: string; title: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null; team?: Team | null };
+type TeamUserRow = { id: string; email: string; name: string; title: string; role: "admin" | "member"; active: boolean; lastLoginAt: string | null; team?: Team | null; channelId?: string | null };
 
 function TeamManager() {
   const ask = useConfirm();
+  const channels = useChannelList();
   const [users, setUsers] = useState<TeamUserRow[]>([]);
   const [owner, setOwner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: "admin" | "member"; password: string; active: boolean; team: "" | Team } | null>(null);
+  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: "admin" | "member"; password: string; active: boolean; team: "" | Team; channelId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -8348,7 +8349,7 @@ function TeamManager() {
     if (!form.id && !form.password.trim()) { setMsg("Password is required for a new member."); return; }
     setBusy(true); setMsg(null);
     try {
-      const res = await fetch("/api/admin/team", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
+      const res = await fetch("/api/admin/team", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...form, channelId: form.channelId || null }) });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Save failed");
       else { setForm(null); load(); }
@@ -8372,7 +8373,7 @@ function TeamManager() {
           <p className="text-xs font-bold text-slate-400 uppercase">Team members</p>
           <p className="text-xs text-slate-500 mt-0.5">Everyone gets their own login. Admins can manage numbers, team, and settings; members get everything else (inbox, broadcasts, flows…). All actions are recorded in the activity log.</p>
         </div>
-        <button onClick={() => { setForm({ email: "", name: "", title: "", role: "member", password: "", active: true, team: "" }); setMsg(null); }}
+        <button onClick={() => { setForm({ email: "", name: "", title: "", role: "member", password: "", active: true, team: "", channelId: "" }); setMsg(null); }}
           className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add member</button>
       </div>
 
@@ -8402,9 +8403,9 @@ function TeamManager() {
                   design, so only flag the case that is probably an oversight. */}
               {!u.team && u.role === "member" && <span className="text-[10px] font-bold text-amber-600" title="This member has no team, so they see every number's chats. Assign a team to scope their inbox."> · ALL NUMBERS</span>}
             </p>
-            <p className="text-[11px] text-ink-400 truncate">{u.title ? `${u.title} · ` : ""}{u.email}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
+            <p className="text-[11px] text-ink-400 truncate">{u.title ? `${u.title} · ` : ""}{u.email}{u.channelId ? ` · works ${channels.find(c => c.id === u.channelId)?.name ?? "a number"}` : ""}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
           </div>
-          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, title: u.title ?? "", role: u.role, password: "", active: u.active, team: u.team ?? "" }); setMsg(null); }}
+          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, title: u.title ?? "", role: u.role, password: "", active: u.active, team: u.team ?? "", channelId: u.channelId ?? "" }); setMsg(null); }}
             className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
           <button onClick={() => remove(u)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
         </div>
@@ -8426,6 +8427,35 @@ function TeamManager() {
               {TEAMS.map(t => <option key={t} value={t}>Team: {TEAM_LABELS[t]}</option>)}
             </select>
           </div>
+          <div>
+            <select className={`${inp} w-full`} value={form.channelId} onChange={e => setForm({ ...form, channelId: e.target.value })}
+              title="The number this person personally works — their own coexistence line. Shared numbers stay unassigned.">
+              <option value="">No number of their own</option>
+              {(() => {
+                // Grouped by team so a mismatch is visible while choosing, and
+                // an already-taken number says so rather than silently
+                // double-booking. Not blocked: a real handover period wants both
+                // people on the line for a while.
+                const order: (Team | null)[] = [...TEAMS, null];
+                return order
+                  .map(t => [t, channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp" && (c.team ?? null) === t)] as const)
+                  .filter(([, cs]) => cs.length > 0)
+                  .map(([t, cs]) => (
+                    <optgroup key={t ?? "none"} label={t ? TEAM_LABELS[t] : "No team assigned"}>
+                      {cs.map(c => {
+                        const taken = users.find(u => u.channelId === c.id && u.id !== form.id);
+                        return <option key={c.id} value={c.id}>{c.name}{taken ? ` — currently ${taken.name || taken.email}` : ""}</option>;
+                      })}
+                    </optgroup>
+                  ));
+              })()}
+            </select>
+            <p className="text-[11px] text-ink-400 mt-1">Their own line — the coexistence number they answer from their phone. Numbers are added unassigned; attach one here. Shared lines like Organic or PPC SM stay with no owner.</p>
+          </div>
+          {/* A number from another team is allowed but almost never intended. */}
+          {form.channelId && form.team && channels.find(c => c.id === form.channelId)?.team && channels.find(c => c.id === form.channelId)?.team !== form.team && (
+            <p className="text-[11px] text-amber-700 bg-amber-50 rounded-control px-3 py-2">That number belongs to <b>{TEAM_SHORT[channels.find(c => c.id === form.channelId)!.team!]}</b> but this person is on <b>{TEAM_SHORT[form.team]}</b>. They won&apos;t see its chats in Live Chat — team scoping decides that, not this field.</p>
+          )}
           {form.role === "admin" && form.team && (
             <p className="text-[11px] text-amber-700 bg-amber-50 rounded-control px-3 py-2">Admins always see every number — the team above will be saved but won&apos;t restrict this person. Change the role to <b>Member</b> for the scope to apply.</p>
           )}
@@ -8520,6 +8550,12 @@ async function fetchKbTags(): Promise<string[]> {
 function ChannelsManager() {
   const ask = useConfirm();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
+  // Who personally works each number (0075), so a line shows its counsellor
+  // rather than only its team.
+  const [owners, setOwners] = useState<{ name: string; email: string; channelId?: string | null }[]>([]);
+  useEffect(() => { fetch("/api/admin/team/members").then(r => r.json()).then(d => setOwners(d.members ?? [])).catch(() => {}); }, []);
+  const ownerOf = (channelId: string) => owners.find(o => o.channelId === channelId);
+
   // WhatsApp numbers grouped by team, teams in funnel order and unassigned
   // last. Empty sections are dropped so a workspace that never uses `api`
   // doesn't carry a permanently empty heading.
@@ -8683,7 +8719,7 @@ function ChannelsManager() {
               <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
-                <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}</p>
+                <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}{ownerOf(c.id) ? ` · ${ownerOf(c.id)!.name}` : ""}</p>
               </div>
               <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
                 className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>

@@ -12,10 +12,13 @@ export async function GET() {
   const users = await listUsers();
   const members = users
     .filter(u => u.active)
-    .map(u => ({ name: u.name || u.email, email: u.email, title: u.title, role: u.role }));
+    // channelId so the numbers list can name the person who works each line.
+    // Safe to expose to any signed-in user: it is internal directory
+    // information, the same class as the name and title already here.
+    .map(u => ({ name: u.name || u.email, email: u.email, title: u.title, role: u.role, channelId: u.channelId }));
   const owner = process.env.ADMIN_USER;
   if (owner && !members.some(m => m.email === owner)) {
-    members.unshift({ name: owner, email: owner, title: "Owner", role: "admin" });
+    members.unshift({ name: owner, email: owner, title: "Owner", role: "admin", channelId: null });
   }
   return NextResponse.json({ members });
 }
