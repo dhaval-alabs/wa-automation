@@ -29,15 +29,20 @@ export const BASE_MEMBER_TABS: Tab[] = [
   "home", "livechat", "broadcast", "contacts", "pipeline", "campaigns", "analytics",
 ];
 
-// Sales additionally owns the channels themselves: they run the ads and answer
-// the social inboxes, so Meta Ads, Instagram, Facebook and Web Chat are theirs.
-// Ops services already-converted customers and needs none of that.
+// Two teams own channel screens, for different reasons.
 //
-// Marketing, api and unassigned members sit on the base set — that is the
-// absence of a stated requirement, not a considered decision about what they
-// need. Moving a team is one line.
+// Marketing works the top of the funnel — cold DM, PPC and organic — which is
+// where Instagram and Facebook traffic actually lands, so those two inboxes are
+// theirs. Sales keeps the whole Main Menu group: they run the ads and answer
+// every social inbox as leads convert, and the social screens are shared rather
+// than handed over, because a lead can still be mid-conversation on Instagram
+// when sales picks it up.
+//
+// Ops services already-converted customers and needs none of it. api and
+// unassigned members sit on the base set — that is the absence of a stated
+// requirement, not a considered decision about what they need.
 export const TEAM_TABS: Record<Team, readonly Tab[]> = {
-  marketing: BASE_MEMBER_TABS,
+  marketing: [...BASE_MEMBER_TABS, "instagram", "facebook"],
   sales: [...BASE_MEMBER_TABS, "ads", "instagram", "facebook", "webchat"],
   ops: BASE_MEMBER_TABS,
   api: BASE_MEMBER_TABS,

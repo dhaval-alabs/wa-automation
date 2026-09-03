@@ -31,6 +31,24 @@ describe("admins", () => {
   });
 });
 
+describe("marketing", () => {
+  it("owns the social inboxes — cold DM, PPC and organic land on Instagram and Facebook", () => {
+    expect(canOpenTab(member("marketing"), "instagram")).toBe(true);
+    expect(canOpenTab(member("marketing"), "facebook")).toBe(true);
+  });
+
+  it("does not get Meta Ads or Web Chat with them", () => {
+    expect(canOpenTab(member("marketing"), "ads")).toBe(false);
+    expect(canOpenTab(member("marketing"), "webchat")).toBe(false);
+  });
+
+  it("gets the base set plus exactly those two", () => {
+    expect([...tabsForMember("marketing" as never)].sort()).toEqual(
+      [...BASE_MEMBER_TABS, "instagram", "facebook"].sort(),
+    );
+  });
+});
+
 describe("sales", () => {
   it("owns the channels it runs", () => {
     for (const t of CHANNELS) expect(canOpenTab(member("sales"), t)).toBe(true);
