@@ -4709,12 +4709,19 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [search, setSearch] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "optedout">("all");
-  const [showFilter, setShowFilter] = useState(false);
+  // Filter / Batches / Add / Import used to be four independent booleans, so
+  // opening a second one stacked its card UNDER the first and pushed the contact
+  // table off the screen — the page grew instead of changing. One panel at a
+  // time, in one slot under the toolbar, so opening a card always looks the same.
+  const [panel, setPanel] = useState<null | "filter" | "batches" | "add" | "import">(null);
+  const togglePanel = (p: "filter" | "batches" | "add" | "import") => setPanel(cur => (cur === p ? null : p));
+  const showFilter = panel === "filter";
+  const showBatches = panel === "batches";
+  const showAdd = panel === "add";
+  const showImport = panel === "import";
   const [offset, setOffset] = useState(0);
   const [perPage, setPerPage] = useState(25);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [showAdd, setShowAdd] = useState(false);
-  const [showImport, setShowImport] = useState(false);
   const [addPhone, setAddPhone] = useState("");
   const [addName, setAddName] = useState("");
   const [addTags, setAddTags] = useState("");
@@ -4732,7 +4739,6 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // carries. Consent is per-FILE, not per-row: one form or event produced the
   // whole list, which is how it is actually obtained.
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
-  const [showBatches, setShowBatches] = useState(false);
   const [newBatchName, setNewBatchName] = useState("");
   const [newBatchKind, setNewBatchKind] = useState<"static" | "dynamic">("static");
   // Open batch detail: its people, and a search box to add more without going
@@ -4959,7 +4965,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   async function addContact() {
     if (!addPhone.trim()) { setMsg("Phone is required."); return; }
     const ok = await importRows([{ phone: addPhone.trim(), name: addName.trim(), tags: addTags.split(/[;,]/).map(t => t.trim()).filter(Boolean) }]);
-    if (ok) setShowAdd(false);
+    if (ok) setPanel(null);
   }
 
   // CSV file picked — parse, auto-map columns, show the preview for confirmation.
@@ -4992,7 +4998,31 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   const page = Math.floor(offset / perPage) + 1;
   const lastPage = Math.max(1, Math.ceil(total / perPage));
+  // One slot, one panel. Scrolled into view on open because these cards sit
+  // below a toolbar that is itself below the fold on a laptop — a panel that
+  // opens off-screen reads as a button that did nothing.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (panel) panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [panel]);
+  // Escape closes it, like every other dismissable surface in the app.
+  useEffect(() => {
+    if (!panel) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPanel(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [panel]);
+  // Only the two cards that carry no heading of their own get one here —
+  // Batches and Import already title themselves, and a second "BATCHES" above
+  // the first is noise, not orientation.
+  const PANEL_TITLES: Partial<Record<"filter" | "batches" | "add" | "import", string>> =
+    { filter: "Filter contacts", add: "Add a contact" };
+
   const toolbarBtn = "px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50 flex items-center gap-1.5";
+  // An open panel's button reads as PRESSED, not merely highlighted. Filter also
+  // highlights when a filter is active but closed, and those two states have to
+  // be tellable apart or the toolbar stops meaning anything.
+  const panelBtnOpen = "bg-ink-950 border-ink-950 text-white hover:bg-ink-800";
 
   return (
     <div className="max-w-5xl space-y-4">
@@ -5006,7 +5036,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       <div className="flex items-center gap-2 flex-wrap">
         <input className={`${inp} w-64`} placeholder="Search name or mobile number" value={search} onChange={e => setSearch(e.target.value)} />
-        <button onClick={() => setShowFilter(v => !v)} className={`${toolbarBtn} ${showFilter || tagFilter || statusFilter !== "all" || advActive(applied) ? "border-brand-dark text-brand-dark" : ""}`}>
+        <button onClick={() => togglePanel("filter")} aria-expanded={showFilter} className={`${toolbarBtn} ${showFilter ? panelBtnOpen : (tagFilter || statusFilter !== "all" || advActive(applied)) ? "border-brand-dark text-brand-dark" : ""}`}>
           <Filter className="w-4 h-4" /> Filter{advActive(applied) ? " ·" : ""}
         </button>
         <div className="flex-1" />
@@ -5022,13 +5052,23 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <option value="">{selected.size ? `Add ${selected.size} to batch…` : "Add to batch"}</option>
           {batches.filter(b => b.kind === "static").map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>
-        <button onClick={() => setShowBatches(v => !v)} className={`${toolbarBtn} ${showBatches ? "border-brand-dark text-brand-dark" : ""}`}>
+        <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={`${toolbarBtn} ${showBatches ? panelBtnOpen : ""}`}>
           <Users className="w-4 h-4" /> Batches{batches.length ? ` (${batches.length})` : ""}
         </button>
-        <button onClick={() => { setShowAdd(v => !v); setShowImport(false); }} className={toolbarBtn}><Plus className="w-4 h-4" /> Add Contact</button>
-        <button onClick={() => { setShowImport(v => !v); setShowAdd(false); }} className={toolbarBtn}><UploadCloud className="w-4 h-4" /> Import</button>
+        <button onClick={() => togglePanel("add")} aria-expanded={showAdd} className={`${toolbarBtn} ${showAdd ? panelBtnOpen : ""}`}><Plus className="w-4 h-4" /> Add Contact</button>
+        <button onClick={() => togglePanel("import")} aria-expanded={showImport} className={`${toolbarBtn} ${showImport ? panelBtnOpen : ""}`}><UploadCloud className="w-4 h-4" /> Import</button>
         <button onClick={exportCsv} className={toolbarBtn} title="Export selected (or current view) as CSV"><Download className="w-4 h-4" /> Export</button>
       </div>
+
+      {panel && (
+        <div ref={panelRef} className="space-y-2">
+          <div className="flex items-center justify-between gap-3 px-1">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]">{PANEL_TITLES[panel] ?? ""}</p>
+            <button onClick={() => setPanel(null)} title="Close (Esc)"
+              className="text-[11px] font-bold text-slate-400 hover:text-ink-900 flex items-center gap-1">
+              <X className="w-3.5 h-3.5" /> Close
+            </button>
+          </div>
 
       {showBatches && (
         <div className="bg-white rounded-card border border-line p-5 space-y-4">
@@ -5417,6 +5457,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               </button>
             </div>
           )}
+        </div>
+      )}
         </div>
       )}
 
