@@ -10,7 +10,7 @@ import {
   getOrCreateConversation, autoHandoverToCounselorLine, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting,
   setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound,
 } from "@/lib/store";
-import { parseRef, stripRef, resolveRef, recordTouch } from "@/lib/handlehub";
+import { parseRef, stripRef, resolveRef, recordTouch, resolveSessionRef, markSessionRefMatched, type SessionRef } from "@/lib/handlehub";
 import { growthToolForOptIn, recordGrowthConversion } from "@/lib/growth";
 import { enroll, matchKeywordSequence, hasActiveEnrollment } from "@/lib/sequences";
 import { getOpenCart, checkoutCart } from "@/lib/commerce";
@@ -20,7 +20,7 @@ import { formAnswers, messageText } from "@/lib/wa-message";
 import { uploadAudio, uploadMedia } from "@/lib/supabase";
 import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { respondToConversation } from "@/lib/assistant";
-import { pushWaActivity, syncLeadProfile, extractPhone } from "@/lib/leadsquared";
+import { lsqAttributes, pushWaActivity, syncLeadProfile, extractPhone } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -212,15 +212,37 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   // lands under that source's label (e.g. "ppc-whatsapp") instead of "WhatsApp";
   // the resolve is a single indexed read and only runs when a ref is present.
   let adSource: string | undefined;   // Handle Hub source label → LSQ lead Source (new leads only)
+  // Session-level attribution (0078). A 12-char code is a SESSION — one
+  // visitor, carrying their GCLID; a 7-char one is a SOURCE, shared by everyone
+  // who clicked that ad. Resolving session-first is safe by construction (the
+  // lengths cannot collide) and a hit gives strictly more: the visitor, their
+  // click, AND the campaign, because the session row stores the source code too.
+  let sessionRef: SessionRef | null = null;
   const hhRef = parseRef(text);
   if (hhRef) {
     const stripped = stripRef(text);
     if (stripped) text = stripped;
-    const src = await resolveRef(hhRef).catch(() => null);
+
+    sessionRef = await resolveSessionRef(hhRef).catch(() => null);
+    if (sessionRef) void markSessionRefMatched(hhRef, id);
+
+    // Campaign attribution still comes from the SOURCE code — the session's
+    // when it has one. Without this line a graded lead would lose its Source
+    // label, which is the regression most likely to slip through unnoticed.
+    const sourceCode = sessionRef ? sessionRef.sourceRefCode : hhRef;
+    const src = sourceCode ? await resolveRef(sourceCode).catch(() => null) : null;
     if (src) {
       adSource = src.label;
       void recordTouch(src.id);
       void setContactAttributes(from, { handle_source: src.label }).catch(() => undefined);
+    }
+    // Stamped on the contact as well as pushed to LSQ, so a lead that failed to
+    // grade can be told apart from one that never carried a GCLID at all.
+    if (sessionRef?.gclid || sessionRef?.sclxId) {
+      void setContactAttributes(from, {
+        ...(sessionRef.gclid ? { gclid: sessionRef.gclid } : {}),
+        ...(sessionRef.sclxId ? { sclx_id: sessionRef.sclxId } : {}),
+      }).catch(() => undefined);
     }
   }
 
@@ -284,9 +306,23 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   // specific — one campaign link), else the receiving NUMBER's own source (so
   // leads are attributable to the 9007 vs 908x line), else the generic default.
   const leadSource = adSource || channel?.crmSource || undefined;
+  // The visitor's click identifiers, on their way to Google Ads bidding.
+  //
+  // Schema names verified against live LSQ metadata (LeadsMetaData.Get, 8 Sep):
+  // mx_gclid is LOWERCASE, and both are Text / MaxLength 256 /
+  // LockAfterCreate 0. Neither may become a Select field: a Select given an
+  // unlisted value throws MXUnknownAttributeException and silently fails the
+  // ENTIRE payload, including the valid attributes sent alongside it.
+  //
+  // lsqAttributes drops empties and LSQ's "-" placeholder rather than writing
+  // one — see the note on it.
+  const lsqFields = lsqAttributes([
+    ["mx_gclid", sessionRef?.gclid],
+    ["mx_sclx_id", sessionRef?.sclxId],
+  ]);
   // profileName seeds a brand-new lead's name so it isn't created as "No Name"
   // (existing leads keep theirs; a flow-captured name backfills later).
-  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource, name: profileName || undefined }));
+  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource, name: profileName || undefined, ...(lsqFields.length ? { fields: lsqFields } : {}) }));
 
   // Growth opt-in: if this message matches a growth tool's prefilled keyword,
   // apply its action (tag + sequence enrollment) and count the conversion.

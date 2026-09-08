@@ -15,6 +15,7 @@
 // unattributed. Old links already handed out used a visible "[ref:CODE]"
 // bracket — parseRef/stripRef still recognize that format too.
 
+import { randomBytes } from "crypto";
 import { db } from "./supabase";
 import QRCode from "qrcode";
 
@@ -235,9 +236,20 @@ export interface BridgeTarget {
   entryPoint: HandleEntryPoint;
   source: HandleSource | null;   // null → resolved nothing; link carries no ref code
   link: string;
+  // The session code embedded in `link` instead of the source code, when the
+  // visitor arrived carrying attribution (0078). null = the link carries the
+  // plain source code, which is the pre-0078 behaviour.
+  sessionRefCode: string | null;
 }
 
-export async function resolveBridgeTarget(src: string): Promise<BridgeTarget | null> {
+// `attribution` is this VISITOR's identifiers, forwarded by the landing page.
+// Minting happens here rather than in the page so the "only carry a ref code to
+// that source's own number" rule below stays in one place — overriding the code
+// from outside would quietly reintroduce the bug that rule exists to prevent.
+export async function resolveBridgeTarget(
+  src: string,
+  attribution?: { sclxId?: string | null; gclid?: string | null; pagePath?: string | null },
+): Promise<BridgeTarget | null> {
   // Only entry points that can actually produce a link — a number blanked out
   // by an edit must not become the fallback and break every ad landing here.
   const entryPoints = (await listEntryPoints()).filter(e => e.number);
@@ -266,8 +278,27 @@ export async function resolveBridgeTarget(src: string): Promise<BridgeTarget | n
   // OWN number. Falling back to another line with the code still attached would
   // book the conversation in the CRM under a source it didn't come from.
   const source = own ? matched : null;
-  const link = trackedLink(entryPoint, { refCode: source?.refCode ?? "" });
-  return link ? { entryPoint, source, link } : null;
+
+  // A visitor carrying a GCLID gets a SESSION code in the link instead of the
+  // source code, so the inbound webhook can resolve them individually.
+  //
+  // source_ref_code is bound to `source`, not to `matched`: when we are sending
+  // them to a different entry point's number the campaign must NOT come along,
+  // for the same reason `source` is nulled above — booking the conversation
+  // under a source whose number was never used is worse than booking none. The
+  // session still carries the GCLID, so the lead is graded either way.
+  let sessionRefCode: string | null = null;
+  if (attribution && (attribution.sclxId || attribution.gclid)) {
+    sessionRefCode = await createSessionRef({
+      sclxId: attribution.sclxId,
+      gclid: attribution.gclid,
+      sourceRefCode: source?.refCode ?? null,
+      pagePath: attribution.pagePath ?? null,
+    });
+  }
+
+  const link = trackedLink(entryPoint, { refCode: sessionRefCode ?? source?.refCode ?? "" });
+  return link ? { entryPoint, source, link, sessionRefCode } : null;
 }
 
 // The public URL to hand to an ad platform for a given source. Ref code (not
@@ -297,6 +328,118 @@ export async function resolveRef(code: string): Promise<HandleSource | null> {
   if (!c) return null;
   const { data } = await db().from("wa_handle_sources").select("*").eq("ref_code", c).maybeSingle();
   return data ? mapSource(data as Record<string, unknown>) : null;
+}
+
+// ── Session-level refs (0078) ────────────────────────────────────────────────
+//
+// resolveRef answers "which campaign link was this?". These answer "which
+// visitor, and what was their GCLID?" — which is the thing Google Ads bidding
+// needs, and the thing a source code structurally cannot carry because every
+// visitor who clicks the same ad shares it.
+//
+// The code is short and the ROW carries the payload, because the invisible
+// encoder above tops out at 16 base36 chars and an sclx_id is 31 chars with an
+// underscore in it.
+
+// 12 chars: 36^12 ≈ 4.7e18, and — the load-bearing part — a source ref_code is
+// always exactly 7 (genCode above), so a session code can never be mistaken for
+// one. That is what makes resolving session-first safe rather than merely
+// unlikely to collide.
+const SESSION_CODE_LEN = 12;
+
+// crypto, not Math.random. A collision here would attribute one visitor's GCLID
+// to a different visitor — silently, and in the direction that corrupts bidding
+// data rather than merely losing it. The unique index is the backstop; this is
+// what stops it ever being reached.
+function mintSessionCode(): string {
+  let out = "";
+  while (out.length < SESSION_CODE_LEN) {
+    for (const b of randomBytes(SESSION_CODE_LEN)) {
+      // 252 = 36*7: rejecting the top 4 values keeps every symbol equally
+      // likely, where a bare modulo would bias the first four.
+      if (b < 252) out += B36[b % 36];
+      if (out.length >= SESSION_CODE_LEN) break;
+    }
+  }
+  return out;
+}
+
+export type SessionRef = {
+  refCode: string;
+  sclxId: string | null;
+  gclid: string | null;
+  sourceRefCode: string | null;
+};
+
+// Called by /chat when a visitor arrives carrying attribution. Returns the code
+// to embed in the invisible ref, or null on ANY failure — the caller then falls
+// back to the plain source ref, which is today's behaviour. A visitor must never
+// be held up, or lose their way to WhatsApp, for the sake of a tracking row.
+export async function createSessionRef(p: {
+  sclxId?: string | null;
+  gclid?: string | null;
+  sourceRefCode?: string | null;
+  pagePath?: string | null;
+}): Promise<string | null> {
+  // No attribution to carry means no reason for a session row: the plain source
+  // code already says everything we know.
+  if (!p.sclxId && !p.gclid) return null;
+  try {
+    const refCode = mintSessionCode();
+    const { error } = await db().from("wa_session_refs").insert({
+      ref_code: refCode,
+      sclx_id: p.sclxId || null,
+      gclid: p.gclid || null,
+      source_ref_code: p.sourceRefCode || null,
+      page_path: p.pagePath || null,
+    });
+    if (error) {
+      console.error(`[handlehub] createSessionRef (migration 0078 applied?): ${error.message}`);
+      return null;
+    }
+    return refCode;
+  } catch (err) {
+    console.error("[handlehub] createSessionRef threw:", err);
+    return null;
+  }
+}
+
+// Resolve a parsed ref as a SESSION code. Returns null when it is a plain source
+// code, and the caller then uses resolveRef() exactly as before.
+//
+// The length guard is not an optimisation for its own sake: every organic
+// tracked-link inbound would otherwise pay for a miss on this table, and a
+// 7-char source code cannot be a session code by construction.
+export async function resolveSessionRef(code: string): Promise<SessionRef | null> {
+  const c = (code || "").toLowerCase().trim();
+  if (c.length !== SESSION_CODE_LEN) return null;
+  try {
+    const { data } = await db()
+      .from("wa_session_refs")
+      .select("ref_code, sclx_id, gclid, source_ref_code")
+      .eq("ref_code", c)
+      .maybeSingle();
+    if (!data) return null;
+    const r = data as Record<string, string | null>;
+    return {
+      refCode: r.ref_code as string,
+      sclxId: r.sclx_id,
+      gclid: r.gclid,
+      sourceRefCode: r.source_ref_code,
+    };
+  } catch (err) {
+    console.error("[handlehub] resolveSessionRef threw:", err);
+    return null;
+  }
+}
+
+// Soft metric — how many minted sessions actually produced a message. Never throws.
+export async function markSessionRefMatched(refCode: string, waId: string): Promise<void> {
+  try {
+    await db().from("wa_session_refs")
+      .update({ matched_at: new Date().toISOString(), matched_wa_id: waId })
+      .eq("ref_code", refCode);
+  } catch { /* soft — never break the inbound path */ }
 }
 
 // Increment the touch counter (soft metric; read-modify-write is fine). Never throws.

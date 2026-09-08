@@ -21,13 +21,29 @@ export const metadata: Metadata = {
 // gets the ad disapproved. The customer has to tap through themselves. That tap
 // is also what carries the invisible ref code into WhatsApp, so ad traffic
 // arrives attributed instead of anonymous.
-export default async function ChatBridgePage({ searchParams }: { searchParams: Promise<{ src?: string | string[] }> }) {
+type Param = string | string[] | undefined;
+
+export default async function ChatBridgePage({ searchParams }: { searchParams: Promise<{ src?: Param; sclx?: Param; gclid?: Param }> }) {
   // Next hands back string[] when a param is repeated (?src=a&src=b) — anyone
   // can append one, so treating it as a string would throw and render this paid
   // destination as an error page. Take the first value.
-  const { src } = await searchParams;
-  const raw = (Array.isArray(src) ? src[0] : src) ?? "";
-  const target = await resolveBridgeTarget(raw).catch(() => null);
+  const sp = await searchParams;
+  const one = (v: Param) => (Array.isArray(v) ? v[0] : v) ?? "";
+  const raw = one(sp.src);
+
+  // Session-level attribution (0078). The landing page forwards this visitor's
+  // sclx_id and GCLID; carrying them into WhatsApp is what lets the lead be
+  // graded by Google Ads bidding instead of arriving anonymous.
+  //
+  // Bounded before storage: these arrive on a public URL, so an over-long or
+  // junk value must cost a truncated column value and nothing more. Whatever
+  // happens, the visitor still gets a working link — a lead that arrives
+  // ungraded is vastly better than a visitor who bounces.
+  const target = await resolveBridgeTarget(raw, {
+    sclxId: one(sp.sclx).slice(0, 64) || null,
+    gclid: one(sp.gclid).slice(0, 200) || null,
+    pagePath: "/chat",
+  }).catch(() => null);
 
   // A tracked source that doesn't resolve still opens a working chat (just
   // unattributed), so the ad is never wasted — but it means an ad URL is

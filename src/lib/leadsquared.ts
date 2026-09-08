@@ -157,6 +157,27 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
   }
 }
 
+// Build a Lead.Capture / Lead.Update attribute list, dropping anything that
+// would write a LIE into the CRM.
+//
+// LSQ returns the literal string "-" when READING an unset custom field, so
+// writing "-" (or "null", or "") makes an ungraded lead indistinguishable from a
+// graded one and forces every consumer downstream to special-case it. Omitting
+// the attribute is the only correct way to say "we don't know".
+//
+// Values are truncated to the field's MaxLength (256 for the custom text fields
+// in this account) because LSQ rejects the whole payload on overflow, not just
+// the offending attribute.
+export function lsqAttributes(pairs: [string, string | null | undefined][], maxLen = 256): { Attribute: string; Value: string }[] {
+  const out: { Attribute: string; Value: string }[] = [];
+  for (const [attr, raw] of pairs) {
+    const v = (raw ?? "").trim();
+    if (!v || /^(-|null|n\/a|na|nil|undefined|none)$/i.test(v)) continue;
+    out.push({ Attribute: attr, Value: v.slice(0, maxLen) });
+  }
+  return out;
+}
+
 // Push a lead's flow/AI-CAPTURED profile fields (email, city) onto the matching
 // LSQ lead — the missing half of the sync: we created leads from phone only and
 // posted activity notes, but never wrote the email the qualification flow
@@ -490,6 +511,12 @@ export interface WaActivityInput {
   // name, so a brand-new lead isn't created as "No Name". Existing leads keep
   // their name; a later flow-captured name backfills via syncLeadProfile.
   name?: string;
+  // Custom LSQ attributes to write onto the lead, new or existing (0078).
+  // Currently the visitor's mx_GCLID / mx_sclx_id, which is what lets a
+  // WhatsApp lead be graded by Google Ads bidding rather than arriving
+  // anonymous. Rides the retry queue too: enqueueCrmSync stores this whole
+  // input as jsonb, so a replay writes the fields as well.
+  fields?: { Attribute: string; Value: string }[];
 }
 
 export interface ChatActivityInput {
@@ -580,12 +607,23 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
     // New inbound contact + auto-create on → create the lead, then attach.
     if (!leadId && p.direction === "inbound" && autoCreateLeads()) {
       if (!plausiblePhone(p.phone)) return { ok: true };   // fake/typo number → not a real lead; don't queue it to death
-      leadId = await createOrUpdateLead({ phone: p.phone, source: p.source || "WhatsApp", name: p.name });
+      leadId = await createOrUpdateLead({ phone: p.phone, source: p.source || "WhatsApp", name: p.name, fields: p.fields });
       // A create that answered null is a FAILURE (Lead.Capture rejected, keys
       // broken), not "phone not in CRM" — treating it as ok silently dropped
       // two days of WhatsApp leads (18–20 Jul). Park it; the queue replay
       // re-runs this whole attempt including the create.
       if (!leadId) return { ok: false, retriable: true, error: "lead auto-create returned null (Lead.Capture rejected / LSQ keys?)" };
+    }
+    else if (leadId && p.fields?.length) {
+      // The lead ALREADY exists — the common case for a paid visitor, because
+      // the landing page's own capture usually reaches LSQ before they tap
+      // through to WhatsApp. Writing the attribution only on auto-create would
+      // therefore miss most of the leads this exists to grade.
+      //
+      // createOrUpdateLead's existing-lead branch is a Lead.Update of these
+      // fields alone, so Source / Owner / ProspectStage are untouched, and its
+      // 10-minute id cache means this costs no extra lookup in practice.
+      await createOrUpdateLead({ phone: p.phone, fields: p.fields }).catch(() => null);
     }
     if (!leadId) return { ok: true }; // phone not in CRM — nothing to attach to
 
