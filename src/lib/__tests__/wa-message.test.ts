@@ -33,19 +33,62 @@ describe("messageText", () => {
     expect(messageText({ type: "document", document: { id: "1" } })).toBe("[document message]");
   });
 
-  it("explains an unsupported message instead of hiding it", () => {
-    // 21 of these landed in production as "[unsupported message]". Meta puts
-    // the actual reason in errors[].
-    expect(messageText({
-      type: "unsupported",
-      errors: [{ code: 131051, title: "Message type is not currently supported" }],
-    })).toBe("⚠️ Unsupported message — Message type is not currently supported");
-    expect(messageText({
-      type: "unsupported",
-      errors: [{ code: 131051, error_data: { details: "Poll messages are not supported" } }],
-    })).toBe("⚠️ Unsupported message — Poll messages are not supported");
-    // Errors absent entirely — never fall back to a bare "[unsupported message]".
-    expect(messageText({ type: "unsupported" })).toBe("⚠️ WhatsApp couldn't deliver this message type");
+  // Meta sends type "unsupported" with an errors[] entry and NO message body.
+  // There is nothing to render, so the only thing that can be got right is what
+  // the counsellor is told. The old bubble showed Meta's diagnostic text
+  // verbatim ("Unsupported message — Message type unknown"), which named
+  // neither what arrived nor what to do about it.
+  describe("a message Meta withheld", () => {
+    it("prefers real content when the payload happens to carry any", () => {
+      expect(messageText({
+        type: "unsupported",
+        text: { body: "can you share the fee structure" },
+        errors: [{ code: 131051, title: "Message type unknown" }],
+      })).toBe("can you share the fee structure");
+    });
+
+    it("never shows Meta's error text as if it were the customer's words", () => {
+      const out = messageText({ type: "unsupported", errors: [{ code: 131051, title: "Message type unknown" }] });
+      expect(out).not.toContain("Message type unknown");
+      expect(out).not.toContain("Unsupported");
+    });
+
+    it("says what kind of thing arrived, in words a counsellor can act on", () => {
+      const out = messageText({ type: "unsupported", errors: [{ code: 131051, title: "Message type unknown" }] });
+      expect(out).toContain("poll");
+      expect(out).toContain("resend");
+    });
+
+    it("distinguishes content WhatsApp could not FETCH from a format it cannot carry", () => {
+      // "unavailable" is what arrives for view-once media, which is gone the
+      // moment it is opened — telling someone to look for a poll would be wrong.
+      const gone = messageText({ type: "unsupported", errors: [{ code: 131051, title: "This message is unavailable." }] });
+      expect(gone).toContain("view-once");
+      expect(gone).not.toContain("poll");
+    });
+
+    it("sends a counsellor to the phone app only on a coexistence line", () => {
+      const payload = { type: "unsupported", errors: [{ code: 131051, title: "Message type unknown" }] };
+      expect(messageText(payload, { coex: true })).toContain("WhatsApp app on this number");
+      // An API-only number has no app to open, so promising one would be a lie.
+      expect(messageText(payload, { coex: false })).not.toContain("WhatsApp app");
+      expect(messageText(payload)).not.toContain("WhatsApp app");
+    });
+
+    it("still says something useful with no errors[] at all", () => {
+      const out = messageText({ type: "unsupported" });
+      expect(out).toContain("The customer sent");
+    });
+  });
+
+  describe("an inbound type nobody has documented yet", () => {
+    it("shows the customer's words when the payload has them, whatever the type is called", () => {
+      expect(messageText({ type: "some_future_type", text: { body: "hello?" } })).toBe("hello?");
+    });
+
+    it("falls back to naming the type only when there is genuinely no content", () => {
+      expect(messageText({ type: "some_future_type" })).toBe("[some_future_type message]");
+    });
   });
 
   it("shows the new text of an edited message, whichever shape Meta uses", () => {

@@ -88,7 +88,7 @@ async function handleEcho(value: Record<string, unknown>, e: Record<string, unkn
   // Shared-WABA guard — same as inbound: never handle numbers we don't own.
   if (!channel && phoneNumberId && phoneNumberId !== process.env.META_WA_PHONE_NUMBER_ID) return;
 
-  const body = messageText(e).trim() || `[${(e.type as string) ?? "message"}]`;
+  const body = messageText(e, { coex: channel?.coex === true }).trim() || `[${(e.type as string) ?? "message"}]`;
   // A counselor's photo / PDF / voice note sent from the phone app carries a
   // media id like any inbound one. Without this it logged as a placeholder with
   // no file behind it, so Live Chat showed "[document message]" and the
@@ -142,7 +142,7 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
     void setSetting("webhook_last_inbound", new Date().toISOString()).catch(() => undefined);
   }
 
-  let text = messageText(m).trim();
+  let text = messageText(m, { coex: channel?.coex === true }).trim();
   let mediaUrl: string | null = null;     // inbound voice note, re-hosted for Live Chat playback
   let mediaType: string | null = null;
   const contacts = (value.contacts as Record<string, unknown>[]) ?? [];

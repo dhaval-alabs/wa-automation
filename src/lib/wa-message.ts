@@ -22,6 +22,15 @@ export function formAnswers(m: Record<string, unknown>): Record<string, string> 
   } catch { return null; }
 }
 
+// What the number can offer as a fallback when Meta withholds the content.
+//
+// `coex` = the number is also live on the WhatsApp Business phone app, so a
+// message the API cannot show IS still readable — on the phone. That makes the
+// difference between a dead-end warning and an instruction, so it is worth
+// threading through. Never claim it for an API-only number: there is no app to
+// open, and sending a counsellor to look for one is worse than saying nothing.
+export interface MessageTextOpts { coex?: boolean }
+
 // Extracts readable text from a Meta inbound / echoed message object.
 //
 // Anything that still returns a BARE "[<type> message]" is a media-only turn
@@ -30,7 +39,7 @@ export function formAnswers(m: Record<string, unknown>): Record<string, string> 
 // Don't reshape those two without updating both call sites. Every other type
 // now yields real content instead of an opaque placeholder — a counselor
 // looking at "[unsupported message]" learns nothing about what the lead sent.
-export function messageText(m: Record<string, unknown>): string {
+export function messageText(m: Record<string, unknown>, opts: MessageTextOpts = {}): string {
   const type = m.type as string;
   const node = (k: string) => m[k] as Record<string, unknown> | undefined;
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -119,15 +128,53 @@ export function messageText(m: Record<string, unknown>): string {
     return "🚫 (this message was deleted)";
   }
 
-  // Meta could not deliver the original — a poll, view-once media, a newer
-  // format. The reason sits in errors[]; surfacing it beats a placeholder that
-  // leaves the counselor unable to tell what the lead actually sent.
+  // Meta withheld the content itself — a poll, view-once media, a newer format.
+  //
+  // There is nothing to render: the webhook carries an errors[] entry and no
+  // message body, so no amount of parsing produces the customer's words. What
+  // WAS wrong was the bubble: "Unsupported message — Message type unknown" is
+  // Meta's diagnostic text, and it left a counsellor unable to tell what
+  // arrived or what to do next.
+  //
+  // So: scan the payload first (some of these do carry a caption), then say in
+  // plain words what kind of thing it was, and — on a coexistence line — where
+  // it can actually be read.
   if (type === "unsupported") {
+    const scanned = findMessageBody(m);
+    if (scanned) return scanned;
+
     const err = arr(m.errors)[0];
-    const why = str(err?.title) || str(err?.message)
-      || str((err?.error_data as Record<string, unknown> | undefined)?.details);
-    return why ? `⚠️ Unsupported message — ${why}` : "⚠️ WhatsApp couldn't deliver this message type";
+    const code = Number(err?.code) || 0;
+    const why = [
+      str(err?.title), str(err?.message),
+      str((err?.error_data as Record<string, unknown> | undefined)?.details),
+    ].filter(Boolean).join(" ").toLowerCase();
+
+    // Only two shapes have ever actually arrived on this account, and they mean
+    // different things: "unavailable" is a message WhatsApp could not fetch
+    // (typically view-once, which is gone the moment it is opened), while
+    // "unknown"/131051 is a format the Cloud API does not carry at all.
+    const gone = /unavailable|expired|not found|deleted/.test(why);
+    const what = gone
+      ? "a message WhatsApp couldn't fetch — usually a view-once photo or video"
+      : "a message type WhatsApp's API can't carry — usually a poll, a view-once photo, or a newer format";
+
+    // Logged because the payload is the ONLY way to learn which formats real
+    // customers send, and therefore which ones are worth supporting properly.
+    // Without this the fallback quietly wins forever and nobody finds out.
+    console.warn(JSON.stringify({ tag: "wa_unsupported_message", code, why: why || undefined, keys: Object.keys(m) }));
+
+    return opts.coex
+      ? `📱 The customer sent ${what}. Open this chat in the WhatsApp app on this number to see it.`
+      : `📱 The customer sent ${what}. Ask them to resend it as a normal message.`;
   }
+
+  // An inbound type nobody has documented yet. Scanning beats a placeholder:
+  // if there is a body, caption or text anywhere in the payload it is the
+  // customer's words, and showing them is always better than naming the type.
+  const scanned = findMessageBody(m);
+  if (scanned) return scanned;
+  console.warn(JSON.stringify({ tag: "wa_unknown_message_type", type, keys: Object.keys(m) }));
   return `[${type} message]`;
 }
 
