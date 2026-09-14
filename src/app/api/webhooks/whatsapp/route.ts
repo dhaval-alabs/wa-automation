@@ -253,12 +253,20 @@ async function handleInbound(value: Record<string, unknown>, m: Record<string, u
   // Click-to-WhatsApp ad attribution — when the chat was opened from an ad,
   // Meta attaches a referral object. Stamp the contact so the Ads tab can show
   // exactly which ad produced which conversations and leads.
+  //
+  // ad_id answers "which ad produced this?" for reporting. ctwa_clid is the
+  // different, and for optimisation the more important, half: it is the click
+  // identifier Meta requires on a Conversions API event to credit a downstream
+  // conversion back to the click-to-WhatsApp ad. Without it a CTWA campaign can
+  // report conversations but can never be optimised on what those conversations
+  // are worth, because the conversion cannot be tied to the click.
   const referral = m.referral as Record<string, unknown> | undefined;
-  if (referral?.source_id) {
+  if (referral?.source_id || referral?.ctwa_clid) {
     void setContactAttributes(from, {
-      ad_id: String(referral.source_id),
+      ...(referral.source_id ? { ad_id: String(referral.source_id) } : {}),
       ...(referral.headline ? { ad_headline: String(referral.headline).slice(0, 120) } : {}),
       ...(referral.source_type ? { ad_source: String(referral.source_type) } : {}),
+      ...(referral.ctwa_clid ? { ctwa_clid: String(referral.ctwa_clid) } : {}),
     }).catch(() => undefined);
   }
 
