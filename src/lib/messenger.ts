@@ -204,18 +204,26 @@ export async function replyToFbComment(creds: FbCreds, commentId: string, text: 
 export interface FbMedia { id: string; caption: string; permalink: string; thumbnail: string; mediaType: string; timestamp: string }
 
 // List the Page's recent posts so the UI can offer a post picker for
-// comment-automation rules. Best-effort; returns [] on any error. The post id is
-// the {pageId}_{postId} form, which matches the webhook's post_id for targeting.
-export async function fetchFbPosts(creds: FbCreds, limit = 25): Promise<FbMedia[]> {
-  if (!creds.pageId) return [];
+// comment-automation rules. The post id is the {pageId}_{postId} form, which
+// matches the webhook's post_id for targeting.
+//
+// Returns the REASON alongside the posts — same reason as fetchIgMedia: an
+// empty array cannot tell "no posts" from "dead token", and the picker was
+// turning both into an invented permission warning on screen.
+export async function fetchFbPosts(creds: FbCreds, limit = 25): Promise<{ media: FbMedia[]; error?: string }> {
+  if (!creds.pageId) return { media: [], error: "This channel has no Facebook Page id saved." };
+  if (!creds.token) return { media: [], error: "This Page has no access token saved." };
   try {
     const fields = "id,message,full_picture,permalink_url,created_time,status_type";
     const r = await fetch(`${GRAPH}/${creds.pageId}/posts?fields=${fields}&limit=${limit}`, {
       headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store",
     });
-    const j = await r.json();
-    if (!r.ok || !Array.isArray(j.data)) return [];
-    return (j.data as Record<string, unknown>[]).map(m => ({
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(j.data)) {
+      const g = (j as { error?: { message?: string } }).error;
+      return { media: [], error: g?.message || `Facebook returned HTTP ${r.status}` };
+    }
+    const media = (j.data as Record<string, unknown>[]).map(m => ({
       id: String(m.id),
       caption: (m.message as string) ?? "",
       permalink: (m.permalink_url as string) ?? "",
@@ -223,8 +231,9 @@ export async function fetchFbPosts(creds: FbCreds, limit = 25): Promise<FbMedia[
       mediaType: (m.status_type as string) ?? "",
       timestamp: (m.created_time as string) ?? "",
     }));
-  } catch {
-    return [];
+    return { media };
+  } catch (err) {
+    return { media: [], error: err instanceof Error ? err.message : "Could not reach Facebook" };
   }
 }
 

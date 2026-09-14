@@ -16,8 +16,8 @@ export async function GET(req: Request) {
     const pages = (await listChannels()).filter(c => c.kind === "messenger" && c.pageId);
     const page = (channelId && pages.find(c => c.id === channelId)) || pages.find(c => c.active) || pages[0];
     if (!page || !page.pageId) return NextResponse.json({ media: [], error: "Connect a Facebook Page first" });
-    const media = await fetchFbPosts({ pageId: page.pageId, token: page.token });
-    return NextResponse.json({ media });
+    const { media, error } = await fetchFbPosts({ pageId: page.pageId, token: page.token });
+    return NextResponse.json({ media, ...(error ? { error } : {}), account: page.name });
   } catch (err) {
     return NextResponse.json({ media: [], error: errorMessage(err) });
   }

@@ -10927,6 +10927,11 @@ function InstagramManager() {
   // Comment-to-DM rules (ManyChat-style: multiple rules, per-post targeting)
   const [rules, setRules] = useState<CommentRule[]>([]);
   const [posts, setPosts] = useState<IgPost[]>([]);
+  // Loading is a THIRD state, not "no posts yet". Without it the picker renders
+  // its empty-state warning for the whole round-trip — and a reviewer watching
+  // the screen sees a permission error on a feature that works.
+  const [postsState, setPostsState] = useState<"loading" | "ready">("loading");
+  const [postsError, setPostsError] = useState<string | null>(null);
   const [ruleForm, setRuleForm] = useState<CommentRule | null>(null);
   const [pickAccount, setPickAccount] = useState(false);
   const [ruleBusy, setRuleBusy] = useState(false);
@@ -10951,8 +10956,14 @@ function InstagramManager() {
   useEffect(() => {
     if (editorChannel === null) return;
     const qs = editorChannel ? `?channelId=${encodeURIComponent(editorChannel)}` : "";
-    setPosts([]);
-    fetch(`/api/admin/ig-media${qs}`).then(r => r.json()).then(d => setPosts(d.media ?? [])).catch(() => {});
+    setPosts([]); setPostsError(null); setPostsState("loading");
+    fetch(`/api/admin/ig-media${qs}`)
+      .then(r => r.json())
+      .then(d => { setPosts(d.media ?? []); setPostsError(d.error ?? null); })
+      // A dropped request is a real failure and must say so — swallowing it left
+      // the picker looking permanently broken with no way to tell why.
+      .catch(() => setPostsError("Couldn't reach the server to load your posts."))
+      .finally(() => setPostsState("ready"));
   }, [editorChannel]);
 
   async function save() {
@@ -11183,7 +11194,18 @@ function InstagramManager() {
                   );
                 })}
               </div>
-              {!posts.length && <p className="text-[11px] text-amber-600 mt-1.5">No posts loaded — token needs comment/media permissions. You can still create an &ldquo;All&rdquo; rule.</p>}
+              {/* Three outcomes, three messages. The old single line claimed a
+                  missing permission for ALL of them, including the two that are
+                  not errors at all. */}
+              {postsState === "loading" && (
+                <p className="text-[11px] text-ink-400 mt-1.5 flex items-center gap-1.5"><Loader2 className="w-3 h-3 animate-spin" /> Loading your posts…</p>
+              )}
+              {postsState === "ready" && postsError && (
+                <p className="text-[11px] text-amber-600 mt-1.5">Couldn&apos;t load posts: {postsError} You can still create an &ldquo;All&rdquo; rule.</p>
+              )}
+              {postsState === "ready" && !postsError && !posts.length && (
+                <p className="text-[11px] text-ink-400 mt-1.5">This account hasn&apos;t posted yet. An &ldquo;All&rdquo; rule will cover every future post.</p>
+              )}
             </div>
             <input className={`${inp} w-full`} placeholder="Trigger keyword (optional — blank = any comment)" value={ruleForm.keyword} onChange={e => setRuleForm({ ...ruleForm, keyword: e.target.value })} />
             <textarea className={`${inp} w-full`} rows={2} placeholder="DM message, e.g. Thanks for commenting! Here's your guide 📄" value={ruleForm.dmMessage} onChange={e => setRuleForm({ ...ruleForm, dmMessage: e.target.value })} />
@@ -11250,6 +11272,8 @@ function MessengerCard() {
   // Comment-to-DM rules
   const [rules, setRules] = useState<FbCommentRule[]>([]);
   const [posts, setPosts] = useState<FbPost[]>([]);
+  const [postsState, setPostsState] = useState<"loading" | "ready">("loading");
+  const [postsError, setPostsError] = useState<string | null>(null);
   const [ruleForm, setRuleForm] = useState<FbCommentRule | null>(null);
   const [pickAccount, setPickAccount] = useState(false);
   const [ruleBusy, setRuleBusy] = useState(false);
@@ -11269,8 +11293,12 @@ function MessengerCard() {
   useEffect(() => {
     if (editorChannel === null) return;
     const qs = editorChannel ? `?channelId=${encodeURIComponent(editorChannel)}` : "";
-    setPosts([]);
-    fetch(`/api/admin/fb-posts${qs}`).then(r => r.json()).then(d => setPosts(d.media ?? [])).catch(() => {});
+    setPosts([]); setPostsError(null); setPostsState("loading");
+    fetch(`/api/admin/fb-posts${qs}`)
+      .then(r => r.json())
+      .then(d => { setPosts(d.media ?? []); setPostsError(d.error ?? null); })
+      .catch(() => setPostsError("Couldn't reach the server to load your posts."))
+      .finally(() => setPostsState("ready"));
   }, [editorChannel]);
 
   async function save() {
@@ -11521,7 +11549,15 @@ function MessengerCard() {
                   );
                 })}
               </div>
-              {!posts.length && <p className="text-[11px] text-amber-600 mt-1.5">No posts loaded — the Page token needs <code className="font-mono">pages_read_engagement</code>. You can still create an &ldquo;All&rdquo; rule.</p>}
+              {postsState === "loading" && (
+                <p className="text-[11px] text-ink-400 mt-1.5 flex items-center gap-1.5"><Loader2 className="w-3 h-3 animate-spin" /> Loading your posts…</p>
+              )}
+              {postsState === "ready" && postsError && (
+                <p className="text-[11px] text-amber-600 mt-1.5">Couldn&apos;t load posts: {postsError} You can still create an &ldquo;All&rdquo; rule.</p>
+              )}
+              {postsState === "ready" && !postsError && !posts.length && (
+                <p className="text-[11px] text-ink-400 mt-1.5">This Page hasn&apos;t posted yet. An &ldquo;All&rdquo; rule will cover every future post.</p>
+              )}
             </div>
             <input className={`${inp} w-full`} placeholder="Trigger keyword (optional — blank = any comment)" value={ruleForm.keyword} onChange={e => setRuleForm({ ...ruleForm, keyword: e.target.value })} />
             <textarea className={`${inp} w-full`} rows={2} placeholder="DM message, e.g. Thanks for commenting! Here's your guide 📄" value={ruleForm.dmMessage} onChange={e => setRuleForm({ ...ruleForm, dmMessage: e.target.value })} />

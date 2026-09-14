@@ -16,8 +16,10 @@ export async function GET(req: Request) {
     const igs = (await listChannels()).filter(c => c.kind === "instagram" && c.igUserId);
     const ig = (channelId && igs.find(c => c.id === channelId)) || igs.find(c => c.active) || igs[0];
     if (!ig || !ig.igUserId) return NextResponse.json({ media: [], error: "Connect an Instagram account first" });
-    const media = await fetchIgMedia({ igUserId: ig.igUserId, token: ig.token });
-    return NextResponse.json({ media });
+    const { media, error } = await fetchIgMedia({ igUserId: ig.igUserId, token: ig.token });
+    // `error` is passed through verbatim so the picker can state the real
+    // reason instead of guessing at a missing permission.
+    return NextResponse.json({ media, ...(error ? { error } : {}), account: ig.name });
   } catch (err) {
     return NextResponse.json({ media: [], error: errorMessage(err) });
   }

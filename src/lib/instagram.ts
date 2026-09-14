@@ -247,16 +247,27 @@ export interface IgMedia { id: string; caption: string; permalink: string; thumb
 
 // List the account's recent posts so the UI can offer a post picker for
 // comment-automation rules. Best-effort; returns [] on any error.
-export async function fetchIgMedia(creds: IgCreds, limit = 25): Promise<IgMedia[]> {
-  if (!creds.igUserId) return [];
+// Returns the REASON alongside the posts, rather than an empty array that could
+// mean any of: no posts, a dead token, the wrong API host, a network blip.
+//
+// The picker in front of this used to translate every empty result into "token
+// needs comment/media permissions" — a guess, and usually the wrong one. An
+// invented permission warning on screen is exactly what gets an app rejected in
+// review, so the UI is only allowed to say what actually happened.
+export async function fetchIgMedia(creds: IgCreds, limit = 25): Promise<{ media: IgMedia[]; error?: string }> {
+  if (!creds.igUserId) return { media: [], error: "This account has no Instagram user id saved." };
+  if (!creds.token) return { media: [], error: "This account has no access token saved." };
   try {
     const fields = "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp";
     const r = await fetch(`${GRAPH}/${creds.igUserId}/media?fields=${fields}&limit=${limit}`, {
       headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store",
     });
-    const j = await r.json();
-    if (!r.ok || !Array.isArray(j.data)) return [];
-    return (j.data as Record<string, unknown>[]).map(m => ({
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(j.data)) {
+      const g = (j as { error?: { message?: string } }).error;
+      return { media: [], error: g?.message || `Instagram returned HTTP ${r.status}` };
+    }
+    const media = (j.data as Record<string, unknown>[]).map(m => ({
       id: String(m.id),
       caption: (m.caption as string) ?? "",
       permalink: (m.permalink as string) ?? "",
@@ -265,8 +276,9 @@ export async function fetchIgMedia(creds: IgCreds, limit = 25): Promise<IgMedia[
       mediaType: (m.media_type as string) ?? "",
       timestamp: (m.timestamp as string) ?? "",
     }));
-  } catch {
-    return [];
+    return { media };
+  } catch (err) {
+    return { media: [], error: err instanceof Error ? err.message : "Could not reach Instagram" };
   }
 }
 
