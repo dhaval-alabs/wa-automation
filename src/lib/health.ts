@@ -11,7 +11,7 @@
 
 import { getSetting, setSetting } from "./store";
 import { listChannels } from "./channels";
-import { crmSyncStats, lsqHealthCheck, lsqConfigured } from "./leadsquared";
+import { crmSyncStats, lsqHealthCheck, lsqConfigured, lsqPaused } from "./leadsquared";
 import { sendText, getBusinessProfile } from "./whatsapp";
 import { verifyProfile, describe as describeProfileChanges } from "./profileguard";
 import { compareSends, describeGap, type Bucket } from "./sendgap";
@@ -245,11 +245,18 @@ export async function runHealthChecks(): Promise<HealthCheck[]> {
 
   // CRM sync backlog — dead rows are permanently lost timeline pushes.
   const crm = await crmSyncStats();
+  // A deliberate pause fills this queue on purpose. Reporting that as a failing
+  // backlog would page somebody hourly for doing what they meant to do — and
+  // worse, train them to ignore this check.
+  const paused = await lsqPaused();
   checks.push({
     key: "crmsync", label: "LeadSquared sync queue",
-    ok: crm.dead === 0 && !crm.broken, warn: crm.pending > 200,
+    ok: (crm.dead === 0 && !crm.broken) || paused,
+    warn: paused || crm.pending > 200,
     detail: crm.broken
       ? `QUEUE TABLE UNAVAILABLE — failed CRM pushes are being LOST (apply migration 0062_crm_sync.sql): ${crm.broken}`
+      : paused
+      ? `SYNC PAUSED — ${crm.pending} buffered, nothing is reaching LeadSquared. Resume in Settings → LeadSquared.`
       : `${crm.pending} pending · ${crm.dead} dead${crm.dead ? " — pushes gave up after retries (key/config?)" : ""}`,
   });
 

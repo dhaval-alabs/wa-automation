@@ -18,6 +18,7 @@ import { errorMessage } from "./errors";
 import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
+import { getSetting } from "./store";
 
 function cfg() {
   const accessKey = process.env.LSQ_ACCESS_KEY ?? "";
@@ -31,6 +32,50 @@ export function lsqConfigured(): boolean {
   const { accessKey, secretKey, host, activityCode } = cfg();
   return Boolean(accessKey && secretKey && host && Number.isFinite(activityCode));
 }
+
+// Operator kill-switch for every AUTOMATIC write to LeadSquared (Settings →
+// LeadSquared → Pause sync).
+//
+// Pausing must never mean losing. Both of this module's write paths already
+// have durable buffers for exactly this shape of outage — wa_crm_session holds
+// conversation lines and is documented to never discard them, and wa_crm_sync
+// parks retriable pushes for the cron to replay — so a pause simply routes into
+// those buffers and stops the two drains. Nothing reaches the CRM, nothing is
+// dropped, and resuming backfills in order.
+//
+// It deliberately gates the AUTO paths only: reads still work, so the CRM panel
+// and lead lookups keep answering while sync is held.
+//
+// It also stops lead AUTO-CREATION, which is usually the real reason for
+// pausing — after the 14 Sep hijack, ~390 phishing victims landed in the inbox,
+// and every inbound one of those is otherwise a brand-new lead in the CRM.
+// Cached, because this is consulted on EVERY message in both directions and an
+// uncached settings SELECT per message is a real cost on the hot path.
+//
+// On a read failure the last known value is kept rather than defaulting to
+// "live": a transient DB blip must not quietly resume syncing in the middle of
+// whatever the pause was called for. Defaulting to live only ever applies before
+// the first successful read, which is also the only time there is no pause to
+// honour. Either way the pause never breaks message handling — that is why this
+// cannot throw.
+let pauseCache: { value: boolean; at: number } | null = null;
+const PAUSE_TTL_MS = 30_000;
+
+export async function lsqPaused(): Promise<boolean> {
+  if (pauseCache && Date.now() - pauseCache.at < PAUSE_TTL_MS) return pauseCache.value;
+  try {
+    const v = (await getSetting<boolean>("lsq_paused", false)) === true;
+    pauseCache = { value: v, at: Date.now() };
+    return v;
+  } catch {
+    return pauseCache?.value ?? false;
+  }
+}
+
+// Called by the settings route the moment somebody flips the switch, so the
+// change is instant in this process instead of up to PAUSE_TTL_MS later. Other
+// serverless instances pick it up within the TTL.
+export function resetLsqPauseCache(): void { pauseCache = null; }
 
 // How long a WhatsApp/chat session must go quiet before flushCrmSessions
 // combines its buffered messages into ONE LeadSquared activity — instead of
@@ -187,6 +232,7 @@ export function lsqAttributes(pairs: [string, string | null | undefined][], maxL
 // lead when none exists yet and auto-create is on. Fire-and-forget; never throws.
 export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: string | null; handle?: string | null; email?: string | null; city?: string | null; name?: string | null }): Promise<void> {
   if (!lsqConfigured()) return;
+  if (await lsqPaused()) return;
   try {
     const email = (p.email || "").trim();
     const city = (p.city || "").trim();
@@ -640,6 +686,8 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
 // retriably-failed push parks in wa_crm_sync and the cron replays it.
 export async function pushWaActivity(p: WaActivityInput): Promise<void> {
   if (!lsqConfigured()) return;
+  // Paused: park it rather than attempt. Attempting would still create the lead.
+  if (await lsqPaused()) { await enqueueCrmSync("wa", p, "sync paused"); return; }
   const r = await tryWaActivity(p);
   if (r.ok) return;
   if (r.retriable) { await enqueueCrmSync("wa", p, r.error); return; }
@@ -679,6 +727,7 @@ async function tryChatActivity(p: ChatActivityInput): Promise<PushResult> {
 
 export async function pushChatActivity(p: ChatActivityInput): Promise<void> {
   if (!lsqConfigured()) return;
+  if (await lsqPaused()) { await enqueueCrmSync("chat", p, "sync paused"); return; }
   const r = await tryChatActivity(p);
   if (r.ok) return;
   if (r.retriable) { await enqueueCrmSync("chat", p, r.error); return; }
@@ -741,6 +790,7 @@ export async function enqueueCrmSyncBatch(rows: { kind: "wa" | "chat"; payload: 
 export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ replayed: number; deferred: number; dead: number }> {
   let replayed = 0, deferred = 0, dead = 0;
   if (!lsqConfigured()) return { replayed, deferred, dead };
+  if (await lsqPaused()) return { replayed, deferred, dead };   // rows stay queued
   try {
     const { data, error } = await db().from("wa_crm_sync")
       .select("*").eq("status", "pending").lte("next_attempt_at", new Date().toISOString())
@@ -806,6 +856,7 @@ export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ 
 export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promise<{ flushed: number; deferred: number }> {
   let flushed = 0, deferred = 0, lastError = "";
   if (!lsqConfigured()) return { flushed, deferred };
+  if (await lsqPaused()) return { flushed, deferred };          // sessions keep buffering
   try {
     const cutoff = new Date(Date.now() - SESSION_GAP_MS).toISOString();
     const { data, error } = await db().from("wa_crm_session")

@@ -35,6 +35,7 @@ vi.mock("../leadsquared", () => ({
   crmSyncStats: async () => ({ pending: 0, dead: 0, broken: null }),
   lsqHealthCheck: async () => ({ ok: true, detail: "" }),
   lsqConfigured: () => false,
+  lsqPaused: async () => false,
 }));
 vi.mock("../whatsapp", () => ({
   sendText: async (_p: string, body: string) => { h.sent.push(body); return {}; },

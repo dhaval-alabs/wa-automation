@@ -25,7 +25,7 @@
 import { TEAM_SHORT, type Team } from "./teams";
 import { listUsers } from "./team";
 import { listChannels } from "./channels";
-import { fetchLeadDetails, lsqConfigured } from "./leadsquared";
+import { fetchLeadDetails, lsqConfigured, lsqPaused } from "./leadsquared";
 import {
   assignConversation, reassignConversationChannel, getConversationByPhone,
   getContactByPhoneLoose, setContactAttributes, getSetting, setSetting,
@@ -260,6 +260,9 @@ const SWEEP_WINDOW_DAYS = 30;
 
 export async function drainCrmOwnerSync(limit = 15): Promise<{ ran: boolean; checked: number; moved: number; reason?: string }> {
   if (!lsqConfigured()) return { ran: false, checked: 0, moved: 0, reason: "LeadSquared not configured" };
+  // The sweep READS from LSQ but MOVES conversations between teams' inboxes on
+  // the strength of it, so a pause has to stop it too.
+  if (await lsqPaused()) return { ran: false, checked: 0, moved: 0, reason: "paused" };
   if ((await getSetting<boolean>("crm_owner_sync_enabled", false)) !== true) {
     return { ran: false, checked: 0, moved: 0, reason: "disabled" };
   }

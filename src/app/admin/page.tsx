@@ -11884,6 +11884,9 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // Follow LeadSquared ownership. null = still loading; false is a real value
   // here (unlike the other toggles it defaults OFF), so `!== false` would be wrong.
   const [crmOwnerOn, setCrmOwnerOn] = useState<boolean | null>(null);
+  // Sync pause. Also defaults OFF (i.e. not paused), so `=== true` not `!== false`.
+  const [crmPaused, setCrmPaused] = useState<boolean | null>(null);
+  const [crmBuffered, setCrmBuffered] = useState<number | null>(null);
 
   const loadQr = useCallback(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
   useEffect(() => {
@@ -11892,6 +11895,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       setNudgeOn(d.flowNudge?.enabled !== false); setNudgeVars((d.flowNudge?.variations ?? []) as string[]);
       setRemOn(d.flowReminders?.enabled !== false); setRemSteps((d.flowReminders?.steps ?? []) as { minutes: number; text: string }[]);
       setCrmOwnerOn(d.crmOwnerSync?.enabled === true);
+      setCrmPaused(d.crmPaused?.enabled === true);
     }).catch(() => {});
     loadQr();
   }, [loadQr]);
@@ -11965,6 +11969,22 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
     } finally { setSaving(false); }
   }
 
+  // Pause / resume all automatic LeadSquared writes. Persists instantly and is
+  // logged, like the AI master switch — while it is on the CRM goes stale.
+  async function toggleCrmPause() {
+    if (crmPaused === null) return;
+    const next = !crmPaused; setCrmPaused(next); setSaving(true);
+    try {
+      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ crmPaused: { enabled: next } }) });
+      setSavedAt(Date.now());
+      // Show how much is waiting, so "resume" is an informed decision rather
+      // than a blind flip that dumps an unknown backlog into the CRM.
+      fetch("/api/admin/health").then(r => r.json())
+        .then(d => { const c = (d.checks ?? []).find((x: { key: string }) => x.key === "crmsync"); setCrmBuffered(c ? Number((String(c.detail).match(/(\d+)/) ?? [])[1] ?? 0) : null); })
+        .catch(() => setCrmBuffered(null));
+    } finally { setSaving(false); }
+  }
+
   async function addQr() {
     if (!qrShortcut.trim() || !qrBody.trim()) return;
     await fetch("/api/admin/quick-replies", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shortcut: qrShortcut, body: qrBody }) });
@@ -11985,6 +12005,39 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {isAdmin && <TeamManager />}
 
       {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}
+      {isAdmin && (
+        <section className="bg-white rounded-card border border-line p-5 space-y-1">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-slate-400 uppercase">Pause LeadSquared sync</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Holds every automatic write to LeadSquared — timeline activities, lead auto-creation, profile
+                updates and the ownership sweep. Reading is unaffected, so the CRM panel and lead lookups keep
+                working. Nothing is thrown away: conversations keep buffering and replay in order when you resume.
+              </p>
+            </div>
+            {crmPaused === null ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : (
+              <button onClick={toggleCrmPause} disabled={saving}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold disabled:opacity-60 shrink-0 ${crmPaused ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-500"}`}>
+                {crmPaused ? "PAUSED" : "LIVE"}
+              </button>
+            )}
+          </div>
+          {crmPaused === true && (
+            <p className="text-[11px] text-amber-600">
+              Paused — nothing is reaching LeadSquared and the CRM is going stale.
+              {crmBuffered ? ` ${crmBuffered} message(s) are waiting to be replayed.` : ""} Resuming sends the whole
+              backlog, so if it built up during an incident, clear what you don&apos;t want first.
+            </p>
+          )}
+          {crmPaused === false && (
+            <p className="text-[11px] text-slate-500">
+              Live — WhatsApp, Instagram and Messenger conversations are posting to the lead timeline as they happen.
+            </p>
+          )}
+        </section>
+      )}
+
       {isAdmin && (
         <section className="bg-white rounded-card border border-line p-5 space-y-1">
           <div className="flex items-center justify-between gap-3">

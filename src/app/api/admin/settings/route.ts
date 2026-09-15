@@ -4,14 +4,15 @@ import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, getFlowNu
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { resetLsqPauseCache } from "@/lib/leadsquared";
 
 export const dynamic = "force-dynamic";
 
 // GET — messaging settings (AI master switch + welcome + away/working hours).
 export async function GET() {
   try {
-    const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false)]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true } });
+    const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync, crmPaused] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false), getSetting<boolean>("lsq_paused", false)]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true }, crmPaused: { enabled: crmPaused === true } });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
@@ -19,7 +20,7 @@ export async function GET() {
 
 // POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...}, flowNudge?: {...}, flowReminders?: {...} }
 export async function POST(req: Request) {
-  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting>; flowReminders?: Partial<FlowRemindersSetting>; crmOwnerSync?: { enabled?: boolean } };
+  let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting>; flowReminders?: Partial<FlowRemindersSetting>; crmOwnerSync?: { enabled?: boolean }; crmPaused?: { enabled?: boolean } };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
     // Global AI switch — a deliberate human action (logged below), never automated.
@@ -53,9 +54,13 @@ export async function POST(req: Request) {
     // it is off until somebody turns it on deliberately — and the flip is
     // logged like the AI master switch.
     if (body.crmOwnerSync && typeof body.crmOwnerSync.enabled === "boolean") await setSetting("crm_owner_sync_enabled", body.crmOwnerSync.enabled);
-    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.crmOwnerSync && `follow LeadSquared owner ${body.crmOwnerSync.enabled ? "ON" : "OFF"}`, body.welcome && "welcome", body.away && "away", body.flowNudge && "flow nudge", body.flowReminders && "flow reminders"].filter(Boolean).join(" + "));
-    const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false)]);
-    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true } });
+    // Pausing holds every automatic write to LeadSquared. Conversations keep
+    // buffering and replay on resume, so this is reversible — but while it is on
+    // the CRM is going stale, which is worth logging like the AI switch.
+    if (body.crmPaused && typeof body.crmPaused.enabled === "boolean") { await setSetting("lsq_paused", body.crmPaused.enabled); resetLsqPauseCache(); }
+    logActivity(await currentUser(), "settings.save", [body.ai && `AI replies ${body.ai.enabled ? "ON" : "OFF"}`, body.crmOwnerSync && `follow LeadSquared owner ${body.crmOwnerSync.enabled ? "ON" : "OFF"}`, body.crmPaused && `LeadSquared sync ${body.crmPaused.enabled ? "PAUSED" : "RESUMED"}`, body.welcome && "welcome", body.away && "away", body.flowNudge && "flow nudge", body.flowReminders && "flow reminders"].filter(Boolean).join(" + "));
+    const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync, crmPaused] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false), getSetting<boolean>("lsq_paused", false)]);
+    return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true }, crmPaused: { enabled: crmPaused === true } });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
