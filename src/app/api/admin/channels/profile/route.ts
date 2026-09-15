@@ -5,6 +5,7 @@ import { getBusinessProfile, updateBusinessProfile, setProfilePicture, type Busi
 import { credsFor } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { adoptProfile } from "@/lib/profileguard";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +42,9 @@ export async function POST(req: Request) {
       const channel = await credsFor((form.get("channelId") as string) || null);
       const r = await setProfilePicture({ bytes: await f.arrayBuffer(), mime: f.type }, channel);
       if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+      // Move the tamper baseline with our own edit, or the health sweep would
+      // report this deliberate change as a hijack an hour from now.
+      await adoptProfile(channel?.phoneId ?? "", (await getBusinessProfile(channel)).profile);
       logActivity(await currentUser(), "channel.profile", "updated photo");
       return NextResponse.json({ success: true });
     }
@@ -53,6 +57,7 @@ export async function POST(req: Request) {
     };
     const r = await updateBusinessProfile(fields, channel);
     if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+    await adoptProfile(channel?.phoneId ?? "", (await getBusinessProfile(channel)).profile);
     logActivity(await currentUser(), "channel.profile", "updated profile");
     return NextResponse.json({ success: true });
   } catch (err) {

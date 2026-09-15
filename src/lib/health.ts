@@ -12,7 +12,10 @@
 import { getSetting, setSetting } from "./store";
 import { listChannels } from "./channels";
 import { crmSyncStats, lsqHealthCheck, lsqConfigured } from "./leadsquared";
-import { sendText } from "./whatsapp";
+import { sendText, getBusinessProfile } from "./whatsapp";
+import { verifyProfile, describe as describeProfileChanges } from "./profileguard";
+import { compareSends, describeGap, type Bucket } from "./sendgap";
+import { templateNames, verifyTemplates, describeTemplates } from "./templateguard";
 
 export interface HealthCheck {
   key: string;            // stable id, used for alert-state transitions
@@ -41,22 +44,151 @@ async function checkNumber(name: string, phoneId: string, token: string): Promis
   }
 }
 
-async function checkSubscription(name: string, wabaId: string, token: string, appId?: string | null): Promise<HealthCheck> {
-  const key = `webhook:${wabaId}`, label = `${name} — webhook subscription`;
+// One Graph read, two questions.
+//
+// The first is the original one: is OUR app still subscribed? If it drops off,
+// inbound stops dead and nothing else in the portal notices.
+//
+// The second was added after 14 Sep 2026, when +91 95552 19007 sent 5,449
+// phishing messages in a day. An attacker had subscribed their own app to the
+// WABA and pointed `override_callback_uri` at their own server. This function
+// was already reading that exact response — and returned ok as soon as it found
+// our app in the list, ignoring every other entry. The card stayed green for
+// the whole month the foothold was in place.
+//
+// So: any app on the WABA that we did not put there is an incident, and ANY
+// override_callback_uri is an incident — including one on our own app, because
+// an attacker holding our token would redirect inbound that way. Both fail hard
+// rather than warn: a stranger with send rights on the number is not a degraded
+// state, and the alert is worth waking someone for.
+//
+// Known extra apps (a BSP, a legacy in-house app) are acknowledged once in
+// Settings via `waba_allowed_app_ids` rather than by softening the check.
+interface SubApp {
+  whatsapp_business_api_data?: { id?: string; name?: string };
+  override_callback_uri?: string;
+}
+
+export function auditSubscribedApps(apps: SubApp[], ourAppId: string | null | undefined, allowed: string[]): { foreign: string[]; overrides: string[] } {
+  const ok = new Set([...(allowed ?? []), ...(ourAppId ? [ourAppId] : [])].filter(Boolean));
+  const foreign: string[] = [], overrides: string[] = [];
+  for (const a of apps) {
+    const id = a.whatsapp_business_api_data?.id ?? "?";
+    const name = a.whatsapp_business_api_data?.name ?? "unnamed";
+    if (!ok.has(id)) foreign.push(`${name} (${id})`);
+    // The host is what matters and what stays readable in a WhatsApp alert;
+    // the full URI carries the attacker's path secret and is in the logs.
+    if (a.override_callback_uri) {
+      let host = a.override_callback_uri;
+      try { host = new URL(a.override_callback_uri).host; } catch { /* keep raw */ }
+      overrides.push(`${name} (${id}) → ${host}`);
+    }
+  }
+  return { foreign, overrides };
+}
+
+async function checkSubscription(name: string, wabaId: string, token: string, appId?: string | null): Promise<HealthCheck[]> {
+  const subKey = `webhook:${wabaId}`, subLabel = `${name} — webhook subscription`;
+  const appsKey = `wabaapps:${wabaId}`, appsLabel = `${name} — WABA app access`;
+  const both = (detail: string): HealthCheck[] => [
+    { key: subKey, label: subLabel, ok: false, detail },
+    { key: appsKey, label: appsLabel, ok: false, detail },
+  ];
   try {
     const res = await fetch(`${GRAPH}/${wabaId}/subscribed_apps`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
-    const data = (await res.json().catch(() => ({}))) as { data?: { whatsapp_business_api_data?: { id?: string; name?: string } }[]; error?: { message?: string } };
-    if (!res.ok) return { key, label, ok: false, detail: `HTTP ${res.status}: ${data.error?.message ?? ""}` };
+    const data = (await res.json().catch(() => ({}))) as { data?: SubApp[]; error?: { message?: string } };
+    if (!res.ok) return both(`HTTP ${res.status}: ${data.error?.message ?? ""}`);
     const apps = data.data ?? [];
     const ours = appId ? apps.some(a => (a.whatsapp_business_api_data?.id ?? "") === appId) : apps.length > 0;
-    return {
-      key, label, ok: ours,
-      detail: ours ? `app subscribed (${apps.map(a => a.whatsapp_business_api_data?.name ?? "?").join(", ")})`
-        : apps.length ? `subscribed apps (${apps.map(a => a.whatsapp_business_api_data?.id).join(", ")}) don't include ours (${appId}) — inbound is going elsewhere`
-        : "NO app subscribed — inbound webhooks are OFF for this WABA",
-    };
+    const allowed = await getSetting<string[]>("waba_allowed_app_ids", []);
+    const { foreign, overrides } = auditSubscribedApps(apps, appId, allowed);
+
+    return [
+      {
+        key: subKey, label: subLabel, ok: ours,
+        detail: ours ? `app subscribed (${apps.map(a => a.whatsapp_business_api_data?.name ?? "?").join(", ")})`
+          : apps.length ? `subscribed apps (${apps.map(a => a.whatsapp_business_api_data?.id).join(", ")}) don't include ours (${appId}) — inbound is going elsewhere`
+          : "NO app subscribed — inbound webhooks are OFF for this WABA",
+      },
+      {
+        key: appsKey, label: appsLabel, ok: foreign.length === 0 && overrides.length === 0,
+        detail: [
+          overrides.length ? `WEBHOOKS REDIRECTED — ${overrides.join("; ")}. Inbound messages are being delivered to that host.` : "",
+          foreign.length ? `UNRECOGNISED APP ON THIS WABA — ${foreign.join("; ")}. It can send as this number. Remove it in Business Settings, or add the id to Settings → allowed app ids if it is genuinely yours.` : "",
+          !foreign.length && !overrides.length ? `${apps.length} app(s), all recognised, no callback override` : "",
+        ].filter(Boolean).join(" "),
+      },
+    ];
   } catch (err) {
-    return { key, label, ok: false, detail: `Meta unreachable: ${err instanceof Error ? err.message : String(err)}` };
+    return both(`Meta unreachable: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// Did anyone rewrite the number's public identity?
+//
+// The 14 Sep attacker changed the profile photo and description on
+// +91 95552 19007 before the phishing blast — a hijacked number is only
+// convincing if it looks like whoever the phish claims to be. The portal read
+// the profile only when somebody opened the Profile screen, so the change could
+// have sat there indefinitely. See profileguard.ts for the baseline rules.
+async function checkProfile(name: string, phoneId: string, token: string, wabaId: string): Promise<HealthCheck> {
+  const key = `profile:${phoneId}`, label = `${name} — business profile`;
+  const r = await getBusinessProfile({ token, phoneId, wabaId });
+  if (r.error) return { key, label, ok: true, warn: true, detail: `could not read profile: ${r.error}` };
+  const v = await verifyProfile(phoneId, r.profile);
+  if (v.adopted) return { key, label, ok: true, detail: "baseline recorded" };
+  return v.changes.length
+    ? { key, label, ok: false, detail: `PROFILE CHANGED OUTSIDE THE PORTAL — ${describeProfileChanges(v.changes)}. If this was not you, the number's credentials are compromised.` }
+    : { key, label, ok: true, detail: "matches the recorded baseline" };
+}
+
+// Is anything sending as this number that we did not send?
+//
+// The one check that does not depend on HOW an attacker got in. On 14 Sep Meta
+// counted 5,449 sends on +91 95552 19007 while the portal had made 340 — the
+// traffic existed only in Meta's counter, because it never touched our code.
+// See sendgap.ts for how the thresholds were measured.
+async function checkSendGap(name: string, channelId: string, wabaId: string, token: string): Promise<HealthCheck> {
+  const key = `sendgap:${wabaId}`, label = `${name} — unexplained sends`;
+  if (!channelId) return { key, label, ok: true, warn: true, detail: "no channel row — cannot account for this number's sends" };
+  try {
+    // Three days is enough to always contain one finished bucket, and keeps the
+    // response small enough for the admin route's budget.
+    const since = Math.floor(Date.now() / 1000) - 3 * 86_400;
+    const until = Math.floor(Date.now() / 1000);
+    const res = await fetch(`${GRAPH}/${wabaId}?fields=analytics.start(${since}).end(${until}).granularity(DAY)`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+    const j = (await res.json().catch(() => ({}))) as { analytics?: { data_points?: Bucket[] }; error?: { message?: string } };
+    if (!res.ok) return { key, label, ok: true, warn: true, detail: `could not read Meta's send counts: ${j.error?.message ?? res.status}` };
+    const v = await compareSends(channelId, j.analytics?.data_points ?? []);
+    return { key, label, ok: !v.alert, warn: v.skipped, detail: describeGap(v) };
+  } catch (err) {
+    return { key, label, ok: true, warn: true, detail: `Meta unreachable: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+// Did anyone add a template we did not create?
+//
+// The earliest signal there is for the 14 Sep attack: templates have to be
+// created and approved BEFORE the blast, so this fires while the number is
+// still healthy. See templateguard.ts.
+async function checkTemplates(name: string, wabaId: string, token: string): Promise<HealthCheck> {
+  const key = `templates:${wabaId}`, label = `${name} — message templates`;
+  try {
+    const res = await fetch(`${GRAPH}/${wabaId}/message_templates?fields=name&limit=500`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+    const j = (await res.json().catch(() => ({}))) as { data?: { name?: string }[]; error?: { message?: string } };
+    if (!res.ok) return { key, label, ok: true, warn: true, detail: `could not read templates: ${j.error?.message ?? res.status}` };
+    const live = templateNames(j.data);
+    const v = await verifyTemplates(wabaId, live);
+    // First sight adopts whatever is live — including anything hostile that is
+    // already there. On this account that is literally true: the 35 confirm_v2_*
+    // templates are still on the WABA as this ships. So say so, and warn rather
+    // than pass silently, until somebody has looked at the list once.
+    if (v.adopted) return { key, label, ok: true, warn: true, detail: `baseline recorded (${live.length} templates) — anything already on this WABA is now treated as ours. Review it once with: node scripts/waba-security.mjs templates` };
+    return v.added.length
+      ? { key, label, ok: false, detail: describeTemplates(v.added) }
+      : { key, label, ok: true, detail: `${live.length} templates, none unrecognised` };
+  } catch (err) {
+    return { key, label, ok: true, warn: true, detail: `Meta unreachable: ${err instanceof Error ? err.message : String(err)}` };
   }
 }
 
@@ -67,23 +199,26 @@ export async function runHealthChecks(): Promise<HealthCheck[]> {
   // channel row covers it. Distinct WABAs are subscription-checked once.
   const channels = (await listChannels()).filter(c => c.kind === "whatsapp" && c.active);
   const envPhoneId = process.env.META_WA_PHONE_NUMBER_ID ?? "";
-  const targets = channels.map(c => ({ name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: c.token, appId: c.appId ?? process.env.META_WA_APP_ID }));
+  const targets = channels.map(c => ({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: c.token, appId: c.appId ?? process.env.META_WA_APP_ID }));
   if (envPhoneId && !channels.some(c => c.phoneId === envPhoneId)) {
-    targets.push({ name: "Primary (env)", phoneId: envPhoneId, wabaId: process.env.META_WA_WABA_ID ?? "", token: process.env.META_WA_ACCESS_TOKEN ?? "", appId: process.env.META_WA_APP_ID });
+    targets.push({ id: "", name: "Primary (env)", phoneId: envPhoneId, wabaId: process.env.META_WA_WABA_ID ?? "", token: process.env.META_WA_ACCESS_TOKEN ?? "", appId: process.env.META_WA_APP_ID });
   }
   // Run the Graph checks in PARALLEL — serial 8s timeouts across several
   // numbers would blow the admin route's budget exactly when Meta is down.
   const seenWaba = new Set<string>();
-  const jobs: Promise<HealthCheck>[] = [];
+  const jobs: Promise<HealthCheck | HealthCheck[]>[] = [];
   for (const t of targets) {
     if (!t.phoneId || !t.token) continue;
     jobs.push(checkNumber(t.name, t.phoneId, t.token));
+    jobs.push(checkProfile(t.name, t.phoneId, t.token, t.wabaId));
     if (t.wabaId && !seenWaba.has(t.wabaId)) {
       seenWaba.add(t.wabaId);
       jobs.push(checkSubscription(t.name, t.wabaId, t.token, t.appId));
+      jobs.push(checkSendGap(t.name, t.id, t.wabaId, t.token));
+      jobs.push(checkTemplates(t.name, t.wabaId, t.token));
     }
   }
-  checks.push(...(await Promise.all(jobs)));
+  checks.push(...(await Promise.all(jobs)).flat());
 
   // Cron liveness — process-queue stamps this every tick (per-minute Vercel
   // cron + the */5 GitHub pinger). Stale >10 min = nothing is draining

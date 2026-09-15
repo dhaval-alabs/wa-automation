@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { fetchTemplates, createTemplate, deleteTemplate, type CreateTemplateInput, type TemplateButton } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
+import { adoptTemplates } from "@/lib/templateguard";
 import { setTemplateMeta, siteUrl, trackingOrigin, type TrackedUrl } from "@/lib/links";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -86,6 +87,9 @@ export async function POST(req: Request) {
     if (trackedUrls.length) await setTemplateMeta(name, { clickTracking: false, trackedUrls: [] }).catch(() => undefined);
     return NextResponse.json({ error: r.error }, { status: 502 });
   }
+  // Fold our own template into the tamper baseline, or the health sweep would
+  // report this deliberate creation as an intrusion within the hour.
+  await adoptTemplates(channel?.wabaId ?? "", [name]).catch(() => undefined);
   logActivity(await currentUser(), "template.create", `${name} (${r.status ?? "PENDING"})`);
   return NextResponse.json({ success: true, id: r.id, status: r.status, clickTracking: trackedUrls.length > 0 });
 }
