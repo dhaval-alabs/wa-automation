@@ -3,7 +3,7 @@ import { fetchTemplates, createTemplate, deleteTemplate, type CreateTemplateInpu
 import { credsFor } from "@/lib/channels";
 import { adoptTemplates } from "@/lib/templateguard";
 import { setTemplateMeta, siteUrl, trackingOrigin, type TrackedUrl } from "@/lib/links";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +27,11 @@ export async function GET(req: Request) {
 //         buttons?, carouselCards?,                                   ← CTAs / carousel
 //         clickTracking? }   ← wrap URL buttons in {SITE}/r/<code> tracked links
 export async function POST(req: Request) {
+  // A template written here can be approved by Meta and then sent, unattended,
+  // to any number a broadcast targets — this is not a "member" action. The
+  // portal's own tab model (portal-tabs.ts) already hides Templates from every
+  // non-admin; this is that same rule enforced where a request actually lands.
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: CreateTemplateInput & { clickTracking?: boolean; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim() || !body.bodyText?.trim()) return NextResponse.json({ error: "name and bodyText are required" }, { status: 400 });
@@ -96,6 +101,7 @@ export async function POST(req: Request) {
 
 // DELETE — remove a template by name. Body: { name, channelId? }
 export async function DELETE(req: Request) {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { name?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "name required" }, { status: 400 });

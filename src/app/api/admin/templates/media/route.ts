@@ -2,6 +2,7 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { uploadSampleMedia } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
+import { requireRoleAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,12 @@ const ALLOWED = new Set([
 // upload API and returns the header_handle used in template submissions.
 // This is the sample reviewers see; the real broadcast media is supplied
 // per-send via a URL.
+//
+// Same access level as /api/admin/templates: this exists only to feed that
+// flow a header_handle, so it must not be reachable by anyone who couldn't
+// reach templates itself — this had NO check at all until this fix.
 export async function POST(req: Request) {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const form = await req.formData();
     const file = form.get("file");

@@ -1,6 +1,6 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
-import { requireAdmin, currentUser } from "@/lib/auth";
+import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getBusinessProfile, updateBusinessProfile, setProfilePicture, type BusinessProfile } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
@@ -13,8 +13,12 @@ const MAX_PHOTO = 5 * 1024 * 1024;   // 5 MB — Meta caps profile photos well u
 const PHOTO_TYPES = new Set(["image/jpeg", "image/png"]);
 
 // GET ?channelId= — the connected number's current business profile.
+// requireRoleAdmin, not requireAdmin: the client only ever calls this from
+// ChannelsManager, itself rendered only for `isAdmin` — channel management
+// (including WhatsApp's public business identity) is admin-only by design,
+// which this only used to enforce as a hidden component, not a real gate.
 export async function GET(req: Request) {
-  if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const channel = await credsFor(new URL(req.url).searchParams.get("channelId"));
     const r = await getBusinessProfile(channel);
@@ -29,7 +33,7 @@ export async function GET(req: Request) {
 //   JSON:      { channelId?, about?, address?, description?, email?, vertical?, websites? }
 //   multipart: { channelId?, file }
 export async function POST(req: Request) {
-  if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   const ctype = req.headers.get("content-type") || "";
   try {
     if (ctype.includes("multipart/form-data")) {

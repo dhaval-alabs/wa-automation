@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { runBroadcast, BroadcastError, type BroadcastInput } from "@/lib/broadcast";
 import { recipientsForAudience } from "@/lib/store";
 import { consentMissing } from "@/lib/audience";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +39,10 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  // Broadcast is a BASE_MEMBER_TAB — every team role uses this composer — so the
+  // bar here is "signed in", same as broadcast/test. It had NO check at all:
+  // runBroadcast() used to fire before currentUser() was ever consulted.
+  if (!(await requireAdmin())) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   let body: BroadcastInput;
   try { body = (await req.json()) as BroadcastInput; } catch { return NextResponse.json({ success: false, error: "Invalid JSON" }, { status: 400 }); }
   try {
