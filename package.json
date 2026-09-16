@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@google/genai": "^2.8.0",
+    "@simplewebauthn/browser": "^13.3.0",
+    "@simplewebauthn/server": "^13.3.3",
     "@supabase/supabase-js": "^2.48.1",
     "@xyflow/react": "^12.11.0",
     "cheerio": "^1.2.0",

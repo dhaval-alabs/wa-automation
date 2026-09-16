@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { useRouter } from "next/navigation";
+import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound } from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
@@ -8721,6 +8722,150 @@ function EscalationSweepCard({ isAdmin }: { isAdmin: boolean }) {
 type WelcomeS = { enabled: boolean; text: string };
 type AwayS = { enabled: boolean; text: string; startHour: number; endHour: number; tzOffsetMinutes: number };
 
+// ── Sign-in security: passkeys, and who is actually covered by 2FA ──
+//
+// Passkeys are per-person (everyone manages their own); the coverage list is
+// the admin answer to "is the whole team on a second factor yet?", which is the
+// only way that question has a truthful answer — 0079 not being applied makes
+// 2FA a silent no-op, so `available` is shown rather than assumed.
+type PasskeyRow = { id: string; deviceName: string; backedUp: boolean; createdAt: string; lastUsedAt: string | null };
+type TwoFaRow = { email: string; name: string; role: Role; enrolled: boolean };
+
+function deviceLabel(): string {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua)) return "iPad";
+  if (/Android/.test(ua)) return "Android phone";
+  if (/Mac OS X/.test(ua)) return "Mac";
+  if (/Windows/.test(ua)) return "Windows PC";
+  return "This device";
+}
+
+function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
+  const ask = useConfirm();
+  const [passkeys, setPasskeys] = useState<PasskeyRow[]>([]);
+  const [pkAvailable, setPkAvailable] = useState(true);
+  const [coverage, setCoverage] = useState<{ available: boolean; covered: number; total: number; users: TwoFaRow[] } | null>(null);
+  const [canPasskey, setCanPasskey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => { setCanPasskey(browserSupportsWebAuthn()); }, []);
+
+  const load = useCallback(() => {
+    fetch("/api/admin/passkeys").then(r => r.json()).then(d => { setPasskeys(d.passkeys ?? []); setPkAvailable(d.available !== false); }).catch(() => {});
+    if (isAdmin) fetch("/api/admin/2fa").then(r => r.json()).then(d => { if (!d.error) setCoverage(d); }).catch(() => {});
+  }, [isAdmin]);
+  useEffect(() => { load(); }, [load]);
+
+  async function addPasskey() {
+    setBusy(true); setMsg(null);
+    try {
+      const optionsJSON = await fetch("/api/admin/passkeys/options", { method: "POST" }).then(r => r.json());
+      if (optionsJSON.error) { setMsg(optionsJSON.error); return; }
+      const response = await startRegistration({ optionsJSON });
+      const res = await fetch("/api/admin/passkeys/verify", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ response, label: deviceLabel() }),
+      });
+      const d = await res.json();
+      if (!res.ok) { setMsg(d.error || "Could not add that passkey"); return; }
+      // A device-bound passkey disappears with the device, and this is the only
+      // moment anyone is thinking about it.
+      if (!d.backedUp) setMsg("Added — but this one lives only on this device. If you lose it you will need a backup code.");
+      load();
+    } catch (err) {
+      const name = err instanceof Error ? err.name : "";
+      if (name !== "NotAllowedError" && name !== "AbortError") setMsg(err instanceof Error ? err.message : "Could not add that passkey");
+    } finally { setBusy(false); }
+  }
+
+  async function removePasskey(p: PasskeyRow) {
+    if (!(await ask({
+      title: "Remove this passkey?", tone: "danger", confirmLabel: "Remove passkey",
+      message: passkeys.length === 1
+        ? "This is your only passkey — you will be back to password and a 6-digit code."
+        : "You can still sign in with your other passkeys, or with your password and a code.",
+      facts: [{ label: "Passkey", value: p.deviceName }],
+    }))) return;
+    await fetch("/api/admin/passkeys", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id }) });
+    load();
+  }
+
+  async function reset2fa(u: TwoFaRow) {
+    if (!(await ask({
+      title: "Reset two-factor for this person?", tone: "danger", confirmLabel: "Reset 2FA",
+      message: "They set it up again at their next sign-in. Until they do, their account is back to a password alone — so only do this when they have actually lost their phone.",
+      facts: [{ label: "Account", value: u.email }],
+    }))) return;
+    await fetch("/api/admin/2fa", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: u.email }) });
+    load();
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-4">
+      <div>
+        <p className="text-xs font-bold text-slate-400 uppercase">Sign-in security</p>
+        <p className="text-xs text-slate-500 mt-0.5">A passkey signs you in with your fingerprint, face or device PIN — nothing to type and nothing a fake login page can capture, because your browser will only offer it to this exact domain.</p>
+      </div>
+
+      {!pkAvailable && <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">Passkeys are not set up on this deployment — apply migration <code className="font-mono">0080_passkeys.sql</code>.</p>}
+
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-semibold text-ink-900">Your passkeys</p>
+        {canPasskey && pkAvailable && (
+          <button onClick={addPasskey} disabled={busy}
+            className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60">
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />} Add a passkey
+          </button>
+        )}
+      </div>
+
+      {!canPasskey && <p className="text-xs text-ink-400">This browser does not support passkeys.</p>}
+      {canPasskey && pkAvailable && passkeys.length === 0 && (
+        <p className="text-xs text-ink-400">No passkeys yet. Add one and you will not need your password or a code on this device again.</p>
+      )}
+
+      {passkeys.map(p => (
+        <div key={p.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
+          <div className="w-8 h-8 rounded-full bg-ink-950 text-white flex items-center justify-center shrink-0"><KeyRound className="w-4 h-4" /></div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-ink-900 truncate">
+              {p.deviceName}
+              <span className="ml-2 text-[10px] font-bold text-ink-400">{p.backedUp ? "· SYNCED" : "· THIS DEVICE ONLY"}</span>
+            </p>
+            <p className="text-[11px] text-ink-400">
+              Added {new Date(p.createdAt).toLocaleDateString()}
+              {p.lastUsedAt ? ` · last used ${new Date(p.lastUsedAt).toLocaleDateString()}` : " · not used yet"}
+            </p>
+          </div>
+          <button onClick={() => removePasskey(p)} className="shrink-0 p-1.5 rounded-control text-ink-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
+        </div>
+      ))}
+
+      {isAdmin && coverage && (
+        <div className="pt-2 border-t border-line space-y-2">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold text-ink-900">Two-factor across the team</p>
+            <p className={`text-xs font-bold ${coverage.covered === coverage.total ? "text-brand-700" : "text-amber-700"}`}>{coverage.covered} of {coverage.total}</p>
+          </div>
+          {!coverage.available && <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">Two-factor is not enforced — apply migration <code className="font-mono">0079_two_factor.sql</code>. Everyone is on a password alone until then.</p>}
+          {coverage.users.map(u => (
+            <div key={u.email} className="flex items-center gap-3 text-xs">
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${u.enrolled ? "bg-brand-600" : "bg-amber-500"}`} />
+              <span className="min-w-0 flex-1 truncate text-ink-900">{u.name || u.email}</span>
+              <span className={u.enrolled ? "text-ink-400" : "text-amber-700 font-semibold"}>{u.enrolled ? "on" : "not set up"}</span>
+              {u.enrolled && <button onClick={() => reset2fa(u)} className="text-ink-400 hover:text-red-600 font-semibold">reset</button>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {msg && <p className="text-xs text-ink-900 bg-canvas rounded-control px-3 py-2">{msg}</p>}
+    </section>
+  );
+}
+
 // ── Team members + activity log ──
 type TeamUserRow = { id: string; email: string; name: string; title: string; role: Role; active: boolean; lastLoginAt: string | null; team?: Team | null; channelId?: string | null };
 
@@ -12002,6 +12147,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {isAdmin && <ChannelsManager />}
       {isAdmin && <SystemHealthCard />}
       {isAdmin && <OtpServiceCard />}
+      <SignInSecurity isAdmin={isAdmin} />
       {isAdmin && <TeamManager />}
 
       {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}

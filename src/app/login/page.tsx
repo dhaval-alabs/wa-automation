@@ -1,14 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, MessageSquare, ShieldCheck, Copy, Check } from "lucide-react";
+import { startAuthentication, browserSupportsWebAuthn } from "@simplewebauthn/browser";
+import { Loader2, MessageSquare, ShieldCheck, Copy, Check, KeyRound } from "lucide-react";
 
 type Stage = "password" | "verify" | "enrol" | "codes";
 
 export default function LoginPage() {
   const router = useRouter();
   const [stage, setStage] = useState<Stage>("password");
+  const [canPasskey, setCanPasskey] = useState(false);
+  useEffect(() => { setCanPasskey(browserSupportsWebAuthn()); }, []);
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -41,6 +44,23 @@ export default function LoginPage() {
       setQr(setup.qr); setSecret(setup.secret); setStage("enrol");
     } catch (err) { setError(err instanceof Error ? err.message : "Connection error"); }
     finally { setLoading(false); }
+  }
+
+  async function passkeyLogin() {
+    setLoading(true); setError(null);
+    try {
+      const optionsJSON = await post("/api/admin/login/passkey/options", {});
+      const response = await startAuthentication({ optionsJSON });
+      await post("/api/admin/login/passkey/verify", { response });
+      enter();
+    } catch (err) {
+      // Closing the system prompt is a decision, not a failure — showing "error"
+      // for it would make the button feel broken every time someone changes
+      // their mind.
+      const name = err instanceof Error ? err.name : "";
+      if (name === "NotAllowedError" || name === "AbortError") return;
+      setError(err instanceof Error ? err.message : "Could not use a passkey");
+    } finally { setLoading(false); }
   }
 
   async function submitCode(e: React.FormEvent) {
@@ -76,6 +96,20 @@ export default function LoginPage() {
             </p>
           </div>
         </div>
+
+        {stage === "password" && canPasskey && (
+          <div className="space-y-4">
+            <button onClick={passkeyLogin} disabled={loading}
+              className="w-full py-2.5 rounded-control bg-ink-950 hover:bg-ink-900 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
+              <KeyRound className="w-4 h-4" /> Sign in with a passkey
+            </button>
+            <div className="flex items-center gap-3">
+              <span className="h-px flex-1 bg-line" />
+              <span className="text-[11px] uppercase font-bold text-ink-400">or</span>
+              <span className="h-px flex-1 bg-line" />
+            </div>
+          </div>
+        )}
 
         {stage === "password" && (
           <form onSubmit={submitPassword} className="space-y-5">
