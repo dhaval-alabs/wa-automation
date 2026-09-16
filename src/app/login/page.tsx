@@ -2,46 +2,139 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, MessageSquare } from "lucide-react";
+import { Loader2, MessageSquare, ShieldCheck, Copy, Check } from "lucide-react";
+
+type Stage = "password" | "verify" | "enrol" | "codes";
 
 export default function LoginPage() {
   const router = useRouter();
+  const [stage, setStage] = useState<Stage>("password");
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [ticket, setTicket] = useState("");
+  const [qr, setQr] = useState("");
+  const [secret, setSecret] = useState("");
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function submit(e: React.FormEvent) {
+  const post = async (url: string, payload: unknown) => {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Something went wrong");
+    return data;
+  };
+
+  const enter = () => { router.push("/admin"); router.refresh(); };
+
+  async function submitPassword(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true); setError(null);
     try {
-      const res = await fetch("/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user, password }) });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); setError(d.error || "Login failed"); return; }
-      router.push("/admin");
-      router.refresh();
-    } catch { setError("Connection error"); }
+      const data = await post("/api/admin/login", { user, password });
+      if (data.success) return enter();
+      setTicket(data.ticket);
+      if (data.twoFactor === "verify") { setStage("verify"); return; }
+      const setup = await post("/api/admin/2fa/setup", { ticket: data.ticket });
+      setQr(setup.qr); setSecret(setup.secret); setStage("enrol");
+    } catch (err) { setError(err instanceof Error ? err.message : "Connection error"); }
     finally { setLoading(false); }
+  }
+
+  async function submitCode(e: React.FormEvent) {
+    e.preventDefault();
+    setLoading(true); setError(null);
+    try {
+      if (stage === "verify") { await post("/api/admin/login/2fa", { ticket, code }); return enter(); }
+      const data = await post("/api/admin/2fa/confirm", { ticket, code });
+      setBackupCodes(data.backupCodes ?? []);
+      setStage("codes");
+    } catch (err) { setError(err instanceof Error ? err.message : "Connection error"); setCode(""); }
+    finally { setLoading(false); }
+  }
+
+  async function copyCodes() {
+    try { await navigator.clipboard.writeText(backupCodes.join("\n")); setCopied(true); } catch { /* clipboard blocked */ }
   }
 
   return (
     <main className="min-h-screen flex items-center justify-center px-4 bg-canvas">
-      <form onSubmit={submit} className="w-full max-w-sm bg-white rounded-card border border-line p-7 space-y-5">
+      <div className="w-full max-w-sm bg-white rounded-card border border-line p-7 space-y-5">
         <div className="flex flex-col items-center text-center gap-3">
           <div className="w-12 h-12 rounded-control bg-gradient-to-br from-brand-600 to-brand-900 flex items-center justify-center">
-            <MessageSquare className="w-6 h-6 text-white" />
+            {stage === "password" ? <MessageSquare className="w-6 h-6 text-white" /> : <ShieldCheck className="w-6 h-6 text-white" />}
           </div>
           <div>
             <h1 className="text-xl font-bold text-ink-900">Alabs Connect</h1>
-            <p className="text-sm text-ink-400">Sign in to your WhatsApp platform</p>
+            <p className="text-sm text-ink-400">
+              {stage === "password" && "Sign in to your WhatsApp platform"}
+              {stage === "verify" && "Enter the code from your authenticator app"}
+              {stage === "enrol" && "Set up two-factor authentication"}
+              {stage === "codes" && "Save your backup codes"}
+            </p>
           </div>
         </div>
-        <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400" placeholder="Username" value={user} onChange={e => setUser(e.target.value)} autoFocus />
-        <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400" placeholder="Password" value={password} onChange={e => setPassword(e.target.value)} />
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
-          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Sign in
-        </button>
-      </form>
+
+        {stage === "password" && (
+          <form onSubmit={submitPassword} className="space-y-5">
+            <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400" placeholder="Username" value={user} onChange={e => setUser(e.target.value)} autoFocus />
+            <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400" placeholder="Password" value={password} onChange={e => setPassword(e.target.value)} />
+            {error && <p className="text-sm text-red-600">{error}</p>}
+            <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Sign in
+            </button>
+          </form>
+        )}
+
+        {stage === "enrol" && (
+          <div className="space-y-4">
+            <p className="text-sm text-ink-400">
+              Scan this with Google Authenticator, Authy or 1Password, then enter the 6-digit code it shows.
+            </p>
+            {qr && <img src={qr} alt="Two-factor setup QR code" className="mx-auto rounded-control border border-line" width={200} height={200} />}
+            <details className="text-sm">
+              <summary className="cursor-pointer text-ink-400">Can&apos;t scan it?</summary>
+              <p className="mt-2 text-ink-400">Enter this key by hand:</p>
+              <code className="mt-1 block break-all rounded-control bg-canvas border border-line px-3 py-2 text-xs text-ink-900">{secret}</code>
+            </details>
+          </div>
+        )}
+
+        {(stage === "verify" || stage === "enrol") && (
+          <form onSubmit={submitCode} className="space-y-5">
+            <input
+              className="w-full border border-line rounded-control px-3 py-2.5 text-center text-lg tracking-[0.3em] bg-white text-ink-900 placeholder:text-ink-400 placeholder:tracking-normal placeholder:text-sm"
+              placeholder="000000" value={code} onChange={e => setCode(e.target.value)}
+              inputMode="numeric" autoComplete="one-time-code" maxLength={9} autoFocus
+            />
+            {stage === "verify" && <p className="text-xs text-ink-400 -mt-2">Lost your phone? Enter one of your backup codes instead.</p>}
+            {error && <p className="text-sm text-red-600">{error}</p>}
+            <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} {stage === "enrol" ? "Turn on 2FA" : "Verify"}
+            </button>
+          </form>
+        )}
+
+        {stage === "codes" && (
+          <div className="space-y-4">
+            <p className="text-sm text-ink-400">
+              Each of these works <strong className="text-ink-900">once</strong>, if you ever lose your phone.
+              This is the only time they are shown — store them somewhere safe now.
+            </p>
+            <div className="grid grid-cols-2 gap-2 rounded-control bg-canvas border border-line p-3">
+              {backupCodes.map(c => <code key={c} className="text-sm text-ink-900 text-center tracking-wider">{c}</code>)}
+            </div>
+            <button onClick={copyCodes} className="w-full py-2 rounded-control border border-line text-sm text-ink-900 flex items-center justify-center gap-2 hover:bg-canvas transition-colors">
+              {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />} {copied ? "Copied" : "Copy codes"}
+            </button>
+            <button onClick={enter} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold transition-colors">
+              I&apos;ve saved them — continue
+            </button>
+          </div>
+        )}
+      </div>
     </main>
   );
 }

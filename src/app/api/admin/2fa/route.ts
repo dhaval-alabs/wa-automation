@@ -1,0 +1,50 @@
+import { NextResponse } from "next/server";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
+import { listUsers, logActivity } from "@/lib/team";
+import { enrolledEmails, resetTwoFactor, twoFactorStatus } from "@/lib/twofactor";
+
+export const dynamic = "force-dynamic";
+
+// Who is actually covered. "2FA for everyone" is only true if you can see it,
+// and a missing migration 0079 makes the whole thing a no-op silently — so
+// `available` is reported rather than hidden.
+export async function GET() {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+
+  const owner = (process.env.ADMIN_USER ?? "").toLowerCase();
+  const [enrolled, members, ownerStatus] = await Promise.all([
+    enrolledEmails(),
+    listUsers(),
+    twoFactorStatus(owner),
+  ]);
+
+  const rows = [
+    ...(owner ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner) }] : []),
+    ...members.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email) })),
+  ];
+  return NextResponse.json({
+    available: ownerStatus.available,
+    covered: rows.filter(r => r.enrolled).length,
+    total: rows.length,
+    users: rows,
+  });
+}
+
+// Clear someone's enrolment so they set it up again at their next sign-in —
+// the lost-phone path. Deliberately admin-only and logged: it is the one action
+// that takes an account back down to a password.
+export async function DELETE(req: Request) {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  let body: { email?: string };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  const email = (body.email ?? "").trim().toLowerCase();
+  if (!email) return NextResponse.json({ error: "Which account?" }, { status: 400 });
+
+  try {
+    await resetTwoFactor(email);
+    logActivity(await currentUser(), "auth.2fa.reset", `cleared two-factor for ${email}`);
+    return NextResponse.json({ success: true });
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not reset" }, { status: 500 });
+  }
+}

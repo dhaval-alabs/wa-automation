@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { cache } from "react";
 import { timingSafeEqual } from "crypto";
 import { verifyPassword, getMemberAuthState } from "./team";
+import { deriveKey, TICKET_KEY_INFO } from "./keys";
 // Type-only, so this does NOT create a runtime import cycle with teams.ts
 // (which imports SessionUser from here, also type-only).
 import type { Team, Role } from "./teams";
@@ -106,6 +107,50 @@ export const currentUser = cache(async (): Promise<SessionUser | null> => {
   return verifySession(token);
 });
 
+// ── Half-authenticated tickets (password proven, second factor still owed) ────
+//
+// Signed with a key DERIVED from ADMIN_JWT_SECRET rather than the secret
+// itself, so a ticket is not merely rejected as a session cookie — it cannot
+// verify as one at all. The two subsystems hold different keys.
+//
+// Five minutes is enough to read a code off a phone or scan a QR, and short
+// enough that a ticket left in a browser history or a proxy log is dead by the
+// time anyone finds it.
+const TICKET_TTL = "5m";
+export type PendingStage = "verify" | "enrol";
+export interface PendingTicket extends SessionUser { stage: PendingStage }
+
+function ticketSecret(): Uint8Array {
+  return new Uint8Array(deriveKey(TICKET_KEY_INFO));
+}
+
+export async function createPendingTicket(user: SessionUser, stage: PendingStage): Promise<string> {
+  return new SignJWT({ sub: user.email, n: user.name, r: user.role, v: user.tokenVersion ?? 0, st: stage })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(TICKET_TTL)
+    .sign(ticketSecret());
+}
+
+export async function verifyPendingTicket(token: string | undefined): Promise<PendingTicket | null> {
+  if (!token) return null;
+  try {
+    const { payload } = await jwtVerify(token, ticketSecret());
+    if (typeof payload.sub !== "string") return null;
+    const stage = payload.st;
+    if (stage !== "verify" && stage !== "enrol") return null;
+    return {
+      email: payload.sub,
+      name: typeof payload.n === "string" ? payload.n : "",
+      role: payload.r === "admin" || payload.r === "lead" ? payload.r : "member",
+      tokenVersion: typeof payload.v === "number" ? payload.v : 0,
+      stage,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function requireAdmin(): Promise<boolean> {
   return (await currentUser()) !== null;
 }
@@ -114,5 +159,31 @@ export async function requireAdmin(): Promise<boolean> {
 export async function requireRoleAdmin(): Promise<boolean> {
   return (await currentUser())?.role === "admin";
 }
+
+/**
+ * Rebuild a session user from LIVE state, for the moment a pending ticket is
+ * redeemed. The ticket carries a role, but it was minted up to five minutes
+ * earlier — long enough for someone to have been demoted, deactivated or had
+ * their sessions revoked while they were reaching for their phone. Trusting the
+ * claim would let that window hand out a session that should no longer exist.
+ */
+export async function liveSessionUser(email: string, name: string): Promise<SessionUser | null> {
+  if (isOwnerEmail(email)) {
+    return { email, name: name || "Owner", role: "admin", tokenVersion: ownerEpoch(), team: null };
+  }
+  const state = await getMemberAuthState(email);
+  if (!state) return null;
+  return { email, name, role: state.role, tokenVersion: state.tokenVersion, team: state.team ?? null };
+}
+
+// Single definition of how the session cookie is set, so the login route and
+// both 2FA routes cannot drift apart on httpOnly/secure/sameSite.
+export const SESSION_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "lax",
+  path: "/",
+  maxAge: 60 * 60 * 24 * 7,
+} as const;
 
 export const SESSION_COOKIE = COOKIE;

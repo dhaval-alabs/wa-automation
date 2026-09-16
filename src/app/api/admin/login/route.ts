@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { checkCredentials, createSession, SESSION_COOKIE, type SessionUser } from "@/lib/auth";
+import { checkCredentials, createSession, createPendingTicket, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, type SessionUser } from "@/lib/auth";
 import { verifyTeamLogin, logActivity } from "@/lib/team";
 import { loginKey, loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
+import { twoFactorStatus } from "@/lib/twofactor";
 
 export async function POST(req: Request) {
   let body: { user?: string; password?: string };
@@ -33,9 +34,26 @@ export async function POST(req: Request) {
   }
   await clearLoginFailures(key);
 
-  logActivity(user, "auth.login", "signed in");
+  // The password is proven; the session is NOT issued yet. Everyone owes a
+  // second factor — either a code from an authenticator they already have, or
+  // enrolling one now. The only way past this is migration 0079 not being
+  // applied, in which case 2FA cannot be stored at all and login behaves as it
+  // did before rather than locking the whole team out.
+  let status;
+  try {
+    status = await twoFactorStatus(user.email);
+  } catch {
+    // Unreadable 2FA storage must not become "no 2FA required" — see twofactor.ts.
+    return NextResponse.json({ error: "Could not verify two-factor authentication. Try again shortly." }, { status: 503 });
+  }
+  if (status.available) {
+    const stage = status.enrolled ? "verify" : "enrol";
+    return NextResponse.json({ twoFactor: stage, ticket: await createPendingTicket(user, stage) });
+  }
+
+  logActivity(user, "auth.login", "signed in (no second factor — migration 0079 not applied)");
   const token = await createSession(user);
   const res = NextResponse.json({ success: true, user: { email: user.email, name: user.name, role: user.role } });
-  res.cookies.set(SESSION_COOKIE, token, { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 7 });
+  res.cookies.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
   return res;
 }

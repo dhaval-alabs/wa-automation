@@ -1,0 +1,18 @@
+// Purpose-separated keys derived from ADMIN_JWT_SECRET.
+//
+// The session JWT already uses ADMIN_JWT_SECRET directly. Anything else that
+// needs a key derives one here instead of reusing that value, so two different
+// subsystems can never verify each other's tokens: a half-authenticated 2FA
+// ticket must not be accepted as a full session cookie, and that is guaranteed
+// by the keys being different rather than by remembering to check a claim.
+
+import { hkdfSync } from "crypto";
+
+export function deriveKey(info: string, length = 32): Buffer {
+  const s = process.env.ADMIN_JWT_SECRET;
+  if (!s || s.length < 32) throw new Error("ADMIN_JWT_SECRET missing or too short (need ≥32 chars)");
+  return Buffer.from(hkdfSync("sha256", Buffer.from(s, "utf8"), Buffer.alloc(0), Buffer.from(info, "utf8"), length));
+}
+
+export const TICKET_KEY_INFO = "alabs-connect/2fa-pending-ticket/v1";
+export const TOTP_ENC_KEY_INFO = "alabs-connect/2fa-secret-encryption/v1";
