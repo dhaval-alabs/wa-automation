@@ -192,11 +192,14 @@ describe("a number set at account creation", () => {
     expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
   });
 
-  it("still requires a code before it can reset anything", async () => {
+  it("does not read as verified until somebody actually proves it", async () => {
+    // It is usable for a reset from the moment an admin sets it (see below) —
+    // but "an admin typed this" and "this handset answered" are different
+    // claims, and the portal must not show the weaker one as the stronger.
     await claimForAccount(EMAIL, PHONE);
-    seedUser();
-    await sendResetCode(EMAIL);
-    expect(H.issued).toHaveLength(0);
+    const st = await recoveryState(EMAIL);
+    expect(st.verified).toBe(false);
+    expect(st.adminSet).toBe(true);
   });
 
   it("refuses an implausible number at creation rather than storing junk", async () => {
@@ -288,6 +291,46 @@ describe("one handset, one account", () => {
   it("lets the same account re-verify its own number", async () => {
     await startVerification(EMAIL, PHONE);
     await expect(confirmVerification(EMAIL, "123456")).resolves.toBe(true);
+  });
+});
+
+// The whole point of the feature, and the thing it originally could not do: a
+// person who has forgotten their password cannot sign in, cannot therefore
+// verify a number, and so could never be helped by a reset that required one.
+describe("an admin-set number works before it is verified", () => {
+  beforeEach(() => { seedUser(); });
+
+  it("receives a reset code although nobody has proved it yet", async () => {
+    await claimForAccount(EMAIL, PHONE);
+    expect(H.rows.get(EMAIL)!.verified_at).toBeNull();
+    await sendResetCode(EMAIL);
+    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+  });
+
+  it("identifies the account by the number too", async () => {
+    await claimForAccount(EMAIL, PHONE);
+    expect(await resolveAccount(PHONE)).toBe(EMAIL);
+  });
+
+  it("resets the password, and verifies itself by being used", async () => {
+    await claimForAccount(EMAIL, PHONE);
+    expect(await resetPassword(EMAIL, "123456", "a-brand-new-password")).toBe("ok");
+    // Receiving the code IS the proof enrolment asks for, so it stops being
+    // provisional rather than staying usable-but-unproved forever.
+    expect(H.rows.get(EMAIL)!.verified_at).toBeTruthy();
+  });
+
+  // The distinction the whole change rests on. A number claimed from inside a
+  // session is what a session thief would plant; an admin typed the other one,
+  // and an admin can already set this person's password outright.
+  it("but a SELF-claimed unverified number still does nothing", async () => {
+    await startVerification(EMAIL, PHONE);
+    expect(H.rows.get(EMAIL)!.set_by).toBe("self");
+    H.issued = [];
+    await sendResetCode(EMAIL);
+    expect(H.issued).toHaveLength(0);
+    expect(await resolveAccount(PHONE)).toBeNull();
+    expect(await resetPassword(EMAIL, "123456", "a-brand-new-password")).toBe("no-account");
   });
 });
 

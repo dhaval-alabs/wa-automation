@@ -31,9 +31,24 @@ export interface RecoveryState {
   available: boolean;
   phone: string | null;      // masked for display, never the full number
   verified: boolean;
+  /** Set by an admin, so it can already receive a reset code. */
+  adminSet: boolean;
 }
 
-interface Row { email: string; phone: string; verified_at: string | null }
+interface Row { email: string; phone: string; verified_at: string | null; set_by?: string }
+
+/**
+ * Can this row receive a reset code?
+ *
+ * Verified means the handset answered a code. Admin-set means a trusted admin
+ * put the number there from an authenticated session — and since an admin can
+ * already set a member's password outright, a code going there grants nothing
+ * they did not already have. A SELF-claimed unverified number is neither, and
+ * stays inert: it is the one a stolen session could have planted.
+ */
+function usableForReset(row: Row | null | undefined): row is Row {
+  return !!row && (!!row.verified_at || row.set_by === "admin");
+}
 
 // Shows enough to recognise your own number, not enough to be a phone number.
 export function maskPhone(phone: string): string {
@@ -53,17 +68,19 @@ async function readRow(email: string): Promise<{ row: Row | null; available: boo
 async function readByPhone(rawPhone: string): Promise<Row | null> {
   const phone = digitsOnly(rawPhone);
   if (phone.length < 10) return null;
-  // Verified only. The unique index covers just verified rows, so an unverified
-  // number may legitimately sit against more than one account — matching on one
-  // would let a number somebody merely typed decide whose password gets reset.
-  const { data, error } = await db().from("wa_user_recovery").select("*").eq("phone", phone).not("verified_at", "is", null);
+  // Only rows that could actually receive a code are candidates — a self-claimed
+  // unverified number must not be able to identify an account, or a number
+  // nobody has proved could decide whose password gets reset.
+  const { data, error } = await db().from("wa_user_recovery").select("*");
   if (error) {
     if (TABLE_MISSING.has(error.code)) return null;
     throw new Error(`recovery lookup failed: ${error.message}`);
   }
-  const rows = (data ?? []) as Row[];
-  if (rows.length === 1) return rows[0];
-  if (rows.length > 1) return null;
+  const usable = ((data ?? []) as Row[]).filter(usableForReset);
+
+  const exact = usable.filter(r => digitsOnly(r.phone) === phone);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return null;
 
   // Country-code mismatch. A number can be stored as 8368872108 and typed as
   // 918368872108 (or the reverse), and an exact comparison then finds nothing
@@ -71,8 +88,7 @@ async function readByPhone(rawPhone: string): Promise<Row | null> {
   // digits instead — and still refused if that matches more than one account,
   // so the looser match cannot pick somebody at random.
   const tail = phone.slice(-10);
-  const all = await db().from("wa_user_recovery").select("*").not("verified_at", "is", null);
-  const near = ((all.data ?? []) as Row[]).filter(r => digitsOnly(r.phone).slice(-10) === tail);
+  const near = usable.filter(r => digitsOnly(r.phone).slice(-10) === tail);
   return near.length === 1 ? near[0] : null;
 }
 
@@ -89,7 +105,7 @@ export async function resolveAccount(identifier: string): Promise<string | null>
   if (!id) return null;
   if (id.includes("@")) {
     const { row } = await readRow(id).catch(() => ({ row: null }));
-    return row?.verified_at ? row.email : null;
+    return usableForReset(row) ? row.email : null;
   }
   const row = await readByPhone(id).catch(() => null);
   return row?.email ?? null;
@@ -97,11 +113,17 @@ export async function resolveAccount(identifier: string): Promise<string | null>
 
 /** Masked recovery numbers for every account — admin view, so a human can check
  *  which number is registered against whom without reading it out of the DB. */
-export async function recoveryDirectory(): Promise<Map<string, { phone: string; verified: boolean }>> {
+export async function recoveryDirectory(): Promise<Map<string, { phone: string; verified: boolean; usable: boolean }>> {
   try {
-    const { data, error } = await db().from("wa_user_recovery").select("email, phone, verified_at");
+    const { data, error } = await db().from("wa_user_recovery").select("email, phone, verified_at, set_by");
     if (error) throw error;
-    return new Map((data ?? []).map((r: Row) => [r.email, { phone: maskPhone(r.phone), verified: !!r.verified_at }]));
+    return new Map((data ?? []).map((r: Row) => [r.email, {
+      phone: maskPhone(r.phone),
+      verified: !!r.verified_at,
+      // Whether a forgotten password can actually be reset to it today — the
+      // question an admin is really asking when they look at this list.
+      usable: usableForReset(r),
+    }]));
   } catch {
     return new Map();
   }
@@ -113,6 +135,7 @@ export async function recoveryState(email: string): Promise<RecoveryState> {
     available,
     phone: row ? maskPhone(row.phone) : null,
     verified: !!row?.verified_at,
+    adminSet: row?.set_by === "admin",
   };
 }
 
@@ -148,7 +171,7 @@ export async function startVerification(email: string, rawPhone: string): Promis
     // Written unverified FIRST, so the row the code will be checked against
     // already exists and a delivered code can never be orphaned.
     const { error } = await db().from("wa_user_recovery").upsert({
-      email: key(email), phone, verified_at: null, updated_at: new Date().toISOString(),
+      email: key(email), phone, verified_at: null, set_by: "self", updated_at: new Date().toISOString(),
     }, { onConflict: "email" });
     if (error) return { ok: false, error: error.message, status: 500 };
   }
@@ -172,7 +195,7 @@ export async function claimForAccount(email: string, rawPhone: string): Promise<
   // Never silently overwrite a number that has already been proved.
   if (row?.verified_at) return;
   const { error } = await db().from("wa_user_recovery").upsert({
-    email: key(email), phone, verified_at: null, updated_at: new Date().toISOString(),
+    email: key(email), phone, verified_at: null, set_by: "admin", updated_at: new Date().toISOString(),
   }, { onConflict: "email" });
   if (error) throw new Error(error.message);
 }
@@ -217,7 +240,7 @@ export async function sendResetCode(identifier: string): Promise<void> {
   const email = await resolveAccount(identifier).catch(() => null);
   if (!email) return;
   const { row, available } = await readRow(email).catch(() => ({ row: null, available: false }));
-  if (!available || !row?.verified_at) return;
+  if (!available || !usableForReset(row)) return;
   // Only send a code that can actually lead somewhere. What decides that is
   // whether there is a wa_users row to write a new password INTO — not whether
   // the address happens to match ADMIN_USER. The owner address very often also
@@ -255,7 +278,7 @@ export async function resetPassword(identifier: string, code: string, newPasswor
   if (!email) return "no-account";
 
   const { row } = await readRow(email);
-  if (!row?.verified_at) return "no-account";
+  if (!usableForReset(row)) return "no-account";
 
   const v = await verifyOtp(row.phone, code);
   if (!v.valid) return "bad-code";
@@ -271,5 +294,15 @@ export async function resetPassword(identifier: string, code: string, newPasswor
     token_version: ((user.token_version as number) ?? 0) + 1,
   }).eq("id", user.id);
   if (error) throw new Error(error.message);
+
+  // An admin-set number was provisional: trusted enough to receive a code, not
+  // yet proved. Using that code proves it — the handset demonstrably received
+  // it, which is exactly what the enrolment flow asks for — so it stops being
+  // provisional here rather than staying usable-but-unproved forever.
+  if (!row.verified_at) {
+    await db().from("wa_user_recovery")
+      .update({ verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq("email", key(email));
+  }
   return "ok";
 }
