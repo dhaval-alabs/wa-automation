@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { logActivity } from "@/lib/team";
-import { MIN_PASSWORD_LENGTH, resetPassword } from "@/lib/recovery";
+import { MIN_PASSWORD_LENGTH, resetPassword, resolveAccount } from "@/lib/recovery";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +12,11 @@ export const dynamic = "force-dynamic";
 // both the 2FA and the passkey work: a SIM swap, a stolen handset or a
 // WhatsApp account takeover would become full access.
 export async function POST(req: Request) {
-  let body: { email?: string; code?: string; password?: string };
+  let body: { identifier?: string; code?: string; password?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
-  const outcome = await resetPassword((body.email ?? "").trim(), body.code ?? "", body.password ?? "");
+  const identifier = (body.identifier ?? "").trim();
+  const outcome = await resetPassword(identifier, body.code ?? "", body.password ?? "");
 
   if (outcome === "weak-password") {
     return NextResponse.json({ error: `Use at least ${MIN_PASSWORD_LENGTH} characters.` }, { status: 400 });
@@ -26,7 +27,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "That code is not right, or it has expired." }, { status: 400 });
   }
 
-  logActivity({ email: (body.email ?? "").trim().toLowerCase() }, "auth.password.reset", "reset their password with a WhatsApp code");
+  // Logged against the ACCOUNT, not against whatever was typed, so the audit
+  // trail reads the same whether they identified by email or by number.
+  const account = await resolveAccount(identifier).catch(() => null);
+  logActivity({ email: account ?? identifier.toLowerCase() }, "auth.password.reset", "reset their password with a WhatsApp code");
   return NextResponse.json({
     success: true,
     message: "Password changed. Sign in with it — you will still be asked for your code or passkey.",

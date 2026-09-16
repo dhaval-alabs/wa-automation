@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { listUsers, logActivity } from "@/lib/team";
 import { enrolledEmails, resetTwoFactor, twoFactorStatus } from "@/lib/twofactor";
+import { recoveryDirectory } from "@/lib/recovery";
 
 export const dynamic = "force-dynamic";
 
@@ -12,15 +13,20 @@ export async function GET() {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
 
   const owner = (process.env.ADMIN_USER ?? "").toLowerCase();
-  const [enrolled, members, ownerStatus] = await Promise.all([
+  const [enrolled, members, ownerStatus, recovery] = await Promise.all([
     enrolledEmails(),
     listUsers(),
     twoFactorStatus(owner),
+    // Masked, and behind this admin gate: enough for a human to check which
+    // number is registered against whom, without turning it into a directory
+    // of staff mobile numbers.
+    recoveryDirectory(),
   ]);
+  const rec = (email: string) => recovery.get(email) ?? null;
 
   const rows = [
-    ...(owner ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner) }] : []),
-    ...members.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email) })),
+    ...(owner ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner), recovery: rec(owner) }] : []),
+    ...members.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email), recovery: rec(m.email) })),
   ];
   return NextResponse.json({
     available: ownerStatus.available,

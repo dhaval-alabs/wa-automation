@@ -24,7 +24,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotId, setForgotId] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
   const post = async (url: string, payload: unknown) => {
@@ -73,7 +73,7 @@ export default function LoginPage() {
     e.preventDefault();
     setLoading(true); setError(null);
     try {
-      const d = await post("/api/admin/login/forgot", { email: forgotEmail });
+      const d = await post("/api/admin/login/forgot", { identifier: forgotId });
       // Always the same answer, whether or not that account exists — so the
       // screen cannot be used to find out who has an account here either.
       setNotice(d.message); setStage("reset");
@@ -85,9 +85,11 @@ export default function LoginPage() {
     e.preventDefault();
     setLoading(true); setError(null);
     try {
-      const d = await post("/api/admin/login/forgot/verify", { email: forgotEmail, code, password: newPassword });
+      const d = await post("/api/admin/login/forgot/verify", { identifier: forgotId, code, password: newPassword });
       setNotice(d.message); setStage("password");
-      setCode(""); setNewPassword(""); setUser(forgotEmail); setPassword("");
+      // Only prefill the sign-in field when they identified by email — the
+      // username box does not take a phone number.
+      setCode(""); setNewPassword(""); if (forgotId.includes("@")) setUser(forgotId); setPassword("");
     } catch (err) { setError(err instanceof Error ? err.message : "Connection error"); }
     finally { setLoading(false); }
   }
@@ -158,7 +160,7 @@ export default function LoginPage() {
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Sign in
             </button>
-            <button type="button" onClick={() => { setStage("forgot"); setError(null); setNotice(null); setForgotEmail(user); }}
+            <button type="button" onClick={() => { setStage("forgot"); setError(null); setNotice(null); setForgotId(user); }}
               className="w-full text-xs text-ink-400 hover:text-ink-900">Forgot your password?</button>
           </form>
         )}
@@ -167,7 +169,7 @@ export default function LoginPage() {
           <form onSubmit={requestReset} className="space-y-5">
             <p className="text-sm text-ink-400">We will send a one-time code to the WhatsApp number on your account.</p>
             <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400"
-              placeholder="Your email" value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} autoFocus />
+              placeholder="Your email or WhatsApp number" value={forgotId} onChange={e => setForgotId(e.target.value)} autoFocus />
             {error && <p className="text-sm text-red-600">{error}</p>}
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Send me a code

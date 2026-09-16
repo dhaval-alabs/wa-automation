@@ -13,26 +13,28 @@ export const dynamic = "force-dynamic";
 // account here — and, worse, who has recovery switched on and is therefore
 // worth targeting.
 export async function POST(req: Request) {
-  let body: { email?: string };
+  let body: { identifier?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
-  const email = (body.email ?? "").trim().toLowerCase();
+  // Either the sign-in email or the WhatsApp number itself. Which one it is
+  // only matters to the lookup — the answer is identical from out here.
+  const identifier = (body.identifier ?? "").trim().toLowerCase();
 
-  // Keyed on the email, not the client IP: loginKey() derives from
+  // Keyed on what was typed, not the client IP: loginKey() derives from
   // X-Forwarded-For, which a caller sets freely, so an IP-based limit here
-  // would not stop anyone walking a list of addresses. The per-phone cooldown
-  // and daily cap inside issueOtp still bound how many messages one person's
-  // handset can actually receive.
-  const key = `forgot:${email}`;
+  // would not stop anyone walking a list of addresses or numbers. The per-phone
+  // cooldown and daily cap inside issueOtp still bound how many messages one
+  // person's handset can actually receive.
+  const key = `forgot:${identifier.replace(/[^a-z0-9@.]/g, "")}`;
   const gate = await loginThrottle(key);
   // Even being rate-limited is reported as success, or the 429 itself would
   // tell an attacker which addresses are real.
-  if (gate.allowed && email) {
+  if (gate.allowed && identifier) {
     await recordLoginFailure(key);
-    await sendResetCode(email).catch(() => undefined);
+    await sendResetCode(identifier).catch(() => undefined);
   }
 
   return NextResponse.json({
     sent: true,
-    message: "If that account has a verified recovery number, a code is on its way to it on WhatsApp.",
+    message: "If that matches an account with a verified recovery number, a code is on its way to it on WhatsApp.",
   });
 }

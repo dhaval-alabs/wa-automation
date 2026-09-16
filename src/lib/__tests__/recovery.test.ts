@@ -20,7 +20,7 @@ vi.mock("../otp", () => ({
 vi.mock("../supabase", () => {
   const builder = (table: string) => {
     const store = () => (table === "wa_users" ? H.users : H.rows);
-    const state: { op: string; payload?: Record<string, unknown>; key?: string } = { op: "select" };
+    const state: { op: string; payload?: Record<string, unknown>; key?: string; phone?: string; verifiedOnly?: boolean } = { op: "select" };
     const run = async () => {
       if (state.op === "upsert") { store().set(state.payload!.email as string, { ...state.payload }); return { data: null, error: null }; }
       if (state.op === "update") {
@@ -30,14 +30,18 @@ vi.mock("../supabase", () => {
         return { data: null, error: null };
       }
       if (state.op === "delete") { store().delete(state.key!); return { data: null, error: null }; }
-      return { data: [...store().values()], error: null };
+      let out = [...store().values()];
+      if (state.phone) out = out.filter(r => r.phone === state.phone);
+      if (state.verifiedOnly) out = out.filter(r => r.verified_at);
+      return { data: out, error: null };
     };
     const b: Record<string, unknown> = {
       select() { state.op = "select"; return b; },
       upsert(p: Record<string, unknown>) { state.op = "upsert"; state.payload = p; return b; },
       update(p: Record<string, unknown>) { state.op = "update"; state.payload = p; return b; },
       delete() { state.op = "delete"; return b; },
-      eq(_c: string, v: string) { state.key = v; return b; },
+      eq(col: string, v: string) { if (col === "phone") state.phone = v; else state.key = v; return b; },
+      not() { state.verifiedOnly = true; return b; },
       maybeSingle() { return Promise.resolve({ data: store().get(state.key!) ?? null, error: null }); },
       then(res: (v: unknown) => unknown, rej: (e: unknown) => unknown) { return run().then(res, rej); },
     };
@@ -46,7 +50,7 @@ vi.mock("../supabase", () => {
   return { db: () => ({ from: (t: string) => builder(t) }) };
 });
 
-const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone, claimForAccount } = await import("../recovery");
+const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone, claimForAccount, resolveAccount } = await import("../recovery");
 const { verifyPassword } = await import("../team");
 
 const EMAIL = "member@analytixlabs.co.in";
@@ -179,6 +183,54 @@ describe("a number set at account creation", () => {
 
   it("refuses an implausible number at creation rather than storing junk", async () => {
     await expect(claimForAccount(EMAIL, "12345")).rejects.toThrow(/country code/i);
+  });
+});
+
+// The reset screen takes either the sign-in email or the WhatsApp number. Both
+// have to land on the same account — and neither may reveal, to whoever typed
+// it, WHICH account that is: mapping a phone number to a named colleague is
+// worth more to an attacker than the reset itself.
+describe("identifying an account by email or by number", () => {
+  it("resolves both forms to the same account", async () => {
+    seedVerified();
+    expect(await resolveAccount(EMAIL)).toBe(EMAIL);
+    expect(await resolveAccount(PHONE)).toBe(EMAIL);
+  });
+
+  it("accepts a number however it is typed", async () => {
+    seedVerified();
+    expect(await resolveAccount("+91 98765 43210")).toBe(EMAIL);
+    expect(await resolveAccount("+91-98765-43210")).toBe(EMAIL);
+  });
+
+  it("resolves nothing for an unverified number, so it cannot trigger a reset", async () => {
+    H.rows.set(EMAIL, { email: EMAIL, phone: PHONE, verified_at: null });
+    expect(await resolveAccount(PHONE)).toBeNull();
+    expect(await resolveAccount(EMAIL)).toBeNull();
+  });
+
+  it("resolves nothing for an unknown email or number", async () => {
+    seedVerified();
+    expect(await resolveAccount("nobody@example.com")).toBeNull();
+    expect(await resolveAccount("919000000000")).toBeNull();
+    expect(await resolveAccount("")).toBeNull();
+  });
+
+  // The unique index only covers VERIFIED rows, so two accounts can hold the
+  // same number unverified. Picking one would let a number nobody has proved
+  // decide whose password gets reset.
+  it("refuses to guess when a number matches more than one account", async () => {
+    H.rows.set(EMAIL, { email: EMAIL, phone: PHONE, verified_at: "2026-09-16T00:00:00Z" });
+    H.rows.set("other@analytixlabs.co.in", { email: "other@analytixlabs.co.in", phone: PHONE, verified_at: "2026-09-16T00:00:00Z" });
+    expect(await resolveAccount(PHONE)).toBeNull();
+  });
+
+  it("sends and resets by number exactly as it does by email", async () => {
+    seedVerified(); seedUser();
+    await sendResetCode(PHONE);
+    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+    expect(await resetPassword(PHONE, "123456", "a-brand-new-password")).toBe("ok");
+    expect(verifyPassword("a-brand-new-password", H.users.get(EMAIL)!.password_hash as string)).toBe(true);
   });
 });
 

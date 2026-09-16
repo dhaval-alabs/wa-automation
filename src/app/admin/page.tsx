@@ -8729,7 +8729,7 @@ type AwayS = { enabled: boolean; text: string; startHour: number; endHour: numbe
 // only way that question has a truthful answer — 0079 not being applied makes
 // 2FA a silent no-op, so `available` is shown rather than assumed.
 type PasskeyRow = { id: string; deviceName: string; backedUp: boolean; createdAt: string; lastUsedAt: string | null };
-type TwoFaRow = { email: string; name: string; role: Role; enrolled: boolean };
+type TwoFaRow = { email: string; name: string; role: Role; enrolled: boolean; recovery: { phone: string; verified: boolean } | null };
 
 function deviceLabel(): string {
   const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
@@ -8951,7 +8951,12 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
             <div key={u.email} className="flex items-center gap-3 text-xs">
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${u.enrolled ? "bg-brand-600" : "bg-amber-500"}`} />
               <span className="min-w-0 flex-1 truncate text-ink-900">{u.name || u.email}</span>
-              <span className={u.enrolled ? "text-ink-400" : "text-amber-700 font-semibold"}>{u.enrolled ? "on" : "not set up"}</span>
+              {/* Which number resets THIS account — the answer to "is that
+                  number right, and whose is it?" without exposing it publicly. */}
+              <span className="text-ink-400 tabular-nums shrink-0" title={u.recovery ? (u.recovery.verified ? "Verified recovery number" : "Entered but never confirmed — cannot reset anything yet") : "No recovery number"}>
+                {u.recovery ? `${u.recovery.phone}${u.recovery.verified ? "" : " (unconfirmed)"}` : "no number"}
+              </span>
+              <span className={u.enrolled ? "text-ink-400" : "text-amber-700 font-semibold"}>{u.enrolled ? "2FA on" : "2FA off"}</span>
               {u.enrolled && <button onClick={() => reset2fa(u)} className="text-ink-400 hover:text-red-600 font-semibold">reset</button>}
             </div>
           ))}

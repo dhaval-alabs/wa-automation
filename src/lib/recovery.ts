@@ -50,6 +50,52 @@ async function readRow(email: string): Promise<{ row: Row | null; available: boo
   return { row: (data as Row | null) ?? null, available: true };
 }
 
+async function readByPhone(rawPhone: string): Promise<Row | null> {
+  const phone = digitsOnly(rawPhone);
+  if (phone.length < 10) return null;
+  // Verified only. The unique index covers just verified rows, so an unverified
+  // number may legitimately sit against more than one account — matching on one
+  // would let a number somebody merely typed decide whose password gets reset.
+  const { data, error } = await db().from("wa_user_recovery").select("*").eq("phone", phone).not("verified_at", "is", null);
+  if (error) {
+    if (TABLE_MISSING.has(error.code)) return null;
+    throw new Error(`recovery lookup failed: ${error.message}`);
+  }
+  const rows = (data ?? []) as Row[];
+  return rows.length === 1 ? rows[0] : null;
+}
+
+/**
+ * Turn whatever was typed on the reset screen — an email or a WhatsApp number —
+ * into the one account it identifies, or null.
+ *
+ * The answer never leaves the server. Returning it to the caller would make
+ * this screen a way to ask "whose account is this number?", which is worth more
+ * to an attacker than the reset itself: it maps staff to personal phone numbers.
+ */
+export async function resolveAccount(identifier: string): Promise<string | null> {
+  const id = (identifier ?? "").trim();
+  if (!id) return null;
+  if (id.includes("@")) {
+    const { row } = await readRow(id).catch(() => ({ row: null }));
+    return row?.verified_at ? row.email : null;
+  }
+  const row = await readByPhone(id).catch(() => null);
+  return row?.email ?? null;
+}
+
+/** Masked recovery numbers for every account — admin view, so a human can check
+ *  which number is registered against whom without reading it out of the DB. */
+export async function recoveryDirectory(): Promise<Map<string, { phone: string; verified: boolean }>> {
+  try {
+    const { data, error } = await db().from("wa_user_recovery").select("email, phone, verified_at");
+    if (error) throw error;
+    return new Map((data ?? []).map((r: Row) => [r.email, { phone: maskPhone(r.phone), verified: !!r.verified_at }]));
+  } catch {
+    return new Map();
+  }
+}
+
 export async function recoveryState(email: string): Promise<RecoveryState> {
   const { row, available } = await readRow(email);
   return {
@@ -145,7 +191,9 @@ export async function forgetRecovery(email: string): Promise<void> {
  * sent — has to look identical from outside, or this endpoint becomes a way to
  * discover who has an account here and who has recovery set up.
  */
-export async function sendResetCode(email: string): Promise<void> {
+export async function sendResetCode(identifier: string): Promise<void> {
+  const email = await resolveAccount(identifier).catch(() => null);
+  if (!email) return;
   const { row, available } = await readRow(email).catch(() => ({ row: null, available: false }));
   if (!available || !row?.verified_at) return;
   // The owner's password lives in the environment (ADMIN_PASSWORD_HASH), not in
@@ -168,8 +216,11 @@ export type ResetOutcome = "ok" | "bad-code" | "weak-password" | "no-account";
  * that somebody else had the password, leaving their session alive would make
  * the whole exercise pointless.
  */
-export async function resetPassword(email: string, code: string, newPassword: string): Promise<ResetOutcome> {
+export async function resetPassword(identifier: string, code: string, newPassword: string): Promise<ResetOutcome> {
   if ((newPassword ?? "").trim().length < MIN_PASSWORD_LENGTH) return "weak-password";
+
+  const email = await resolveAccount(identifier);
+  if (!email) return "no-account";
 
   const { row } = await readRow(email);
   if (!row?.verified_at || isOwnerEmail(email)) return "no-account";
