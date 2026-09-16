@@ -3,6 +3,7 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listUsers, saveUser, deleteUser, logActivity } from "@/lib/team";
 import { asTeam, asRole } from "@/lib/teams";
 import { errorMessage } from "@/lib/errors";
+import { claimForAccount } from "@/lib/recovery";
 
 export const dynamic = "force-dynamic";
 
@@ -16,10 +17,10 @@ export async function GET() {
   }
 }
 
-// POST — create/update a member. Body: { id?, email, name, role, password?, active?, team?, channelId? }
+// POST — create/update a member. Body: { id?, email, name, role, password?, active?, team?, channelId?, phone? }
 export async function POST(req: Request) {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { id?: string; email?: string; name?: string; title?: string; role?: string; password?: string; active?: boolean; team?: string | null; channelId?: string | null };
+  let body: { id?: string; email?: string; name?: string; title?: string; role?: string; password?: string; active?: boolean; team?: string | null; channelId?: string | null; phone?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.email?.trim()) return NextResponse.json({ error: "email required" }, { status: 400 });
   try {
@@ -36,8 +37,17 @@ export async function POST(req: Request) {
       ...("team" in body ? { team: asTeam(body.team) } : {}),
       ...("channelId" in body ? { channelId: body.channelId || null } : {}),
     });
+    // Recorded UNVERIFIED — the person proves it themselves the first time they
+    // sign in. Saved after the member, and never allowed to fail the save: a
+    // missing recovery number is a nudge in Settings, not a reason the account
+    // could not be created.
+    let notice: string | undefined;
+    if (body.phone?.trim()) {
+      try { await claimForAccount(user.email, body.phone); }
+      catch (err) { notice = `Member saved, but the recovery number was not: ${errorMessage(err)}`; }
+    }
     logActivity(await currentUser(), body.id ? "team.update" : "team.add", `${user.email} (${user.role}${user.team ? ` · ${user.team}` : ""})`);
-    return NextResponse.json({ success: true, user });
+    return NextResponse.json({ success: true, user, ...(notice ? { notice } : {}) });
   } catch (err) {
     // Our own validation messages are already written for the person editing
     // the team; the schema hint below would only confuse them.

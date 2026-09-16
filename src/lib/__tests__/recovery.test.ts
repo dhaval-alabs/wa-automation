@@ -46,7 +46,7 @@ vi.mock("../supabase", () => {
   return { db: () => ({ from: (t: string) => builder(t) }) };
 });
 
-const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone } = await import("../recovery");
+const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone, claimForAccount } = await import("../recovery");
 const { verifyPassword } = await import("../team");
 
 const EMAIL = "member@analytixlabs.co.in";
@@ -128,6 +128,57 @@ describe("only a verified number can receive a reset code", () => {
     H.rows.set("owner@scaletrix.ai", { email: "owner@scaletrix.ai", phone: "919000000000", verified_at: "2026-09-16T00:00:00Z" });
     await sendResetCode("owner@scaletrix.ai");
     expect(H.issued).toHaveLength(0);
+  });
+});
+
+// Set once. A session is not enough to move the recovery number, or stealing
+// one would buy permanent re-entry: change the number, and the password reset
+// that was supposed to lock the attacker out lets them straight back in.
+describe("a verified number cannot be replaced by the account holder", () => {
+  const OTHER = "919111122222";
+
+  it("refuses a fresh claim outright", async () => {
+    seedVerified();
+    const r = await startVerification(EMAIL, OTHER);
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe(409);
+    expect(r.error).toMatch(/already set/i);
+    expect(H.issued).toHaveLength(0);
+    expect(H.rows.get(EMAIL)!.phone).toBe(PHONE);
+  });
+
+  it("is not overwritten by an admin re-entering one at account level either", async () => {
+    seedVerified();
+    await claimForAccount(EMAIL, OTHER);
+    expect(H.rows.get(EMAIL)!.phone).toBe(PHONE);
+    expect(H.rows.get(EMAIL)!.verified_at).toBeTruthy();
+  });
+});
+
+// The number an admin put in when creating the account is the one that gets the
+// code — a new starter cannot quietly redirect recovery to a different handset.
+describe("a number set at account creation", () => {
+  it("is stored unverified and sends nothing yet", async () => {
+    await claimForAccount(EMAIL, PHONE);
+    expect(H.rows.get(EMAIL)!.verified_at).toBeNull();
+    expect(H.issued).toHaveLength(0);
+    expect((await recoveryState(EMAIL)).verified).toBe(false);
+  });
+
+  it("ignores a different number supplied at verification time", async () => {
+    await claimForAccount(EMAIL, PHONE);
+    await startVerification(EMAIL, "919111122222");
+    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+  });
+
+  it("still requires a code before it can reset anything", async () => {
+    await claimForAccount(EMAIL, PHONE);
+    await sendResetCode(EMAIL);
+    expect(H.issued).toHaveLength(0);
+  });
+
+  it("refuses an implausible number at creation rather than storing junk", async () => {
+    await expect(claimForAccount(EMAIL, "12345")).rejects.toThrow(/country code/i);
   });
 });
 

@@ -8884,17 +8884,40 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
         {recovery && !recovery.available && (
           <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">Not set up on this deployment — apply migration <code className="font-mono">0081_recovery_phone.sql</code>.</p>
         )}
+
+        {/* The nudge. Without a verified number, a forgotten password is an
+            admin ticket — and with 2FA now required, that happens more. */}
+        {recovery?.available && !recovery.verified && (
+          <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">
+            You have no recovery number yet. Without one you cannot reset your own password — an admin has to do it for you.
+          </p>
+        )}
+
         {recovery?.available && recovery.verified && (
           <div className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
             <div className="w-8 h-8 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Smartphone className="w-4 h-4" /></div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-ink-900">{recovery.phone} <span className="ml-1 text-[10px] font-bold text-brand-700">· VERIFIED</span></p>
-              <p className="text-[11px] text-ink-400">Forgotten passwords are reset with a code sent here on WhatsApp.</p>
+              <p className="text-[11px] text-ink-400">
+                Forgotten passwords are reset with a code sent here on WhatsApp.
+                {!isAdmin && " Set once — ask an admin if it needs to change."}
+              </p>
             </div>
-            <button onClick={removeRecovery} className="shrink-0 p-1.5 rounded-control text-ink-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
+            {isAdmin && <button onClick={removeRecovery} className="shrink-0 p-1.5 rounded-control text-ink-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>}
           </div>
         )}
-        {recovery?.available && !recovery.verified && !awaitingCode && (
+
+        {/* An admin entered this when the account was made: it can be confirmed,
+            not swapped, so nobody can quietly point recovery at another phone. */}
+        {recovery?.available && !recovery.verified && recovery.phone && !awaitingCode && (
+          <div className="flex items-center gap-2">
+            <p className="flex-1 text-sm text-ink-900">{recovery.phone}</p>
+            <button onClick={sendRecoveryCode} disabled={busy}
+              className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Send code</button>
+          </div>
+        )}
+
+        {recovery?.available && !recovery.verified && !recovery.phone && !awaitingCode && (
           <div className="flex gap-2">
             <input value={phoneInput} onChange={e => setPhoneInput(e.target.value)} placeholder="919876543210"
               className="flex-1 border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400" />
@@ -8902,6 +8925,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
               className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Send code</button>
           </div>
         )}
+
         {recovery?.available && awaitingCode && (
           <div className="flex gap-2">
             <input value={recoveryCode} onChange={e => setRecoveryCode(e.target.value)} placeholder="Code from WhatsApp" inputMode="numeric"
@@ -8910,8 +8934,9 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
               className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Verify</button>
           </div>
         )}
+
         {recovery?.available && !recovery.verified && (
-          <p className="text-[11px] text-ink-400">Include the country code. A number only works once it has answered a code — until then it cannot reset anything.</p>
+          <p className="text-[11px] text-ink-400">Include the country code. Once verified it is fixed — only an admin can change it.</p>
         )}
       </div>
 
@@ -8947,7 +8972,7 @@ function TeamManager() {
   const [users, setUsers] = useState<TeamUserRow[]>([]);
   const [owner, setOwner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: Role; password: string; active: boolean; team: "" | Team; channelId: string } | null>(null);
+  const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: Role; password: string; active: boolean; team: "" | Team; channelId: string; phone: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -8965,6 +8990,9 @@ function TeamManager() {
       const res = await fetch("/api/admin/team", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...form, channelId: form.channelId || null }) });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Save failed");
+      // The member saved even if their recovery number did not — say so rather
+      // than closing the form on a half-done save.
+      else if (d.notice) { setMsg(d.notice); load(); }
       else { setForm(null); load(); }
     } finally { setBusy(false); }
   }
@@ -8986,7 +9014,7 @@ function TeamManager() {
           <p className="text-xs font-bold text-slate-400 uppercase">Team members</p>
           <p className="text-xs text-slate-500 mt-0.5">Everyone gets their own login. Admins can manage numbers, team, and settings; members get everything else (inbox, broadcasts, flows…). All actions are recorded in the activity log.</p>
         </div>
-        <button onClick={() => { setForm({ email: "", name: "", title: "", role: "member", password: "", active: true, team: "", channelId: "" }); setMsg(null); }}
+        <button onClick={() => { setForm({ email: "", name: "", title: "", role: "member", password: "", active: true, team: "", channelId: "", phone: "" }); setMsg(null); }}
           className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> Add member</button>
       </div>
 
@@ -9018,7 +9046,7 @@ function TeamManager() {
             </p>
             <p className="text-[11px] text-ink-400 truncate">{u.title ? `${u.title} · ` : ""}{u.email}{u.channelId ? ` · works ${channels.find(c => c.id === u.channelId)?.name ?? "a number"}` : ""}{u.lastLoginAt ? ` · last login ${new Date(u.lastLoginAt).toLocaleString()}` : " · never logged in"}</p>
           </div>
-          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, title: u.title ?? "", role: u.role, password: "", active: u.active, team: u.team ?? "", channelId: u.channelId ?? "" }); setMsg(null); }}
+          <button onClick={() => { setForm({ id: u.id, email: u.email, name: u.name, title: u.title ?? "", role: u.role, password: "", active: u.active, team: u.team ?? "", channelId: u.channelId ?? "", phone: "" }); setMsg(null); }}
             className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
           <button onClick={() => remove(u)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
         </div>
@@ -9034,6 +9062,8 @@ function TeamManager() {
               {ROLES.map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
             </select>
             <input className={inp} type="password" placeholder={form.id ? "New password (blank = keep current)" : "Password"} value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
+            <input className={inp} placeholder="WhatsApp number — 919876543210" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })}
+              title="Used only to send them a password-reset code. They confirm it themselves the first time they sign in, and after that only an admin can change it." />
             <select className={inp} value={form.team} onChange={e => setForm({ ...form, team: e.target.value as "" | Team })} title="Pin this person to one team. Their Live Chat then shows only the numbers assigned to that team.">
               <option value="">Team: all numbers (no restriction)</option>
               {TEAMS.map(t => <option key={t} value={t}>Team: {TEAM_LABELS[t]}</option>)}

@@ -62,27 +62,62 @@ export async function recoveryState(email: string): Promise<RecoveryState> {
 export interface StartResult { ok: boolean; error?: string; status?: number }
 
 /**
- * Claim a number and send it a code. Signed-in action: the person is proving
- * a number is theirs, not proving who they are — that is already established.
- * Replaces any previous claim, so a changed handset is just re-verified.
+ * Claim a number and send it a code.
+ *
+ * SET ONCE. A verified number cannot be replaced by the person who owns the
+ * account — only an admin can clear it. Otherwise a stolen session would be
+ * enough to swap the recovery number to the attacker's own handset and keep the
+ * account permanently: they already have access at that point, and this would
+ * hand them a way back in after the password is changed.
+ *
+ * An unverified claim can still be corrected, because it grants nothing — it is
+ * inert until a code comes back — and refusing would strand anyone who mistyped
+ * a digit with no way forward.
  */
 export async function startVerification(email: string, rawPhone: string): Promise<StartResult> {
-  const phone = digitsOnly(rawPhone);
+  const { row, available } = await readRow(email);
+  if (!available) return { ok: false, error: "Recovery is not set up on this deployment — apply migration 0081_recovery_phone.sql", status: 503 };
+  if (row?.verified_at) {
+    return { ok: false, error: "A recovery number is already set for this account. Ask an admin to clear it first.", status: 409 };
+  }
+
+  // A number an admin entered when creating the account is the one that gets
+  // the code — the supplied value is ignored rather than trusted, so the person
+  // signing in cannot quietly point recovery somewhere else.
+  const phone = row ? row.phone : digitsOnly(rawPhone);
   if (phone.length < 10 || phone.length > 15) return { ok: false, error: "Enter the number with its country code, e.g. 919876543210", status: 400 };
 
-  const { available } = await readRow(email);
-  if (!available) return { ok: false, error: "Recovery is not set up on this deployment — apply migration 0081_recovery_phone.sql", status: 503 };
-
-  // Written unverified FIRST, so the row the code will be checked against
-  // already exists and a delivered code can never be orphaned.
-  const { error } = await db().from("wa_user_recovery").upsert({
-    email: key(email), phone, verified_at: null, updated_at: new Date().toISOString(),
-  }, { onConflict: "email" });
-  if (error) return { ok: false, error: error.message, status: 500 };
+  if (!row) {
+    // Written unverified FIRST, so the row the code will be checked against
+    // already exists and a delivered code can never be orphaned.
+    const { error } = await db().from("wa_user_recovery").upsert({
+      email: key(email), phone, verified_at: null, updated_at: new Date().toISOString(),
+    }, { onConflict: "email" });
+    if (error) return { ok: false, error: error.message, status: 500 };
+  }
 
   const sent = await issueOtp(phone, { area: RECOVERY_AREA });
   if (sent.error) return { ok: false, error: sent.error, status: sent.status ?? 502 };
   return { ok: true };
+}
+
+/**
+ * Record the number an admin entered while creating the account, unverified.
+ * No code is sent: the person is not there yet. They prove it the first time
+ * they sign in, and because the row already exists they can only confirm THIS
+ * number rather than substituting another.
+ */
+export async function claimForAccount(email: string, rawPhone: string): Promise<void> {
+  const phone = digitsOnly(rawPhone);
+  if (phone.length < 10 || phone.length > 15) throw new Error("Enter the WhatsApp number with its country code, e.g. 919876543210");
+  const { row, available } = await readRow(email);
+  if (!available) throw new Error("Recovery is not set up yet — apply migration 0081_recovery_phone.sql");
+  // Never silently overwrite a number that has already been proved.
+  if (row?.verified_at) return;
+  const { error } = await db().from("wa_user_recovery").upsert({
+    email: key(email), phone, verified_at: null, updated_at: new Date().toISOString(),
+  }, { onConflict: "email" });
+  if (error) throw new Error(error.message);
 }
 
 export async function confirmVerification(email: string, code: string): Promise<boolean> {
