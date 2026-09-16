@@ -1,0 +1,172 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+const H = vi.hoisted(() => ({
+  rows: new Map<string, Record<string, unknown>>(),
+  users: new Map<string, Record<string, unknown>>(),
+  otpValid: true,
+  issued: [] as { phone: string; area?: string }[],
+  issueError: null as { error: string; status: number } | null,
+}));
+
+vi.mock("../otp", () => ({
+  issueOtp: async (phone: string, opts?: { area?: string }) => {
+    if (H.issueError) return H.issueError;
+    H.issued.push({ phone, area: opts?.area });
+    return { success: true };
+  },
+  verifyOtp: async () => ({ valid: H.otpValid }),
+}));
+
+vi.mock("../supabase", () => {
+  const builder = (table: string) => {
+    const store = () => (table === "wa_users" ? H.users : H.rows);
+    const state: { op: string; payload?: Record<string, unknown>; key?: string } = { op: "select" };
+    const run = async () => {
+      if (state.op === "upsert") { store().set(state.payload!.email as string, { ...state.payload }); return { data: null, error: null }; }
+      if (state.op === "update") {
+        for (const [k, v] of store()) {
+          if (k === state.key || v.id === state.key) store().set(k, { ...v, ...state.payload });
+        }
+        return { data: null, error: null };
+      }
+      if (state.op === "delete") { store().delete(state.key!); return { data: null, error: null }; }
+      return { data: [...store().values()], error: null };
+    };
+    const b: Record<string, unknown> = {
+      select() { state.op = "select"; return b; },
+      upsert(p: Record<string, unknown>) { state.op = "upsert"; state.payload = p; return b; },
+      update(p: Record<string, unknown>) { state.op = "update"; state.payload = p; return b; },
+      delete() { state.op = "delete"; return b; },
+      eq(_c: string, v: string) { state.key = v; return b; },
+      maybeSingle() { return Promise.resolve({ data: store().get(state.key!) ?? null, error: null }); },
+      then(res: (v: unknown) => unknown, rej: (e: unknown) => unknown) { return run().then(res, rej); },
+    };
+    return b;
+  };
+  return { db: () => ({ from: (t: string) => builder(t) }) };
+});
+
+const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone } = await import("../recovery");
+const { verifyPassword } = await import("../team");
+
+const EMAIL = "member@analytixlabs.co.in";
+const PHONE = "919876543210";
+
+const seedVerified = () => H.rows.set(EMAIL, { email: EMAIL, phone: PHONE, verified_at: "2026-09-16T00:00:00Z" });
+const seedUser = () => H.users.set(EMAIL, { id: "u1", email: EMAIL, token_version: 3, password_hash: "old" });
+
+beforeEach(() => {
+  H.rows.clear(); H.users.clear(); H.issued = []; H.otpValid = true; H.issueError = null;
+  process.env.ADMIN_USER = "owner@scaletrix.ai";
+});
+
+describe("masking", () => {
+  it("shows enough to recognise your own number and not enough to be one", () => {
+    expect(maskPhone(PHONE)).toBe("••••••3210");
+    expect(maskPhone(PHONE)).not.toContain("98765");
+  });
+});
+
+describe("claiming a number", () => {
+  it("sends the code through the PPC route, i.e. the PPC SM number", async () => {
+    expect((await startVerification(EMAIL, "+91 98765 43210")).ok).toBe(true);
+    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+  });
+
+  it("stores the claim UNVERIFIED, so it cannot reset anything yet", async () => {
+    await startVerification(EMAIL, PHONE);
+    expect(H.rows.get(EMAIL)?.verified_at).toBeNull();
+    expect((await recoveryState(EMAIL)).verified).toBe(false);
+  });
+
+  it("refuses a number that is not a plausible international one", async () => {
+    expect((await startVerification(EMAIL, "12345")).ok).toBe(false);
+    expect(H.issued).toHaveLength(0);
+  });
+
+  it("does not record a claim when the send itself fails", async () => {
+    H.issueError = { error: "resend too soon", status: 429 };
+    const r = await startVerification(EMAIL, PHONE);
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe(429);
+  });
+
+  it("becomes verified only once a code is answered", async () => {
+    await startVerification(EMAIL, PHONE);
+    H.otpValid = false;
+    expect(await confirmVerification(EMAIL, "000000")).toBe(false);
+    H.otpValid = true;
+    expect(await confirmVerification(EMAIL, "123456")).toBe(true);
+    expect((await recoveryState(EMAIL)).verified).toBe(true);
+  });
+});
+
+// The reason an unverified number is inert: otherwise anyone who knew a
+// colleague's email could claim their own phone and take the account.
+describe("only a verified number can receive a reset code", () => {
+  it("sends nothing for a merely claimed number", async () => {
+    await startVerification(EMAIL, PHONE);
+    H.issued = [];
+    await sendResetCode(EMAIL);
+    expect(H.issued).toHaveLength(0);
+  });
+
+  it("sends for a verified one", async () => {
+    seedVerified();
+    await sendResetCode(EMAIL);
+    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+  });
+
+  it("sends nothing for an account that does not exist", async () => {
+    await sendResetCode("nobody@example.com");
+    expect(H.issued).toHaveLength(0);
+  });
+
+  // The owner's password lives in ADMIN_PASSWORD_HASH, so a reset has nothing
+  // to write. Sending a code that cannot lead anywhere would be worse than none.
+  it("sends nothing for the env owner account, even with a verified number", async () => {
+    H.rows.set("owner@scaletrix.ai", { email: "owner@scaletrix.ai", phone: "919000000000", verified_at: "2026-09-16T00:00:00Z" });
+    await sendResetCode("owner@scaletrix.ai");
+    expect(H.issued).toHaveLength(0);
+  });
+});
+
+describe("resetting the password", () => {
+  beforeEach(() => { seedVerified(); seedUser(); });
+
+  it("sets the new password so the new one verifies and the old does not", async () => {
+    expect(await resetPassword(EMAIL, "123456", "a-brand-new-password")).toBe("ok");
+    const hash = H.users.get(EMAIL)!.password_hash as string;
+    expect(verifyPassword("a-brand-new-password", hash)).toBe(true);
+    expect(verifyPassword("old", hash)).toBe(false);
+  });
+
+  it("bumps token_version, killing every session that existed before the reset", async () => {
+    // If the reason for resetting was that somebody else had the password,
+    // leaving their session alive would make the whole exercise pointless.
+    await resetPassword(EMAIL, "123456", "a-brand-new-password");
+    expect(H.users.get(EMAIL)!.token_version).toBe(4);
+  });
+
+  it("refuses a wrong code and changes nothing", async () => {
+    H.otpValid = false;
+    expect(await resetPassword(EMAIL, "000000", "a-brand-new-password")).toBe("bad-code");
+    expect(H.users.get(EMAIL)!.password_hash).toBe("old");
+  });
+
+  it("refuses a short password before spending the code", async () => {
+    expect(await resetPassword(EMAIL, "123456", "short")).toBe("weak-password");
+    expect(H.users.get(EMAIL)!.password_hash).toBe("old");
+  });
+
+  it("refuses when the number was never verified", async () => {
+    H.rows.set(EMAIL, { email: EMAIL, phone: PHONE, verified_at: null });
+    expect(await resetPassword(EMAIL, "123456", "a-brand-new-password")).toBe("no-account");
+    expect(H.users.get(EMAIL)!.password_hash).toBe("old");
+  });
+
+  it("cannot reset the env owner", async () => {
+    H.rows.set("owner@scaletrix.ai", { email: "owner@scaletrix.ai", phone: "919000000000", verified_at: "2026-09-16T00:00:00Z" });
+    expect(await resetPassword("owner@scaletrix.ai", "123456", "a-brand-new-password")).toBe("no-account");
+  });
+});

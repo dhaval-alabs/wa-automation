@@ -8749,11 +8749,16 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
   const [canPasskey, setCanPasskey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<{ available: boolean; phone: string | null; verified: boolean } | null>(null);
+  const [phoneInput, setPhoneInput] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [awaitingCode, setAwaitingCode] = useState(false);
 
   useEffect(() => { setCanPasskey(browserSupportsWebAuthn()); }, []);
 
   const load = useCallback(() => {
     fetch("/api/admin/passkeys").then(r => r.json()).then(d => { setPasskeys(d.passkeys ?? []); setPkAvailable(d.available !== false); }).catch(() => {});
+    fetch("/api/admin/recovery").then(r => r.json()).then(d => { if (!d.error) setRecovery(d); }).catch(() => {});
     if (isAdmin) fetch("/api/admin/2fa").then(r => r.json()).then(d => { if (!d.error) setCoverage(d); }).catch(() => {});
   }, [isAdmin]);
   useEffect(() => { load(); }, [load]);
@@ -8789,6 +8794,37 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
       facts: [{ label: "Passkey", value: p.deviceName }],
     }))) return;
     await fetch("/api/admin/passkeys", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id }) });
+    load();
+  }
+
+  async function sendRecoveryCode() {
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/recovery", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: phoneInput }) });
+      const d = await res.json();
+      if (!res.ok) { setMsg(d.error || "Could not send the code"); return; }
+      setAwaitingCode(true); setMsg("Code sent on WhatsApp. It expires shortly.");
+    } finally { setBusy(false); }
+  }
+
+  async function confirmRecovery() {
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/recovery/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: recoveryCode }) });
+      const d = await res.json();
+      if (!res.ok) { setMsg(d.error || "That code is not right"); return; }
+      setAwaitingCode(false); setRecoveryCode(""); setPhoneInput(""); setMsg("Recovery number verified.");
+      load();
+    } finally { setBusy(false); }
+  }
+
+  async function removeRecovery() {
+    if (!(await ask({
+      title: "Remove your recovery number?", tone: "danger", confirmLabel: "Remove number",
+      message: "You will not be able to reset your own password by WhatsApp. An admin would have to set a new one for you.",
+    }))) return;
+    await fetch("/api/admin/recovery", { method: "DELETE" });
+    setAwaitingCode(false);
     load();
   }
 
@@ -8842,6 +8878,42 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
           <button onClick={() => removePasskey(p)} className="shrink-0 p-1.5 rounded-control text-ink-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
         </div>
       ))}
+
+      <div className="pt-2 border-t border-line space-y-2">
+        <p className="text-xs font-semibold text-ink-900">Recovery number</p>
+        {recovery && !recovery.available && (
+          <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">Not set up on this deployment — apply migration <code className="font-mono">0081_recovery_phone.sql</code>.</p>
+        )}
+        {recovery?.available && recovery.verified && (
+          <div className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
+            <div className="w-8 h-8 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Smartphone className="w-4 h-4" /></div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-ink-900">{recovery.phone} <span className="ml-1 text-[10px] font-bold text-brand-700">· VERIFIED</span></p>
+              <p className="text-[11px] text-ink-400">Forgotten passwords are reset with a code sent here on WhatsApp.</p>
+            </div>
+            <button onClick={removeRecovery} className="shrink-0 p-1.5 rounded-control text-ink-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
+          </div>
+        )}
+        {recovery?.available && !recovery.verified && !awaitingCode && (
+          <div className="flex gap-2">
+            <input value={phoneInput} onChange={e => setPhoneInput(e.target.value)} placeholder="919876543210"
+              className="flex-1 border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400" />
+            <button onClick={sendRecoveryCode} disabled={busy || !phoneInput.trim()}
+              className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Send code</button>
+          </div>
+        )}
+        {recovery?.available && awaitingCode && (
+          <div className="flex gap-2">
+            <input value={recoveryCode} onChange={e => setRecoveryCode(e.target.value)} placeholder="Code from WhatsApp" inputMode="numeric"
+              className="flex-1 border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400" />
+            <button onClick={confirmRecovery} disabled={busy || !recoveryCode.trim()}
+              className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Verify</button>
+          </div>
+        )}
+        {recovery?.available && !recovery.verified && (
+          <p className="text-[11px] text-ink-400">Include the country code. A number only works once it has answered a code — until then it cannot reset anything.</p>
+        )}
+      </div>
 
       {isAdmin && coverage && (
         <div className="pt-2 border-t border-line space-y-2">

@@ -36,6 +36,8 @@ const SIGN_IN_STEPS = [
   "/api/admin/login/passkey/verify",
   "/api/admin/2fa/setup",
   "/api/admin/2fa/confirm",
+  "/api/admin/login/forgot",
+  "/api/admin/login/forgot/verify",
 ];
 
 describe("the login flow is reachable without a session", () => {

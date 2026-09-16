@@ -1,0 +1,154 @@
+// Password recovery by WhatsApp OTP.
+//
+// Reuses lib/otp.ts wholesale — it already has an atomic reserve (cooldown +
+// daily cap under a row lock), an attempt cap, constant-time comparison and
+// single-use codes. Re-implementing any of that here would be strictly worse.
+//
+// The code is sent through the "PPC" OTP route, i.e. the PPC SM number. That
+// route is read from settings rather than hardcoded, so re-pointing the PPC
+// area moves password recovery with it — and the default otp_channel is
+// deliberately NOT used, because it currently points at a channel that no
+// longer exists.
+//
+// WHAT THIS DELIBERATELY DOES NOT DO: hand out a session. A verified code lets
+// someone set a new password; the second factor is still owed at sign-in. If
+// this signed people in, control of a WhatsApp number would equal full access
+// to the portal — and a WhatsApp number is precisely what was taken from this
+// business on 14 Sep.
+
+import { db } from "./supabase";
+import { hashPassword } from "./team";
+import { issueOtp, verifyOtp } from "./otp";
+
+const RECOVERY_AREA = "PPC";
+export const MIN_PASSWORD_LENGTH = 10;
+
+const TABLE_MISSING = new Set(["42P01", "PGRST205", "PGRST106"]);
+const key = (email: string) => email.trim().toLowerCase();
+export const digitsOnly = (s: string) => (s ?? "").replace(/\D/g, "");
+
+export interface RecoveryState {
+  available: boolean;
+  phone: string | null;      // masked for display, never the full number
+  verified: boolean;
+}
+
+interface Row { email: string; phone: string; verified_at: string | null }
+
+// Shows enough to recognise your own number, not enough to be a phone number.
+export function maskPhone(phone: string): string {
+  const d = digitsOnly(phone);
+  return d.length < 4 ? "••••" : `••••••${d.slice(-4)}`;
+}
+
+async function readRow(email: string): Promise<{ row: Row | null; available: boolean }> {
+  const { data, error } = await db().from("wa_user_recovery").select("*").eq("email", key(email)).maybeSingle();
+  if (error) {
+    if (TABLE_MISSING.has(error.code)) return { row: null, available: false };
+    throw new Error(`recovery lookup failed: ${error.message}`);
+  }
+  return { row: (data as Row | null) ?? null, available: true };
+}
+
+export async function recoveryState(email: string): Promise<RecoveryState> {
+  const { row, available } = await readRow(email);
+  return {
+    available,
+    phone: row ? maskPhone(row.phone) : null,
+    verified: !!row?.verified_at,
+  };
+}
+
+export interface StartResult { ok: boolean; error?: string; status?: number }
+
+/**
+ * Claim a number and send it a code. Signed-in action: the person is proving
+ * a number is theirs, not proving who they are — that is already established.
+ * Replaces any previous claim, so a changed handset is just re-verified.
+ */
+export async function startVerification(email: string, rawPhone: string): Promise<StartResult> {
+  const phone = digitsOnly(rawPhone);
+  if (phone.length < 10 || phone.length > 15) return { ok: false, error: "Enter the number with its country code, e.g. 919876543210", status: 400 };
+
+  const { available } = await readRow(email);
+  if (!available) return { ok: false, error: "Recovery is not set up on this deployment — apply migration 0081_recovery_phone.sql", status: 503 };
+
+  // Written unverified FIRST, so the row the code will be checked against
+  // already exists and a delivered code can never be orphaned.
+  const { error } = await db().from("wa_user_recovery").upsert({
+    email: key(email), phone, verified_at: null, updated_at: new Date().toISOString(),
+  }, { onConflict: "email" });
+  if (error) return { ok: false, error: error.message, status: 500 };
+
+  const sent = await issueOtp(phone, { area: RECOVERY_AREA });
+  if (sent.error) return { ok: false, error: sent.error, status: sent.status ?? 502 };
+  return { ok: true };
+}
+
+export async function confirmVerification(email: string, code: string): Promise<boolean> {
+  const { row } = await readRow(email);
+  if (!row || row.verified_at) return false;
+  const v = await verifyOtp(row.phone, code);
+  if (!v.valid) return false;
+  const { error } = await db().from("wa_user_recovery")
+    .update({ verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .eq("email", key(email));
+  if (error) throw new Error(error.message);
+  return true;
+}
+
+export async function forgetRecovery(email: string): Promise<void> {
+  const { error } = await db().from("wa_user_recovery").delete().eq("email", key(email));
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * Send a reset code, if and only if this account has a VERIFIED number.
+ *
+ * Returns nothing the caller can branch on, on purpose. Every outcome — no
+ * such account, no number on file, an unverified number, a code genuinely
+ * sent — has to look identical from outside, or this endpoint becomes a way to
+ * discover who has an account here and who has recovery set up.
+ */
+export async function sendResetCode(email: string): Promise<void> {
+  const { row, available } = await readRow(email).catch(() => ({ row: null, available: false }));
+  if (!available || !row?.verified_at) return;
+  // The owner's password lives in the environment (ADMIN_PASSWORD_HASH), not in
+  // any table, so there is nothing here that a reset could write. Sending a code
+  // that cannot lead anywhere would be worse than sending none.
+  if (isOwnerEmail(email)) return;
+  await issueOtp(row.phone, { area: RECOVERY_AREA }).catch(() => undefined);
+}
+
+function isOwnerEmail(email: string): boolean {
+  const u = process.env.ADMIN_USER;
+  return !!u && key(email) === u.toLowerCase();
+}
+
+export type ResetOutcome = "ok" | "bad-code" | "weak-password" | "no-account";
+
+/**
+ * Spend the code and set a new password. Bumps token_version, so every session
+ * that existed before the reset dies with it — if the reason for resetting was
+ * that somebody else had the password, leaving their session alive would make
+ * the whole exercise pointless.
+ */
+export async function resetPassword(email: string, code: string, newPassword: string): Promise<ResetOutcome> {
+  if ((newPassword ?? "").trim().length < MIN_PASSWORD_LENGTH) return "weak-password";
+
+  const { row } = await readRow(email);
+  if (!row?.verified_at || isOwnerEmail(email)) return "no-account";
+
+  const v = await verifyOtp(row.phone, code);
+  if (!v.valid) return "bad-code";
+
+  const { data: user } = await db().from("wa_users").select("id, token_version").eq("email", key(email)).maybeSingle();
+  if (!user) return "no-account";
+
+  const { error } = await db().from("wa_users").update({
+    password_hash: hashPassword(newPassword.trim()),
+    token_version: ((user.token_version as number) ?? 0) + 1,
+  }).eq("id", user.id);
+  if (error) throw new Error(error.message);
+  return "ok";
+}

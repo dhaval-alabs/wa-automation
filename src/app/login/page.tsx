@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { startAuthentication, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Loader2, MessageSquare, ShieldCheck, Copy, Check, KeyRound } from "lucide-react";
 
-type Stage = "password" | "verify" | "enrol" | "codes";
+type Stage = "password" | "verify" | "enrol" | "codes" | "forgot" | "reset";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -23,6 +23,9 @@ export default function LoginPage() {
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
 
   const post = async (url: string, payload: unknown) => {
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -66,6 +69,29 @@ export default function LoginPage() {
     } finally { setLoading(false); }
   }
 
+  async function requestReset(e: React.FormEvent) {
+    e.preventDefault();
+    setLoading(true); setError(null);
+    try {
+      const d = await post("/api/admin/login/forgot", { email: forgotEmail });
+      // Always the same answer, whether or not that account exists — so the
+      // screen cannot be used to find out who has an account here either.
+      setNotice(d.message); setStage("reset");
+    } catch (err) { setError(err instanceof Error ? err.message : "Connection error"); }
+    finally { setLoading(false); }
+  }
+
+  async function submitReset(e: React.FormEvent) {
+    e.preventDefault();
+    setLoading(true); setError(null);
+    try {
+      const d = await post("/api/admin/login/forgot/verify", { email: forgotEmail, code, password: newPassword });
+      setNotice(d.message); setStage("password");
+      setCode(""); setNewPassword(""); setUser(forgotEmail); setPassword("");
+    } catch (err) { setError(err instanceof Error ? err.message : "Connection error"); }
+    finally { setLoading(false); }
+  }
+
   async function submitCode(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true); setError(null);
@@ -96,9 +122,13 @@ export default function LoginPage() {
               {stage === "verify" && "Enter the code from your authenticator app"}
               {stage === "enrol" && "Set up two-factor authentication"}
               {stage === "codes" && "Save your backup codes"}
+              {stage === "forgot" && "Reset your password"}
+              {stage === "reset" && "Enter the code from WhatsApp"}
             </p>
           </div>
         </div>
+
+        {notice && <p className="text-xs text-ink-900 bg-canvas rounded-control px-3 py-2">{notice}</p>}
 
         {stage === "password" && canPasskey && (
           <div className="space-y-4">
@@ -128,6 +158,38 @@ export default function LoginPage() {
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Sign in
             </button>
+            <button type="button" onClick={() => { setStage("forgot"); setError(null); setNotice(null); setForgotEmail(user); }}
+              className="w-full text-xs text-ink-400 hover:text-ink-900">Forgot your password?</button>
+          </form>
+        )}
+
+        {stage === "forgot" && (
+          <form onSubmit={requestReset} className="space-y-5">
+            <p className="text-sm text-ink-400">We will send a one-time code to the WhatsApp number on your account.</p>
+            <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400"
+              placeholder="Your email" value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} autoFocus />
+            {error && <p className="text-sm text-red-600">{error}</p>}
+            <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Send me a code
+            </button>
+            <button type="button" onClick={() => { setStage("password"); setError(null); setNotice(null); }}
+              className="w-full text-xs text-ink-400 hover:text-ink-900">Back to sign in</button>
+          </form>
+        )}
+
+        {stage === "reset" && (
+          <form onSubmit={submitReset} className="space-y-5">
+            <input className="w-full border border-line rounded-control px-3 py-2.5 text-center text-lg tracking-[0.3em] bg-white text-ink-900 placeholder:text-ink-400 placeholder:tracking-normal placeholder:text-sm"
+              placeholder="Code" value={code} onChange={e => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus />
+            <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400"
+              placeholder="New password (10+ characters)" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+            <p className="text-xs text-ink-400 -mt-2">You will still be asked for your authenticator code or passkey when you sign in.</p>
+            {error && <p className="text-sm text-red-600">{error}</p>}
+            <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Change my password
+            </button>
+            <button type="button" onClick={() => { setStage("password"); setError(null); setNotice(null); }}
+              className="w-full text-xs text-ink-400 hover:text-ink-900">Back to sign in</button>
           </form>
         )}
 
