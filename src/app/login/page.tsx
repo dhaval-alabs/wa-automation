@@ -11,6 +11,7 @@ export default function LoginPage() {
   const router = useRouter();
   const [stage, setStage] = useState<Stage>("password");
   const [canPasskey, setCanPasskey] = useState(false);
+  const [noPasskey, setNoPasskey] = useState(false);
   useEffect(() => { setCanPasskey(browserSupportsWebAuthn()); }, []);
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
@@ -54,11 +55,13 @@ export default function LoginPage() {
       await post("/api/admin/login/passkey/verify", { response });
       enter();
     } catch (err) {
-      // Closing the system prompt is a decision, not a failure — showing "error"
-      // for it would make the button feel broken every time someone changes
-      // their mind.
+      // A dismissed prompt and "this device has no passkey for us" arrive as the
+      // same NotAllowedError — the browser will not say which, deliberately, so
+      // a site cannot probe what you have. Treating it purely as "changed their
+      // mind" made the button look dead to anyone who had not set one up yet,
+      // which is everybody the first time. So say what to do instead.
       const name = err instanceof Error ? err.name : "";
-      if (name === "NotAllowedError" || name === "AbortError") return;
+      if (name === "NotAllowedError" || name === "AbortError") { setNoPasskey(true); return; }
       setError(err instanceof Error ? err.message : "Could not use a passkey");
     } finally { setLoading(false); }
   }
@@ -103,6 +106,12 @@ export default function LoginPage() {
               className="w-full py-2.5 rounded-control bg-ink-950 hover:bg-ink-900 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               <KeyRound className="w-4 h-4" /> Sign in with a passkey
             </button>
+            {noPasskey && (
+              <p className="text-xs text-ink-400 bg-canvas rounded-control px-3 py-2">
+                No passkey on this device yet. Sign in with your password below, then add one from
+                <span className="text-ink-900 font-semibold"> Settings → Sign-in security</span> — after that this button works.
+              </p>
+            )}
             <div className="flex items-center gap-3">
               <span className="h-px flex-1 bg-line" />
               <span className="text-[11px] uppercase font-bold text-ink-400">or</span>
