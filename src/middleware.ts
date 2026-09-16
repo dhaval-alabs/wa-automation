@@ -41,12 +41,34 @@ function noStore(res: NextResponse): NextResponse {
   return res;
 }
 
+// The steps that CREATE a session, so they cannot require one. Each enforces
+// its own authorisation instead: /login/2fa, /2fa/setup and /2fa/confirm all
+// demand a signed pending ticket, and the passkey routes demand a signed
+// challenge plus a WebAuthn assertion the browser will only produce for this
+// exact origin.
+//
+// CSRF is not a gap here even though these skip the check below: every one of
+// them takes its proof in the REQUEST BODY (a ticket) or as a signature bound
+// to the origin, never from an ambient cookie — so a cross-site POST carries
+// nothing that would make it succeed.
+//
+// Exact paths, never a prefix: /api/admin/2fa itself is the admin coverage and
+// reset endpoint and must stay behind a session.
+const SESSIONLESS_AUTH_PATHS = new Set([
+  "/api/admin/login",
+  "/api/admin/login/2fa",
+  "/api/admin/login/passkey/options",
+  "/api/admin/login/passkey/verify",
+  "/api/admin/2fa/setup",
+  "/api/admin/2fa/confirm",
+]);
+
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const token = req.cookies.get(COOKIE)?.value;
   const ok = await valid(token);
 
-  const isAdminApi = pathname.startsWith("/api/admin") && pathname !== "/api/admin/login";
+  const isAdminApi = pathname.startsWith("/api/admin") && !SESSIONLESS_AUTH_PATHS.has(pathname);
   const isOwnerApi = pathname.startsWith("/api/owner");
 
   // Cookie-authenticated APIs → CSRF check, then auth gate (401 JSON).
