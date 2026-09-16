@@ -63,6 +63,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   {
     group: "General",
     items: [
+      { key: "security", label: "Sign-in security", icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
       { key: "optouts", label: "Opt-outs", icon: <Ban className="w-[18px] h-[18px]" /> },
       { key: "settings", label: "Settings", icon: <Settings className="w-[18px] h-[18px]" /> },
     ],
@@ -72,7 +73,7 @@ const TAB_TITLES: Record<Tab, string> = {
   home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
-  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings",
+  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security",
 };
 
 export default function Admin() {
@@ -206,6 +207,7 @@ export default function Admin() {
           {tab === "contacts" && <ContactsTab goTo={goTo} />}
           {tab === "pipeline" && <PipelineTab goTo={goTo} />}
           {tab === "campaigns" && <CampaignsTab goTo={goTo} />}
+          {tab === "security" && <SecurityTab />}
           {tab === "optouts" && <OptoutsTab />}
           {tab === "settings" && <SettingsTab goTo={goTo} />}
           </>)}
@@ -8741,6 +8743,15 @@ function deviceLabel(): string {
   return "This device";
 }
 
+// Everyone's own account screen. Deliberately its own tab rather than a section
+// of Settings: Settings is admin-only, so while this lived there a member could
+// never add the recovery number their password reset depends on.
+function SecurityTab() {
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role === "admin")).catch(() => {}); }, []);
+  return <SignInSecurity isAdmin={isAdmin} />;
+}
+
 function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
   const ask = useConfirm();
   const [passkeys, setPasskeys] = useState<PasskeyRow[]>([]);
@@ -12254,7 +12265,6 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {isAdmin && <ChannelsManager />}
       {isAdmin && <SystemHealthCard />}
       {isAdmin && <OtpServiceCard />}
-      <SignInSecurity isAdmin={isAdmin} />
       {isAdmin && <TeamManager />}
 
       {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}

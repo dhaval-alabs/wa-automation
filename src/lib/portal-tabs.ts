@@ -22,11 +22,16 @@ export type Tab =
   | "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat"
   | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub"
   | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns"
-  | "team" | "optouts" | "settings";
+  | "team" | "optouts" | "settings" | "security";
 
 // Handling a lead end to end — every member gets these.
+// "security" is  everyone's own account — their passkeys, their second factor,
+// their recovery number. It is NOT an admin screen: Settings is admin-only, and
+// putting sign-in security there meant a member could never add the recovery
+// number that a password reset depends on, so the reset silently did nothing
+// for exactly the people least able to fix it themselves.
 export const BASE_MEMBER_TABS: Tab[] = [
-  "home", "livechat", "broadcast", "contacts", "pipeline", "campaigns", "analytics",
+  "home", "livechat", "broadcast", "contacts", "pipeline", "campaigns", "analytics", "security",
 ];
 
 // Two teams own channel screens, for different reasons.

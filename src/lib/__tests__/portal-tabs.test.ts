@@ -102,6 +102,29 @@ describe("no member reaches the admin surface", () => {
   });
 });
 
+// Found the hard way: sign-in security started life as a section of Settings,
+// which is admin-only. A member therefore had no way to add the recovery number
+// their own password reset depends on, and the reset silently did nothing for
+// exactly the people least able to fix it. Everyone's own account has to be
+// reachable by everyone.
+describe("everyone can reach their own account", () => {
+  it("is open to every team, and to a member with no team at all", () => {
+    for (const team of ["marketing", "sales", "ops", "api", null]) {
+      expect(canOpenTab(member(team), "security"), `member/${team}`).toBe(true);
+      expect(canOpenTab(lead(team), "security"), `lead/${team}`).toBe(true);
+    }
+    expect(canOpenTab(admin, "security")).toBe(true);
+  });
+
+  it("is in the base set, so it cannot be lost by reshuffling teams", () => {
+    expect(BASE_MEMBER_TABS).toContain("security");
+  });
+
+  it("is not an admin screen — it must not sit in General with settings", () => {
+    expect(GENERAL).not.toContain("security" as Tab);
+  });
+});
+
 describe("every team keeps the work of handling a lead", () => {
   it("Live Chat, Broadcast, Contacts, Pipeline, History and Analytics are universal", () => {
     for (const team of ["marketing", "sales", "ops", "api"] as const) {
