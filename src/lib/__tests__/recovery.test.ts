@@ -57,7 +57,7 @@ const EMAIL = "member@analytixlabs.co.in";
 const PHONE = "919876543210";
 
 const seedVerified = () => H.rows.set(EMAIL, { email: EMAIL, phone: PHONE, verified_at: "2026-09-16T00:00:00Z" });
-const seedUser = () => H.users.set(EMAIL, { id: "u1", email: EMAIL, token_version: 3, password_hash: "old" });
+const seedUser = (email = EMAIL, active = true) => H.users.set(email, { id: `u-${email}`, email, token_version: 3, password_hash: "old", active });
 
 beforeEach(() => {
   H.rows.clear(); H.users.clear(); H.issued = []; H.otpValid = true; H.issueError = null;
@@ -110,13 +110,14 @@ describe("claiming a number", () => {
 describe("only a verified number can receive a reset code", () => {
   it("sends nothing for a merely claimed number", async () => {
     await startVerification(EMAIL, PHONE);
+    seedUser();
     H.issued = [];
     await sendResetCode(EMAIL);
     expect(H.issued).toHaveLength(0);
   });
 
   it("sends for a verified one", async () => {
-    seedVerified();
+    seedVerified(); seedUser();
     await sendResetCode(EMAIL);
     expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
   });
@@ -126,11 +127,27 @@ describe("only a verified number can receive a reset code", () => {
     expect(H.issued).toHaveLength(0);
   });
 
-  // The owner's password lives in ADMIN_PASSWORD_HASH, so a reset has nothing
-  // to write. Sending a code that cannot lead anywhere would be worse than none.
-  it("sends nothing for the env owner account, even with a verified number", async () => {
+  // An address that exists ONLY as the env ADMIN_USER has its password in
+  // ADMIN_PASSWORD_HASH, where nothing here can write it — a code would lead
+  // nowhere. What decides this is the presence of a wa_users row, not the
+  // address: the owner address usually ALSO has a member row, and refusing on
+  // the address alone silently did nothing for the person most likely to try.
+  it("sends nothing when the address has no member row to reset", async () => {
     H.rows.set("owner@scaletrix.ai", { email: "owner@scaletrix.ai", phone: "919000000000", verified_at: "2026-09-16T00:00:00Z" });
     await sendResetCode("owner@scaletrix.ai");
+    expect(H.issued).toHaveLength(0);
+  });
+
+  it("DOES send for the owner address when it also has a member row", async () => {
+    H.rows.set("owner@scaletrix.ai", { email: "owner@scaletrix.ai", phone: "919000000000", verified_at: "2026-09-16T00:00:00Z" });
+    seedUser("owner@scaletrix.ai");
+    await sendResetCode("owner@scaletrix.ai");
+    expect(H.issued).toEqual([{ phone: "919000000000", area: "PPC" }]);
+  });
+
+  it("sends nothing for a deactivated member", async () => {
+    seedVerified(); seedUser(EMAIL, false);
+    await sendResetCode(EMAIL);
     expect(H.issued).toHaveLength(0);
   });
 });
@@ -177,6 +194,7 @@ describe("a number set at account creation", () => {
 
   it("still requires a code before it can reset anything", async () => {
     await claimForAccount(EMAIL, PHONE);
+    seedUser();
     await sendResetCode(EMAIL);
     expect(H.issued).toHaveLength(0);
   });
@@ -225,12 +243,51 @@ describe("identifying an account by email or by number", () => {
     expect(await resolveAccount(PHONE)).toBeNull();
   });
 
+  // Found live: a number was saved as 8368872108 and the person then typed
+  // 918368872108 on the reset screen. An exact comparison found nothing while
+  // they were looking at the right handset.
+  it("tolerates a missing or extra country code in either direction", async () => {
+    H.rows.set(EMAIL, { email: EMAIL, phone: "8368872108", verified_at: "2026-09-16T00:00:00Z" });
+    expect(await resolveAccount("918368872108")).toBe(EMAIL);
+    expect(await resolveAccount("+91 83688 72108")).toBe(EMAIL);
+    expect(await resolveAccount("8368872108")).toBe(EMAIL);
+  });
+
+  it("still refuses when the looser match alone is ambiguous", async () => {
+    // Neither is an exact match for what was typed, and both end the same way.
+    H.rows.set(EMAIL, { email: EMAIL, phone: "918368872108", verified_at: "2026-09-16T00:00:00Z" });
+    H.rows.set("other@x.com", { email: "other@x.com", phone: "08368872108", verified_at: "2026-09-16T00:00:00Z" });
+    expect(await resolveAccount("8368872108")).toBeNull();
+  });
+
+  it("does not match a different number that merely shares some digits", async () => {
+    H.rows.set(EMAIL, { email: EMAIL, phone: "8368872108", verified_at: "2026-09-16T00:00:00Z" });
+    expect(await resolveAccount("919999972108")).toBeNull();
+  });
+
   it("sends and resets by number exactly as it does by email", async () => {
     seedVerified(); seedUser();
     await sendResetCode(PHONE);
     expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
     expect(await resetPassword(PHONE, "123456", "a-brand-new-password")).toBe("ok");
     expect(verifyPassword("a-brand-new-password", H.users.get(EMAIL)!.password_hash as string)).toBe(true);
+  });
+});
+
+// The unique index compares strings, so 8368872108 and 918368872108 are two
+// rows to the database and one handset to everybody else. One phone must not
+// end up in charge of two accounts.
+describe("one handset, one account", () => {
+  it("refuses to verify a number already verified elsewhere, country code or not", async () => {
+    H.rows.set("first@analytixlabs.co.in", { email: "first@analytixlabs.co.in", phone: "918368872108", verified_at: "2026-09-16T00:00:00Z" });
+    await startVerification(EMAIL, "8368872108");
+    await expect(confirmVerification(EMAIL, "123456")).rejects.toThrow(/already the recovery number/i);
+    expect(H.rows.get(EMAIL)!.verified_at).toBeNull();
+  });
+
+  it("lets the same account re-verify its own number", async () => {
+    await startVerification(EMAIL, PHONE);
+    await expect(confirmVerification(EMAIL, "123456")).resolves.toBe(true);
   });
 });
 
@@ -268,8 +325,14 @@ describe("resetting the password", () => {
     expect(H.users.get(EMAIL)!.password_hash).toBe("old");
   });
 
-  it("cannot reset the env owner", async () => {
+  it("cannot reset an address that has no member row", async () => {
     H.rows.set("owner@scaletrix.ai", { email: "owner@scaletrix.ai", phone: "919000000000", verified_at: "2026-09-16T00:00:00Z" });
     expect(await resetPassword("owner@scaletrix.ai", "123456", "a-brand-new-password")).toBe("no-account");
+  });
+
+  it("cannot reset a deactivated member, code or no code", async () => {
+    H.users.set(EMAIL, { id: "u1", email: EMAIL, token_version: 3, password_hash: "old", active: false });
+    expect(await resetPassword(EMAIL, "123456", "a-brand-new-password")).toBe("no-account");
+    expect(H.users.get(EMAIL)!.password_hash).toBe("old");
   });
 });

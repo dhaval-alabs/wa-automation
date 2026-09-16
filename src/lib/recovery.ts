@@ -62,7 +62,18 @@ async function readByPhone(rawPhone: string): Promise<Row | null> {
     throw new Error(`recovery lookup failed: ${error.message}`);
   }
   const rows = (data ?? []) as Row[];
-  return rows.length === 1 ? rows[0] : null;
+  if (rows.length === 1) return rows[0];
+  if (rows.length > 1) return null;
+
+  // Country-code mismatch. A number can be stored as 8368872108 and typed as
+  // 918368872108 (or the reverse), and an exact comparison then finds nothing
+  // while the person is looking at the right handset. Compared on the last ten
+  // digits instead — and still refused if that matches more than one account,
+  // so the looser match cannot pick somebody at random.
+  const tail = phone.slice(-10);
+  const all = await db().from("wa_user_recovery").select("*").not("verified_at", "is", null);
+  const near = ((all.data ?? []) as Row[]).filter(r => digitsOnly(r.phone).slice(-10) === tail);
+  return near.length === 1 ? near[0] : null;
 }
 
 /**
@@ -171,6 +182,17 @@ export async function confirmVerification(email: string, code: string): Promise<
   if (!row || row.verified_at) return false;
   const v = await verifyOtp(row.phone, code);
   if (!v.valid) return false;
+
+  // The unique index compares strings, so 8368872108 and 918368872108 are two
+  // different rows to the database and the same handset to everyone else.
+  // Letting both verify would put one phone in charge of two accounts, and
+  // resolveAccount would then have to guess which. Refused here, where there is
+  // still a person to tell.
+  const tail = digitsOnly(row.phone).slice(-10);
+  const others = await db().from("wa_user_recovery").select("email, phone").not("verified_at", "is", null);
+  const clash = ((others.data ?? []) as Row[]).some(r => r.email !== key(email) && digitsOnly(r.phone).slice(-10) === tail);
+  if (clash) throw new Error("That number is already the recovery number for another account.");
+
   const { error } = await db().from("wa_user_recovery")
     .update({ verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
     .eq("email", key(email));
@@ -196,16 +218,26 @@ export async function sendResetCode(identifier: string): Promise<void> {
   if (!email) return;
   const { row, available } = await readRow(email).catch(() => ({ row: null, available: false }));
   if (!available || !row?.verified_at) return;
-  // The owner's password lives in the environment (ADMIN_PASSWORD_HASH), not in
-  // any table, so there is nothing here that a reset could write. Sending a code
-  // that cannot lead anywhere would be worse than sending none.
-  if (isOwnerEmail(email)) return;
+  // Only send a code that can actually lead somewhere. What decides that is
+  // whether there is a wa_users row to write a new password INTO — not whether
+  // the address happens to match ADMIN_USER. The owner address very often also
+  // has a member row (it does here), and that row is perfectly resettable;
+  // refusing on the address alone silently did nothing for the one person most
+  // likely to be trying it.
+  if (!(await hasResettableAccount(email))) return;
   await issueOtp(row.phone, { area: RECOVERY_AREA }).catch(() => undefined);
 }
 
-function isOwnerEmail(email: string): boolean {
-  const u = process.env.ADMIN_USER;
-  return !!u && key(email) === u.toLowerCase();
+/**
+ * Is there a password in the database for this address at all?
+ *
+ * An address that exists ONLY as the env ADMIN_USER has its password in
+ * ADMIN_PASSWORD_HASH, where nothing here can write it — a reset would appear
+ * to work and change nothing. A deactivated member is equally not resettable.
+ */
+async function hasResettableAccount(email: string): Promise<boolean> {
+  const { data } = await db().from("wa_users").select("id, active").eq("email", key(email)).maybeSingle();
+  return !!data && (data.active as boolean) !== false;
 }
 
 export type ResetOutcome = "ok" | "bad-code" | "weak-password" | "no-account";
@@ -223,13 +255,16 @@ export async function resetPassword(identifier: string, code: string, newPasswor
   if (!email) return "no-account";
 
   const { row } = await readRow(email);
-  if (!row?.verified_at || isOwnerEmail(email)) return "no-account";
+  if (!row?.verified_at) return "no-account";
 
   const v = await verifyOtp(row.phone, code);
   if (!v.valid) return "bad-code";
 
-  const { data: user } = await db().from("wa_users").select("id, token_version").eq("email", key(email)).maybeSingle();
-  if (!user) return "no-account";
+  // No row — the address exists only as the env owner, whose password is not
+  // ours to write. Deactivated — someone whose access was withdrawn must not be
+  // able to let themselves back in with a code.
+  const { data: user } = await db().from("wa_users").select("id, token_version, active").eq("email", key(email)).maybeSingle();
+  if (!user || (user.active as boolean) === false) return "no-account";
 
   const { error } = await db().from("wa_users").update({
     password_hash: hashPassword(newPassword.trim()),
