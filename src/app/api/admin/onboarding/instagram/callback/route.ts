@@ -3,7 +3,7 @@ import { errorMessage } from "@/lib/errors";
 import { saveInstagramChannel, resolveIgAccountId, subscribeIgToApp, getChannelByIgId } from "@/lib/channels";
 import { igRedirectUri, verifyState, exchangeIgCode, igLongLivedToken, IG_COMMENT_SCOPE, igScopesKey } from "@/lib/iglogin";
 import { setSetting } from "@/lib/store";
-import { popupHtml } from "../start/route";
+import { popupHtml } from "@/lib/igpopup";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
