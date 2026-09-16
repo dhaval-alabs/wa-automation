@@ -20,6 +20,13 @@
  *       dry run. Refuses any pattern that would match a template we recognise
  *       as ours, so a slipped pattern cannot wipe the real template library.
  *
+ * All four commands accept --waba <id> --token <access_token> to act on a WABA
+ * that has no live wa_channels row — e.g. a hijacked number's channel was
+ * deleted from the portal after the number was banned, but the WABA itself
+ * (and its templates) still exist on Meta's side and still need cleaning up.
+ * Pass EITHER a positional target (--waba+--token) OR let it read wa_channels;
+ * passing both --waba and a channel scan would double-process the same WABA.
+ *
  * Note on removing the hostile APP: it cannot be done here. Graph's
  * `DELETE /<waba_id>/subscribed_apps` unsubscribes the app that owns the
  * TOKEN — ours — so calling it would switch OUR inbound off and leave the
@@ -49,7 +56,20 @@ async function graph(p, token, method = "GET") {
   const r = await fetch(`https://graph.facebook.com/${V}/${p}${sep}access_token=${encodeURIComponent(token)}`, { method });
   return { ok: r.ok, status: r.status, j: await r.json().catch(() => ({})) };
 }
-const channels = () => rest("wa_channels?select=name,phone_number_id,waba_id,app_id,access_token&kind=eq.whatsapp&active=eq.true");
+const args = process.argv.slice(2);
+const flag = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
+
+// A manually-supplied WABA (no portal channel row for it, e.g. already
+// deleted) is treated as its own single-row "channel list" — everything below
+// this point doesn't need to know the difference.
+async function channels() {
+  const manualWaba = flag("--waba"), manualToken = flag("--token");
+  if (manualWaba || manualToken) {
+    if (!manualWaba || !manualToken) throw new Error("--waba and --token must be passed together");
+    return [{ name: `WABA ${manualWaba} (manual)`, phone_number_id: null, waba_id: manualWaba, app_id: null, access_token: manualToken }];
+  }
+  return rest("wa_channels?select=name,phone_number_id,waba_id,app_id,access_token&kind=eq.whatsapp&active=eq.true");
+}
 
 // Template names the portal itself sends. A purge pattern that matches any of
 // these is a mistake, not an instruction.
@@ -58,20 +78,24 @@ async function ourTemplateNames() {
   return new Set(rows.map(r => r.template_name).filter(Boolean));
 }
 
-const args = process.argv.slice(2);
 const cmd = args[0] ?? "audit";
-const flag = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
 const PATTERN = new RegExp(flag("--pattern") ?? "^confirm_v2_");
 
 async function audit() {
   let findings = 0;
   for (const c of await channels()) {
     const ours = c.app_id ?? env.META_WA_APP_ID;
-    const n = await graph(`${c.phone_number_id}?fields=display_phone_number,quality_rating,status,health_status,is_pin_enabled,code_verification_status`, c.access_token);
-    const hs = n.j?.health_status?.can_send_message ?? "?";
-    console.log(`\n=== ${c.name} — ${n.j?.display_phone_number ?? c.phone_number_id}`);
-    console.log(`    quality ${n.j?.quality_rating ?? "?"} · ${n.j?.status ?? "?"} · can_send ${hs} · PIN ${n.j?.is_pin_enabled ? "on" : "OFF"} · code ${n.j?.code_verification_status ?? "?"}`);
-    if (hs !== "AVAILABLE") { findings++; console.log(`    !! SENDING ${hs}`); }
+    // A manual --waba target has no phone_number_id — the WABA itself is still
+    // worth auditing (its apps, its templates) even with the number gone.
+    if (c.phone_number_id) {
+      const n = await graph(`${c.phone_number_id}?fields=display_phone_number,quality_rating,status,health_status,is_pin_enabled,code_verification_status`, c.access_token);
+      const hs = n.j?.health_status?.can_send_message ?? "?";
+      console.log(`\n=== ${c.name} — ${n.j?.display_phone_number ?? c.phone_number_id}`);
+      console.log(`    quality ${n.j?.quality_rating ?? "?"} · ${n.j?.status ?? "?"} · can_send ${hs} · PIN ${n.j?.is_pin_enabled ? "on" : "OFF"} · code ${n.j?.code_verification_status ?? "?"}`);
+      if (hs !== "AVAILABLE") { findings++; console.log(`    !! SENDING ${hs}`); }
+    } else {
+      console.log(`\n=== ${c.name} (no tracked number — WABA only)`);
+    }
 
     const a = await graph(`${c.waba_id}/subscribed_apps`, c.access_token);
     if (!a.ok) { console.log(`    apps: unreadable (${a.j?.error?.message ?? a.status})`); continue; }
