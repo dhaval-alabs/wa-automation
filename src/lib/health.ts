@@ -160,7 +160,12 @@ async function checkSendGap(name: string, channelId: string, wabaId: string, tok
     const j = (await res.json().catch(() => ({}))) as { analytics?: { data_points?: Bucket[] }; error?: { message?: string } };
     if (!res.ok) return { key, label, ok: true, warn: true, detail: `could not read Meta's send counts: ${j.error?.message ?? res.status}` };
     const v = await compareSends(channelId, j.analytics?.data_points ?? []);
-    return { key, label, ok: !v.alert, warn: v.skipped, detail: describeGap(v) };
+    // Confirmed-quiet (Meta AND our own logs both show zero) is a clean OK —
+    // not every low-volume number should sit in WATCH forever. Only warn when
+    // there is genuinely nothing to compare yet, or Meta shows no data at all
+    // for a day we know we sent on (a reporting-lag question worth a glance).
+    const warn = v.skipped || (v.metaDataMissing && v.accounted > 0);
+    return { key, label, ok: !v.alert, warn, detail: describeGap(v) };
   } catch (err) {
     return { key, label, ok: true, warn: true, detail: `Meta unreachable: ${err instanceof Error ? err.message : String(err)}` };
   }
