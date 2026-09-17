@@ -19,8 +19,16 @@ function strEq(a: string, b: string): boolean {
 }
 
 // The owner is the env ADMIN_USER account (no wa_users row).
+//
+// The env side is TRIMMED, the session side is not, and the asymmetry is
+// deliberate. ADMIN_USER is hand-entered configuration — pasted into a Vercel
+// field or a .env file — where a trailing space or newline is an operator typo
+// that silently denies the owner their own account, with nothing in any UI to
+// show why. The session email is machine-generated from the login form or a
+// wa_users row, so whitespace there is not a typo but something odd, and
+// strictness is the right answer.
 function isOwnerEmail(email: string): boolean {
-  const u = process.env.ADMIN_USER;
+  const u = process.env.ADMIN_USER?.trim();
   return !!u && email.toLowerCase() === u.toLowerCase();
 }
 

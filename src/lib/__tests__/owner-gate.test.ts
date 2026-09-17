@@ -102,6 +102,25 @@ describe("isPlatformOwner", () => {
     }
   });
 
+  it("survives whitespace in the configured ADMIN_USER", async () => {
+    // A pasted env var with a trailing space or newline locks the owner out of
+    // their own account, and every screen still looks correct — the address in
+    // the dashboard reads right, the session is valid, the role is admin, and
+    // the only symptom is a silent redirect. This happened.
+    for (const configured of [` ${OWNER}`, `${OWNER} `, `${OWNER}\n`, `  ${OWNER}  `]) {
+      const isPlatformOwner = await signIn(OWNER);
+      process.env.ADMIN_USER = configured;
+      expect(await isPlatformOwner(), `ADMIN_USER=${JSON.stringify(configured)}`).toBe(true);
+    }
+  });
+
+  it("still refuses a DIFFERENT address when ADMIN_USER has whitespace", async () => {
+    // Trimming must not become "match loosely".
+    const isPlatformOwner = await signIn("admin@customer.com");
+    process.env.ADMIN_USER = ` ${OWNER} `;
+    expect(await isPlatformOwner()).toBe(false);
+  });
+
   it("refuses everyone when ADMIN_USER is unset, rather than everyone passing", async () => {
     const isPlatformOwner = await signIn(OWNER);
     expect(await isPlatformOwner()).toBe(true);        // control
