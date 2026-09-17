@@ -8731,7 +8731,7 @@ type AwayS = { enabled: boolean; text: string; startHour: number; endHour: numbe
 // only way that question has a truthful answer — 0079 not being applied makes
 // 2FA a silent no-op, so `available` is shown rather than assumed.
 type PasskeyRow = { id: string; deviceName: string; backedUp: boolean; createdAt: string; lastUsedAt: string | null };
-type TwoFaRow = { email: string; name: string; role: Role; enrolled: boolean; recovery: { phone: string; verified: boolean; usable: boolean } | null };
+type TwoFaRow = { email: string; name: string; role: Role; enrolled: boolean; recovery: { phone: string; verified: boolean; usable: boolean } | null; passkeys: number };
 
 function deviceLabel(): string {
   const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
@@ -8967,6 +8967,9 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
               <span className={`tabular-nums shrink-0 ${u.recovery?.usable ? "text-ink-400" : "text-amber-700"}`}
                 title={u.recovery ? (u.recovery.verified ? "Verified — they proved this handset" : u.recovery.usable ? "You entered this, so a reset code can go to it now. It verifies itself the first time it is used." : "They entered this themselves and never confirmed it — it cannot reset anything") : "No recovery number — this person cannot reset their own password"}>
                 {u.recovery ? `${u.recovery.phone}${u.recovery.verified ? "" : u.recovery.usable ? " (set by you)" : " (unconfirmed)"}` : "no number"}
+              </span>
+              <span className={u.passkeys > 0 ? "text-ink-400" : "text-ink-300"} title={u.passkeys > 0 ? `${u.passkeys} passkey${u.passkeys === 1 ? "" : "s"} on this account` : "No passkey — signs in with password and a code"}>
+                {u.passkeys > 0 ? `${u.passkeys} passkey${u.passkeys === 1 ? "" : "s"}` : "no passkey"}
               </span>
               <span className={u.enrolled ? "text-ink-400" : "text-amber-700 font-semibold"}>{u.enrolled ? "2FA on" : "2FA off"}</span>
               {u.enrolled && <button onClick={() => reset2fa(u)} className="text-ink-400 hover:text-red-600 font-semibold">reset</button>}

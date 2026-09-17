@@ -3,6 +3,7 @@ import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { listUsers, logActivity } from "@/lib/team";
 import { enrolledEmails, resetTwoFactor, twoFactorStatus } from "@/lib/twofactor";
 import { recoveryDirectory } from "@/lib/recovery";
+import { passkeyCounts } from "@/lib/passkeys";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,7 @@ export async function GET() {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
 
   const owner = (process.env.ADMIN_USER ?? "").toLowerCase();
-  const [enrolled, members, ownerStatus, recovery] = await Promise.all([
+  const [enrolled, members, ownerStatus, recovery, passkeys] = await Promise.all([
     enrolledEmails(),
     listUsers(),
     twoFactorStatus(owner),
@@ -21,12 +22,15 @@ export async function GET() {
     // number is registered against whom, without turning it into a directory
     // of staff mobile numbers.
     recoveryDirectory(),
+    // Same reasoning as recovery: a count, not the credentials themselves.
+    passkeyCounts(),
   ]);
   const rec = (email: string) => recovery.get(email) ?? null;
+  const pk = (email: string) => passkeys.get(email) ?? 0;
 
   const rows = [
-    ...(owner ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner), recovery: rec(owner) }] : []),
-    ...members.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email), recovery: rec(m.email) })),
+    ...(owner ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner), recovery: rec(owner), passkeys: pk(owner) }] : []),
+    ...members.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email), recovery: rec(m.email), passkeys: pk(m.email) })),
   ];
   return NextResponse.json({
     available: ownerStatus.available,

@@ -60,6 +60,24 @@ export async function listPasskeys(email: string): Promise<PasskeyRead> {
   return { passkeys: (data ?? []).map(map), available: true };
 }
 
+// One query for the whole team, same shape as twofactor.ts's enrolledEmails —
+// the admin coverage panel needs "who has one" for everybody, not a per-person
+// round trip. A missing table just means nobody has one yet.
+export async function passkeyCounts(): Promise<Map<string, number>> {
+  try {
+    const { data, error } = await db().from("wa_user_passkeys").select("email");
+    if (error) throw error;
+    const counts = new Map<string, number>();
+    for (const r of (data ?? []) as { email: string }[]) {
+      const email = r.email.trim().toLowerCase();
+      counts.set(email, (counts.get(email) ?? 0) + 1);
+    }
+    return counts;
+  } catch {
+    return new Map();
+  }
+}
+
 export async function findByCredentialId(credentialId: string): Promise<StoredPasskey | null> {
   const { data, error } = await db().from("wa_user_passkeys").select("*")
     .eq("credential_id", credentialId).maybeSingle();
