@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { COMPANY_TENANT_ID } from "../tenant";
 
 process.env.ADMIN_JWT_SECRET = "test-secret-that-is-long-enough-32+chars";
 
@@ -74,7 +75,7 @@ describe("challenge sealing", () => {
 // separation is the whole reason keys.ts exists, so it is asserted here rather
 // than left as a comment.
 describe("key separation between signed artefacts", () => {
-  const user = { email: "priyesh@scaletrix.ai", name: "P", role: "admin" as const, tokenVersion: 0 };
+  const user = { email: "priyesh@scaletrix.ai", name: "P", role: "admin" as const, tokenVersion: 0, tenantId: COMPANY_TENANT_ID };
   // The owner path is used deliberately: it is the one branch of verifySession
   // that does not read wa_users, so these assertions turn on the signature and
   // not on a mocked database happening to fail.
@@ -82,7 +83,7 @@ describe("key separation between signed artefacts", () => {
   process.env.ADMIN_TOKEN_EPOCH = "0";
 
   it("verifySession does accept a real session — the control for the tests below", async () => {
-    expect(await verifySession(await createSession(user))).toMatchObject({ email: user.email, role: "admin" });
+    expect(await verifySession(await createSession(user))).toMatchObject({ email: user.email, role: "admin", tenantId: COMPANY_TENANT_ID });
   });
 
   it("a session cookie is not a valid passkey challenge", async () => {

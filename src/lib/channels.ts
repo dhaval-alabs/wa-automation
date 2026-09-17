@@ -6,6 +6,7 @@
 import { randomBytes } from "crypto";
 import { db } from "./supabase";
 import { asTeam, type Team } from "./teams";
+import { asTenantId } from "./tenant";
 
 export interface ChannelCreds {
   token: string;
@@ -45,6 +46,10 @@ export interface Channel extends ChannelCreds {
   team: Team | null;          // which team works this number (0073); null = unassigned, visible to everyone
   active: boolean;
   isDefault: boolean;
+  // Which business owns this number (0083). Every inbound webhook resolves a
+  // channel before it does anything else, so this is where tenant identity
+  // enters the system for traffic that never signs in.
+  tenantId: string;
   createdAt: string;
   // Web-chat widget (kind="webchat"): public embed key + CORS origin allowlist.
   siteKey: string | null;
@@ -71,6 +76,7 @@ function mapChannel(r: Record<string, unknown>): Channel {
     coex: (r.coex as boolean) ?? false,
     active: (r.active as boolean) ?? true,
     isDefault: (r.is_default as boolean) ?? false,
+    tenantId: asTenantId(r.tenant_id),
     createdAt: r.created_at as string,
     siteKey: (r.site_key as string | null) ?? null,
     allowedOrigins: (r.allowed_origins as string[] | null) ?? [],

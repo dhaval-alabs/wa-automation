@@ -4,6 +4,7 @@ import { cache } from "react";
 import { timingSafeEqual } from "crypto";
 import { verifyPassword, getMemberAuthState } from "./team";
 import { deriveKey, TICKET_KEY_INFO } from "./keys";
+import { COMPANY_TENANT_ID } from "./tenant";
 // Type-only, so this does NOT create a runtime import cycle with teams.ts
 // (which imports SessionUser from here, also type-only).
 import type { Team, Role } from "./teams";
@@ -39,6 +40,16 @@ export interface SessionUser {
   // somebody between teams takes effect at once instead of at token expiry.
   // null = unrestricted (the owner, admins, and members not yet assigned).
   team?: Team | null;
+  // Which business this person belongs to (0083). Not in the JWT either, and
+  // for the same reason `team` is not — it is re-read from wa_users on every
+  // request, which getMemberAuthState was already doing, so it costs nothing
+  // and can never be stale.
+  //
+  // Keeping it out of the token also means the seven-day sessions already in
+  // people's browsers stay valid. A tenant claim would have made every one of
+  // them unverifiable, which is a portal-wide logout dressed up as a schema
+  // change.
+  tenantId: string;
 }
 
 function secret(): Uint8Array {
@@ -68,7 +79,9 @@ export async function verifySession(token: string | undefined): Promise<SessionU
     // owner can be force-logged-out by bumping ADMIN_TOKEN_EPOCH.
     if (isOwnerEmail(email)) {
       if (ver !== ownerEpoch()) return null;
-      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver, team: null };
+      // The owner is an env account with no wa_users row, so there is nothing to
+      // read a tenant from. They are the company's own operator by definition.
+      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver, team: null, tenantId: COMPANY_TENANT_ID };
     }
 
     // Team member: re-read live auth state so deactivation and role changes
@@ -76,7 +89,7 @@ export async function verifySession(token: string | undefined): Promise<SessionU
     const state = await getMemberAuthState(email);
     if (!state) return null;                       // deleted / deactivated → reject
     if (state.tokenVersion !== ver) return null;   // revoked (e.g. password changed)
-    return { email, name: typeof payload.n === "string" ? payload.n : "", role: state.role, tokenVersion: ver, team: state.team ?? null };
+    return { email, name: typeof payload.n === "string" ? payload.n : "", role: state.role, tokenVersion: ver, team: state.team ?? null, tenantId: state.tenantId };
   } catch {
     return null;
   }
@@ -118,7 +131,12 @@ export const currentUser = cache(async (): Promise<SessionUser | null> => {
 // time anyone finds it.
 const TICKET_TTL = "5m";
 export type PendingStage = "verify" | "enrol";
-export interface PendingTicket extends SessionUser { stage: PendingStage }
+// A ticket deliberately carries NO tenant. It is half-authenticated — the
+// password is proven, the second factor is not — and it is rebuilt from the JWT
+// rather than from the database, so any tenant on it would be a five-minute-old
+// claim that nothing re-checked. Whoever redeems the ticket calls
+// liveSessionUser, which reads the tenant fresh along with the role.
+export interface PendingTicket extends Omit<SessionUser, "tenantId"> { stage: PendingStage }
 
 function ticketSecret(): Uint8Array {
   return new Uint8Array(deriveKey(TICKET_KEY_INFO));
@@ -169,11 +187,11 @@ export async function requireRoleAdmin(): Promise<boolean> {
  */
 export async function liveSessionUser(email: string, name: string): Promise<SessionUser | null> {
   if (isOwnerEmail(email)) {
-    return { email, name: name || "Owner", role: "admin", tokenVersion: ownerEpoch(), team: null };
+    return { email, name: name || "Owner", role: "admin", tokenVersion: ownerEpoch(), team: null, tenantId: COMPANY_TENANT_ID };
   }
   const state = await getMemberAuthState(email);
   if (!state) return null;
-  return { email, name, role: state.role, tokenVersion: state.tokenVersion, team: state.team ?? null };
+  return { email, name, role: state.role, tokenVersion: state.tokenVersion, team: state.team ?? null, tenantId: state.tenantId };
 }
 
 // Single definition of how the session cookie is set, so the login route and

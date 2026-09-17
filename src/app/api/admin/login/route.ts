@@ -3,6 +3,7 @@ import { checkCredentials, createSession, createPendingTicket, SESSION_COOKIE, S
 import { verifyTeamLogin, logActivity } from "@/lib/team";
 import { loginKey, loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { twoFactorStatus } from "@/lib/twofactor";
+import { COMPANY_TENANT_ID } from "@/lib/tenant";
 
 export async function POST(req: Request) {
   let body: { user?: string; password?: string };
@@ -23,10 +24,10 @@ export async function POST(req: Request) {
   // Owner account (env) first, then team members (wa_users).
   let user: SessionUser | null = null;
   if (checkCredentials(login, password)) {
-    user = { email: login, name: "Owner", role: "admin", tokenVersion: Number(process.env.ADMIN_TOKEN_EPOCH ?? "0") || 0 };
+    user = { email: login, name: "Owner", role: "admin", tokenVersion: Number(process.env.ADMIN_TOKEN_EPOCH ?? "0") || 0, tenantId: COMPANY_TENANT_ID };
   } else {
     const member = await verifyTeamLogin(login, password);
-    if (member) user = { email: member.email, name: member.name || member.email, role: member.role, tokenVersion: member.tokenVersion };
+    if (member) user = { email: member.email, name: member.name || member.email, role: member.role, tokenVersion: member.tokenVersion, tenantId: member.tenantId };
   }
   if (!user) {
     await recordLoginFailure(key);

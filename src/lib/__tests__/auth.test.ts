@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
 
 import { createSession, verifySession, checkCredentials } from "@/lib/auth";
+import { COMPANY_TENANT_ID } from "../tenant";
 
 const OWNER = "owner@alabs.local";
 
@@ -18,14 +19,14 @@ beforeEach(() => {
 
 describe("JWT session (owner path)", () => {
   it("round-trips a valid owner session", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0 });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
     const u = await verifySession(token);
     expect(u?.email).toBe(OWNER);
     expect(u?.role).toBe("admin");
   });
 
   it("rejects a tampered token", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0 });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
     expect(await verifySession(token + "x")).toBeNull();
   });
 
@@ -35,13 +36,13 @@ describe("JWT session (owner path)", () => {
   });
 
   it("revokes the owner when the token epoch is stale", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0 });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
     process.env.ADMIN_TOKEN_EPOCH = "3";        // bump epoch → old token (v=0) invalid
     expect(await verifySession(token)).toBeNull();
   });
 
   it("rejects a token signed with a different secret", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0 });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
     process.env.ADMIN_JWT_SECRET = "y".repeat(40);
     expect(await verifySession(token)).toBeNull();
   });
@@ -50,7 +51,7 @@ describe("JWT session (owner path)", () => {
 describe("JWT secret floor", () => {
   it("refuses to mint a session with a secret shorter than 32 chars", async () => {
     process.env.ADMIN_JWT_SECRET = "tooshort";
-    await expect(createSession({ email: OWNER, name: "Owner", role: "admin" })).rejects.toThrow();
+    await expect(createSession({ email: OWNER, name: "Owner", role: "admin", tenantId: COMPANY_TENANT_ID })).rejects.toThrow();
   });
 });
 

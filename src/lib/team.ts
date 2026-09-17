@@ -4,6 +4,7 @@
 
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { db } from "./supabase";
+import { asTenantId } from "./tenant";
 import { asTeam, asRole, type Team, type Role } from "./teams";
 
 export interface TeamUser {
@@ -18,6 +19,7 @@ export interface TeamUser {
   createdAt: string;
   team: Team | null;         // which team's numbers this member may work (0073)
   channelId: string | null;  // the number this member personally works (0075); null = shared lines / no line
+  tenantId: string;          // which business this member belongs to (0083)
 }
 
 function mapUser(r: Record<string, unknown>): TeamUser {
@@ -33,25 +35,38 @@ function mapUser(r: Record<string, unknown>): TeamUser {
     createdAt: r.created_at as string,
     team: asTeam(r.team),
     channelId: (r.channel_id as string | null) ?? null,
+    tenantId: asTenantId(r.tenant_id),
   };
 }
 
 // Live auth state for a member, read on every request by verifySession so that
 // deactivation and role changes take effect immediately (not at token expiry).
 // Returns null when the user is gone/inactive or the table is missing.
-export interface MemberAuthState { role: Role; tokenVersion: number; team: Team | null }
+export interface MemberAuthState { role: Role; tokenVersion: number; team: Team | null; tenantId: string }
 export async function getMemberAuthState(email: string): Promise<MemberAuthState | null> {
   const key = email.trim().toLowerCase();
   const read = async (cols: string) =>
     db().from("wa_users").select(cols).eq("email", key).maybeSingle();
   try {
-    // `team` is the newest optional column (0073). Selecting a column that does
-    // not exist yet throws — and this function returning null LOGS THE MEMBER
-    // OUT, so a deploy that landed before the migration would sign out the whole
-    // team. Retry without it and treat them as unrestricted until it exists.
-    let { data, error } = await read("role, active, token_version, team");
-    if (error && (error.code === "42703" || error.code === "PGRST204")) {
-      ({ data, error } = await read("role, active, token_version"));
+    // Selecting a column that does not exist yet throws — and this function
+    // returning null LOGS THE MEMBER OUT, so a deploy that lands before its
+    // migration would sign out the whole team. `team` (0073) hit this first;
+    // `tenant_id` (0083) is the same shape of risk.
+    //
+    // So the columns are tried richest-first and the ladder degrades one rung
+    // at a time. Each rung drops only the newest column, because the absent one
+    // is always the newest: an older deployment is missing a suffix of this
+    // list, never a hole in the middle.
+    const LADDER = [
+      "role, active, token_version, team, tenant_id",
+      "role, active, token_version, team",
+      "role, active, token_version",
+    ];
+    let data: unknown = null, error: { code?: string } | null = null;
+    for (const cols of LADDER) {
+      ({ data, error } = await read(cols) as { data: unknown; error: { code?: string } | null });
+      if (!error) break;
+      if (error.code !== "42703" && error.code !== "PGRST204") break; // a real failure, not a missing column
     }
     if (error) throw error;
     const row = data as Record<string, unknown> | null;
@@ -60,6 +75,9 @@ export async function getMemberAuthState(email: string): Promise<MemberAuthState
       role: asRole(row.role),
       tokenVersion: (row.token_version as number) ?? 0,
       team: asTeam(row.team),
+      // Absent column or null value both mean "before tenancy", and the company
+      // is the only tenant that can mean. See asTenantId.
+      tenantId: asTenantId(row.tenant_id),
     };
   } catch {
     return null;

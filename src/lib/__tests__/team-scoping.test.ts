@@ -11,6 +11,7 @@
 // them. PostgREST's `.in("channel_id", [])` matches nothing, which is right —
 // but only if the empty array is allowed to reach it.
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { COMPANY_TENANT_ID } from "../tenant";
 
 const h = vi.hoisted(() => ({
   channelsByTeam: {} as Record<string, { id: string }[]>,
@@ -53,9 +54,9 @@ beforeEach(() => {
   h.convRows = [];
 });
 
-const admin = { email: "a@x.com", name: "A", role: "admin" as const, team: null };
-const member = (team: string | null) => ({ email: "m@x.com", name: "M", role: "member" as const, team: team as never });
-const lead = (team: string | null) => ({ email: "l@x.com", name: "L", role: "lead" as const, team: team as never });
+const admin = { email: "a@x.com", name: "A", role: "admin" as const, team: null, tenantId: COMPANY_TENANT_ID };
+const member = (team: string | null) => ({ email: "m@x.com", name: "M", role: "member" as const, team: team as never, tenantId: COMPANY_TENANT_ID });
+const lead = (team: string | null) => ({ email: "l@x.com", name: "L", role: "lead" as const, team: team as never, tenantId: COMPANY_TENANT_ID });
 
 describe("visibleChannelIds", () => {
   it("returns null (no restriction) for an admin, even one carrying a team", async () => {
