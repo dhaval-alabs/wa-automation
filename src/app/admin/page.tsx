@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound } from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
@@ -85,7 +85,11 @@ export default function Admin() {
   const goTo = useCallback<GoTo>((t, intent) => { setChatIntent(intent ?? null); setTab(t); }, []);
   const clearChatIntent = useCallback(() => setChatIntent(null), []);
   const [me, setMe] = useState<{ email: string; name: string; role: Role; team?: Team | null } | null>(null);
-  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setMe(d.user ?? null)).catch(() => {}); }, []);
+  // Platform owner, reported by the server — NOT inferred from the email here.
+  // The browser has no way to know which account this deployment treats as the
+  // owner, and a second copy of that rule is a second thing to get wrong.
+  const [isOwner, setIsOwner] = useState(false);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => { setMe(d.user ?? null); setIsOwner(d.isOwner === true); }).catch(() => {}); }, []);
 
   // Restricted until proven otherwise. While /me is in flight the role is
   // unknown, and the two guesses are not symmetric: guessing "admin" would
@@ -156,6 +160,13 @@ export default function Admin() {
           {isAdmin && (
             <a href="/admin/setup" className="w-full flex items-center gap-3 h-9 px-3 rounded-full text-[12px] font-medium text-ink-400 hover:bg-canvas hover:text-ink-700 transition-colors" title="Internal setup & diagnostics">
               <Settings className="w-4 h-4" /> System setup
+            </a>
+          )}
+          {/* Only for the platform owner, never for an admin of a business on
+              the platform — so nobody is shown a door that redirects them. */}
+          {isOwner && (
+            <a href="/admin/owner" className="w-full flex items-center gap-3 h-9 px-3 rounded-full text-[12px] font-medium text-ink-400 hover:bg-canvas hover:text-ink-700 transition-colors" title="Mindbird — every business on the platform">
+              <Building2 className="w-4 h-4" /> Mindbird owner
             </a>
           )}
           <button onClick={logout} className="w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-ink-600 hover:bg-red-50 hover:text-red-600 transition-colors">
