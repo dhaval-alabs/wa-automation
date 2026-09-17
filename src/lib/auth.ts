@@ -179,6 +179,26 @@ export async function requireRoleAdmin(): Promise<boolean> {
 }
 
 /**
+ * True ONLY for the platform owner — the env ADMIN_USER account that runs
+ * Mindbird itself. This is not the same question as requireRoleAdmin().
+ *
+ * requireRoleAdmin() is true for anybody holding the admin ROLE, which today
+ * means an Analytix Labs admin and, once Mindbird has customers, means every
+ * customer's own admin too. Those people administer THEIR business. They must
+ * never see the platform's cross-tenant view, another tenant's numbers, or
+ * platform internals like cron liveness.
+ *
+ * Deliberately email-based rather than a role or a column: the set of people
+ * who run the platform is exactly one account, it lives in the environment
+ * rather than in tenant-writable data, and no tenant admin can grant it to
+ * themselves by editing a row they already control.
+ */
+export async function isPlatformOwner(): Promise<boolean> {
+  const u = await currentUser();
+  return !!u && isOwnerEmail(u.email);
+}
+
+/**
  * Rebuild a session user from LIVE state, for the moment a pending ticket is
  * redeemed. The ticket carries a role, but it was minted up to five minutes
  * earlier — long enough for someone to have been demoted, deactivated or had

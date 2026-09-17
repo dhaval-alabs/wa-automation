@@ -28,3 +28,29 @@ export const COMPANY_TENANT_ID = "00000000-0000-0000-0000-000000000001";
 export function asTenantId(value: unknown): string {
   return typeof value === "string" && value.trim() ? value : COMPANY_TENANT_ID;
 }
+
+export interface Tenant {
+  id: string;
+  name: string;
+  slug: string;
+  status: "active" | "trialing" | "suspended" | "cancelled";
+  createdAt: string;
+}
+
+// The tenant register. Throws rather than returning [] on failure: the only
+// caller is the owner's own view, and an empty list there would read as "you
+// have no customers" — a far worse answer than an error.
+export async function listTenants(): Promise<Tenant[]> {
+  const { db } = await import("./supabase");
+  const { data, error } = await db()
+    .from("tenants").select("id, name, slug, status, created_at")
+    .order("created_at", { ascending: true });
+  if (error) throw new Error(`tenant register unavailable: ${error.message}`);
+  return (data ?? []).map(r => ({
+    id: r.id as string,
+    name: r.name as string,
+    slug: r.slug as string,
+    status: r.status as Tenant["status"],
+    createdAt: r.created_at as string,
+  }));
+}
