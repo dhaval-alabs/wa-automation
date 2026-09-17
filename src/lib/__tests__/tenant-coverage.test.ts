@@ -42,13 +42,33 @@ function allMigrationSql(): string {
     .join("\n");
 }
 
-// Tables the schema creates. Views are excluded: they carry no rows of their
-// own and inherit whatever their base tables say.
-function declaredTables(): Set<string> {
+// Tables the schema creates, each with the body of its CREATE TABLE. Views are
+// excluded: they carry no rows of their own and inherit whatever their base
+// tables say.
+function declaredTables(): Map<string, string> {
   const sql = allMigrationSql();
-  const names = [...sql.matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*)/gi)]
-    .map(m => m[1].toLowerCase());
-  return new Set(names);
+  const out = new Map<string, string>();
+  const start = /create\s+table\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*)\s*\(/gi;
+  for (let m = start.exec(sql); m; m = start.exec(sql)) {
+    // Scan forward matching parentheses rather than regexing to the first ");",
+    // because column definitions contain their own parens (check constraints,
+    // numeric precision) and a lazy match would stop inside one.
+    let depth = 1;
+    let i = m.index + m[0].length;
+    for (; i < sql.length && depth > 0; i++) {
+      if (sql[i] === "(") depth++;
+      else if (sql[i] === ")") depth--;
+    }
+    out.set(m[1].toLowerCase(), sql.slice(m.index + m[0].length, i));
+  }
+  return out;
+}
+
+// A table written AFTER 0083 cannot be added to 0083's list — that migration has
+// already run everywhere. It declares the column itself instead, and this is how
+// the test recognises that it did.
+function declaresTenantIdInline(body: string): boolean {
+  return /\btenant_id\b/i.test(body);
 }
 
 // The tables 0083 actually loops over.
@@ -63,16 +83,19 @@ describe("tenant coverage", () => {
   it("every table is either tenant-scoped or explicitly platform-level", () => {
     const scoped = scopedByMigration();
     const unaccounted = [...declaredTables()]
-      .filter(t => !scoped.has(t) && !(t in PLATFORM_TABLES))
+      .filter(([t, body]) =>
+        !scoped.has(t) && !(t in PLATFORM_TABLES) && !declaresTenantIdInline(body))
+      .map(([t]) => t)
       .sort();
 
     expect(unaccounted, [
       `These tables have no tenant_id and are not listed as platform-level:`,
       ...unaccounted.map(t => `  - ${t}`),
       ``,
-      `Add each to the array in ${TENANCY_MIGRATION} (with a migration that`,
-      `gives it the column), or to PLATFORM_TABLES here with the reason it`,
-      `holds no single business's data.`,
+      `A table added after ${TENANCY_MIGRATION} declares tenant_id in its own`,
+      `CREATE TABLE — that migration has already run, so it cannot pick up`,
+      `anything new. If the table genuinely holds no single business's data,`,
+      `add it to PLATFORM_TABLES here with the reason.`,
     ].join("\n")).toEqual([]);
   });
 
@@ -84,6 +107,7 @@ describe("tenant coverage", () => {
   it("every table the migration scopes actually exists in the schema", () => {
     const declared = declaredTables();
     const phantom = [...scopedByMigration()].filter(t => !declared.has(t)).sort();
+
     // A name in the list that no migration creates is either a typo or a table
     // that was dropped — both mean the loop silently skips it at runtime, and
     // the skip is reported as a NOTICE nobody reads.
