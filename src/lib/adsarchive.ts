@@ -81,7 +81,7 @@ export async function snapshotAds(
     for (let i = 0; i < rows.length; i += 500) {
       const chunk = rows.slice(i, i + 500);
       const { error } = await db().from("wa_ads_daily")
-        .upsert(chunk, { onConflict: "level,entity_id,day" });
+        .upsert(chunk, { onConflict: "tenant_id,level,entity_id,day" });
       if (error) { out.errors.push(`${level}: ${error.message}`); break; }
       written += chunk.length;
     }

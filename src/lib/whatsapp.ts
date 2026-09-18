@@ -111,7 +111,7 @@ async function templateSpec(name: string, language: string | undefined, channel?
       // Best-effort: a failed cache write must not stop a send.
       await db().from("wa_template_meta")
         .upsert({ template_name: name, category: found.category, updated_at: new Date().toISOString() },
-                { onConflict: "template_name" })
+                { onConflict: "tenant_id,template_name" })
         .then(() => {}, () => {});
     }
     return { category, tokens };

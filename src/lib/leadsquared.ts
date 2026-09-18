@@ -971,7 +971,7 @@ async function recordSessionFlushHealth(flushed: number, deferred: number, lastE
         lastOkAt: flushed > 0 ? now : carried,
       },
       updated_at: now,
-    }, { onConflict: "key" });
+    }, { onConflict: "tenant_id,key" });
   } catch { /* diagnostic only */ }
 }
 

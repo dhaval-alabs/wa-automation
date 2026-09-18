@@ -154,10 +154,10 @@ export async function upsertContacts(
       }
     }
     if (toInsert.length) {
-      let { data, error } = await db().from("contacts").upsert(toInsert, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+      let { data, error } = await db().from("contacts").upsert(toInsert, { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id");
       // Pre-migration safety (0057): contacts.channel_id missing → retry without it.
       if (error && channelId && (error.code === "42703" || error.code === "PGRST204")) {
-        ({ data, error } = await db().from("contacts").upsert(toInsert.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "phone", ignoreDuplicates: true }).select("id"));
+        ({ data, error } = await db().from("contacts").upsert(toInsert.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id"));
       }
       if (error) throw error;
       inserted = data?.length ?? 0;
@@ -167,9 +167,9 @@ export async function upsertContacts(
     // Dedup failed (e.g. an oversized lookup) — fall back to a plain upsert so
     // the import still lands; the unique phone constraint dedups exact matches.
     console.error("[contacts] dedup failed, plain upsert:", err);
-    let { data, error } = await db().from("contacts").upsert(batch, { onConflict: "phone", ignoreDuplicates: true }).select("id");
+    let { data, error } = await db().from("contacts").upsert(batch, { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id");
     if (error && channelId && (error.code === "42703" || error.code === "PGRST204")) {
-      ({ data, error } = await db().from("contacts").upsert(batch.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "phone", ignoreDuplicates: true }).select("id"));
+      ({ data, error } = await db().from("contacts").upsert(batch.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id"));
     }
     if (error) throw error;
     return { inserted: data?.length ?? 0, skipped: rows.length - (data?.length ?? 0) };
@@ -293,7 +293,7 @@ export async function countContacts(): Promise<number> {
 
 // ── Opt-outs ──────────────────────────────────────────────────────────────────
 export async function addOptout(phone: string, reason?: string): Promise<void> {
-  await db().from("wa_optouts").upsert({ phone: last10(phone), reason: reason ?? null }, { onConflict: "phone" });
+  await db().from("wa_optouts").upsert({ phone: last10(phone), reason: reason ?? null }, { onConflict: "tenant_id,phone" });
   await db().from("contacts").update({ status: "optedout" }).eq("phone", digits(phone));
 }
 
@@ -517,7 +517,7 @@ export async function armFlow(phones: string[], flowId: string, campaignId: stri
     .filter(k => { if (!k || k.length < 10 || seen.has(k)) return false; seen.add(k); return true; })
     .map(phone => ({ phone, flow_id: flowId, campaign_id: campaignId, expires_at: expiresAt }));
   if (rows.length === 0) return;
-  await db().from("wa_flow_arms").upsert(rows, { onConflict: "phone" }).then(undefined, () => undefined);
+  await db().from("wa_flow_arms").upsert(rows, { onConflict: "tenant_id,phone" }).then(undefined, () => undefined);
 }
 
 // Returns the armed flow id for this number (if any, unexpired) and consumes it
@@ -1654,7 +1654,7 @@ export async function listQuickReplies(): Promise<QuickReply[]> {
 }
 
 export async function createQuickReply(shortcut: string, body: string): Promise<void> {
-  const { error } = await db().from("wa_quick_replies").upsert({ shortcut: shortcut.trim().toLowerCase(), body: body.trim() }, { onConflict: "shortcut" });
+  const { error } = await db().from("wa_quick_replies").upsert({ shortcut: shortcut.trim().toLowerCase(), body: body.trim() }, { onConflict: "tenant_id,shortcut" });
   if (error) throw error;
 }
 
@@ -1670,7 +1670,7 @@ export async function getSetting<T>(key: string, fallback: T): Promise<T> {
 }
 
 export async function setSetting(key: string, value: unknown): Promise<void> {
-  const { error } = await db().from("wa_settings").upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  const { error } = await db().from("wa_settings").upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: "tenant_id,key" });
   if (error) throw error;
 }
 

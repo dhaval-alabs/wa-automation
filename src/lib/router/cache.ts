@@ -110,7 +110,7 @@ export async function cacheStore(question: string, answer: string, embedding: nu
     // Unique on normalized_question — concurrent duplicate inserts just no-op.
     await db().from("wa_semantic_cache").upsert(
       { question, normalized_question: norm, answer, source, embedding: emb },
-      { onConflict: "normalized_question", ignoreDuplicates: true },
+      { onConflict: "tenant_id,normalized_question", ignoreDuplicates: true },
     );
   } catch (e) {
     console.error("[router] cacheStore failed:", e);

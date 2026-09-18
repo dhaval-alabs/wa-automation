@@ -146,7 +146,7 @@ export async function getCommentRule(id: string): Promise<IgCommentRule | null> 
 
 // ── Follow gates: who must follow to unlock which reward ──────────────────────
 export async function setFollowGate(igsid: string, ruleId: string, channelId: string | null): Promise<void> {
-  await db().from("wa_ig_follow_gates").upsert({ igsid, rule_id: ruleId, channel_id: channelId }, { onConflict: "igsid" }).then(() => {}, () => {});
+  await db().from("wa_ig_follow_gates").upsert({ igsid, rule_id: ruleId, channel_id: channelId }, { onConflict: "tenant_id,igsid" }).then(() => {}, () => {});
 }
 export async function getFollowGate(igsid: string): Promise<{ ruleId: string; channelId: string | null } | null> {
   const { data } = await db().from("wa_ig_follow_gates").select("rule_id, channel_id").eq("igsid", igsid).maybeSingle();

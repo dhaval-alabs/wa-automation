@@ -72,7 +72,7 @@ async function capOverride(): Promise<number | null> {
 export async function setDailyCapOverride(n: number | null): Promise<void> {
   const clean = n === null ? null : Math.max(1, Math.floor(n));
   const { error } = await db().from("wa_settings")
-    .upsert({ key: CAP_SETTING_KEY, value: clean, updated_at: new Date().toISOString() }, { onConflict: "key" });
+    .upsert({ key: CAP_SETTING_KEY, value: clean, updated_at: new Date().toISOString() }, { onConflict: "tenant_id,key" });
   if (error) throw error;
   capCache = { at: Date.now(), value: clean };
 }

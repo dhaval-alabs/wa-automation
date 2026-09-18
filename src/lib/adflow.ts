@@ -22,7 +22,7 @@ export async function listFlowTriggers(flowId: string): Promise<FlowTrigger[]> {
 export async function setFlowTrigger(p: { flowId: string; scope: FlowTriggerScope; refId: string; label?: string | null }): Promise<void> {
   await db().from("wa_ad_flow_triggers").upsert(
     { flow_id: p.flowId, scope: p.scope, ref_id: p.refId, label: p.label ?? null },
-    { onConflict: "scope,ref_id" },
+    { onConflict: "tenant_id,scope,ref_id" },
   );
 }
 
