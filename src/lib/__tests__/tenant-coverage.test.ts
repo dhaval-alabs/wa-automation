@@ -28,6 +28,7 @@ const TENANCY_MIGRATION = "0083_tenants.sql";
 // test go green.
 const PLATFORM_TABLES: Record<string, string> = {
   tenants: "the tenant registry itself",
+  wa_plans: "the catalogue of tiers Mindbird sells — one list, identical for every tenant. Which tier a tenant is ON lives on tenants.plan, which IS tenant-scoped",
   wa_webhook_dedup: "dedup on Meta's globally-unique message id, not per business",
   wa_login_attempts: "brute-force throttling, keyed on a global email/IP",
   wa_user_2fa: "a person's own credentials; email is the global identity",

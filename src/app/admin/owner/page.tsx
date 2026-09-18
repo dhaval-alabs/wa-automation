@@ -14,14 +14,28 @@
 
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { Loader2, RefreshCw, AlertTriangle, CircleCheck, CircleDashed, HelpCircle } from "lucide-react";
+import { Loader2, RefreshCw, AlertTriangle, CircleCheck, CircleDashed, HelpCircle, CreditCard } from "lucide-react";
+import { rupees } from "@/lib/ownerplans";
 
+type Limit = { used: number; limit: number | null; exceeded: boolean; pctUsed: number | null };
 type Tenant = {
   id: string; name: string; slug: string; status: string; createdAt: string;
+  plan: { tier: string; name: string; includedSeats: number; features: string[] } | null;
+  planMissing: boolean;
+  trialEndsAt: string | null; renewsAt: string | null; graceUntil: string | null; gstin: string | null;
+  limits: { seats: Limit; numbers: Limit; messages: Limit } | null;
+  charge: {
+    basePaise: number | null; excessSeats: number; seatsPaise: number | null;
+    subtotalPaise: number | null; gstPaise: number | null; totalPaise: number | null; unpriced: boolean;
+  };
   stats: {
     channels: number; members: number; conversations: number; escalated: number;
     needsReply: number; messages30d: number; lastInboundAt: string | null; partial: boolean;
   };
+};
+type Totals = {
+  tenants: number; priced: number; unpriced: number; mrrPaise: number;
+  byTier: Record<string, number>; trialsEndingSoon: number; inGrace: number;
 };
 type Check = { key: string; label: string; ok: boolean; warn?: boolean; detail: string; tenantId: string };
 
@@ -30,9 +44,31 @@ const PLATFORM_KEYS = new Set(["cron", "inbound", "lsq", "crmsync"]);
 const STATUS_STYLE: Record<string, string> = {
   active: "bg-brand-50 text-brand-700",
   trialing: "bg-amber-50 text-amber-700",
+  grace: "bg-amber-100 text-amber-800",
   suspended: "bg-red-50 text-red-700",
   cancelled: "bg-slate-100 text-slate-500",
 };
+
+// Usage against a limit. An unlimited limit shows the count and the word,
+// never a percentage — there is no percentage of infinity, and a bar that
+// looked 0% full would read as "barely used" rather than "uncapped".
+function LimitBar({ label, l }: { label: string; l: Limit | undefined }) {
+  if (!l) return <Metric label={label} value={0} partial />;
+  const pct = l.pctUsed === null ? 0 : Math.min(100, l.pctUsed);
+  const tone = l.exceeded ? "bg-red-500" : pct >= 80 ? "bg-amber-500" : "bg-brand-600";
+  return (
+    <div className="min-w-0">
+      <p className={`text-sm font-bold tabular-nums leading-tight ${l.exceeded ? "text-red-600" : "text-ink-900"}`}>
+        {l.used.toLocaleString()}
+        <span className="text-ink-400 font-semibold"> / {l.limit === null ? "\u221e" : l.limit.toLocaleString()}</span>
+      </p>
+      <p className="text-[10px] font-bold text-slate-400 uppercase truncate">{label}</p>
+      <div className="mt-1 h-1 rounded-full bg-line overflow-hidden">
+        {l.limit !== null && <div className={`h-full ${tone}`} style={{ width: `${pct}%` }} />}
+      </div>
+    </div>
+  );
+}
 
 function ago(iso: string | null): string {
   if (!iso) return "never";
@@ -72,6 +108,8 @@ function CheckRow({ c }: { c: Check }) {
 
 export default function OwnerBoard() {
   const [tenants, setTenants] = useState<Tenant[] | null>(null);
+  const [totals, setTotals] = useState<Totals | null>(null);
+  const [plansAvailable, setPlansAvailable] = useState(true);
   const [tenantsError, setTenantsError] = useState<string | null>(null);
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -81,7 +119,8 @@ export default function OwnerBoard() {
   const load = useCallback(() => {
     setTenantsError(null);
     fetch("/api/owner/stats").then(r => r.json()).then(d => {
-      if (d.error) setTenantsError(d.error); else setTenants(d.tenants ?? []);
+      if (d.error) setTenantsError(d.error);
+      else { setTenants(d.tenants ?? []); setTotals(d.totals ?? null); setPlansAvailable(d.plansAvailable !== false); }
     }).catch(() => setTenantsError("Could not reach the server"));
 
     setHealthLoading(true); setHealthError(null);
@@ -129,6 +168,40 @@ export default function OwnerBoard() {
           </div>
         </header>
 
+        {/* ── Commercial ── */}
+        {!plansAvailable && (
+          <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">
+            Plans are not set up on this deployment — apply migration <code className="font-mono">0084_plans.sql</code>.
+          </p>
+        )}
+        {totals && plansAvailable && (
+          <section className="bg-white rounded-card border border-line p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <CreditCard className="w-4 h-4 text-slate-400" />
+              <p className="text-xs font-bold text-slate-400 uppercase">Commercial</p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
+              <div className="min-w-0">
+                <p className="text-lg font-bold text-ink-900 tabular-nums leading-tight">{rupees(totals.mrrPaise)}</p>
+                {/* "Estimate" is load-bearing. Nothing has been invoiced, seat
+                    counts move daily, and a figure presented as revenue that
+                    nobody has paid is worse than no figure at all. */}
+                <p className="text-[10px] font-bold text-slate-400 uppercase">MRR estimate, ex-GST</p>
+              </div>
+              <Metric label="Tenants" value={totals.tenants} partial={false} />
+              <Metric label="Unpriced" value={totals.unpriced} partial={false} tone="warn" />
+              <Metric label="Trials ending 7d" value={totals.trialsEndingSoon} partial={false} tone="warn" />
+              <Metric label="In grace" value={totals.inGrace} partial={false} tone="warn" />
+            </div>
+            <p className="text-[11px] text-ink-400 mt-3">
+              {totals.unpriced > 0
+                ? `${totals.unpriced} tenant${totals.unpriced === 1 ? "" : "s"} on a tier with no price set — set prices in wa_plans and they will count towards MRR.`
+                : "Every tenant is on a priced tier."}
+              {" "}Estimated from current seat counts, not from anything invoiced.
+            </p>
+          </section>
+        )}
+
         {/* ── Platform: not any one business's, so it sits above them ── */}
         <section className="bg-white rounded-card border border-line p-5">
           <p className="text-xs font-bold text-slate-400 uppercase mb-1">Platform</p>
@@ -165,6 +238,41 @@ export default function OwnerBoard() {
                   {healthLoading ? "checking…" : bad.length ? `${bad.length} failing` : meh.length ? `${meh.length} degraded` : "healthy"}
                 </span>
               </div>
+
+              {/* Plan and what it costs. "No plan" is shown as itself rather
+                  than as the cheapest tier — the company's own tenant has never
+                  been sold anything, and saying otherwise would invent a
+                  commercial relationship and inflate MRR. */}
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-line pt-3">
+                <span className="text-xs font-bold text-ink-900">
+                  {t.planMissing
+                    ? <span className="text-red-600">plan &quot;{t.plan?.tier}&quot; no longer exists</span>
+                    : t.plan ? t.plan.name : <span className="text-ink-400">No plan</span>}
+                </span>
+                {t.charge.unpriced ? (
+                  <span className="text-[11px] text-amber-700">
+                    {t.plan ? "price not set" : "not sold a plan"}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-ink-500 tabular-nums">
+                    {rupees(t.charge.subtotalPaise)}/mo
+                    {t.charge.excessSeats > 0 && ` (${rupees(t.charge.basePaise)} + ${t.charge.excessSeats} seat${t.charge.excessSeats === 1 ? "" : "s"} \u00d7 ${rupees((t.charge.seatsPaise ?? 0) / Math.max(1, t.charge.excessSeats))})`}
+                    {" · +"}{rupees(t.charge.gstPaise)} GST = <strong className="text-ink-900">{rupees(t.charge.totalPaise)}</strong>
+                  </span>
+                )}
+                {t.trialEndsAt && <span className="text-[11px] text-amber-700">trial ends {new Date(t.trialEndsAt).toLocaleDateString()}</span>}
+                {t.graceUntil && <span className="text-[11px] text-amber-800">grace until {new Date(t.graceUntil).toLocaleDateString()}</span>}
+                {t.renewsAt && <span className="text-[11px] text-ink-400">renews {new Date(t.renewsAt).toLocaleDateString()}</span>}
+                {t.gstin && <span className="text-[11px] text-ink-400 font-mono">{t.gstin}</span>}
+              </div>
+
+              {t.limits && (
+                <div className="grid grid-cols-3 gap-4">
+                  <LimitBar label="Seats" l={t.limits.seats} />
+                  <LimitBar label="Numbers" l={t.limits.numbers} />
+                  <LimitBar label="Msgs / mo" l={t.limits.messages} />
+                </div>
+              )}
 
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-4 border-t border-line pt-3">
                 <Metric label="Numbers" value={t.stats.channels} partial={t.stats.partial} />

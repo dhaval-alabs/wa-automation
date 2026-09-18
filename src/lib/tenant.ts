@@ -33,8 +33,15 @@ export interface Tenant {
   id: string;
   name: string;
   slug: string;
-  status: "active" | "trialing" | "suspended" | "cancelled";
+  // 'grace' = a payment failed and the tenant is inside the window before
+  // sending is suspended (0084). Still fully working.
+  status: "active" | "trialing" | "grace" | "suspended" | "cancelled";
   createdAt: string;
+  plan: string | null;          // null = never sold a plan, NOT the cheapest one
+  trialEndsAt: string | null;
+  renewsAt: string | null;
+  graceUntil: string | null;
+  gstin: string | null;
 }
 
 // The tenant register. Throws rather than returning [] on failure: the only
@@ -42,8 +49,13 @@ export interface Tenant {
 // have no customers" — a far worse answer than an error.
 export async function listTenants(): Promise<Tenant[]> {
   const { db } = await import("./supabase");
+  // select("*") rather than named columns, deliberately. Naming a column that
+  // 0084 has not created yet throws, and this is the only read behind the whole
+  // owner board — it would go blank on a deployment that is one migration
+  // behind. A wildcard returns whatever exists and the mapping below fills the
+  // rest with null, which is also the honest answer for "no plan".
   const { data, error } = await db()
-    .from("tenants").select("id, name, slug, status, created_at")
+    .from("tenants").select("*")
     .order("created_at", { ascending: true });
   if (error) throw new Error(`tenant register unavailable: ${error.message}`);
   return (data ?? []).map(r => ({
@@ -52,5 +64,10 @@ export async function listTenants(): Promise<Tenant[]> {
     slug: r.slug as string,
     status: r.status as Tenant["status"],
     createdAt: r.created_at as string,
+    plan: (r.plan as string | null) ?? null,
+    trialEndsAt: (r.trial_ends_at as string | null) ?? null,
+    renewsAt: (r.renews_at as string | null) ?? null,
+    graceUntil: (r.grace_until as string | null) ?? null,
+    gstin: (r.gstin as string | null) ?? null,
   }));
 }
