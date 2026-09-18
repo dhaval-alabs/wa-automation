@@ -27,8 +27,6 @@ const CLAIMLESS_DIRS = ["webhooks", "widget", "cron"];
 const EXEMPT: Record<string, string> = {
   "widget/[siteKey]/loader.js/route.ts":
     "serves the widget JavaScript; reads the channel to embed the site key and writes nothing",
-  "cron/process-queue/route.ts":
-    "sweeps many tenants' rows in one pass — a per-REQUEST context would confine it to one tenant and silently stop sending for the rest, so it scopes per row",
 };
 
 function routesUnder(dir: string): string[] {

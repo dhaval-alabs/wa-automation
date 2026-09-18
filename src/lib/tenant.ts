@@ -29,6 +29,27 @@ export function asTenantId(value: unknown): string {
   return typeof value === "string" && value.trim() ? value : COMPANY_TENANT_ID;
 }
 
+/**
+ * May this tenant's scheduled work run — broadcasts, drips, AI follow-ups?
+ *
+ * 'grace' says yes: a failed payment starts a window in which everything keeps
+ * working, which is the whole point of having one. 'suspended' and 'cancelled'
+ * say no, and that is what makes suspension mean anything — until something
+ * consults this, a suspended tenant's queue drains exactly like a paying one's.
+ *
+ * Deliberately a function over the status rather than a check at each call
+ * site, so that the cron sweep and the billing screens cannot disagree about
+ * what "suspended" does.
+ *
+ * Note this governs SCHEDULED sending only. It does not silence a reply to a
+ * customer who just messaged in: dropping inbound conversation mid-thread
+ * punishes the tenant's customer for the tenant's unpaid invoice, and a
+ * half-answered WhatsApp thread is not a billing lever.
+ */
+export function tenantMaySend(status: Tenant["status"]): boolean {
+  return status === "active" || status === "trialing" || status === "grace";
+}
+
 export interface Tenant {
   id: string;
   name: string;
