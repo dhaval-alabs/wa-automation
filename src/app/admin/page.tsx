@@ -10963,7 +10963,7 @@ function GrowthTab() {
 // on the first inbound the webhook resolves it, stamps the contact's origin AND
 // creates the CRM lead under the source's LABEL (so a paid-ad chat lands in
 // LeadSquared as e.g. "ppc-whatsapp", not "WhatsApp").
-type HHSource = { id: string; entryPointId: string; label: string; refCode: string; kind: string; message: string; touches: number; link: string | null; bridge: string; starter: string; qr: string | null };
+type HHSource = { id: string; entryPointId: string; label: string; refCode: string; kind: string; message: string; touches: number; shortSlug: string | null; shortClicks: number; short: string | null; link: string | null; bridge: string; starter: string; qr: string | null };
 type HHEntryPoint = { id: string; label: string; number: string; handle: string; greeting: string; sources: HHSource[] };
 const HH_KINDS: [string, string][] = [["ad", "Paid ad"], ["listing", "Listing / Maps"], ["link", "Link"], ["qr", "QR code"], ["bio", "Bio / profile"], ["poster", "Poster / offline"]];
 const EMPTY_HH_DRAFT = { label: "", number: "", handle: "", greeting: "" };
@@ -11010,6 +11010,27 @@ function HandleHubTab() {
     try {
       const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: { id, message } }) });
       if (!res.ok) { const d = await res.json().catch(() => ({})); setMsg(d.error || "Could not save the starter message"); }
+      else load();
+    } finally { setBusy(false); }
+  }
+  // Changing a slug BREAKS every copy of the old one already in the world — a
+  // printed poster cannot be recalled. So this confirms, and says so plainly.
+  async function saveSourceSlug(s: HHSource, slug: string) {
+    if (!slug || slug === s.shortSlug) return;
+    if (s.shortSlug && !(await ask({
+      title: "Change this short link?", tone: "danger", confirmLabel: "Change the link",
+      message: "The old short link stops working immediately. Anywhere it is already printed or posted becomes a dead link, and there is no way to reach those copies.",
+      facts: [
+        { label: "Source", value: s.label },
+        { label: "Now", value: `/s/${s.shortSlug}` },
+        { label: "Becomes", value: `/s/${slug}` },
+        { label: "Opens so far", value: `${s.shortClicks}` },
+      ],
+    }))) { load(); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/handle-hub", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: { id: s.id, shortSlug: slug } }) });
+      if (!res.ok) { const d = await res.json().catch(() => ({})); setMsg(d.error || "Could not save that short link"); load(); }
       else load();
     } finally { setBusy(false); }
   }
@@ -11121,11 +11142,16 @@ function HandleHubTab() {
               <div className="flex items-center gap-3">
                 {s.qr ? <img src={s.qr} alt="QR" className="w-16 h-16 rounded bg-white border border-line shrink-0" /> : <div className="w-16 h-16 rounded bg-canvas border border-line shrink-0 flex items-center justify-center text-ink-300"><Link2 className="w-5 h-5" /></div>}
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-ink-900 truncate flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-brand-700" /> {s.label} <span className="text-[10px] font-bold text-ink-400">· {HH_KINDS.find(k => k[0] === s.kind)?.[1] ?? s.kind} · {s.touches} chats</span></p>
-                  <p className="text-[11px] text-ink-400 font-mono truncate">{s.link || "—"}</p>
+                  <p className="text-sm font-semibold text-ink-900 truncate flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-brand-700" /> {s.label} <span className="text-[10px] font-bold text-ink-400">· {HH_KINDS.find(k => k[0] === s.kind)?.[1] ?? s.kind} · {s.shortClicks} opens · {s.touches} chats</span></p>
+                  {/* Short link first: it's the one that gets pasted into a bio
+                      or printed. The full wa.me URL is 532 characters and is
+                      shown below it only so it's verifiable. */}
+                  {s.short && <p className="text-[11px] text-brand-700 font-mono font-bold truncate" title="Short link — for Instagram bios, posters, SMS and forwards">{s.short}</p>}
+                  <p className="text-[11px] text-ink-400 font-mono truncate" title={s.link || ""}>{s.link || "—"}</p>
                   <p className="text-[11px] text-ink-400 font-mono truncate" title="Use this on Google Ads — it must land on our own domain, not wa.me">↳ {s.bridge}</p>
                 </div>
-                {s.link && <button onClick={() => copy(s.link!, s.id)} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === s.id ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Link</>}</button>}
+                {s.short && <button onClick={() => copy(s.short!, `${s.id}-short`)} title="Short link — paste this into an Instagram bio, a poster or a message" className="px-2.5 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold shrink-0 flex items-center gap-1">{copied === `${s.id}-short` ? <><Check className="w-3 h-3" /> Copied</> : <><Copy className="w-3 h-3" /> Short</>}</button>}
+                {s.link && <button onClick={() => copy(s.link!, s.id)} title="The full wa.me link, invisible tracking code and all" className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === s.id ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Full</>}</button>}
                 {s.link && <button onClick={() => copy(s.bridge, `${s.id}-bridge`)} title="Google Ads needs a destination on your own domain — copy this one for Google" className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1">{copied === `${s.id}-bridge` ? <><Check className="w-3 h-3 text-brand-700" /> Copied</> : <><Copy className="w-3 h-3" /> Google</>}</button>}
                 {s.qr && <a href={s.qr} download={`qr-${s.label.replace(/[^a-z0-9]+/gi, "-")}.png`} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 flex items-center gap-1"><Download className="w-3 h-3" /> QR</a>}
                 <button onClick={() => removeSource(s.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
@@ -11135,6 +11161,16 @@ function HandleHubTab() {
                   and no URL at all, so the tracking code has to ride inside the
                   message. Set that campaign's exact wording here, then copy. */}
               <div className="flex items-end gap-2">
+                <label className="shrink-0" style={{ width: 170 }}>
+                  <span className="text-[10px] font-bold text-ink-400">Short link — /s/…</span>
+                  <input
+                    className={inp}
+                    defaultValue={s.shortSlug ?? ""}
+                    placeholder="auto"
+                    onBlur={e => saveSourceSlug(s, e.target.value.trim().toLowerCase())}
+                    onKeyDown={e => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                  />
+                </label>
                 <label className="flex-1 min-w-0">
                   <span className="text-[10px] font-bold text-ink-400">Starter message (Google Ads Message asset) — blank uses the number&apos;s greeting</span>
                   <input

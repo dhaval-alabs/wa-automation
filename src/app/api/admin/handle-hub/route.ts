@@ -4,6 +4,7 @@ import {
   listEntryPoints, createEntryPoint, updateEntryPoint, deleteEntryPoint,
   listSources, createSource, updateSource, deleteSource,
   trackedLink, bridgeUrl, starterMessage, qrDataUrl, type HandleEntryPoint,
+  ensureShortSlug, setShortSlug, shortUrl,
 } from "@/lib/handlehub";
 import { siteUrl } from "@/lib/links";
 import { scoped } from "@/lib/routescope";
@@ -38,9 +39,17 @@ export const GET = scoped(async (req: Request) => {
       const link = trackedLink(ep, s);
       // `bridge` is the on-our-domain URL to give ad platforms that reject an
       // off-domain destination (Google Ads final URLs); `link` is the direct
-      // wa.me one; `starter` is the raw prefilled text, for Google Ads Message
-      // assets which take a number + message and no URL at all.
-      return { ...s, link, bridge: bridgeUrl(originFrom(req), s), starter: starterMessage(ep, s), qr: link ? await qrDataUrl(link).catch(() => null) : null };
+      // wa.me one; `short` is that same link behind a 38-character /s/ URL for
+      // bios, posters and forwards; `starter` is the raw prefilled text, for
+      // Google Ads Message assets which take a number + message and no URL.
+      //
+      // ensureShortSlug only writes when the slug is missing, which after 0091's
+      // backfill means a source created in the gap before it was applied. It is
+      // what stops one such row showing a permanently blank short link.
+      const slug = s.shortSlug ?? await ensureShortSlug(s.id);
+      return { ...s, shortSlug: slug, link, short: slug ? shortUrl(originFrom(req), slug) : null,
+               bridge: bridgeUrl(originFrom(req), s), starter: starterMessage(ep, s),
+               qr: link ? await qrDataUrl(link).catch(() => null) : null };
     }));
     return { ...ep, sources: withLinks };
   }));
@@ -51,7 +60,7 @@ export const GET = scoped(async (req: Request) => {
 // a source ({ source: { id?, entryPointId, label, kind, message } }).
 export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  let body: { entryPoint?: Partial<HandleEntryPoint> & { id?: string }; source?: { id?: string; entryPointId?: string; label?: string; kind?: string; message?: string } };
+  let body: { entryPoint?: Partial<HandleEntryPoint> & { id?: string }; source?: { id?: string; entryPointId?: string; label?: string; kind?: string; message?: string; shortSlug?: string } };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   if (body.entryPoint) {
@@ -71,6 +80,14 @@ export const POST = scoped(async (req: Request) => {
     if (body.source.id) {
       try {
         await updateSource(body.source.id, { label: body.source.label, kind: body.source.kind, message: body.source.message });
+        // A chosen slug ("ds360"). Handled separately from the fields above
+        // because it is the one edit that can be REFUSED — the slug is public
+        // and globally unique, so "already taken" is a real answer a person
+        // needs to see, not something to swallow into a generic save.
+        if (body.source.shortSlug !== undefined) {
+          const slug = await setShortSlug(body.source.id, body.source.shortSlug);
+          return NextResponse.json({ success: true, shortSlug: slug, short: shortUrl(originFrom(req), slug) });
+        }
       } catch (err) {
         return NextResponse.json({ error: err instanceof Error ? err.message : "Save failed" }, { status: 400 });
       }
@@ -86,7 +103,11 @@ export const POST = scoped(async (req: Request) => {
       if (!ep) return NextResponse.json({ error: "That WhatsApp number no longer exists." }, { status: 404 });
       const source = await createSource({ entryPointId, label, kind: body.source.kind, message: body.source.message });
       const link = trackedLink(ep, source);
-      return NextResponse.json({ success: true, source: { ...source, link, bridge: bridgeUrl(originFrom(req), source), starter: starterMessage(ep, source), qr: link ? await qrDataUrl(link).catch(() => null) : null } });
+      const slug = source.shortSlug ?? await ensureShortSlug(source.id);
+      return NextResponse.json({ success: true, source: { ...source, shortSlug: slug, link,
+        short: slug ? shortUrl(originFrom(req), slug) : null,
+        bridge: bridgeUrl(originFrom(req), source), starter: starterMessage(ep, source),
+        qr: link ? await qrDataUrl(link).catch(() => null) : null } });
     } catch (err) {
       return NextResponse.json({ error: err instanceof Error ? err.message : "Could not create source" }, { status: 400 });
     }

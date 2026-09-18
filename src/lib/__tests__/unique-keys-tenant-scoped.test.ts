@@ -116,6 +116,7 @@ const GLOBAL_BY_DESIGN: Record<string, string> = {
   "wa_channels(site_key)": "public widget key — resolves an anonymous request to a tenant",
   "wa_links(code)": "public short link",
   "wa_handle_sources(ref_code)": "public referral code",
+  "wa_handle_sources(short_slug)": "public short link — resolves an anonymous request to a tenant",
   "wa_session_refs(ref_code)": "public session code",
   "wa_growth_tools(slug)": "public landing-page slug",
 

@@ -17,6 +17,7 @@
 
 import { randomBytes } from "crypto";
 import { db } from "./supabase";
+import { runUnscoped } from "./tenantstore";
 import QRCode from "qrcode";
 
 export interface HandleEntryPoint {
@@ -28,6 +29,12 @@ export interface HandleSource {
   // entry point's greeting. Needed for Google Ads Message assets, where each
   // campaign supplies its own starter message on the same number (0067).
   message: string;
+  // The /s/<slug> short form. null until 0091 is applied (or for a row created
+  // in the gap between this code deploying and that migration running).
+  shortSlug: string | null;
+  // Short-link opens. Deliberately separate from `touches`, which the inbound
+  // webhook increments and which means "conversations actually started".
+  shortClicks: number;
   touches: number; lastTouchAt: string | null; createdAt: string;
 }
 const DEFAULT_GREETING = "Hi! I'd like to know more.";
@@ -84,7 +91,9 @@ function mapSource(r: Record<string, unknown>): HandleSource {
   return {
     id: r.id as string, entryPointId: (r.entry_point_id as string) ?? "", label: (r.label as string) ?? "",
     refCode: (r.ref_code as string) ?? "", kind: (r.kind as string) ?? "link",
-    message: (r.message as string | null) ?? "", touches: (r.touches as number) ?? 0,
+    message: (r.message as string | null) ?? "",
+    shortSlug: (r.short_slug as string | null) ?? null, shortClicks: (r.short_clicks as number) ?? 0,
+    touches: (r.touches as number) ?? 0,
     lastTouchAt: (r.last_touch_at as string | null) ?? null, createdAt: r.created_at as string,
   };
 }
@@ -96,19 +105,30 @@ export async function listSources(): Promise<HandleSource[]> {
 
 const genCode = () => Math.random().toString(36).slice(2, 9);   // 7-char base36
 
+// Columns added by a migration later than the table itself, newest first. An
+// insert sheds them in this order when the database has not caught up yet.
+const OPTIONAL_SOURCE_COLS = ["short_slug", "message"] as const;
+const missingColumn = (e: { code?: string } | null): boolean =>
+  e?.code === "42703" || e?.code === "PGRST204";
+
 export async function createSource(p: { entryPointId: string; label: string; kind?: string; message?: string }): Promise<HandleSource> {
   if (!p.entryPointId) throw new Error("Pick which WhatsApp number this tracked link should use");
   const label = (p.label || "").trim().slice(0, 80) || "Untitled source";
   const kind = (p.kind || "link").trim().slice(0, 20);
   const message = (p.message || "").trim().slice(0, 300);
   for (let i = 0; i < 6; i++) {
-    const row: Record<string, unknown> = { entry_point_id: p.entryPointId, label, ref_code: genCode(), kind };
+    const row: Record<string, unknown> = {
+      entry_point_id: p.entryPointId, label, ref_code: genCode(), kind, short_slug: mintShortSlug(),
+    };
     if (message) row.message = message;
     let ins = await db().from("wa_handle_sources").insert(row).select().single();
-    // Pre-migration safety: keep saving (without the per-source text) until
-    // 0067 is applied, rather than failing every source create.
-    if (ins.error && (ins.error.code === "42703" || ins.error.code === "PGRST204") && "message" in row) {
-      delete row.message;
+    // Pre-migration safety: keep saving until the columns exist, rather than
+    // failing every source create. Newest migration dropped first, because a
+    // missing-column error does not say WHICH column is missing — so the only
+    // reliable move is to shed the most recently added one and ask again.
+    for (const col of OPTIONAL_SOURCE_COLS) {
+      if (!ins.error || !missingColumn(ins.error) || !(col in row)) continue;
+      delete row[col];
       ins = await db().from("wa_handle_sources").insert(row).select().single();
     }
     if (!ins.error && ins.data) return mapSource(ins.data as Record<string, unknown>);
@@ -211,6 +231,144 @@ export function trackedLink(
 ): string | null {
   if (!entryPoint.number) return null;
   return `https://wa.me/${entryPoint.number}?text=${encodeURIComponent(starterMessage(entryPoint, source))}`;
+}
+
+// ── Short links (/s/<slug>) ──────────────────────────────────────────────────
+//
+// trackedLink() above produces a 532-character URL, and about 440 of those are
+// the invisible ref code: 49 zero-width characters, each percent-encoding to
+// nine bytes. It is a perfectly good link for a QR code or an href, and an
+// unusable one for an Instagram bio, a poster, an SMS or a WhatsApp forward.
+//
+// So /s/<slug> 302s to it. The payload is NOT shortened — it is the thing the
+// inbound webhook decodes, and re-encoding it would strand every link already
+// printed. The customer still lands in WhatsApp with the same prefilled,
+// attributed message; only the URL they were handed is short.
+//
+// The redirect target is computed from the source at request time rather than
+// stored, so editing the greeting, the per-source message or the number keeps
+// every short link already in the world correct instead of silently stale.
+//
+// NOT for Google Ads. bridgeUrl()/`/chat` exists because Google requires the
+// destination to stay on a domain you own and treats an automatic bounce to
+// wa.me as a destination mismatch — a 302 is exactly what gets an ad
+// disapproved. Short links are for the places a bare wa.me link goes today.
+
+// No 0/O/o, 1/l/I. These get printed on posters and read out over the phone,
+// and a slug nobody can transcribe is not short, it is broken.
+const SLUG_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";   // 31 symbols
+const SLUG_LEN = 5;                                        // 31^5 ≈ 28.6M
+
+// crypto, not Math.random: a collision hands two businesses the same public URL
+// and routes somebody to the wrong company's WhatsApp. The unique index in 0091
+// is the backstop; this is what stops it being reached. Rejection sampling
+// (248 = 31×8) keeps every symbol equally likely where a bare modulo would
+// bias the first eight.
+export function mintShortSlug(): string {
+  let out = "";
+  while (out.length < SLUG_LEN) {
+    for (const b of randomBytes(SLUG_LEN)) {
+      if (b < 248) out += SLUG_ALPHABET[b % SLUG_ALPHABET.length];
+      if (out.length >= SLUG_LEN) break;
+    }
+  }
+  return out;
+}
+
+// A custom slug someone typed. Returns null when it cannot be used, so the
+// caller reports a refusal rather than quietly storing something unreachable.
+//
+// Lowercased because the URL is case-sensitive but the poster it is printed on
+// is not — "/s/DS360" and "/s/ds360" must not be two different links.
+export function normalizeSlug(raw: string): string | null {
+  const v = (raw || "").trim().toLowerCase().replace(/^\/+|\/+$/g, "");
+  if (!/^[a-z0-9][a-z0-9-]{1,30}$/.test(v)) return null;
+  if (v.endsWith("-") || v.includes("--")) return null;
+  return v;
+}
+
+export function shortUrl(origin: string, slug: string): string {
+  return `${origin.replace(/\/$/, "")}/s/${slug}`;
+}
+
+// Give a source a slug if it has none. Idempotent, and returns the existing one
+// untouched — a slug that is already printed somewhere must never be reissued.
+//
+// This is the safety net for rows created in the gap between this code shipping
+// and 0091 being applied; 0091 backfills everything that existed before it.
+export async function ensureShortSlug(sourceId: string): Promise<string | null> {
+  try {
+    const { data } = await db().from("wa_handle_sources").select("short_slug").eq("id", sourceId).maybeSingle();
+    const existing = (data as { short_slug?: string | null } | null)?.short_slug;
+    if (existing) return existing;
+    for (let i = 0; i < 6; i++) {
+      const slug = mintShortSlug();
+      const { error } = await db().from("wa_handle_sources").update({ short_slug: slug }).eq("id", sourceId);
+      if (!error) return slug;
+      if (missingColumn(error)) return null;   // 0091 not applied yet
+    }
+    return null;
+  } catch { return null; }   // a short link is a convenience; never break the page
+}
+
+// Set a chosen slug ("ds360"). Throws with a usable message — this one is
+// driven by a person typing into a field, and silence would read as success.
+export async function setShortSlug(sourceId: string, raw: string): Promise<string> {
+  const slug = normalizeSlug(raw);
+  if (!slug) throw new Error("Use 2–31 characters: letters, numbers and single hyphens, starting with a letter or number");
+  const { error } = await db().from("wa_handle_sources").update({ short_slug: slug }).eq("id", sourceId);
+  if (error) {
+    if (missingColumn(error)) throw new Error("Short links need migration 0091_handle_source_short_link.sql");
+    // 23505 is the unique index in 0091 doing its job.
+    if (error.code === "23505") throw new Error(`/s/${slug} is already taken — pick another`);
+    throw error;
+  }
+  return slug;
+}
+
+export interface ShortLinkTarget {
+  source: HandleSource;
+  entryPoint: HandleEntryPoint;
+  tenantId: string | null;
+  link: string;
+}
+
+// Resolve a public /s/<slug>.
+//
+// Deliberately UNSCOPED. The request arrives with no session and no tenant —
+// the slug is what establishes which business it belongs to, exactly as a
+// site_key does for the web-chat widget. That is also why 0091 makes the slug
+// globally unique: a per-tenant slug could not answer this question at all.
+//
+// The tenant it resolves to is returned rather than adopted here, so the caller
+// opens the context around whatever it does next and this stays a pure lookup.
+export async function resolveShortLink(slug: string): Promise<ShortLinkTarget | null> {
+  const s = normalizeSlug(slug);
+  if (!s) return null;
+  return runUnscoped(async () => {
+    const { data } = await db().from("wa_handle_sources").select("*").eq("short_slug", s).maybeSingle();
+    if (!data) return null;
+    const row = data as Record<string, unknown>;
+    const source = mapSource(row);
+    if (!source.entryPointId) return null;
+    const { data: epRow } = await db().from("wa_handle_entry_points").select("*").eq("id", source.entryPointId).maybeSingle();
+    if (!epRow) return null;
+    const entryPoint = mapEntryPoint(epRow as Record<string, unknown>);
+    const link = trackedLink(entryPoint, source);
+    if (!link) return null;   // entry point left without a number — no link to send them to
+    return { source, entryPoint, tenantId: (row.tenant_id as string | null) ?? null, link };
+  });
+}
+
+// Count an open. Never throws and never blocks the redirect — a visitor must
+// reach WhatsApp whether or not the counter moves.
+export async function recordShortClick(id: string): Promise<void> {
+  try {
+    const { data } = await db().from("wa_handle_sources").select("short_clicks").eq("id", id).maybeSingle();
+    const clicks = ((data as { short_clicks?: number } | null)?.short_clicks ?? 0) + 1;
+    await db().from("wa_handle_sources")
+      .update({ short_clicks: clicks, short_last_click_at: new Date().toISOString() }).eq("id", id);
+  } catch { /* soft metric */ }
 }
 
 export async function qrDataUrl(link: string): Promise<string> {
