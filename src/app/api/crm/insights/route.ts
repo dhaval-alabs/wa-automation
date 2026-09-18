@@ -3,6 +3,7 @@ import { crmAuthorized } from "@/lib/crm";
 import { getConversationByPhone } from "@/lib/store";
 import { db } from "@/lib/supabase";
 import { errorMessage } from "@/lib/errors";
+import { companyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +11,7 @@ const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // GET ?phone= — this lead's WhatsApp engagement: message counts, campaign
 // receipts, links tapped, last touch, live status. For the CRM insights tab.
-export async function GET(req: Request) {
+export const GET = companyScoped(async (req: Request) => {
   if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const phone = (new URL(req.url).searchParams.get("phone") ?? "").replace(/\D/g, "");
   if (!phone) return NextResponse.json({ error: "phone required" }, { status: 400 });
@@ -52,4 +53,4 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

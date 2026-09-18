@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { uploadPublic } from "@/lib/supabase";
+import { scoped } from "@/lib/routescope";
 
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return new NextResponse("Unauthorized", { status: 401 });
   try {
     const form = await req.formData();
@@ -13,4 +14,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});

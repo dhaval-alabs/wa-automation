@@ -39,6 +39,7 @@
 // through, and the request behaves exactly as it does today.
 import { currentUser } from "./auth";
 import { withTenantIfEnabled } from "./tenantcontext";
+import { COMPANY_TENANT_ID } from "./tenant";
 
 /**
  * Wrap a route handler so every db() call inside it is confined to the caller's
@@ -66,4 +67,29 @@ export function scoped<A extends unknown[], R>(
     }
     return withTenantIfEnabled(tenantId, () => handler(...args));
   };
+}
+
+/**
+ * Wrap a route that is authenticated by a GLOBAL shared secret.
+ *
+ * The integration endpoints — /api/broadcast, /api/contacts, /api/events, the
+ * CRM panel, OTP — are each gated by one environment variable:
+ * BROADCAST_API_KEY, CRM_API_KEY, OTP_API_SECRET. One key means one caller,
+ * and that caller is the company, so scoping these to the company tenant is
+ * EXACT rather than a fallback.
+ *
+ * It is not a permanent answer. A second tenant cannot use any of these routes
+ * at all today: they would have to be handed the company's key, which would let
+ * them read and write company data. Per-tenant API keys are what changes that,
+ * and when they land the tenant comes from the key rather than from here.
+ *
+ * Stated as its own function so the reasoning lives in one place instead of
+ * being repeated at thirteen call sites — and so that grepping for it lists
+ * exactly the routes that are still single-tenant.
+ */
+export function companyScoped<A extends unknown[], R>(
+  handler: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+  return async (...args: A): Promise<R> =>
+    withTenantIfEnabled(COMPANY_TENANT_ID, () => handler(...args));
 }

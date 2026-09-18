@@ -37,18 +37,24 @@ function routesUnder(dir: string): string[] {
   return out.sort();
 }
 
-const adminRoutes = routesUnder("admin");
+// Every route that touches tenant data. "admin" is the portal; the rest are
+// machine-facing integration endpoints, each gated by ONE global env secret
+// (BROADCAST_API_KEY, CRM_API_KEY, OTP_API_SECRET) — so they are single-tenant
+// by construction and scope to the company. They are checked here too because
+// the failure is identical: an unwrapped handler runs on the service client.
+const SCOPED_DIRS = ["admin", "broadcast", "contacts", "events", "llm", "otp", "crm", "upload"];
+const adminRoutes = SCOPED_DIRS.flatMap(routesUnder);
 const source = (rel: string) => readFileSync(join(API, rel), "utf8");
 
 // `export const GET = scoped(async (…)` — wrapped.
-const WRAPPED = new RegExp(String.raw`export const (${METHODS.join("|")})\s*=\s*scoped\(`, "g");
+const WRAPPED = new RegExp(String.raw`export const (${METHODS.join("|")})\s*=\s*(?:scoped|companyScoped)\(`, "g");
 // `export async function GET(` — the unwrapped shape.
 const BARE = new RegExp(String.raw`export async function (${METHODS.join("|")})\s*\(`, "g");
 
 describe("portal routes", () => {
   it("there are admin routes to check — the control", () => {
     // Without this a broken path would find nothing and pass everything.
-    expect(adminRoutes.length).toBeGreaterThan(100);
+    expect(adminRoutes.length).toBeGreaterThan(120);
   });
 
   it("every exported handler is confined to the caller's tenant", () => {
@@ -85,7 +91,7 @@ describe("portal routes", () => {
       if (n > 0 && !src.includes('from "@/lib/routescope"')) missing.push(`api/${r}`);
     }
     expect(missing, `these use scoped() without importing it: ${missing.join(", ")}`).toEqual([]);
-    expect(total, "no wrapped handlers found at all — the regex is probably wrong").toBeGreaterThan(150);
+    expect(total, "no wrapped handlers found at all — the regex is probably wrong").toBeGreaterThan(190);
   });
 
   it("OWNER routes are deliberately NOT scoped", () => {

@@ -1,6 +1,7 @@
 export const maxDuration = 15;
 import { NextResponse } from "next/server";
 import { issueOtp, otpAuthed, otpSecret, OTP_EXPIRY_MINUTES } from "@/lib/otp";
+import { companyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 // a specific number directly. The code is never echoed back; your backend
 // verifies it later via /api/otp/verify.
 // Auth: header `x-otp-secret: <OTP_API_SECRET>`.
-export async function POST(req: Request) {
+export const POST = companyScoped(async (req: Request) => {
   if (!otpSecret()) return NextResponse.json({ error: "OTP service not configured (OTP_API_SECRET unset)" }, { status: 503 });
   if (!otpAuthed(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -26,4 +27,4 @@ export async function POST(req: Request) {
     );
   }
   return NextResponse.json({ success: true, expiresInMinutes: OTP_EXPIRY_MINUTES });
-}
+});

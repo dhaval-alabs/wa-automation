@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getConversationByPhone, getConvHistory, getContactByPhone, listQuickReplies, getIgConversationByLeadPhone } from "@/lib/store";
 import { crmAuthorized } from "@/lib/crm";
 import { errorMessage } from "@/lib/errors";
+import { companyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +10,7 @@ const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // GET ?phone= — the lead's conversation thread, for the CRM chat panel.
 // Returns 200 with conversation:null when the lead has never messaged us.
-export async function GET(req: Request) {
+export const GET = companyScoped(async (req: Request) => {
   if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const phone = (new URL(req.url).searchParams.get("phone") ?? "").replace(/\D/g, "");
@@ -35,4 +36,4 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

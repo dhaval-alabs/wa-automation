@@ -9,6 +9,7 @@ import { credsFor } from "@/lib/channels";
 import { crmAuthorized } from "@/lib/crm";
 import { pushWaActivity } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
+import { companyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +31,7 @@ const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 //
 // Inside 24h window  → message is sent as free-form text.
 // Outside the window → templateName is required (Meta policy); message is ignored.
-export async function POST(req: Request) {
+export const POST = companyScoped(async (req: Request) => {
   if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   let body: {
@@ -95,4 +96,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
