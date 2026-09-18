@@ -120,7 +120,7 @@ export default function Admin() {
             <MessageSquare className="w-[18px] h-[18px] text-white" />
           </div>
           <div className="min-w-0">
-            <p className="text-[15px] font-bold text-ink-900 leading-tight truncate">Alabs Connect</p>
+            <p className="text-[15px] font-bold text-ink-900 leading-tight truncate">Mindbird</p>
             <p className="text-[11px] text-ink-400 leading-tight">WhatsApp Platform</p>
           </div>
         </div>
@@ -179,7 +179,7 @@ export default function Admin() {
         {/* Topbar */}
         <header className="h-16 shrink-0 bg-white border-b border-line flex items-center justify-between px-6 sticky top-0 z-10">
           <p className="text-[13px] text-ink-400">
-            Alabs Connect <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
+            Mindbird <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
           </p>
           <button onClick={() => setTab("broadcast")} className={btnPrimary}>
             <Send className="w-4 h-4" /> New broadcast

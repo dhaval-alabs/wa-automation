@@ -18,7 +18,7 @@ describe("relying party", () => {
   it("binds to the host the request actually arrived on", () => {
     expect(relyingParty(req({ host: "waba.analytixlabs.co.in" }))).toEqual({
       rpID: "waba.analytixlabs.co.in",
-      rpName: "Alabs Connect",
+      rpName: "Mindbird",
       origin: "https://waba.analytixlabs.co.in",
     });
   });

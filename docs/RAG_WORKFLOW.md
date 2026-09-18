@@ -1,6 +1,6 @@
 # AI Knowledge Base — RAG Workflow
 
-How the Alabs Connect knowledge base and AI auto-reply actually work, as
+How the Mindbird knowledge base and AI auto-reply actually work, as
 implemented in the codebase. There are **two pipelines**: a **write path**
 (knowledge → vectors) and a **read path** (question → reply). The read path is
 deliberately built as a *cheap-first cascade* so most messages never reach the

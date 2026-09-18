@@ -1,6 +1,6 @@
-# ALABS Connect × LeadSquared — Workflow v2 Build Map
+# Mindbird × LeadSquared — Workflow v2 Build Map
 
-**Companion to:** "ALABS Connect × LeadSquared: Counselor WhatsApp Workflow, Version 2 (13 Jul 2026)"
+**Companion to:** "Mindbird × LeadSquared: Counselor WhatsApp Workflow, Version 2 (13 Jul 2026)"
 **Status date:** 17 Jul 2026 · **Portal:** waba.analytixlabs.co.in
 **Legend:** ✅ built & live · ◐ built, activation pending · ⏳ external dependency · ✎ not built (candidate follow-up)
 

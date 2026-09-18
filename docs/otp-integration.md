@@ -1,7 +1,7 @@
 # WhatsApp OTP — Integration Guide
 
-Send and verify one-time login codes over **WhatsApp**, powered by the Alabs
-Connect portal (Meta WhatsApp Cloud API under the hood — **no xbot / no third-party
+Send and verify one-time login codes over **WhatsApp**, powered by the Mindbird
+portal (Meta WhatsApp Cloud API under the hood — **no xbot / no third-party
 BSP dependency**). Your app calls two HTTPS endpoints; the portal generates,
 delivers (as a Meta *authentication* template), rate-limits, and verifies the code.
 
@@ -24,7 +24,7 @@ attempt caps, and single-use expiry.
 
 ---
 
-## 2. Prerequisites (portal side — coordinate with the Alabs Connect admin)
+## 2. Prerequisites (portal side — coordinate with the Mindbird admin)
 
 Before your integration will work, the portal must have:
 
@@ -291,4 +291,4 @@ curl -sS -X POST "$OTP_BASE_URL/api/otp/verify" \
 
 ---
 
-*Contract owner: Alabs Connect portal (`/api/otp/*`). Questions → the portal admin.*
+*Contract owner: Mindbird portal (`/api/otp/*`). Questions → the portal admin.*

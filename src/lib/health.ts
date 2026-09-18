@@ -358,7 +358,7 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
     if (!c.ok) {
       const lastAt = prev.lastAlertAt ? new Date(prev.lastAlertAt).getTime() : 0;
       if (alertPhone && (!prev.failing || Date.now() - lastAt > 6 * 3600_000)) {
-        if (await alertSend(`⚠️ Alabs Connect health\n${c.label}\n${c.detail}\n\nDetails: Settings → System health`)) {
+        if (await alertSend(`⚠️ Mindbird health\n${c.label}\n${c.detail}\n\nDetails: Settings → System health`)) {
           alerts++; prev.lastAlertAt = new Date().toISOString();
         } else console.error(`[health] alert send failed on ALL numbers (${c.key})`);
       }

@@ -128,11 +128,20 @@ describe("provisioning URI", () => {
     expect(uri).toContain("period=30");
   });
 
+  it("names Mindbird as the issuer, which is the label the authenticator shows", () => {
+    expect(uri).toContain("issuer=Mindbird");
+  });
+
   it("percent-encodes the issuer instead of turning its space into a plus", () => {
-    // URLSearchParams would emit "Alabs+Connect", which several apps display
+    // URLSearchParams would emit "Mind+Bird", which several apps display
     // literally, so the account shows up in the list with a plus sign in it.
-    expect(uri).toContain("Alabs%20Connect");
-    expect(uri).not.toContain("Alabs+Connect");
+    //
+    // The issuer is passed explicitly here: the default ("Mindbird") is a
+    // single word, so the default alone can no longer exercise this at all.
+    // Asserting on it would be a test that passes for the wrong reason.
+    const spaced = provisioningUri("ABCDEFGH", "priyesh@scaletrix.ai", "Mind Bird");
+    expect(spaced).toContain("Mind%20Bird");
+    expect(spaced).not.toContain("Mind+Bird");
   });
 
   it("encodes the account so an email's @ cannot break the label", () => {

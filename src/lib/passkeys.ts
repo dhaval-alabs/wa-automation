@@ -128,12 +128,12 @@ export interface RelyingParty { rpID: string; rpName: string; origin: string }
 export function relyingParty(req: Request): RelyingParty {
   const envID = process.env.WEBAUTHN_RP_ID;
   const envOrigin = process.env.WEBAUTHN_ORIGIN;
-  if (envID && envOrigin) return { rpID: envID, rpName: "Alabs Connect", origin: envOrigin };
+  if (envID && envOrigin) return { rpID: envID, rpName: "Mindbird", origin: envOrigin };
 
   const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "localhost:3000";
   const hostname = host.split(":")[0];
   const proto = hostname === "localhost" || hostname === "127.0.0.1" ? "http" : "https";
-  return { rpID: hostname, rpName: "Alabs Connect", origin: `${proto}://${host}` };
+  return { rpID: hostname, rpName: "Mindbird", origin: `${proto}://${host}` };
 }
 
 // ── Challenge ─────────────────────────────────────────────────────────────────

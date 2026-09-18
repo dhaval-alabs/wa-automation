@@ -1,4 +1,4 @@
-# Alabs Connect — Go-Live Setup
+# Mindbird — Go-Live Setup
 
 Current status (2026-06-12): **code, database (all migrations 0001–0013), and
 Gemini AI are done.** What remains is the Meta/WhatsApp side, secret rotation,

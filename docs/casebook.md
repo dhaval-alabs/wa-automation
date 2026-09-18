@@ -1,11 +1,11 @@
-# Alabs Connect — Issues Casebook (for learning)
+# Mindbird — Issues Casebook (for learning)
 
 A chronological record of every problem we hit while building the WhatsApp
 platform, written to *teach*: for each one — **what we saw**, the **real root
 cause** (often not what it looked like), the **fix**, and the **lesson**.
 
 Two mirrored codebases throughout:
-- **Internal** — `wa-broadcaster` ("Alabs Connect", `waba.analytixlabs.co.in`), used by AnalytixLabs.
+- **Internal** — `wa-broadcaster` ("Mindbird", `waba.analytixlabs.co.in`), used by AnalytixLabs.
 - **SaaS** — `alabs-connect-saas` ("Talko AI"), multi-tenant. Same fixes, tenant-scoped.
 
 Stack: Next.js (App Router) · Supabase (Postgres) · WhatsApp Cloud API · Meta Graph/Marketing API · LeadSquared (CRM) · Gemini (AI).

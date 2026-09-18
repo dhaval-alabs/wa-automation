@@ -124,7 +124,7 @@ export default function LoginPage() {
             {stage === "password" ? <MessageSquare className="w-6 h-6 text-white" /> : <ShieldCheck className="w-6 h-6 text-white" />}
           </div>
           <div>
-            <h1 className="text-xl font-bold text-ink-900">Alabs Connect</h1>
+            <h1 className="text-xl font-bold text-ink-900">Mindbird</h1>
             <p className="text-sm text-ink-400">
               {stage === "password" && "Sign in to your WhatsApp platform"}
               {stage === "verify" && "Enter the code from your authenticator app"}

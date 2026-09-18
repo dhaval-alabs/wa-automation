@@ -120,8 +120,8 @@ export function verifyTotp(
 
 // otpauth:// URI that authenticator apps read from the QR code.
 // Built by hand rather than with URLSearchParams because that encodes spaces as
-// "+", and several apps render the issuer literally — "Alabs+Connect".
-export function provisioningUri(secret: string, account: string, issuer = "Alabs Connect"): string {
+// "+", and several apps render the issuer literally — "Mind+Bird".
+export function provisioningUri(secret: string, account: string, issuer = "Mindbird"): string {
   const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}`;
   const q = [
     `secret=${secret}`,

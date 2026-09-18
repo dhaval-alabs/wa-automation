@@ -128,7 +128,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ siteKey:
 "  var panel = document.createElement('div'); panel.className = 'twc-panel';\n" +
 "  panel.innerHTML = '<div class=\"twc-head\"><div class=\"twc-av\">' + avInner + '</div><div class=\"twc-meta\"><div class=\"twc-ttl\"></div><div class=\"twc-sub\"><span class=\"twc-dot\"></span><span class=\"twc-subt\"></span></div></div><button class=\"twc-close\" aria-label=\"Close\">&times;</button></div>' +\n" +
 "    '<div class=\"twc-body\"></div>' +\n" +
-"    '<div class=\"twc-pow\">Powered by Alabs Connect</div>' +\n" +
+"    '<div class=\"twc-pow\">Powered by Mindbird</div>' +\n" +
 "    '<div class=\"twc-foot\"><input type=\"text\" placeholder=\"Type a message...\" /><button class=\"twc-send\" aria-label=\"Send\">' + SEND_SVG + '</button></div>';\n" +
 "  document.body.appendChild(btn); document.body.appendChild(panel);\n" +
 "  panel.querySelector('.twc-ttl').textContent = CFG.title;\n" +
@@ -169,13 +169,22 @@ export async function GET(req: Request, { params }: { params: Promise<{ siteKey:
 "  panel.querySelector('.twc-close').addEventListener('click', function(){ toggle(false); });\n" +
 "  sendBtn.addEventListener('click', function(){ send(); });\n" +
 "  input.addEventListener('keydown', function(e){ if(e.key==='Enter'){ send(); } });\n" +
-"  // Public API + open-from-any-element: put data-alabs-chat on a link/button (e.g.\n" +
-"  // a sticky-footer <li>) to open the chat. When such a trigger exists the floating\n" +
-"  // launcher is hidden on mobile so it doesn't obstruct — the footer item opens it.\n" +
-"  window.AlabsWC = { open: function(){ toggle(true); }, close: function(){ toggle(false); }, toggle: function(){ toggle(); } };\n" +
-"  function twcTrig(){ if (document.querySelector('[data-alabs-chat]')) document.documentElement.setAttribute('data-twc-trig','1'); }\n" +
+"  // Public API + open-from-any-element: put data-mindbird-chat on a link or\n" +
+"  // button (e.g. a sticky-footer <li>) to open the chat. When such a trigger\n" +
+"  // exists the floating launcher is hidden on mobile so it does not obstruct.\n" +
+"  //\n" +
+"  // data-alabs-chat and window.AlabsWC are the pre-Mindbird spellings, kept as\n" +
+"  // aliases permanently. This snippet lives in customers OWN html on their own\n" +
+"  // sites, so dropping a name we published would silently stop their trigger\n" +
+"  // working with nothing on our side to notice. Same reason the localStorage\n" +
+"  // keys and the __alabsWC guard above keep their old spelling: renaming the\n" +
+"  // visitor key would hand every returning visitor a new id, losing the thread.\n" +
+"  var TRIG = '[data-mindbird-chat],[data-alabs-chat]';\n" +
+"  window.MindbirdWC = { open: function(){ toggle(true); }, close: function(){ toggle(false); }, toggle: function(){ toggle(); } };\n" +
+"  window.AlabsWC = window.MindbirdWC;\n" +
+"  function twcTrig(){ if (document.querySelector(TRIG)) document.documentElement.setAttribute('data-twc-trig','1'); }\n" +
 "  twcTrig(); if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', twcTrig); }\n" +
-"  document.addEventListener('click', function(e){ var el = e.target; var t = (el && el.closest) ? el.closest('[data-alabs-chat]') : null; if (t) { e.preventDefault(); toggle(true); } });\n" +
+"  document.addEventListener('click', function(e){ var el = e.target; var t = (el && el.closest) ? el.closest(TRIG) : null; if (t) { e.preventDefault(); toggle(true); } });\n" +
 "})();\n";
 
   return new NextResponse(js, {
