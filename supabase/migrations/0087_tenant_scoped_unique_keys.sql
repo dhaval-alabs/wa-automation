@@ -98,6 +98,17 @@
 --       would let two tenants each claim the same WhatsApp number or store the
 --       same inbound message twice.
 --
+--   wa_users (email)
+--     — login resolves a member by email BEFORE any tenant is known: there is
+--       no context to open until the account has been identified, so the lookup
+--       runs unscoped. It ends in maybeSingle(), which treats two rows as an
+--       error and returns nothing, and getMemberAuthState returning nothing
+--       LOGS THE MEMBER OUT. Scoping this key would mean that the day two
+--       tenants employed the same email address, both of them silently stopped
+--       being able to sign in. A person working for two tenants needs two
+--       logins, or a platform-level account mapped to several tenants — either
+--       way it is an identity design question, not a uniqueness one.
+--
 --   wa_channels (site_key), wa_links (code), wa_handle_sources (ref_code),
 --   wa_session_refs (ref_code), wa_growth_tools (slug)
 --     — codes that appear in public URLs. They must be unique globally or the
@@ -129,7 +140,6 @@ begin
     select * from (values
       ('contacts',            array['phone']),
       ('wa_conversations',    array['phone']),
-      ('wa_users',            array['email']),
       ('wa_quick_replies',    array['shortcut']),
       ('wa_ai_functions',     array['name']),
       ('wa_crm_session',      array['kind','phone','channel']),

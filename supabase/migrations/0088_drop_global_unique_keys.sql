@@ -42,7 +42,6 @@ begin
     select * from (values
       ('contacts',            array['phone']),
       ('wa_conversations',    array['phone']),
-      ('wa_users',            array['email']),
       ('wa_quick_replies',    array['shortcut']),
       ('wa_ai_functions',     array['name']),
       ('wa_crm_session',      array['kind','phone','channel']),

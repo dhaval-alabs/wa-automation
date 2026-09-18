@@ -28,6 +28,7 @@ const TENANCY_MIGRATION = "0083_tenants.sql";
 // test go green.
 const PLATFORM_TABLES: Record<string, string> = {
   tenants: "the tenant registry itself",
+  tenant_audit: "what the OWNER did to a tenant. It carries a tenant_id column as a reference, but it is not tenant-scoped data: an owner action ABOUT a business is not an action BY that business, and putting it inside their scope would show it in their own audit view as though someone on their team had done it",
   wa_plans: "the catalogue of tiers Mindbird sells — one list, identical for every tenant. Which tier a tenant is ON lives on tenants.plan, which IS tenant-scoped",
   wa_webhook_dedup: "dedup on Meta's globally-unique message id, not per business",
   wa_login_attempts: "brute-force throttling, keyed on a global email/IP",

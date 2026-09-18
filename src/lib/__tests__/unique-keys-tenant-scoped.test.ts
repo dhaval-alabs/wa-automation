@@ -103,6 +103,12 @@ const GLOBAL_BY_DESIGN: Record<string, string> = {
   "wa_ad_campaign_map(ad_id)": "Meta's ad id",
   "wa_portal_campaigns(campaign_id)": "Meta's campaign id",
 
+  // Login resolves a member by email before any tenant is known, so the lookup
+  // runs unscoped and ends in maybeSingle(). Two rows there means no data, and
+  // getMemberAuthState returning nothing logs the member out — so scoping this
+  // would silently lock out both tenants that shared an email address.
+  "wa_users(email)": "login resolves identity before a tenant exists",
+
   // Codes that appear in public URLs. These MUST be globally unique or the URL
   // is ambiguous — site_key is how an anonymous widget request is resolved to a
   // tenant, so a duplicate would route a visitor to the wrong business. Global

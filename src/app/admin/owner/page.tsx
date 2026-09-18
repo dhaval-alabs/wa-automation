@@ -212,6 +212,15 @@ export default function OwnerBoard() {
         </section>
 
         {/* ── Tenants ── */}
+        {/* The board reads; the register writes. Kept as a separate screen so
+            that nothing which suspends a customer's sending sits one stray
+            click away from a page whose job is to be refreshed and scanned. */}
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-ink-900">Tenants</h2>
+          <Link href="/admin/owner/tenants" className="text-xs font-medium text-brand-700 hover:text-brand-600">
+            Manage tenants →
+          </Link>
+        </div>
         {tenantsError && (
           <p className="text-xs text-red-700 bg-red-50 rounded-control px-3 py-2">
             {tenantsError} — the register could not be read, so this is not &quot;no customers&quot;.

@@ -36,6 +36,7 @@ const PLATFORM_TABLES = [
   "wa_user_recovery",
   "tenants",
   "wa_plans",
+  "tenant_audit",
 ];
 
 function sourceFiles(dir: string, acc: string[] = []): string[] {

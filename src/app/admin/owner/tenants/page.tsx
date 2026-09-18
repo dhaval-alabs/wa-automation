@@ -1,0 +1,406 @@
+"use client";
+
+// The tenant register, and the only place it can be changed.
+//
+// The board at /admin/owner answers "is anything broken right now?". This
+// answers "who is on the platform, and what is their commercial state?" — and
+// unlike the board it writes.
+//
+// Two things shape the screen. Suspending a tenant is not a display change: the
+// cron sweep skips a suspended tenant, so their queued broadcasts, drip
+// sequences and follow-ups all stop. That is confirmed, with the consequence
+// spelled out, not toggled. And every change is written to an audit trail shown
+// on the same screen, because an owner action on someone else's business should
+// be answerable for later.
+
+import { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
+import { Loader2, Plus, X, ArrowLeft, ShieldAlert, History } from "lucide-react";
+import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
+
+type Tenant = {
+  id: string; name: string; slug: string; status: string; createdAt: string;
+  plan: string | null; trialEndsAt: string | null; renewsAt: string | null;
+  graceUntil: string | null; gstin: string | null; notes?: string;
+};
+type Audit = { id: string; tenantId: string | null; actorEmail: string; action: string; detail: Record<string, unknown>; at: string };
+type Stats = { channels: number; members: number; conversations: number; messages30d: number; partial: boolean };
+
+const COMPANY = "00000000-0000-0000-0000-000000000001";
+
+const STATUS_STYLE: Record<string, string> = {
+  active:    "bg-brand-50 text-brand-700",
+  trialing:  "bg-blue-50 text-blue-700",
+  grace:     "bg-amber-50 text-amber-700",
+  suspended: "bg-red-50 text-red-700",
+  cancelled: "bg-ink-100 text-ink-500",
+};
+const STATUSES = ["active", "trialing", "grace", "suspended", "cancelled"] as const;
+
+// Suspension and cancellation stop scheduled sending. Saying so at the point of
+// the decision is the whole reason this map exists.
+const STATUS_EFFECT: Record<string, string> = {
+  active:    "Everything runs normally.",
+  trialing:  "Everything runs normally. The trial end date is for your records — nothing enforces it yet.",
+  grace:     "Everything still runs. Grace is the window after a failed payment, before sending stops.",
+  suspended: "Scheduled sending STOPS — queued broadcasts, drip sequences and AI follow-ups will not go out. Replies to customers who message in are unaffected.",
+  cancelled: "Scheduled sending STOPS, permanently. Same effect as suspended; the difference is what it means commercially.",
+};
+
+const fmtDate = (s: string | null) =>
+  !s ? "—" : new Date(s).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const fmtWhen = (s: string) =>
+  new Date(s).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function Board() {
+  const ask = useConfirm();
+  const [tenants, setTenants] = useState<Tenant[] | null>(null);
+  const [audit, setAudit] = useState<Audit[]>([]);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      const r = await fetch("/api/owner/tenants", { cache: "no-store" });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setTenants(j.tenants);
+      setAudit(j.audit ?? []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setTenants([]);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  return (
+    <main className="min-h-screen bg-canvas">
+      <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Link href="/admin/owner" className="w-8 h-8 rounded-control border border-line bg-white flex items-center justify-center text-ink-400 hover:text-ink-900" title="Back to the board">
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div>
+              <h1 className="text-xl font-bold text-ink-900">Tenants</h1>
+              <p className="text-sm text-ink-400">Every business on Mindbird</p>
+            </div>
+          </div>
+          <button onClick={() => setCreating(true)}
+            className="flex items-center gap-2 px-3 h-9 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-sm font-semibold">
+            <Plus className="w-4 h-4" /> New tenant
+          </button>
+        </div>
+
+        {error && (
+          <div className="rounded-card border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        {tenants === null ? (
+          <div className="flex items-center gap-2 text-sm text-ink-400 py-12 justify-center">
+            <Loader2 className="w-4 h-4 animate-spin" /> Loading the register…
+          </div>
+        ) : tenants.length === 0 && !error ? (
+          <div className="rounded-card border border-line bg-white p-8 text-center text-sm text-ink-400">
+            No tenants yet.
+          </div>
+        ) : (
+          <div className="rounded-card border border-line bg-white overflow-hidden">
+            {tenants.map(t => (
+              <button key={t.id} onClick={() => setOpen(t.id)}
+                className="w-full flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 hover:bg-canvas text-left">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-ink-900 text-sm truncate">{t.name}</span>
+                    {t.id === COMPANY && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-ink-100 text-ink-500 font-medium">this portal</span>
+                    )}
+                  </div>
+                  <div className="text-xs text-ink-400 truncate">/{t.slug} · joined {fmtDate(t.createdAt)}</div>
+                </div>
+                <span className="text-xs text-ink-500 hidden sm:block">{t.plan ?? "no plan"}</span>
+                <span className={`text-[11px] px-2 py-1 rounded-full font-medium ${STATUS_STYLE[t.status] ?? "bg-ink-100 text-ink-500"}`}>
+                  {t.status}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {audit.length > 0 && (
+          <div className="rounded-card border border-line bg-white p-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-ink-900 mb-3">
+              <History className="w-4 h-4 text-ink-400" /> Recent owner actions
+            </div>
+            <div className="space-y-1.5">
+              {audit.slice(0, 10).map(a => (
+                <div key={a.id} className="text-xs text-ink-500 flex gap-2">
+                  <span className="text-ink-400 shrink-0 w-28">{fmtWhen(a.at)}</span>
+                  <span className="font-medium text-ink-700">{a.action}</span>
+                  <span className="truncate">{describe(a.detail)}</span>
+                  <span className="ml-auto text-ink-400 shrink-0 hidden sm:block">{a.actorEmail}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {open && <Drawer id={open} onClose={() => setOpen(null)} onSaved={load} ask={ask} />}
+      {creating && <CreateDrawer onClose={() => setCreating(false)} onSaved={load} />}
+    </main>
+  );
+}
+
+// "status active → suspended, plan growth → enterprise"
+function describe(detail: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(detail ?? {})) {
+    if (v && typeof v === "object" && "from" in (v as object) && "to" in (v as object)) {
+      const { from, to } = v as { from: unknown; to: unknown };
+      parts.push(`${k} ${from ?? "—"} → ${to ?? "—"}`);
+    } else parts.push(`${k} ${String(v)}`);
+  }
+  return parts.join(", ");
+}
+
+function Drawer({ id, onClose, onSaved, ask }: {
+  id: string; onClose: () => void; onSaved: () => void;
+  ask: (o: Parameters<ReturnType<typeof useConfirm>>[0]) => Promise<boolean>;
+}) {
+  const [tenant, setTenant] = useState<Tenant | null>(null);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [audit, setAudit] = useState<Audit[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notes, setNotes] = useState("");
+
+  const load = useCallback(async () => {
+    const r = await fetch(`/api/owner/tenants/${id}`, { cache: "no-store" });
+    const j = await r.json();
+    if (!r.ok) { setError(j.error || `HTTP ${r.status}`); return; }
+    setTenant(j.tenant); setStats(j.stats); setAudit(j.audit ?? []); setNotes(j.tenant.notes ?? "");
+  }, [id]);
+  useEffect(() => { void load(); }, [load]);
+
+  const patch = async (body: Record<string, unknown>) => {
+    setSaving(true); setError("");
+    try {
+      const r = await fetch(`/api/owner/tenants/${id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setTenant(j.tenant);
+      await load();
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { setSaving(false); }
+  };
+
+  const changeStatus = async (next: string) => {
+    if (!tenant || next === tenant.status) return;
+    const stops = next === "suspended" || next === "cancelled";
+    const ok = await ask({
+      title: stops ? `Stop ${tenant.name}'s scheduled sending?` : `Set ${tenant.name} to ${next}?`,
+      message: STATUS_EFFECT[next],
+      facts: [
+        { label: "Tenant", value: `${tenant.name} (/${tenant.slug})` },
+        { label: "Status", value: `${tenant.status} → ${next}` },
+      ],
+      tone: stops ? "caution" : "neutral",
+      confirmLabel: stops ? "Stop sending" : "Change status",
+    });
+    if (ok) await patch({ status: next });
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end bg-ink-900/20" onClick={onClose}>
+      <div className="w-full max-w-md bg-white h-full overflow-y-auto" onClick={e => e.stopPropagation()}>
+        <div className="sticky top-0 bg-white border-b border-line px-5 py-4 flex items-center justify-between">
+          <div className="min-w-0">
+            <div className="font-bold text-ink-900 truncate">{tenant?.name ?? "…"}</div>
+            {tenant && <div className="text-xs text-ink-400">/{tenant.slug}</div>}
+          </div>
+          <button onClick={onClose} className="text-ink-400 hover:text-ink-900"><X className="w-5 h-5" /></button>
+        </div>
+
+        {!tenant ? (
+          <div className="p-8 flex justify-center"><Loader2 className="w-4 h-4 animate-spin text-ink-400" /></div>
+        ) : (
+          <div className="p-5 space-y-6">
+            {error && <div className="rounded-control border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
+
+            {tenant.id === COMPANY && (
+              <div className="rounded-control border border-line bg-canvas p-3 text-xs text-ink-500 flex gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0 text-ink-400" />
+                <span>This is the company&apos;s own tenant — it runs this portal. It cannot be suspended or cancelled.</span>
+              </div>
+            )}
+
+            <section>
+              <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide mb-2">Status</div>
+              <div className="flex flex-wrap gap-1.5">
+                {STATUSES.map(s => {
+                  const blocked = tenant.id === COMPANY && (s === "suspended" || s === "cancelled");
+                  return (
+                    <button key={s} disabled={saving || blocked} onClick={() => changeStatus(s)}
+                      title={blocked ? "The company's own tenant runs this portal" : STATUS_EFFECT[s]}
+                      className={`text-xs px-2.5 py-1.5 rounded-control border font-medium transition-colors
+                        ${tenant.status === s ? "border-ink-900 bg-ink-900 text-white"
+                          : blocked ? "border-line text-ink-300 cursor-not-allowed"
+                          : "border-line text-ink-600 hover:border-ink-400"}`}>
+                      {s}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-ink-400 mt-2">{STATUS_EFFECT[tenant.status]}</p>
+            </section>
+
+            {stats && (
+              <section>
+                <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide mb-2">Usage</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[["Numbers", stats.channels], ["Members", stats.members],
+                    ["Conversations", stats.conversations], ["Messages (30d)", stats.messages30d]].map(([l, v]) => (
+                    <div key={l as string} className="rounded-control border border-line p-2.5">
+                      <div className="text-[11px] text-ink-400">{l}</div>
+                      <div className="text-lg font-semibold text-ink-900">{stats.partial ? "—" : String(v)}</div>
+                    </div>
+                  ))}
+                </div>
+                {stats.partial && <p className="text-xs text-ink-400 mt-1.5">Some counts could not be read — shown as dashes rather than zero.</p>}
+              </section>
+            )}
+
+            <section className="space-y-2">
+              <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide">Commercial</div>
+              {([["Plan", tenant.plan ?? "—"], ["Trial ends", fmtDate(tenant.trialEndsAt)],
+                 ["Renews", fmtDate(tenant.renewsAt)], ["Grace until", fmtDate(tenant.graceUntil)],
+                 ["GSTIN", tenant.gstin || "—"]] as [string, string][]).map(([l, v]) => (
+                <div key={l} className="flex justify-between text-sm">
+                  <span className="text-ink-400">{l}</span><span className="text-ink-900">{v}</span>
+                </div>
+              ))}
+            </section>
+
+            <section>
+              <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide mb-2">Notes</div>
+              <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={3}
+                placeholder="Why this status, what was agreed, who introduced them…"
+                className="w-full border border-line rounded-control px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400" />
+              <button disabled={saving || notes === (tenant.notes ?? "")} onClick={() => patch({ notes })}
+                className="mt-2 text-xs px-3 py-1.5 rounded-control bg-ink-900 text-white font-medium disabled:opacity-40">
+                Save note
+              </button>
+            </section>
+
+            <section>
+              <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide mb-2">History</div>
+              {audit.length === 0 ? (
+                <p className="text-xs text-ink-400">Nothing recorded yet.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {audit.map(a => (
+                    <div key={a.id} className="text-xs text-ink-500">
+                      <span className="text-ink-400">{fmtWhen(a.at)}</span>{" · "}
+                      <span className="font-medium text-ink-700">{a.action}</span>{" "}
+                      {describe(a.detail)}
+                      <div className="text-ink-400">{a.actorEmail}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CreateDrawer({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState("");
+  const [slug, setSlug] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [status, setStatus] = useState<string>("trialing");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  // The slug follows the name until it is edited by hand, and then stops —
+  // otherwise typing a slug and then correcting a typo in the name silently
+  // discards what was typed.
+  const effectiveSlug = touched ? slug : name.toLowerCase().normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+
+  const submit = async () => {
+    setSaving(true); setError("");
+    try {
+      const r = await fetch("/api/owner/tenants", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, slug: effectiveSlug, status }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      onSaved(); onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end bg-ink-900/20" onClick={onClose}>
+      <div className="w-full max-w-md bg-white h-full overflow-y-auto" onClick={e => e.stopPropagation()}>
+        <div className="border-b border-line px-5 py-4 flex items-center justify-between">
+          <div className="font-bold text-ink-900">New tenant</div>
+          <button onClick={onClose} className="text-ink-400 hover:text-ink-900"><X className="w-5 h-5" /></button>
+        </div>
+        <div className="p-5 space-y-4">
+          {error && <div className="rounded-control border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
+
+          <label className="block">
+            <span className="text-xs font-semibold text-ink-400 uppercase tracking-wide">Business name</span>
+            <input value={name} onChange={e => setName(e.target.value)} autoFocus
+              className="mt-1 w-full border border-line rounded-control px-3 py-2 text-sm text-ink-900" />
+          </label>
+
+          <label className="block">
+            <span className="text-xs font-semibold text-ink-400 uppercase tracking-wide">Slug</span>
+            <input value={effectiveSlug} onChange={e => { setTouched(true); setSlug(e.target.value); }}
+              className="mt-1 w-full border border-line rounded-control px-3 py-2 text-sm text-ink-900 font-mono" />
+            <span className="text-xs text-ink-400">Permanent and public. It cannot be changed later.</span>
+          </label>
+
+          <label className="block">
+            <span className="text-xs font-semibold text-ink-400 uppercase tracking-wide">Status</span>
+            <select value={status} onChange={e => setStatus(e.target.value)}
+              className="mt-1 w-full border border-line rounded-control px-3 py-2 text-sm text-ink-900 bg-white">
+              {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </label>
+
+          <div className="rounded-control border border-line bg-canvas p-3 text-xs text-ink-500">
+            This creates the register row only. The tenant has no WhatsApp number, no team
+            member and no channel until those are added, so it cannot send or receive
+            anything yet — which is the correct starting state, not a missing step.
+          </div>
+
+          <button disabled={saving || !name.trim() || !effectiveSlug} onClick={submit}
+            className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold text-sm disabled:opacity-40 flex items-center justify-center gap-2">
+            {saving && <Loader2 className="w-4 h-4 animate-spin" />} Create tenant
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function TenantsPage() {
+  return <ConfirmProvider><Board /></ConfirmProvider>;
+}
