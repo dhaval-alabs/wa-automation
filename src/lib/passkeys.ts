@@ -8,7 +8,7 @@
 // home-made crypto that turns a second factor into a decoration.
 
 import { SignJWT, jwtVerify } from "jose";
-import { db } from "./supabase";
+import { serviceDb } from "./supabase";
 import { deriveKey } from "./keys";
 
 const CHALLENGE_KEY_INFO = "alabs-connect/webauthn-challenge/v1";
@@ -51,7 +51,7 @@ const TABLE_MISSING = new Set(["42P01", "PGRST205", "PGRST106"]);
 export interface PasskeyRead { passkeys: StoredPasskey[]; available: boolean }
 
 export async function listPasskeys(email: string): Promise<PasskeyRead> {
-  const { data, error } = await db().from("wa_user_passkeys").select("*")
+  const { data, error } = await serviceDb().from("wa_user_passkeys").select("*")
     .eq("email", email.trim().toLowerCase()).order("created_at", { ascending: true });
   if (error) {
     if (TABLE_MISSING.has(error.code)) return { passkeys: [], available: false };
@@ -65,7 +65,7 @@ export async function listPasskeys(email: string): Promise<PasskeyRead> {
 // round trip. A missing table just means nobody has one yet.
 export async function passkeyCounts(): Promise<Map<string, number>> {
   try {
-    const { data, error } = await db().from("wa_user_passkeys").select("email");
+    const { data, error } = await serviceDb().from("wa_user_passkeys").select("email");
     if (error) throw error;
     const counts = new Map<string, number>();
     for (const r of (data ?? []) as { email: string }[]) {
@@ -79,7 +79,7 @@ export async function passkeyCounts(): Promise<Map<string, number>> {
 }
 
 export async function findByCredentialId(credentialId: string): Promise<StoredPasskey | null> {
-  const { data, error } = await db().from("wa_user_passkeys").select("*")
+  const { data, error } = await serviceDb().from("wa_user_passkeys").select("*")
     .eq("credential_id", credentialId).maybeSingle();
   if (error) {
     if (TABLE_MISSING.has(error.code)) return null;
@@ -92,7 +92,7 @@ export async function savePasskey(p: {
   email: string; credentialId: string; publicKey: string; counter: number;
   transports: string[]; deviceName: string; backedUp: boolean;
 }): Promise<void> {
-  const { error } = await db().from("wa_user_passkeys").insert({
+  const { error } = await serviceDb().from("wa_user_passkeys").insert({
     email: p.email.trim().toLowerCase(),
     credential_id: p.credentialId,
     public_key: p.publicKey,
@@ -105,14 +105,14 @@ export async function savePasskey(p: {
 }
 
 export async function touchPasskey(credentialId: string, counter: number): Promise<void> {
-  await db().from("wa_user_passkeys")
+  await serviceDb().from("wa_user_passkeys")
     .update({ counter, last_used_at: new Date().toISOString() })
     .eq("credential_id", credentialId);
 }
 
 export async function deletePasskey(email: string, id: string): Promise<void> {
   // Scoped to the owner's email so one person cannot delete another's key by id.
-  const { error } = await db().from("wa_user_passkeys").delete()
+  const { error } = await serviceDb().from("wa_user_passkeys").delete()
     .eq("id", id).eq("email", email.trim().toLowerCase());
   if (error) throw new Error(error.message);
 }

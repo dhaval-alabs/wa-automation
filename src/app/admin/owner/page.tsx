@@ -15,7 +15,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { Loader2, RefreshCw, AlertTriangle, CircleCheck, CircleDashed, HelpCircle, CreditCard } from "lucide-react";
-import { rupees } from "@/lib/ownerplans";
+import { rupees } from "@/lib/money";
 
 type Limit = { used: number; limit: number | null; exceeded: boolean; pctUsed: number | null };
 type Tenant = {

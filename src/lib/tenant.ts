@@ -48,13 +48,15 @@ export interface Tenant {
 // caller is the owner's own view, and an empty list there would read as "you
 // have no customers" — a far worse answer than an error.
 export async function listTenants(): Promise<Tenant[]> {
-  const { db } = await import("./supabase");
+  const { serviceDb } = await import("./supabase");
   // select("*") rather than named columns, deliberately. Naming a column that
   // 0084 has not created yet throws, and this is the only read behind the whole
   // owner board — it would go blank on a deployment that is one migration
   // behind. A wildcard returns whatever exists and the mapping below fills the
   // rest with null, which is also the honest answer for "no plan".
-  const { data, error } = await db()
+  // serviceDb, not db(): the register is platform-level and a tenant-confined
+  // client must not be able to enumerate the other businesses on the platform.
+  const { data, error } = await serviceDb()
     .from("tenants").select("*")
     .order("created_at", { ascending: true });
   if (error) throw new Error(`tenant register unavailable: ${error.message}`);

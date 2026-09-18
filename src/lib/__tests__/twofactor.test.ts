@@ -33,7 +33,11 @@ vi.mock("../supabase", () => {
     };
     return b;
   };
-  return { db: () => ({ from: () => builder() }) };
+  // Both accessors return the same fake. wa_user_2fa is platform-level, so the
+  // code under test uses serviceDb(); db() is kept so the mock stays valid if a
+  // tenant-scoped read is added here later.
+  const fake = () => ({ from: () => builder() });
+  return { db: fake, serviceDb: fake };
 });
 
 const { beginEnrolment, confirmEnrolment, verifySecondFactor, twoFactorStatus, resetTwoFactor, encryptSecret, decryptSecret, generateBackupCodes, normaliseBackupCode } = await import("../twofactor");

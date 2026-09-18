@@ -1,4 +1,4 @@
-import { db } from "./supabase";
+import { db, serviceDb } from "./supabase";
 import { pageAll } from "./pagedselect";
 import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
@@ -1222,7 +1222,7 @@ export async function sendLogged(metaId: string): Promise<boolean> {
 // true (process) if the dedup table is missing, so an unapplied migration never
 // drops live messages.
 export async function claimWebhookEvent(key: string): Promise<boolean> {
-  const { error } = await db().from("wa_webhook_dedup").insert({ key });
+  const { error } = await serviceDb().from("wa_webhook_dedup").insert({ key });
   if (!error) return true;
   if (error.code === "23505") return false;   // already claimed (unique violation)
   return true;                                 // table missing / other → don't drop
@@ -1235,12 +1235,12 @@ export async function pruneEphemeral(): Promise<{ dedup: number; loginAttempts: 
   const out = { dedup: 0, loginAttempts: 0 };
   try {
     const cutoff = new Date(Date.now() - 48 * 3600_000).toISOString();
-    const { data } = await db().from("wa_webhook_dedup").delete().lt("created_at", cutoff).select("key");
+    const { data } = await serviceDb().from("wa_webhook_dedup").delete().lt("created_at", cutoff).select("key");
     out.dedup = data?.length ?? 0;
   } catch { /* table missing */ }
   try {
     const cutoff = new Date(Date.now() - 24 * 3600_000).toISOString();
-    const { data } = await db().from("wa_login_attempts").delete().lt("created_at", cutoff).select("id");
+    const { data } = await serviceDb().from("wa_login_attempts").delete().lt("created_at", cutoff).select("id");
     out.loginAttempts = data?.length ?? 0;
   } catch { /* table missing */ }
   return out;

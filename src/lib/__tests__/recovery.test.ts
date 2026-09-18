@@ -47,7 +47,11 @@ vi.mock("../supabase", () => {
     };
     return b;
   };
-  return { db: () => ({ from: (t: string) => builder(t) }) };
+  // Both accessors return the same fake: wa_user_recovery is platform-level and
+  // reached through serviceDb(), while wa_users is tenant-scoped and reached
+  // through db().
+  const fake = () => ({ from: (t: string) => builder(t) });
+  return { db: fake, serviceDb: fake };
 });
 
 const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone, claimForAccount, resolveAccount } = await import("../recovery");

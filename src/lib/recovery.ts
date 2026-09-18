@@ -16,7 +16,7 @@
 // to the portal — and a WhatsApp number is precisely what was taken from this
 // business on 14 Sep.
 
-import { db } from "./supabase";
+import { db, serviceDb } from "./supabase";
 import { hashPassword } from "./team";
 import { issueOtp, verifyOtp } from "./otp";
 
@@ -57,7 +57,7 @@ export function maskPhone(phone: string): string {
 }
 
 async function readRow(email: string): Promise<{ row: Row | null; available: boolean }> {
-  const { data, error } = await db().from("wa_user_recovery").select("*").eq("email", key(email)).maybeSingle();
+  const { data, error } = await serviceDb().from("wa_user_recovery").select("*").eq("email", key(email)).maybeSingle();
   if (error) {
     if (TABLE_MISSING.has(error.code)) return { row: null, available: false };
     throw new Error(`recovery lookup failed: ${error.message}`);
@@ -71,7 +71,7 @@ async function readByPhone(rawPhone: string): Promise<Row | null> {
   // Only rows that could actually receive a code are candidates — a self-claimed
   // unverified number must not be able to identify an account, or a number
   // nobody has proved could decide whose password gets reset.
-  const { data, error } = await db().from("wa_user_recovery").select("*");
+  const { data, error } = await serviceDb().from("wa_user_recovery").select("*");
   if (error) {
     if (TABLE_MISSING.has(error.code)) return null;
     throw new Error(`recovery lookup failed: ${error.message}`);
@@ -115,7 +115,7 @@ export async function resolveAccount(identifier: string): Promise<string | null>
  *  which number is registered against whom without reading it out of the DB. */
 export async function recoveryDirectory(): Promise<Map<string, { phone: string; verified: boolean; usable: boolean }>> {
   try {
-    const { data, error } = await db().from("wa_user_recovery").select("email, phone, verified_at, set_by");
+    const { data, error } = await serviceDb().from("wa_user_recovery").select("email, phone, verified_at, set_by");
     if (error) throw error;
     return new Map((data ?? []).map((r: Row) => [r.email, {
       phone: maskPhone(r.phone),
@@ -170,7 +170,7 @@ export async function startVerification(email: string, rawPhone: string): Promis
   if (!row) {
     // Written unverified FIRST, so the row the code will be checked against
     // already exists and a delivered code can never be orphaned.
-    const { error } = await db().from("wa_user_recovery").upsert({
+    const { error } = await serviceDb().from("wa_user_recovery").upsert({
       email: key(email), phone, verified_at: null, set_by: "self", updated_at: new Date().toISOString(),
     }, { onConflict: "email" });
     if (error) return { ok: false, error: error.message, status: 500 };
@@ -194,7 +194,7 @@ export async function claimForAccount(email: string, rawPhone: string): Promise<
   if (!available) throw new Error("Recovery is not set up yet — apply migration 0081_recovery_phone.sql");
   // Never silently overwrite a number that has already been proved.
   if (row?.verified_at) return;
-  const { error } = await db().from("wa_user_recovery").upsert({
+  const { error } = await serviceDb().from("wa_user_recovery").upsert({
     email: key(email), phone, verified_at: null, set_by: "admin", updated_at: new Date().toISOString(),
   }, { onConflict: "email" });
   if (error) throw new Error(error.message);
@@ -212,11 +212,11 @@ export async function confirmVerification(email: string, code: string): Promise<
   // resolveAccount would then have to guess which. Refused here, where there is
   // still a person to tell.
   const tail = digitsOnly(row.phone).slice(-10);
-  const others = await db().from("wa_user_recovery").select("email, phone").not("verified_at", "is", null);
+  const others = await serviceDb().from("wa_user_recovery").select("email, phone").not("verified_at", "is", null);
   const clash = ((others.data ?? []) as Row[]).some(r => r.email !== key(email) && digitsOnly(r.phone).slice(-10) === tail);
   if (clash) throw new Error("That number is already the recovery number for another account.");
 
-  const { error } = await db().from("wa_user_recovery")
+  const { error } = await serviceDb().from("wa_user_recovery")
     .update({ verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
     .eq("email", key(email));
   if (error) throw new Error(error.message);
@@ -224,7 +224,7 @@ export async function confirmVerification(email: string, code: string): Promise<
 }
 
 export async function forgetRecovery(email: string): Promise<void> {
-  const { error } = await db().from("wa_user_recovery").delete().eq("email", key(email));
+  const { error } = await serviceDb().from("wa_user_recovery").delete().eq("email", key(email));
   if (error) throw new Error(error.message);
 }
 
@@ -300,7 +300,7 @@ export async function resetPassword(identifier: string, code: string, newPasswor
   // it, which is exactly what the enrolment flow asks for — so it stops being
   // provisional here rather than staying usable-but-unproved forever.
   if (!row.verified_at) {
-    await db().from("wa_user_recovery")
+    await serviceDb().from("wa_user_recovery")
       .update({ verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
       .eq("email", key(email));
   }

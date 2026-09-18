@@ -5,7 +5,8 @@
 // and says so in its name or its type, because a mixed-unit money helper is how
 // a factor of 100 reaches an invoice.
 
-import { db } from "./supabase";
+import { serviceDb } from "./supabase";
+export { rupees } from "./money";
 
 export const GST_PCT = 18;
 
@@ -70,7 +71,7 @@ export interface PlanRead { plans: Plan[]; available: boolean }
 // and means "no plans"; any other error is an incident and must not be reported
 // as an empty catalogue, because that is indistinguishable from a real answer.
 export async function listPlans(): Promise<PlanRead> {
-  const { data, error } = await db().from("wa_plans").select("*").order("sort", { ascending: true });
+  const { data, error } = await serviceDb().from("wa_plans").select("*").order("sort", { ascending: true });
   if (error) {
     if (TABLE_MISSING.has(error.code)) return { plans: [], available: false };
     throw new Error(`plan catalogue unavailable: ${error.message}`);
@@ -133,13 +134,3 @@ export function monthlyCharge(plan: Plan | null, seats: number): Charge {
   };
 }
 
-// Paise to a rupee string. The ONLY place a divide-by-100 happens.
-export function rupees(paise: number | null): string {
-  if (paise === null) return "—";
-  const neg = paise < 0;
-  const abs = Math.abs(paise);
-  const whole = Math.floor(abs / 100);
-  const pence = abs % 100;
-  const grouped = whole.toLocaleString("en-IN");
-  return `${neg ? "-" : ""}₹${grouped}${pence ? `.${String(pence).padStart(2, "0")}` : ""}`;
-}

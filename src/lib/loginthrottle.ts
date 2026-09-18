@@ -3,7 +3,7 @@
 // applied) so a missing migration never bricks login — but once applied it
 // locks a key after MAX_FAILS failures within WINDOW_MIN.
 
-import { db } from "./supabase";
+import { db, serviceDb } from "./supabase";
 
 const MAX_FAILS = 5;
 const WINDOW_MIN = 15;   // count failures within this window
@@ -20,7 +20,10 @@ export function loginKey(req: Request, username: string): string {
 export async function loginThrottle(key: string): Promise<{ allowed: boolean; retryAfterSec?: number }> {
   try {
     const since = new Date(Date.now() - WINDOW_MIN * 60_000).toISOString();
-    const { data, error } = await db()
+    // serviceDb, not db(): wa_login_attempts is platform-level with RLS on and
+    // no policy, so a tenant-confined client would read zero attempts and the
+    // brute-force throttle would silently stop working.
+    const { data, error } = await serviceDb()
       .from("wa_login_attempts")
       .select("created_at")
       .eq("key", key)
@@ -40,9 +43,9 @@ export async function loginThrottle(key: string): Promise<{ allowed: boolean; re
 }
 
 export async function recordLoginFailure(key: string): Promise<void> {
-  try { await db().from("wa_login_attempts").insert({ key }); } catch { /* best-effort */ }
+  try { await serviceDb().from("wa_login_attempts").insert({ key }); } catch { /* best-effort */ }
 }
 
 export async function clearLoginFailures(key: string): Promise<void> {
-  try { await db().from("wa_login_attempts").delete().eq("key", key); } catch { /* best-effort */ }
+  try { await serviceDb().from("wa_login_attempts").delete().eq("key", key); } catch { /* best-effort */ }
 }

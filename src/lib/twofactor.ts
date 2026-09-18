@@ -18,7 +18,7 @@
 // quietly downgrade the second factor.
 
 import { createCipheriv, createDecipheriv, randomBytes, randomInt } from "crypto";
-import { db } from "./supabase";
+import { serviceDb } from "./supabase";
 import { hashPassword, verifyPassword } from "./team";
 import { deriveKey, TOTP_ENC_KEY_INFO } from "./keys";
 import { generateSecret, provisioningUri, verifyTotp } from "./totp";
@@ -70,7 +70,7 @@ interface Row {
 const TABLE_MISSING = new Set(["42P01", "PGRST205", "PGRST106"]);
 
 async function readRow(email: string): Promise<{ row: Row | null; available: boolean }> {
-  const { data, error } = await db().from("wa_user_2fa").select("*").eq("email", key(email)).maybeSingle();
+  const { data, error } = await serviceDb().from("wa_user_2fa").select("*").eq("email", key(email)).maybeSingle();
   if (error) {
     if (TABLE_MISSING.has(error.code)) return { row: null, available: false };
     throw new Error(`two-factor lookup failed: ${error.message}`);
@@ -109,7 +109,7 @@ export async function beginEnrolment(email: string, accountLabel = email): Promi
   if (row?.confirmed_at) throw new Error("This account already has two-factor authentication set up");
 
   const secret = generateSecret();
-  const { error } = await db().from("wa_user_2fa").upsert({
+  const { error } = await serviceDb().from("wa_user_2fa").upsert({
     email: e,
     secret: encryptSecret(secret),
     confirmed_at: null,
@@ -137,7 +137,7 @@ export async function confirmEnrolment(email: string, code: string): Promise<{ o
   if (!check.ok) return { ok: false };
 
   const backupCodes = generateBackupCodes();
-  const { error } = await db().from("wa_user_2fa").update({
+  const { error } = await serviceDb().from("wa_user_2fa").update({
     confirmed_at: new Date().toISOString(),
     backup_codes: backupCodes.map(c => hashPassword(normaliseBackupCode(c))),
     last_step: check.step,
@@ -161,7 +161,7 @@ export async function verifySecondFactor(email: string, code: string): Promise<S
 
   const totp = verifyTotp(decryptSecret(row.secret), code, { minStep: row.last_step });
   if (totp.ok) {
-    await db().from("wa_user_2fa").update({ last_step: totp.step, updated_at: new Date().toISOString() }).eq("email", e);
+    await serviceDb().from("wa_user_2fa").update({ last_step: totp.step, updated_at: new Date().toISOString() }).eq("email", e);
     return "ok";
   }
 
@@ -170,7 +170,7 @@ export async function verifySecondFactor(email: string, code: string): Promise<S
   const hit = stored.findIndex(h => verifyPassword(candidate, h));
   if (hit >= 0) {
     const remaining = stored.filter((_, i) => i !== hit);
-    await db().from("wa_user_2fa").update({ backup_codes: remaining, updated_at: new Date().toISOString() }).eq("email", e);
+    await serviceDb().from("wa_user_2fa").update({ backup_codes: remaining, updated_at: new Date().toISOString() }).eq("email", e);
     return "ok-backup";
   }
   return "bad";
@@ -178,14 +178,14 @@ export async function verifySecondFactor(email: string, code: string): Promise<S
 
 /** Clears enrolment so the account re-enrols at its next login (lost phone). */
 export async function resetTwoFactor(email: string): Promise<void> {
-  const { error } = await db().from("wa_user_2fa").delete().eq("email", key(email));
+  const { error } = await serviceDb().from("wa_user_2fa").delete().eq("email", key(email));
   if (error) throw new Error(error.message);
 }
 
 /** Which accounts are actually covered — the answer to "is everyone on 2FA yet?". */
 export async function enrolledEmails(): Promise<Set<string>> {
   try {
-    const { data, error } = await db().from("wa_user_2fa").select("email, confirmed_at");
+    const { data, error } = await serviceDb().from("wa_user_2fa").select("email, confirmed_at");
     if (error) throw error;
     return new Set((data ?? []).filter((r: { confirmed_at: string | null }) => r.confirmed_at).map((r: { email: string }) => r.email));
   } catch {
