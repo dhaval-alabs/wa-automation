@@ -10,6 +10,7 @@
 // card says so. Failures are also always visible in the card and cron logs.
 
 import { getSetting, setSetting } from "./store";
+import { COMPANY_TENANT_ID } from "./tenant";
 import { listChannels } from "./channels";
 import { crmSyncStats, lsqHealthCheck, lsqConfigured, lsqPaused } from "./leadsquared";
 import { sendText, getBusinessProfile } from "./whatsapp";
@@ -23,12 +24,28 @@ export interface HealthCheck {
   ok: boolean;
   warn?: boolean;         // ok but degraded (YELLOW quality, quiet inbound, backlog)
   detail: string;
+  // Which business this check is about (0083). Every number-level check comes
+  // from a channel, and a channel knows its tenant, so this is a value already
+  // in hand rather than a new lookup. Platform-level checks carry the company,
+  // which is the business that operates Mindbird.
+  tenantId: string;
 }
+
+// What an individual check produces. It deliberately has no tenantId: a check
+// interrogates a phone number or a WABA and has no idea which business owns it.
+// runHealthChecks knows, because it started from the channel, and tags the
+// result. Keeping that out of the check signatures means five functions do not
+// each carry a parameter they would only pass straight through.
+type UntaggedCheck = Omit<HealthCheck, "tenantId">;
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 const ago = (iso: string) => Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
 
-async function checkNumber(name: string, phoneId: string, token: string): Promise<HealthCheck> {
+// Does this scope include the platform's own infrastructure? True for an
+// owner-wide call (no tenant) and for the company, which operates Mindbird.
+const platformInScope = (tenantId?: string) => !tenantId || tenantId === COMPANY_TENANT_ID;
+
+async function checkNumber(name: string, phoneId: string, token: string): Promise<UntaggedCheck> {
   const key = `token:${phoneId}`, label = `${name} — Meta token & number`;
   try {
     const res = await fetch(`${GRAPH}/${phoneId}?fields=status,quality_rating`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
@@ -87,10 +104,10 @@ export function auditSubscribedApps(apps: SubApp[], ourAppId: string | null | un
   return { foreign, overrides };
 }
 
-async function checkSubscription(name: string, wabaId: string, token: string, appId?: string | null): Promise<HealthCheck[]> {
+async function checkSubscription(name: string, wabaId: string, token: string, appId?: string | null): Promise<UntaggedCheck[]> {
   const subKey = `webhook:${wabaId}`, subLabel = `${name} — webhook subscription`;
   const appsKey = `wabaapps:${wabaId}`, appsLabel = `${name} — WABA app access`;
-  const both = (detail: string): HealthCheck[] => [
+  const both = (detail: string): UntaggedCheck[] => [
     { key: subKey, label: subLabel, ok: false, detail },
     { key: appsKey, label: appsLabel, ok: false, detail },
   ];
@@ -131,7 +148,7 @@ async function checkSubscription(name: string, wabaId: string, token: string, ap
 // convincing if it looks like whoever the phish claims to be. The portal read
 // the profile only when somebody opened the Profile screen, so the change could
 // have sat there indefinitely. See profileguard.ts for the baseline rules.
-async function checkProfile(name: string, phoneId: string, token: string, wabaId: string): Promise<HealthCheck> {
+async function checkProfile(name: string, phoneId: string, token: string, wabaId: string): Promise<UntaggedCheck> {
   const key = `profile:${phoneId}`, label = `${name} — business profile`;
   const r = await getBusinessProfile({ token, phoneId, wabaId });
   if (r.error) return { key, label, ok: true, warn: true, detail: `could not read profile: ${r.error}` };
@@ -148,7 +165,7 @@ async function checkProfile(name: string, phoneId: string, token: string, wabaId
 // counted 5,449 sends on +91 95552 19007 while the portal had made 340 — the
 // traffic existed only in Meta's counter, because it never touched our code.
 // See sendgap.ts for how the thresholds were measured.
-async function checkSendGap(name: string, channelId: string, wabaId: string, token: string): Promise<HealthCheck> {
+async function checkSendGap(name: string, channelId: string, wabaId: string, token: string): Promise<UntaggedCheck> {
   const key = `sendgap:${wabaId}`, label = `${name} — unexplained sends`;
   if (!channelId) return { key, label, ok: true, warn: true, detail: "no channel row — cannot account for this number's sends" };
   try {
@@ -176,7 +193,7 @@ async function checkSendGap(name: string, channelId: string, wabaId: string, tok
 // The earliest signal there is for the 14 Sep attack: templates have to be
 // created and approved BEFORE the blast, so this fires while the number is
 // still healthy. See templateguard.ts.
-async function checkTemplates(name: string, wabaId: string, token: string): Promise<HealthCheck> {
+async function checkTemplates(name: string, wabaId: string, token: string): Promise<UntaggedCheck> {
   const key = `templates:${wabaId}`, label = `${name} — message templates`;
   try {
     const res = await fetch(`${GRAPH}/${wabaId}/message_templates?fields=name&limit=500`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
@@ -197,55 +214,89 @@ async function checkTemplates(name: string, wabaId: string, token: string): Prom
   }
 }
 
-export async function runHealthChecks(): Promise<HealthCheck[]> {
+/**
+ * Liveness checks, optionally narrowed to one business.
+ *
+ * `tenantId` given — only that tenant's numbers. This is what the Settings card
+ * passes, so an admin sees their own numbers and no one else's.
+ *
+ * `tenantId` omitted — every number on the platform, for the owner's
+ * cross-tenant board. Only isPlatformOwner() callers may omit it.
+ */
+export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]> {
   const checks: HealthCheck[] = [];
 
   // Every active WhatsApp number (channel rows), plus the env primary when no
   // channel row covers it. Distinct WABAs are subscription-checked once.
-  const channels = (await listChannels()).filter(c => c.kind === "whatsapp" && c.active);
+  const all = (await listChannels()).filter(c => c.kind === "whatsapp" && c.active);
+  const channels = tenantId ? all.filter(c => c.tenantId === tenantId) : all;
   const envPhoneId = process.env.META_WA_PHONE_NUMBER_ID ?? "";
-  const targets = channels.map(c => ({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: c.token, appId: c.appId ?? process.env.META_WA_APP_ID }));
-  if (envPhoneId && !channels.some(c => c.phoneId === envPhoneId)) {
-    targets.push({ id: "", name: "Primary (env)", phoneId: envPhoneId, wabaId: process.env.META_WA_WABA_ID ?? "", token: process.env.META_WA_ACCESS_TOKEN ?? "", appId: process.env.META_WA_APP_ID });
+  const targets = channels.map(c => ({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: c.token, appId: c.appId ?? process.env.META_WA_APP_ID, tenantId: c.tenantId }));
+  // Tested against ALL channels, not the filtered set: "is this number already
+  // covered by a channel row" is a fact about the database, not about who is
+  // asking. Testing the filtered set would re-add the env target whenever the
+  // channel covering it belonged to somebody else.
+  //
+  // The env number is the company's own primary line, so it only appears when
+  // the company is in scope.
+  if (envPhoneId && !all.some(c => c.phoneId === envPhoneId) && platformInScope(tenantId)) {
+    targets.push({ id: "", name: "Primary (env)", phoneId: envPhoneId, wabaId: process.env.META_WA_WABA_ID ?? "", token: process.env.META_WA_ACCESS_TOKEN ?? "", appId: process.env.META_WA_APP_ID, tenantId: COMPANY_TENANT_ID });
   }
   // Run the Graph checks in PARALLEL — serial 8s timeouts across several
   // numbers would blow the admin route's budget exactly when Meta is down.
   const seenWaba = new Set<string>();
   const jobs: Promise<HealthCheck | HealthCheck[]>[] = [];
+  // Tagged here rather than threaded through all five check functions: the
+  // tenant is a property of the TARGET, and every check already derives from
+  // one, so five extra parameters would add no information.
+  const tag = (t: string, p: Promise<UntaggedCheck | UntaggedCheck[]>): Promise<HealthCheck | HealthCheck[]> =>
+    p.then(r => (Array.isArray(r) ? r.map(c => ({ ...c, tenantId: t })) : { ...r, tenantId: t }));
   for (const t of targets) {
     if (!t.phoneId || !t.token) continue;
-    jobs.push(checkNumber(t.name, t.phoneId, t.token));
-    jobs.push(checkProfile(t.name, t.phoneId, t.token, t.wabaId));
+    jobs.push(tag(t.tenantId, checkNumber(t.name, t.phoneId, t.token)));
+    jobs.push(tag(t.tenantId, checkProfile(t.name, t.phoneId, t.token, t.wabaId)));
     if (t.wabaId && !seenWaba.has(t.wabaId)) {
       seenWaba.add(t.wabaId);
-      jobs.push(checkSubscription(t.name, t.wabaId, t.token, t.appId));
-      jobs.push(checkSendGap(t.name, t.id, t.wabaId, t.token));
-      jobs.push(checkTemplates(t.name, t.wabaId, t.token));
+      jobs.push(tag(t.tenantId, checkSubscription(t.name, t.wabaId, t.token, t.appId)));
+      jobs.push(tag(t.tenantId, checkSendGap(t.name, t.id, t.wabaId, t.token)));
+      jobs.push(tag(t.tenantId, checkTemplates(t.name, t.wabaId, t.token)));
     }
   }
   checks.push(...(await Promise.all(jobs)).flat());
+
+  // ── Platform-level checks ───────────────────────────────────────────────────
+  //
+  // Cron, inbound freshness, LeadSquared and the CRM queue are facts about the
+  // deployment, not about any one business. They belong to the company, because
+  // the company is the business that operates Mindbird — its cron, its LSQ
+  // keys, its queue.
+  //
+  // So they appear for an owner-scoped call and for the company's own admins,
+  // and NOT for a customer, to whom "cron is stale" is both meaningless and a
+  // disclosure of platform internals they cannot act on.
+  if (!platformInScope(tenantId)) return checks;
 
   // Cron liveness — process-queue stamps this every tick (per-minute Vercel
   // cron + the */5 GitHub pinger). Stale >10 min = nothing is draining
   // (campaigns, sequences, follow-ups, flow reminders, CRM sync all stopped).
   const tick = await getSetting<string>("cron_last_tick", "");
   checks.push(!tick
-    ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: "no tick recorded yet — cron never ran on this deployment" }
-    : { key: "cron", label: "Cron (queues & follow-ups)", ok: ago(tick) <= 10, detail: `route invoked ${ago(tick)} min ago (heartbeat — individual drains can still error; see cron logs)` });
+    ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: "no tick recorded yet — cron never ran on this deployment", tenantId: COMPANY_TENANT_ID }
+    : { key: "cron", label: "Cron (queues & follow-ups)", ok: ago(tick) <= 10, detail: `route invoked ${ago(tick)} min ago (heartbeat — individual drains can still error; see cron logs)`, tenantId: COMPANY_TENANT_ID });
 
   // Inbound freshness — informational (traffic-dependent): quiet ≥24h on a
   // line that normally hums is suspicious, but never alert-worthy on its own.
   const inbound = await getSetting<string>("webhook_last_inbound", "");
   checks.push(!inbound
-    ? { key: "inbound", label: "Inbound webhooks", ok: true, warn: true, detail: "no inbound recorded yet (heartbeat starts after the next deploy + first message)" }
-    : { key: "inbound", label: "Inbound webhooks", ok: true, warn: ago(inbound) > 24 * 60, detail: `last inbound message ${ago(inbound) < 120 ? `${ago(inbound)} min` : `${Math.round(ago(inbound) / 60)} h`} ago` });
+    ? { key: "inbound", label: "Inbound webhooks", ok: true, warn: true, detail: "no inbound recorded yet (heartbeat starts after the next deploy + first message)", tenantId: COMPANY_TENANT_ID }
+    : { key: "inbound", label: "Inbound webhooks", ok: true, warn: ago(inbound) > 24 * 60, detail: `last inbound message ${ago(inbound) < 120 ? `${ago(inbound)} min` : `${Math.round(ago(inbound) / 60)} h`} ago`, tenantId: COMPANY_TENANT_ID });
 
   // LeadSquared connectivity — a live authenticated read. Catches a dead or
   // mis-escaped key (the \$ footgun) within the hour, with a WhatsApp alert,
   // instead of surfacing as days of silently missing CRM leads (18–20 Jul).
   if (lsqConfigured()) {
     const lsq = await lsqHealthCheck();
-    checks.push({ key: "lsq", label: "LeadSquared API", ok: lsq.ok, detail: lsq.detail });
+    checks.push({ key: "lsq", label: "LeadSquared API", ok: lsq.ok, detail: lsq.detail, tenantId: COMPANY_TENANT_ID });
   }
 
   // CRM sync backlog — dead rows are permanently lost timeline pushes.
@@ -255,7 +306,7 @@ export async function runHealthChecks(): Promise<HealthCheck[]> {
   // worse, train them to ignore this check.
   const paused = await lsqPaused();
   checks.push({
-    key: "crmsync", label: "LeadSquared sync queue",
+    key: "crmsync", label: "LeadSquared sync queue", tenantId: COMPANY_TENANT_ID,
     ok: (crm.dead === 0 && !crm.broken) || paused,
     warn: paused || crm.pending > 200,
     detail: crm.broken
@@ -277,6 +328,11 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
   if (last && Date.now() - new Date(last).getTime() < 55 * 60_000) return { checked: false, alerts: 0, failing: 0 };
   await setSetting("health_last_check", new Date().toISOString());
 
+  // Unscoped ON PURPOSE — every tenant's numbers. This runs from the cron, not
+  // from a request, so there is no caller whose tenant it could belong to, and
+  // the platform operator is exactly who should hear that any customer's token
+  // has died. Alerts still go to the single configured alert phone; per-tenant
+  // alert routing is a later slice.
   const checks = await runHealthChecks();
   const state = await getSetting<Record<string, { failing: boolean; lastAlertAt?: string }>>("health_alert_state", {});
   const alertPhone = ((await getSetting<string>("alert_phone", "")) || "").replace(/\D/g, "");

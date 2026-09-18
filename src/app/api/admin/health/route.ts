@@ -12,7 +12,13 @@ export const dynamic = "force-dynamic";
 // the alert-phone setting for the Settings → System health card.
 export async function GET() {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  const [checks, alertPhone] = await Promise.all([runHealthChecks(), getSetting<string>("alert_phone", "")]);
+  // Scoped to the caller's own business. Today that is Analytix Labs and the
+  // answer is identical to the unscoped one, so this card does not change. Once
+  // Mindbird has customers, each admin sees their own numbers without this
+  // screen being touched again — and, crucially, never sees anyone else's.
+  const user = await currentUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const [checks, alertPhone] = await Promise.all([runHealthChecks(user.tenantId), getSetting<string>("alert_phone", "")]);
   return NextResponse.json({ checks, alertPhone, checkedAt: new Date().toISOString() });
 }
 
