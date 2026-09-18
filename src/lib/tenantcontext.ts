@@ -32,7 +32,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { tenantDb } from "./tenantdb";
+import { tenantDb, tenantDbAvailable } from "./tenantdb";
 import { setTenantClientResolver } from "./supabase";
 
 interface Ctx { tenantId: string; client: SupabaseClient }
@@ -81,6 +81,35 @@ export function currentTenantId(): string | null {
  */
 export function runUnscoped<T>(fn: () => T): T {
   return als.exit(fn);
+}
+
+/**
+ * Is database-enforced tenant isolation switched on?
+ *
+ * Requires BOTH the signing secret and an explicit MINDBIRD_TENANT_DB=on.
+ *
+ * The flag exists so that adding the secret does not, by itself, change how
+ * requests behave. Without it, pasting SUPABASE_JWT_SECRET into Vercel would
+ * silently move every webhook onto a confined client on the next request, with
+ * no deploy and nothing in the commit history to point at — and if anything were
+ * wrong, the symptom would be dropped inbound messages. Two deliberate steps,
+ * in whichever order, and neither alone does anything.
+ */
+export function enforcementEnabled(): boolean {
+  return tenantDbAvailable() && (process.env.MINDBIRD_TENANT_DB ?? "").trim().toLowerCase() === "on";
+}
+
+/**
+ * Run `fn` confined to `tenantId` when enforcement is on, and exactly as before
+ * when it is not.
+ *
+ * The fallback is what makes wiring an entry point safe to deploy ahead of the
+ * secret: with the switch off this is a plain function call, so a bug in the
+ * enforcement path cannot drop a customer's message until somebody turns it on.
+ */
+export async function withTenantIfEnabled<T>(tenantId: string | null | undefined, fn: () => Promise<T>): Promise<T> {
+  if (!tenantId || !enforcementEnabled()) return fn();
+  return runAsTenant(tenantId, fn);
 }
 
 // Registered on import, so db() can consult the context without supabase.ts

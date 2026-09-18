@@ -19,6 +19,8 @@ import { transcribeAudio } from "@/lib/voice";
 import { formAnswers, messageText } from "@/lib/wa-message";
 import { uploadAudio, uploadMedia } from "@/lib/supabase";
 import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
+import { withTenantIfEnabled } from "@/lib/tenantcontext";
+import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
 import { lsqAttributes, pushWaActivity, syncLeadProfile, extractPhone } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
@@ -73,7 +75,42 @@ async function rehostMedia(m: Record<string, unknown>, channel?: Channel): Promi
 // mid-conversation and the AI must not talk over them (same takeover rule as
 // CRM sends). LSQ timeline gets it too, so counselor phone replies are visible
 // in the CRM like every other message.
+// ── Tenant scoping for inbound traffic ──────────────────────────────────────
+//
+// A webhook has no session, so nothing tells the database who this work belongs
+// to. The number Meta delivered to does: the channel row carries tenant_id
+// (phase 1), so one lookup here names the tenant for everything downstream.
+//
+// The lookup itself is deliberately UNSCOPED — it runs before any context
+// exists, because you cannot scope the query that decides the scope. It is a
+// bootstrap read, and the only cross-tenant one on this path.
+//
+// The tenant is then carried out of band rather than passed as a parameter:
+// handleInboundScoped reaches roughly 45 write sites across 19 modules, and
+// threading an argument through all of them (and their other callers) would be
+// a far larger and more error-prone change than this wrapper.
+//
+// withTenantIfEnabled is a plain call-through until MINDBIRD_TENANT_DB=on, so
+// this is inert on deploy and cannot drop a customer's message before anybody
+// has chosen to switch enforcement on.
+async function tenantForValue(value: Record<string, unknown>): Promise<string | null> {
+  const phoneNumberId = ((value.metadata as Record<string, unknown>)?.phone_number_id as string) ?? "";
+  if (!phoneNumberId) return null;
+  const channel = await getChannelByPhoneNumberId(phoneNumberId);
+  // No channel row means the env single-number setup, which is the company's own
+  // line. Returning null instead would silently leave this path unscoped.
+  return channel?.tenantId ?? COMPANY_TENANT_ID;
+}
+
+async function handleInbound(value: Record<string, unknown>, m: Record<string, unknown>) {
+  return withTenantIfEnabled(await tenantForValue(value), () => handleInboundScoped(value, m));
+}
+
 async function handleEcho(value: Record<string, unknown>, e: Record<string, unknown>) {
+  return withTenantIfEnabled(await tenantForValue(value), () => handleEchoScoped(value, e));
+}
+
+async function handleEchoScoped(value: Record<string, unknown>, e: Record<string, unknown>) {
   const id = (e.id as string) || "";
   const to = ((e.to as string) || "").replace(/\D/g, "");
   if (!id || !to) return;
@@ -112,7 +149,7 @@ async function handleEcho(value: Record<string, unknown>, e: Record<string, unkn
 let lastInboundBeat = 0;
 
 // Handles one inbound message: dedup, opt-out, persist, trigger AI reply.
-async function handleInbound(value: Record<string, unknown>, m: Record<string, unknown>) {
+async function handleInboundScoped(value: Record<string, unknown>, m: Record<string, unknown>) {
   const id = m.id as string;
   const from = (m.from as string) || "";
   if (!id || !from) return;

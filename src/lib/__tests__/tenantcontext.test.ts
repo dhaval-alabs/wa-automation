@@ -24,7 +24,13 @@ const B = "22222222-2222-2222-2222-222222222222";
 vi.mock("../tenantdb", () => ({
   tenantDb: async (tenantId: string) => ({ __label: `tenant:${tenantId}` }),
   tenantToken: async () => "token",
-  tenantDbAvailable: () => true,
+  // Mirrors the real implementation rather than returning a constant: the
+  // enforcement switch is meant to depend on the secret, and a hardcoded `true`
+  // made the "flag but no secret" test pass for the wrong reason.
+  tenantDbAvailable: () => {
+    const v = process.env.SUPABASE_JWT_SECRET?.trim();
+    return !!v && v.length >= 32;
+  },
   clearTenantDbCache: () => {},
 }));
 vi.mock("@supabase/supabase-js", () => ({
@@ -184,5 +190,61 @@ describe("accessors", () => {
   it("refuse an empty tenant rather than opening a claimless context", async () => {
     const { runAsTenant } = await import("../tenantcontext");
     await expect(runAsTenant("", async () => 1)).rejects.toThrow(/requires a tenant/);
+  });
+});
+
+describe("the enforcement switch", () => {
+  // Deploying the wiring must be inert. Two independent things have to be true
+  // before a webhook moves onto a confined client, so that neither pasting a
+  // secret into Vercel nor merging the wiring changes behaviour on its own.
+  it("is off with the secret but no flag", async () => {
+    delete process.env.MINDBIRD_TENANT_DB;
+    const { enforcementEnabled } = await import("../tenantcontext");
+    expect(enforcementEnabled()).toBe(false);
+  });
+
+  it("is off with the flag but no secret", async () => {
+    delete process.env.SUPABASE_JWT_SECRET;
+    process.env.MINDBIRD_TENANT_DB = "on";
+    const { enforcementEnabled } = await import("../tenantcontext");
+    expect(enforcementEnabled()).toBe(false);
+  });
+
+  it("is on only with both", async () => {
+    process.env.MINDBIRD_TENANT_DB = "on";
+    const { enforcementEnabled } = await import("../tenantcontext");
+    expect(enforcementEnabled()).toBe(true);
+  });
+
+  it("treats anything other than \"on\" as off", async () => {
+    const { enforcementEnabled } = await import("../tenantcontext");
+    for (const v of ["", "off", "true", "1", "ON ", "yes"]) {
+      process.env.MINDBIRD_TENANT_DB = v;
+      // "ON " passes because it is trimmed and lowercased; the rest must not.
+      expect(enforcementEnabled(), JSON.stringify(v)).toBe(v.trim().toLowerCase() === "on");
+    }
+  });
+
+  it("withTenantIfEnabled runs unscoped while the switch is off", async () => {
+    delete process.env.MINDBIRD_TENANT_DB;
+    const { withTenantIfEnabled } = await import("../tenantcontext");
+    const { db } = await import("../supabase");
+    expect(label(await withTenantIfEnabled(A, async () => db()))).toBe("service");
+  });
+
+  it("withTenantIfEnabled confines once the switch is on", async () => {
+    process.env.MINDBIRD_TENANT_DB = "on";
+    const { withTenantIfEnabled } = await import("../tenantcontext");
+    const { db } = await import("../supabase");
+    expect(label(await withTenantIfEnabled(A, async () => db()))).toBe(`tenant:${A}`);
+  });
+
+  it("runs unscoped for a null tenant even when the switch is on", async () => {
+    // A webhook for a number with no channel row and no env match. Better to
+    // behave exactly as today than to throw and drop the message.
+    process.env.MINDBIRD_TENANT_DB = "on";
+    const { withTenantIfEnabled } = await import("../tenantcontext");
+    const { db } = await import("../supabase");
+    expect(label(await withTenantIfEnabled(null, async () => db()))).toBe("service");
   });
 });
