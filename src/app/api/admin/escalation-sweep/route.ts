@@ -3,21 +3,22 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { escalationSweepStatus, setEscalationSweep, drainEscalationSweep } from "@/lib/escalations";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — current config + last run + how many chats would be reset right now.
-export async function GET() {
+export const GET = scoped(async () => {
   try {
     return NextResponse.json(await escalationSweepStatus());
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
 // POST { enabled?, staleAfterDays?, everyDays? }  → save config
 // POST { runNow: true }                            → sweep immediately
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { enabled?: boolean; staleAfterDays?: number; everyDays?: number; runNow?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -39,4 +40,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

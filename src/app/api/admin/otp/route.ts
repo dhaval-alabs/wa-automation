@@ -6,6 +6,7 @@ import { credsFor } from "@/lib/channels";
 import { fetchTemplates, createAuthTemplate } from "@/lib/whatsapp";
 import { otpStatus, setOtpRoutes, OTP_CHANNEL_KEY, OTP_TEMPLATE_LANG, type OtpRoute } from "@/lib/otp";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -35,16 +36,16 @@ async function fullStatus() {
   return { ...st, defaultChannelId: st.channelId, templateStatus, templateErrors };
 }
 
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   return NextResponse.json(await fullStatus());
-}
+});
 
 // POST — one of:
 //   { defaultChannelId: string|null }        set the default OTP number
 //   { routes: [{ area, channelId }] }         replace the area → number map
 //   { createTemplate: true, channelId? }      create the auth template on a number's WABA
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { defaultChannelId?: string | null; routes?: OtpRoute[]; createTemplate?: boolean; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -70,4 +71,4 @@ export async function POST(req: Request) {
   }
 
   return NextResponse.json({ ...(await fullStatus()), ...(createError ? { createError } : {}) });
-}
+});

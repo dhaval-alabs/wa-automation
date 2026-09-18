@@ -3,6 +3,7 @@ import { getSetting, setSetting } from "@/lib/store";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -10,18 +11,18 @@ export interface IgCommentRule { enabled: boolean; keyword: string; message: str
 const DEFAULT_RULE: IgCommentRule = { enabled: false, keyword: "", message: "" };
 
 // GET — the comment-to-DM rule for Instagram.
-export async function GET() {
+export const GET = scoped(async () => {
   try {
     const rule = await getSetting<IgCommentRule>("ig_comment_dm", DEFAULT_RULE);
     return NextResponse.json({ rule: { ...DEFAULT_RULE, ...rule } });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
 // POST — save the comment-to-DM rule. When a comment matches `keyword` (or any
 // comment if blank) and `enabled`, the webhook sends ONE private reply.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: Partial<IgCommentRule>;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -41,4 +42,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

@@ -4,6 +4,7 @@ import { currentUser } from "@/lib/auth";
 import { visibleChannelIds, resolveChannelScope } from "@/lib/teams";
 import { stagesByPhone } from "@/lib/pipeline";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,7 @@ export const dynamic = "force-dynamic";
 // scoped to their own team's numbers (0073), so asking for someone else's
 // number is a 403 rather than a silent fallback to their own — a silent
 // fallback looks like the chats disappeared.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   const url = new URL(req.url);
@@ -36,4 +37,4 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

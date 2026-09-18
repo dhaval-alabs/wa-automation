@@ -3,10 +3,11 @@ import { createSession, liveSessionUser, verifyPendingTicket, SESSION_COOKIE, SE
 import { logActivity } from "@/lib/team";
 import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { verifySecondFactor } from "@/lib/twofactor";
+import { scoped } from "@/lib/routescope";
 
 // Step two of login: a valid pending ticket plus a live authenticator code (or
 // one backup code) exchanges for the real session cookie.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { ticket?: string; code?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -45,4 +46,4 @@ export async function POST(req: Request) {
   const res = NextResponse.json({ success: true, usedBackupCode: result === "ok-backup", user: { email: user.email, name: user.name, role: user.role } });
   res.cookies.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
   return res;
-}
+});

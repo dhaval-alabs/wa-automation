@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { logActivity } from "@/lib/team";
 import { MIN_PASSWORD_LENGTH, resetPassword, resolveAccount } from "@/lib/recovery";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 // way into the portal. Making this endpoint log somebody in would quietly undo
 // both the 2FA and the passkey work: a SIM swap, a stolen handset or a
 // WhatsApp account takeover would become full access.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { identifier?: string; code?: string; password?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -35,4 +36,4 @@ export async function POST(req: Request) {
     success: true,
     message: "Password changed. Sign in with it — you will still be asked for your code or passkey.",
   });
-}
+});

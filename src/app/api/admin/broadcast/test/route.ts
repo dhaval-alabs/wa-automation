@@ -3,12 +3,13 @@ import { requireAdmin, currentUser } from "@/lib/auth";
 import { sendTemplateTest } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // POST { phone, name?, templateName, languageCode?, variables?, headerImageUrl?, channelId? }
 // Sends one template message to any number — no campaign, contact, or queue row.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let body: { phone?: string; name?: string; templateName?: string; languageCode?: string; variables?: string[]; headerImageUrl?: string | null; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -29,4 +30,4 @@ export async function POST(req: Request) {
   if (r.error) return NextResponse.json({ error: r.error }, { status: 502 });
   logActivity(await currentUser(), "broadcast.test", `${body.templateName} → ${phone}`);
   return NextResponse.json({ success: true, id: r.id });
-}
+});

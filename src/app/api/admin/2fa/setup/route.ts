@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 import QRCode from "qrcode";
 import { verifyPendingTicket } from "@/lib/auth";
 import { beginEnrolment } from "@/lib/twofactor";
+import { scoped } from "@/lib/routescope";
 
 // Hands back a fresh secret to put in an authenticator app. Reachable only with
 // an "enrol" ticket — i.e. the password has already been proven in this same
 // sign-in attempt — so nobody can mint a secret for an account they cannot
 // already log into.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { ticket?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -25,4 +26,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Could not start setup" }, { status: 400 });
   }
-}
+});

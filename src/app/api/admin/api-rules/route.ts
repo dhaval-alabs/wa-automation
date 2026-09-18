@@ -3,20 +3,21 @@ import { listRules, saveRule, setRuleActive, deleteRule, type ApiRule } from "@/
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export const GET = scoped(async () => {
   try {
     return NextResponse.json({ rules: await listRules() });
   } catch (err) {
     // Migration 0012 not applied yet — let the UI render with a notice.
     return NextResponse.json({ rules: [], notice: `API rules unavailable: ${errorMessage(err)}` });
   }
-}
+});
 
 // POST — create/update a rule, or toggle with { id, active }.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: Partial<ApiRule> & { name?: string; eventKey?: string; templateName?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
@@ -34,9 +35,9 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
@@ -47,4 +48,4 @@ export async function DELETE(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

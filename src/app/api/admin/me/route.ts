@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { currentUser, isPlatformOwner } from "@/lib/auth";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -13,8 +14,8 @@ export const dynamic = "force-dynamic";
 // Reported rather than inferred client-side from the email: the client does not
 // know which account the deployment treats as the owner, and a second copy of
 // that rule would be a second thing to get wrong.
-export async function GET() {
+export const GET = scoped(async () => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   return NextResponse.json({ user, isOwner: await isPlatformOwner() });
-}
+});

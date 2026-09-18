@@ -3,13 +3,14 @@ import { listChannels } from "@/lib/channels";
 import { fetchFbPosts } from "@/lib/messenger";
 import { requireAdmin } from "@/lib/auth";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — recent Page posts for the rule post-picker. ?channelId=… selects a
 // specific connected Facebook Page; otherwise the first active one. Read-only,
 // so any logged-in team member (not just admin role) can browse it.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Sign in required" }, { status: 403 });
   try {
     const channelId = new URL(req.url).searchParams.get("channelId");
@@ -21,4 +22,4 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ media: [], error: errorMessage(err) });
   }
-}
+});

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { igLoginReady, igLoginMissing, igRedirectUri, igAuthorizeUrl, signState, IG_SCOPES } from "@/lib/iglogin";
 import { popupHtml } from "@/lib/igpopup";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 // admin back to /callback. Building the URL server-side keeps the app id and the
 // scope list out of the client bundle, and means the state can be signed with a
 // server secret.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return fail("Admins only — ask the workspace owner to connect Instagram.");
   const actor = (await currentUser())?.email ?? "";
 
@@ -24,7 +25,7 @@ export async function GET(req: Request) {
   const url = igAuthorizeUrl(redirectUri, signState(actor, Date.now()));
   console.log("[ig-login] start", { actor, redirectUri, scopes: IG_SCOPES });
   return NextResponse.redirect(url, 302);
-}
+});
 
 // The popup has no React around it, so an error has to render as its own page —
 // and hand the message back to the opener, which is where the admin is looking.

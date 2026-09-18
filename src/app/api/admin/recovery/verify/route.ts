@@ -2,10 +2,11 @@ import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { confirmVerification } from "@/lib/recovery";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
   let body: { code?: string };
@@ -18,4 +19,4 @@ export async function POST(req: Request) {
   }
   logActivity(user, "auth.recovery.verified", "verified a recovery number");
   return NextResponse.json({ success: true });
-}
+});

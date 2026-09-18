@@ -3,6 +3,7 @@ import { countContacts, listDocuments, listConversations } from "@/lib/store";
 import { lsqHealthCheck } from "@/lib/leadsquared";
 import { routerEnabled } from "@/lib/router";
 import { faqCount } from "@/lib/router/faq";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +11,7 @@ const isReal = (v: string | undefined) => Boolean(v && v !== "test" && v !== "te
 
 // GET — single source of truth for "is the platform set up?". Drives the
 // Home tab checklist so a new user can see exactly what works and what's left.
-export async function GET() {
+export const GET = scoped(async () => {
   // Light health probes — each independent, none may throw the whole route.
   const [dbOk, kbDocs, convs, lsq] = await Promise.all([
     countContacts().then(n => ({ ok: true, contacts: n })).catch(() => ({ ok: false, contacts: 0 })),
@@ -71,4 +72,4 @@ export async function GET() {
       needsAttention: convs.filter(c => c.status === "escalated").length,
     },
   });
-}
+});

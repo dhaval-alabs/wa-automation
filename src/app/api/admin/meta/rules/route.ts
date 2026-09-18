@@ -3,16 +3,17 @@ import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listAdRules, saveAdRule, deleteAdRule, type AdRule } from "@/lib/adrules";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   return NextResponse.json({ rules: await listAdRules() });
-}
+});
 
 // POST { id?, name, active?, scopeCampaignId?, metric, op, threshold, windowPreset, action }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string; name?: string; active?: boolean; scopeCampaignId?: string | null; metric?: AdRule["metric"]; op?: AdRule["op"]; threshold?: number; windowPreset?: AdRule["windowPreset"]; action?: AdRule["action"] };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -29,13 +30,13 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: `${errorMessage(err)} — is migration 0016_ad_rules.sql applied?` }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   await deleteAdRule(body.id);
   return NextResponse.json({ success: true });
-}
+});

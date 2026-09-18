@@ -1,23 +1,24 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { adPreview, generateAdPreviews, getAdsAccountId, getAdsPageId, type CtwaInput, type AdObjective } from "@/lib/ads";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 // GET ?adId= — Meta-rendered preview of an existing ad (iframe HTML).
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const adId = new URL(req.url).searchParams.get("adId");
   if (!adId) return NextResponse.json({ error: "adId required" }, { status: 400 });
   const r = await adPreview(adId);
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
   return NextResponse.json({ html: r.html });
-}
+});
 
 // POST — live previews rendered by Meta from the in-progress creative, across
 // every placement, without creating an ad. Powers the builder's preview pane.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let body: {
     objective?: AdObjective;
@@ -45,4 +46,4 @@ export async function POST(req: Request) {
   });
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
   return NextResponse.json({ previews: r.previews });
-}
+});

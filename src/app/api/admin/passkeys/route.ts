@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { deletePasskey, listPasskeys } from "@/lib/passkeys";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // Your own passkeys only — this is not an admin view of everyone's.
-export async function GET() {
+export const GET = scoped(async () => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
   const { passkeys, available } = await listPasskeys(user.email);
@@ -17,9 +18,9 @@ export async function GET() {
       createdAt: p.createdAt, lastUsedAt: p.lastUsedAt,
     })),
   });
-}
+});
 
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
   let body: { id?: string };
@@ -31,4 +32,4 @@ export async function DELETE(req: Request) {
   await deletePasskey(user.email, body.id);
   logActivity(user, "auth.passkey.removed", "removed a passkey");
   return NextResponse.json({ success: true });
-}
+});

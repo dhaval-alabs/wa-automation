@@ -4,12 +4,13 @@ import { visibleChannelIds } from "@/lib/teams";
 import { getContactByPhone, updateContactProfile } from "@/lib/store";
 import { db } from "@/lib/supabase";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET ?phone= — the full lead profile: contact, conversation summary, recent
 // messages, campaign/send history with receipts, and tracked-link clicks.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const digits = (new URL(req.url).searchParams.get("phone") ?? "").replace(/\D/g, "");
   if (!digits) return NextResponse.json({ error: "phone required" }, { status: 400 });
@@ -111,10 +112,10 @@ export async function GET(req: Request) {
     campaigns,
     clicks,
   });
-}
+});
 
 // PATCH { phone, name?, email?, tags?, attributes? } — edit the lead in place.
-export async function PATCH(req: Request) {
+export const PATCH = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let body: { phone?: string; name?: string; email?: string | null; tags?: string[]; attributes?: Record<string, string> };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -123,4 +124,4 @@ export async function PATCH(req: Request) {
   await updateContactProfile(digits, { name: body.name, email: body.email, tags: body.tags, attributes: body.attributes });
   logActivity(await currentUser(), "contact.update", digits);
   return NextResponse.json({ success: true });
-}
+});

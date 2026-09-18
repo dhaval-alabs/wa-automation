@@ -5,6 +5,7 @@ import { retrieve } from "@/lib/kb";
 import { matchFaq } from "@/lib/router/faq";
 import { cacheLookup, cacheStore } from "@/lib/router/cache";
 import { routerEnabled } from "@/lib/router";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 // Walks the same path as production: FAQ router → semantic cache → RAG fallback.
 // Body: { question, skipRouter?, agentId? } — skipRouter forces the raw RAG
 // path; agentId tests a specific AI Hub agent persona.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { question?: string; skipRouter?: boolean; agentId?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const question = body.question?.trim();
@@ -57,4 +58,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
-}
+});

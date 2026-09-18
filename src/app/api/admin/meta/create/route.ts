@@ -4,13 +4,14 @@ import { getAdsAccountId, getAdsPageId, createCtwaCampaign, type CtwaInput, type
 import { setFlowTrigger } from "@/lib/adflow";
 import { recordPortalCampaign } from "@/lib/adsmeta";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 // POST — create a full Click-to-WhatsApp campaign (campaign → ad set →
 // creative → ad). Admin-only; created PAUSED unless activate=true.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: {
     name?: string; budget?: number; activate?: boolean; campaignId?: string | null;
@@ -120,4 +121,4 @@ export async function POST(req: Request) {
 
   logActivity(await currentUser(), "ads.create", `${body.name} (${body.activate ? "live" : "paused"})`);
   return NextResponse.json({ success: true, campaignId: r.campaignId, adId: r.adId });
-}
+});

@@ -5,6 +5,7 @@ import { recipientsForAudience } from "@/lib/store";
 import { consentMissing } from "@/lib/audience";
 import { currentUser, requireAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 // Also reports how many of those recipients have NO opt-in on record, so the
 // composer can show the real reach BEFORE sending instead of surprising the
 // sender with skips afterwards.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   const url = new URL(req.url);
   const mode = url.searchParams.get("mode");
   const tag = url.searchParams.get("tag");
@@ -36,9 +37,9 @@ export async function GET(req: Request) {
   } catch {
     return NextResponse.json({ count: 0 });
   }
-}
+});
 
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   // Broadcast is a BASE_MEMBER_TAB — every team role uses this composer — so the
   // bar here is "signed in", same as broadcast/test. It had NO check at all:
   // runBroadcast() used to fire before currentUser() was ever consulted.
@@ -53,4 +54,4 @@ export async function POST(req: Request) {
     if (err instanceof BroadcastError) return NextResponse.json({ success: false, error: err.message }, { status: err.status });
     return NextResponse.json({ success: false, error: "Internal error" }, { status: 500 });
   }
-}
+});

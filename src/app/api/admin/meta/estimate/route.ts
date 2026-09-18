@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { estimateAudience, getAdsAccountId, getAdsPageId, type CtwaInput, type AdObjective } from "@/lib/ads";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 // POST — Meta audience-size estimate for the in-progress targeting. Powers the
 // "Audience definition" panel shown during the audience step of the builder.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let body: {
     objective?: AdObjective;
@@ -37,4 +38,4 @@ export async function POST(req: Request) {
   });
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
   return NextResponse.json({ lower: r.lower, upper: r.upper, ready: r.ready });
-}
+});

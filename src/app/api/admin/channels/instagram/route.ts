@@ -3,6 +3,7 @@ import { saveInstagramChannel, getChannel, subscribeIgToApp, resolveIgAccountId 
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +11,7 @@ const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` 
 
 // POST — create/update an Instagram channel. Leave token blank on edit to keep it.
 // Body: { id?, name, igUserId, pageId?, token?, agentId?, kbTag?, active?, isDefault? }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string; name?: string; igUserId?: string; pageId?: string; token?: string; agentId?: string | null; kbTag?: string | null; active?: boolean; isDefault?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -44,4 +45,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0019_instagram_channel.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
   }
-}
+});

@@ -5,11 +5,12 @@ import { adoptTemplates } from "@/lib/templateguard";
 import { setTemplateMeta, siteUrl, trackingOrigin, type TrackedUrl } from "@/lib/links";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET ?channelId=… — templates live on the WABA, so each channel can differ.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   try {
     const channel = await credsFor(new URL(req.url).searchParams.get("channelId"));
     return NextResponse.json({ templates: await fetchTemplates(channel) });
@@ -19,14 +20,14 @@ export async function GET(req: Request) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ templates: [], notice: `Could not load templates: ${message}` });
   }
-}
+});
 
 // POST — create + submit a template to Meta for approval.
 // Body: { name, language, category, bodyText, footerText?, exampleValues?,
 //         headerType?, headerText?, headerExample?, headerHandle?,   ← media headers
 //         buttons?, carouselCards?,                                   ← CTAs / carousel
 //         clickTracking? }   ← wrap URL buttons in {SITE}/r/<code> tracked links
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   // A template written here can be approved by Meta and then sent, unattended,
   // to any number a broadcast targets — this is not a "member" action. The
   // portal's own tab model (portal-tabs.ts) already hides Templates from every
@@ -97,10 +98,10 @@ export async function POST(req: Request) {
   await adoptTemplates(channel?.wabaId ?? "", [name]).catch(() => undefined);
   logActivity(await currentUser(), "template.create", `${name} (${r.status ?? "PENDING"})`);
   return NextResponse.json({ success: true, id: r.id, status: r.status, clickTracking: trackedUrls.length > 0 });
-}
+});
 
 // DELETE — remove a template by name. Body: { name, channelId? }
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { name?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -109,4 +110,4 @@ export async function DELETE(req: Request) {
   if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
   logActivity(await currentUser(), "template.delete", body.name.trim());
   return NextResponse.json({ success: true });
-}
+});

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import { relyingParty, sealChallenge, PASSKEY_CHALLENGE_COOKIE, CHALLENGE_COOKIE_OPTIONS } from "@/lib/passkeys";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 // discoverable, so the browser offers whichever ones it holds for this domain),
 // and a random challenge tells an anonymous caller nothing about who has an
 // account here.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   const { rpID } = relyingParty(req);
   const options = await generateAuthenticationOptions({
     rpID,
@@ -19,4 +20,4 @@ export async function POST(req: Request) {
   const res = NextResponse.json(options);
   res.cookies.set(PASSKEY_CHALLENGE_COOKIE, await sealChallenge(options.challenge, "login"), CHALLENGE_COOKIE_OPTIONS);
   return res;
-}
+});

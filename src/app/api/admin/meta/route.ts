@@ -4,12 +4,13 @@ import { getAdsAccountId, setAdsAccountId, getAdsPageId, setAdsPageId, getAdAcco
 import { listPortalCampaignIds } from "@/lib/adsmeta";
 import { missingFromLive, archiveStats, presetRange } from "@/lib/adsarchive";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET ?preset=today|last_7d|last_30d — connection status, account, campaigns
 // with insights, and CTWA lead attribution from our own contacts.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const presetRaw = new URL(req.url).searchParams.get("preset") ?? "last_7d";
   const preset: DatePreset = presetRaw === "today" || presetRaw === "last_30d" ? presetRaw : "last_7d";
@@ -53,10 +54,10 @@ export async function GET(req: Request) {
     portalCampaignIds: portalIds,
     archive,
   });
-}
+});
 
 // POST { accountId?, pageId? } — save the ad account / Page connection (admins only).
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { accountId?: string; pageId?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -75,4 +76,4 @@ export async function POST(req: Request) {
   logActivity(await currentUser(), "ads.connect", id);
   const acct = await getAdAccount(id);
   return NextResponse.json({ success: true, connected: acct.ok, account: acct.account ?? null, error: acct.error ?? null });
-}
+});

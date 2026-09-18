@@ -5,6 +5,7 @@ import { credsFor } from "@/lib/channels";
 import { dailySentCount } from "@/lib/store";
 import { TIER_TO_DAILY, safeCapFromTier, SAFETY_PCT, ENV_FALLBACK, resolveDailyCap, setDailyCapOverride } from "@/lib/quota";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,7 @@ export const dynamic = "force-dynamic";
 // Meta tier (a safe fraction of it), so it tracks Meta automatically and stays
 // conservatively below the ceiling. Meta fields degrade to an error string when
 // the Graph API is unreachable (e.g. a Meta outage) — the cap then falls back.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const channelId = new URL(req.url).searchParams.get("channelId");
   const { token, phoneId } = getCreds(await credsFor(channelId));
@@ -94,11 +95,11 @@ export async function GET(req: Request) {
     capSource, capReason, throughput, envFallback: ENV_FALLBACK, displayPhone, metaError, sendBlocked,
     capClamped: resolved?.clamped ?? false,
   });
-}
+});
 
 // POST { dailyCap: number | null } — set the portal cap, or null to fall back to
 // Meta/env. Kept next to the GET so the number is read and written in one place.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   const who = await requireAdmin();
   if (!who) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let body: { dailyCap?: number | null };
@@ -116,4 +117,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});

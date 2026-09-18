@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { loginThrottle, recordLoginFailure } from "@/lib/loginthrottle";
 import { sendResetCode } from "@/lib/recovery";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 // that distinguished them would turn this into a way to find out who has an
 // account here — and, worse, who has recovery switched on and is therefore
 // worth targeting.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { identifier?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   // Either the sign-in email or the WhatsApp number itself. Which one it is
@@ -37,4 +38,4 @@ export async function POST(req: Request) {
     sent: true,
     message: "If that matches an account with a verified recovery number, a code is on its way to it on WhatsApp.",
   });
-}
+});

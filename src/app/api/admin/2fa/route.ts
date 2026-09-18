@@ -4,13 +4,14 @@ import { listUsers, logActivity } from "@/lib/team";
 import { enrolledEmails, resetTwoFactor, twoFactorStatus } from "@/lib/twofactor";
 import { recoveryDirectory } from "@/lib/recovery";
 import { passkeyCounts } from "@/lib/passkeys";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // Who is actually covered. "2FA for everyone" is only true if you can see it,
 // and a missing migration 0079 makes the whole thing a no-op silently — so
 // `available` is reported rather than hidden.
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
 
   const owner = (process.env.ADMIN_USER ?? "").toLowerCase();
@@ -38,12 +39,12 @@ export async function GET() {
     total: rows.length,
     users: rows,
   });
-}
+});
 
 // Clear someone's enrolment so they set it up again at their next sign-in —
 // the lost-phone path. Deliberately admin-only and logged: it is the one action
 // that takes an account back down to a password.
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { email?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -57,4 +58,4 @@ export async function DELETE(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Could not reset" }, { status: 500 });
   }
-}
+});

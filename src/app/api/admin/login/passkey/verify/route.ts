@@ -5,6 +5,7 @@ import { createSession, liveSessionUser, SESSION_COOKIE, SESSION_COOKIE_OPTIONS 
 import { logActivity } from "@/lib/team";
 import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { findByCredentialId, openChallenge, relyingParty, touchPasskey, PASSKEY_CHALLENGE_COOKIE } from "@/lib/passkeys";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 // authenticator to respond at all. And userVerification is required, so a
 // biometric or device PIN was checked before it signed — possession plus
 // inherence, in one step.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { response?: { id?: string } };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -83,4 +84,4 @@ export async function POST(req: Request) {
   res.cookies.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
   res.cookies.set(PASSKEY_CHALLENGE_COOKIE, "", { ...SESSION_COOKIE_OPTIONS, maxAge: 0 });
   return res;
-}
+});

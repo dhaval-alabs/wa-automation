@@ -3,11 +3,12 @@ import { createSession, liveSessionUser, verifyPendingTicket, SESSION_COOKIE, SE
 import { logActivity } from "@/lib/team";
 import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { confirmEnrolment } from "@/lib/twofactor";
+import { scoped } from "@/lib/routescope";
 
 // Finishes enrolment: the first correct code proves the authenticator is
 // actually working before the account is locked behind it. Returns the backup
 // codes — the only time they are ever readable — and signs the person in.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { ticket?: string; code?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -40,4 +41,4 @@ export async function POST(req: Request) {
   const res = NextResponse.json({ success: true, backupCodes });
   res.cookies.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
   return res;
-}
+});

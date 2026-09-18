@@ -3,16 +3,17 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listGrowthTools, saveGrowthTool, deleteGrowthTool, type GrowthTool, type GrowthKind } from "@/lib/growth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try { return NextResponse.json({ tools: await listGrowthTools() }); }
   catch (err) { return NextResponse.json({ tools: [], error: errorMessage(err) }); }
-}
+});
 
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: Partial<GrowthTool> & { name?: string; kind?: GrowthKind; slug?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -22,13 +23,13 @@ export async function POST(req: Request) {
     logActivity(await currentUser(), "growth.save", t.name);
     return NextResponse.json({ success: true, tool: t });
   } catch (err) { return NextResponse.json({ error: `${errorMessage(err)} — slug may be taken, or migration 0020 not applied` }, { status: 500 }); }
-}
+});
 
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   try { await deleteGrowthTool(body.id); return NextResponse.json({ success: true }); }
   catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
-}
+});

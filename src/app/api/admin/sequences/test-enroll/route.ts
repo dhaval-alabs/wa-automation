@@ -3,6 +3,7 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getSequence, getSequenceSteps, enroll, drainSequences } from "@/lib/sequences";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 // POST { sequenceId, phone } — enroll one number into a sequence right now, then
 // immediately process due steps so a 0-minute first step fires on the spot. The
 // enrollment row (and any send error) shows up in the monitor. Admin only.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { sequenceId?: string; phone?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -55,4 +56,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

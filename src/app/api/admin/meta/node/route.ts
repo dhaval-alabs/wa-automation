@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { getNodeInsights, getNodeChildren, getAdsAccountId, getAccountTimezone, type DatePreset, type NodeInsights } from "@/lib/ads";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET ?id=&level=campaign|adset|ad&preset= — full analytics for one node plus
 // its child cards (ad sets / ads). Powers the dedicated ad detail view.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(req.url);
   const id = url.searchParams.get("id");
@@ -23,4 +24,4 @@ export async function GET(req: Request) {
   ]);
   if (!node.ok) return NextResponse.json({ error: node.error }, { status: 502 });
   return NextResponse.json({ node: node.node, adsets: children.adsets, ads: children.ads });
-}
+});

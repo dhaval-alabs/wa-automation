@@ -4,12 +4,13 @@ import { visibleChannelIds } from "@/lib/teams";
 import { getContactByPhone } from "@/lib/store";
 import { generateSalesBrief } from "@/lib/llm";
 import { db } from "@/lib/supabase";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // LLM call — must outlast Vercel's ~10s default
 
 // POST { phone } — generate an AI sales-call brief from the lead's chat + details.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let body: { phone?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -72,4 +73,4 @@ export async function POST(req: Request) {
       : "Could not generate the brief — try again.";
     return NextResponse.json({ error: msg }, { status: /AI_BUSY/.test(m) ? 503 : 500 });
   }
-}
+});

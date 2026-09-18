@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { listAdSets, listAds, getAdsAccountId, getAccountTimezone, type DatePreset } from "@/lib/ads";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET ?campaignId=&preset= — ad sets + ads inside one campaign, with insights.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(req.url);
   const campaignId = url.searchParams.get("campaignId");
@@ -16,4 +17,4 @@ export async function GET(req: Request) {
   const tz = await getAccountTimezone(await getAdsAccountId()).catch(() => undefined);
   const [sets, ads] = await Promise.all([listAdSets(campaignId, preset, tz), listAds(campaignId, preset, tz)]);
   return NextResponse.json({ adsets: sets.adsets, ads: ads.ads, error: sets.error ?? ads.error ?? null });
-}
+});

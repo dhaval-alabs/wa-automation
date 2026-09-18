@@ -5,12 +5,13 @@ import { credsFor, listChannels } from "@/lib/channels";
 import { saveFormLinks, getFormLinks } from "@/lib/store";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET ?channelId=… — forms live on the WABA, so each channel can differ.
 // GET ?def=<id> — read one form's fields back (to re-open it in the builder).
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   try {
     const url = new URL(req.url);
     const channel = await credsFor(url.searchParams.get("channelId"));
@@ -22,12 +23,12 @@ export async function GET(req: Request) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ forms: [], notice: `Could not load forms: ${message}` });
   }
-}
+});
 
 // POST — create a form from the builder spec, or publish an existing draft.
 // Create: { name, title, fields: WaFormField[], publish? }
 // Publish: { id, publish: true }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { id?: string; name?: string; title?: string; fields?: WaFormField[]; publish?: boolean; publishToAll?: boolean; rename?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const channel = await credsFor(body.channelId);
@@ -147,10 +148,10 @@ export async function POST(req: Request) {
   }
   logActivity(await currentUser(), "form.create", `${body.name} (${published ? "PUBLISHED" : "DRAFT"})`);
   return NextResponse.json({ success: true, id: created.id, status: published ? "PUBLISHED" : "DRAFT", publishError });
-}
+});
 
 // DELETE — remove a draft (published forms are deprecated instead). Body: { id, channelId? }
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   let body: { id?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
@@ -158,4 +159,4 @@ export async function DELETE(req: Request) {
   if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
   logActivity(await currentUser(), r.deprecated ? "form.deprecate" : "form.delete", body.id);
   return NextResponse.json({ success: true, deprecated: r.deprecated ?? false });
-}
+});

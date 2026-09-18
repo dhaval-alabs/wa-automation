@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { crmChatStatuses } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 // conversation, so keeping them apart lets the bar poll without dragging the map
 // along, and lets this grow without bloating the bar. Both are DB counters only
 // — no LeadSquared round trip.
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     return NextResponse.json(await crmChatStatuses());
@@ -22,4 +23,4 @@ export async function GET() {
     // list render without them.
     return NextResponse.json({ configured: false, statuses: {}, lastError: errorMessage(err) });
   }
-}
+});

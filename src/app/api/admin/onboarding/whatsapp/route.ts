@@ -3,6 +3,7 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { exchangeSignupCode, subscribeWaba, registerPhone } from "@/lib/embeddedsignup";
 import { saveChannel, listWhatsappChannelsStrict, type Channel } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -22,7 +23,7 @@ export const maxDuration = 60;
 // Connected numbers are never made the default-for-sends here — the primary
 // number (env or the explicitly flagged channel) keeps owning broadcasts until
 // an admin flips the default in the channel editor.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
 
   let body: { code?: string; wabaId?: string; phoneNumberId?: string; name?: string; coex?: boolean; mode?: string };
@@ -99,4 +100,4 @@ export async function POST(req: Request) {
     const msg = e instanceof Error ? e.message : "Failed to save channel";
     return NextResponse.json({ error: coex ? `${msg} — if this mentions a missing "coex" column, apply migration 0063_coex.sql` : msg }, { status: 500 });
   }
-}
+});

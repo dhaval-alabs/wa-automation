@@ -3,6 +3,7 @@ import { currentUser } from "@/lib/auth";
 import { teamProgress, allTeamsProgress, type ProgressRow } from "@/lib/teamprogress";
 import { TEAMS, isTeam, isSuperAdmin, canWatchTeam, type Team } from "@/lib/teams";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +19,7 @@ export const dynamic = "force-dynamic";
 //
 // Enforced here rather than by hiding the tab: the nav is presentation, and
 // /api/admin/* is gated to "signed in" by the middleware, never to a role.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   if (user.role !== "admin" && user.role !== "lead") {
@@ -54,7 +55,7 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
 function sum(rows: ProgressRow[]) {
   return rows.reduce((t, r) => ({

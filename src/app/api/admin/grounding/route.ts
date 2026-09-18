@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { listGroundingAudits, groundingStats } from "@/lib/store";
 import { parseRange, rangeDays } from "@/lib/analytics-range";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 // (likely-hallucinated) replies + aggregate deferral/flag rates over the chosen
 // window, so it follows the dashboard's range instead of being pinned at 7 days
 // while every card beside it shows something else. Read-only; safe to poll.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const range = parseRange(new URL(req.url).searchParams.get("range"));
   // null days = all time. A very large day count is the same query with no
@@ -20,4 +21,4 @@ export async function GET(req: Request) {
     groundingStats(days).catch(() => ({ deferred: 0, flagged: 0, audited: 0 })),
   ]);
   return NextResponse.json({ flagged, stats, range });
-}
+});

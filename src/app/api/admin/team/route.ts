@@ -4,21 +4,22 @@ import { listUsers, saveUser, deleteUser, logActivity } from "@/lib/team";
 import { asTeam, asRole } from "@/lib/teams";
 import { errorMessage } from "@/lib/errors";
 import { claimForAccount } from "@/lib/recovery";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // Team management is admin-only (owner or admin-role members).
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     return NextResponse.json({ users: await listUsers(), owner: process.env.ADMIN_USER ?? null });
   } catch (err) {
     return NextResponse.json({ users: [], notice: errorMessage(err) });
   }
-}
+});
 
 // POST — create/update a member. Body: { id?, email, name, role, password?, active?, team?, channelId?, phone? }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string; email?: string; name?: string; title?: string; role?: string; password?: string; active?: boolean; team?: string | null; channelId?: string | null; phone?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -55,9 +56,9 @@ export async function POST(req: Request) {
     if (/must be pinned to a team|migration 0076/i.test(msg)) return NextResponse.json({ error: msg }, { status: 400 });
     return NextResponse.json({ error: `${msg} — is migration 0014_team.sql applied?` }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string; email?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -69,4 +70,4 @@ export async function DELETE(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

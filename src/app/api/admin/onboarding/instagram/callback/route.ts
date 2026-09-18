@@ -4,6 +4,7 @@ import { saveInstagramChannel, resolveIgAccountId, subscribeIgToApp, getChannelB
 import { igRedirectUri, verifyState, exchangeIgCode, igLongLivedToken, IG_COMMENT_SCOPE, igScopesKey } from "@/lib/iglogin";
 import { setSetting } from "@/lib/store";
 import { popupHtml } from "@/lib/igpopup";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -17,7 +18,7 @@ const html = (r: { ok: boolean; warn?: boolean; error?: string; detail?: string 
 // Everything here runs inside the popup, so nothing may throw to a JSON error
 // page nobody will read: every exit renders a small page that posts the outcome
 // to the opener and closes.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return html({ ok: false, error: "Your session expired. Sign in again and retry." });
   const actor = (await currentUser())?.email ?? "";
 
@@ -125,4 +126,4 @@ export async function GET(req: Request) {
     console.error(TAG, "channel save failed", { actor, igUserId: live.id, error: e });
     return html({ ok: false, error: errorMessage(e) });
   }
-}
+});

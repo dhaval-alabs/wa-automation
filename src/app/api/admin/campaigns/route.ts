@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { listCampaigns, batchDeliveryStats } from "@/lib/store";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -7,7 +8,7 @@ export const dynamic = "force-dynamic";
 // delivery/read/failure RATES without opening each campaign. Stats come from one
 // aggregate query (view 0069); pre-migration they're absent and the UI falls
 // back to the campaign row's own stored counts.
-export async function GET() {
+export const GET = scoped(async () => {
   try {
     const campaigns = await listCampaigns();
     const stats = await batchDeliveryStats(campaigns.map(c => c.id));
@@ -24,4 +25,4 @@ export async function GET() {
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});

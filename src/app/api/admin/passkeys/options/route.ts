@@ -3,6 +3,7 @@ import { createHash } from "crypto";
 import { generateRegistrationOptions } from "@simplewebauthn/server";
 import { currentUser } from "@/lib/auth";
 import { listPasskeys, relyingParty, sealChallenge, PASSKEY_CHALLENGE_COOKIE, CHALLENGE_COOKIE_OPTIONS } from "@/lib/passkeys";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 // signs you in afterwards, so if a half-authenticated ticket could register
 // one, anybody holding a stolen password could mint themselves a credential
 // and never be asked for the second factor again.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
 
@@ -44,4 +45,4 @@ export async function POST(req: Request) {
   const res = NextResponse.json(options);
   res.cookies.set(PASSKEY_CHALLENGE_COOKIE, await sealChallenge(options.challenge, "register", user.email), CHALLENGE_COOKIE_OPTIONS);
   return res;
-}
+});

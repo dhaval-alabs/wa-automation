@@ -7,6 +7,7 @@ import { routerEnabled } from "@/lib/router";
 import { generateReply, applyPersonaTone } from "@/lib/llm";
 import { resolveAgent } from "@/lib/aihub";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 // the simulator shows exactly what the customer would receive.
 // Body: { message, reset? }. Sessions are keyed sim:<flowId> — nothing is sent
 // to WhatsApp and no real conversations are touched.
-export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const POST = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   let body: { message?: string; reset?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -60,4 +61,4 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

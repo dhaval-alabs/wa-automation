@@ -5,6 +5,7 @@ import {
 } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 // a marketing template. Showing the consent shortfall next to the membership is
 // the point: a batch of 500 with 300 unconsented is a 200-person audience, and
 // the person choosing it should see that before sending.
-export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const GET = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const url = new URL(req.url);
   const offset = Math.max(0, parseInt(url.searchParams.get("offset") ?? "0", 10) || 0);
@@ -37,10 +38,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});
 
 // PATCH — rename / re-describe / retarget (dynamic only).
-export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const PATCH = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   let body: { name?: string; description?: string; filter?: BatchFilter };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -59,11 +60,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: /name/i.test(msg) ? 409 : 500 });
   }
-}
+});
 
 // POST — membership actions on a static batch, plus archive/restore.
 // Body: { action: "addMembers"|"removeMembers"|"addFromFilter"|"archive"|"restore", … }
-export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const POST = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   let body: { action?: string; contactIds?: string[]; filter?: BatchFilter };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -108,4 +109,4 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});

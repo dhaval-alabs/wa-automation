@@ -3,12 +3,13 @@ import { NextResponse } from "next/server";
 import { transformText } from "@/lib/llm";
 import { listPrompts } from "@/lib/aihub";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // POST — agent assist: apply an AI prompt to draft text in the inbox composer.
 // Body: { promptId, text }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { promptId?: string; text?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const text = body.text?.trim();
@@ -21,4 +22,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

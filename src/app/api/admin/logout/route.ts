@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { SESSION_COOKIE } from "@/lib/auth";
+import { scoped } from "@/lib/routescope";
 
-export async function POST() {
+export const POST = scoped(async () => {
   const res = NextResponse.json({ success: true });
   res.cookies.set(SESSION_COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 });
   return res;
-}
+});

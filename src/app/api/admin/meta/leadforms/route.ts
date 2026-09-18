@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireRoleAdmin } from "@/lib/auth";
 import { getAdsPageId, createLeadForm } from "@/lib/ads";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // POST — create a Meta Instant Form on the Page, so a lead form can be built
 // without leaving the portal. Admin-only.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   const pageId = await getAdsPageId();
   if (!pageId) return NextResponse.json({ error: "Set your Facebook Page ID first (Meta Ads → settings)" }, { status: 400 });
@@ -29,4 +30,4 @@ export async function POST(req: Request) {
   });
   if (!r.ok) return NextResponse.json({ error: `Couldn't create the form: ${r.error}` }, { status: 502 });
   return NextResponse.json({ success: true, id: r.id });
-}
+});

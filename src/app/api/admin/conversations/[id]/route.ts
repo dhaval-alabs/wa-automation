@@ -20,11 +20,12 @@ import { resolveTeamTarget, syncOwnerFromCrm } from "@/lib/handover";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { contactIdForPhone, batchesForContact, addBatchMembers, removeBatchMembers, getBatch } from "@/lib/audience";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — one conversation + its full message thread.
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   try {
     const conversation = await getConversation(id);
@@ -48,13 +49,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
 // POST — agent actions on a conversation.
 //   { action: "reply", body, buttons? }  → manual reply; ≤3 quick-reply buttons optional
 //   { action: "status", status }         → active | paused | escalated
 //   { action: "bot", enabled }           → toggle the per-conversation bot
-export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const POST = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; templateName?: string; languageCode?: string; bodyParams?: string[]; preview?: string; url?: string; kind?: "image" | "video" | "document"; mediaType?: string; caption?: string; cannedId?: string; targetMessageId?: string; emoji?: string; channelId?: string; reason?: string; batchId?: string; team?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -399,4 +400,4 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

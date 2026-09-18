@@ -4,6 +4,7 @@ import { createDocument, listDocuments, deleteDocument, setDocStatus, setDocTag,
 import { ingestDocument, jsonToText, syncUrlDocument, reingestDocument } from "@/lib/kb";
 import { isAiEnabled } from "@/lib/messaging-settings";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -13,14 +14,14 @@ async function botEnabled(): Promise<boolean> {
 }
 
 // GET — list KB documents + bot status (drives the AI Assistant tab).
-export async function GET() {
+export const GET = scoped(async () => {
   try {
     const documents = await listDocuments();
     return NextResponse.json({ documents, botEnabled: await botEnabled() });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
 function extToSourceType(name: string): KbSourceType | null {
   const ext = name.toLowerCase().split(".").pop() ?? "";
@@ -32,7 +33,7 @@ function extToSourceType(name: string): KbSourceType | null {
 
 // POST — add a document. Either multipart/form-data (file) or JSON (text/url).
 // Ingestion runs after the response via after().
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   const ctype = req.headers.get("content-type") ?? "";
   try {
     if (ctype.includes("multipart/form-data")) {
@@ -102,10 +103,10 @@ export async function POST(req: Request) {
       : "";
     return NextResponse.json({ error: m + hint }, { status: 500 });
   }
-}
+});
 
 // DELETE — remove a document (chunks cascade). Body: { id }
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
@@ -115,4 +116,4 @@ export async function DELETE(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

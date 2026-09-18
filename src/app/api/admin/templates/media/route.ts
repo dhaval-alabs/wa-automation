@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { uploadSampleMedia } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { requireRoleAdmin } from "@/lib/auth";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ const ALLOWED = new Set([
 // Same access level as /api/admin/templates: this exists only to feed that
 // flow a header_handle, so it must not be reachable by anyone who couldn't
 // reach templates itself — this had NO check at all until this fix.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const form = await req.formData();
@@ -37,4 +38,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
-}
+});

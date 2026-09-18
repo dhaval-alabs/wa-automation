@@ -4,13 +4,14 @@ import { subscribeWaba } from "@/lib/embeddedsignup";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` : "••••");
 
 // GET — all channels with masked tokens (never echo full tokens to the browser).
-export async function GET() {
+export const GET = scoped(async () => {
   try {
     const channels = (await listChannels()).map(c => ({ ...c, token: mask(c.token) }));
     const envMode = !!process.env.META_WA_ACCESS_TOKEN && channels.length === 0;
@@ -28,10 +29,10 @@ export async function GET() {
   } catch (err) {
     return NextResponse.json({ channels: [], notice: errorMessage(err) });
   }
-}
+});
 
 // POST — create/update a channel. Leave token empty on edit to keep the old one.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: Partial<Channel> & { name?: string; phoneId?: string; wabaId?: string; token?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -72,9 +73,9 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0013_channels.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -86,4 +87,4 @@ export async function DELETE(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

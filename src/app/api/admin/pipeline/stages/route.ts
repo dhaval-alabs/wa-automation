@@ -3,21 +3,22 @@ import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { ensureSeeded, saveStage, deleteStage, reorderStages } from "@/lib/pipeline";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — the configured stages (seeds a sensible default pipeline on first use).
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     return NextResponse.json({ stages: await ensureSeeded() });
   } catch (err) {
     return NextResponse.json({ stages: [], error: errorMessage(err) });
   }
-}
+});
 
 // POST — reorder ({ order: [ids] }) OR create/update a single stage.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -45,10 +46,10 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: `${errorMessage(err)} — make sure migration 0042 is applied` }, { status: 500 });
   }
-}
+});
 
 // DELETE — remove a stage (its cards fall off the board; contacts are kept).
-export async function DELETE(req: Request) {
+export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -60,4 +61,4 @@ export async function DELETE(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

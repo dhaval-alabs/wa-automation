@@ -5,6 +5,7 @@ import { saveMessengerChannel, subscribePageToApp, getChannelByPageId } from "@/
 import { setSetting } from "@/lib/store";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -27,7 +28,7 @@ const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` 
 // in the browser (that is how it arrived), so re-sending it costs nothing —
 // whereas parking it server-side would put a live credential in the database for
 // the length of a click. PAGE tokens never reach the client either way.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
 
   let body: { token?: string; pageId?: string; name?: string };
@@ -122,4 +123,4 @@ export async function POST(req: Request) {
     console.error(TAG, "channel save failed", { pageId: chosen.id, error: e });
     return NextResponse.json({ error: errorMessage(e) }, { status: 500 });
   }
-}
+});

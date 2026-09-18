@@ -4,6 +4,7 @@ import path from "path";
 import { requireRoleAdmin } from "@/lib/auth";
 import { db } from "@/lib/supabase";
 import { getAdsAccountId, getAdsPageId, getAdAccount } from "@/lib/ads";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -37,7 +38,7 @@ function readSql(file: string): string {
 
 // GET — guided-setup diagnostics: which migrations are unapplied (+ their SQL),
 // which env vars are missing/malformed, and live Meta connectivity. Read-only.
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
 
   // Deep link straight to this project's Supabase SQL editor.
@@ -74,4 +75,4 @@ export async function GET() {
   const page = { ok: !!pageId, detail: pageId ? `Page ID ${pageId} saved` : "No Facebook Page ID — required for Click-to-WhatsApp ads." };
 
   return NextResponse.json({ migrations, env, meta: { account, page }, links: { supabaseSql, vercelEnv: "https://vercel.com/dashboard" } });
-}
+});

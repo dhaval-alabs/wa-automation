@@ -3,6 +3,7 @@ import { requireAdmin } from "@/lib/auth";
 import { getAnalytics } from "@/lib/store";
 import { generateExecutiveBrief } from "@/lib/llm";
 import { parseRange } from "@/lib/analytics-range";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // LLM call — must outlast Vercel's ~10s default
@@ -12,7 +13,7 @@ const rate = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
 // POST { range? } — an AI brief comparing the latest half of the chosen window
 // against the half before it. Follows the dashboard's range picker: a brief that
 // describes 30 days while the screen shows all time is worse than no brief.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await req.json().catch(() => ({}));
@@ -58,4 +59,4 @@ export async function POST(req: Request) {
       : "Could not generate the brief — try again.";
     return NextResponse.json({ error: msg }, { status: /AI_BUSY/.test(m) ? 503 : 500 });
   }
-}
+});

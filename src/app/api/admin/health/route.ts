@@ -4,13 +4,14 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getSetting, setSetting } from "@/lib/store";
 import { runHealthChecks } from "@/lib/health";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — run the liveness checks NOW (Meta token + webhook subscription per
 // number, cron tick, inbound freshness, CRM-sync backlog) and return them with
 // the alert-phone setting for the Settings → System health card.
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   // Scoped to the caller's own business. Today that is Analytix Labs and the
   // answer is identical to the unscoped one, so this card does not change. Once
@@ -20,11 +21,11 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const [checks, alertPhone] = await Promise.all([runHealthChecks(user.tenantId), getSetting<string>("alert_phone", "")]);
   return NextResponse.json({ checks, alertPhone, checkedAt: new Date().toISOString() });
-}
+});
 
 // POST { alertPhone } — set (or clear with "") the number that receives hourly
 // failure alerts on WhatsApp. Digits with country code.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { alertPhone?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -33,4 +34,4 @@ export async function POST(req: Request) {
   await setSetting("alert_phone", phone);
   logActivity(await currentUser(), "health.alertphone", phone ? `…${phone.slice(-4)}` : "disabled");
   return NextResponse.json({ alertPhone: phone });
-}
+});

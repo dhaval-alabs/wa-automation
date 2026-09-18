@@ -2,12 +2,13 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { transformText } from "@/lib/llm";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // POST — "Generate Agent Prompt": turns a short description into a structured
 // WhatsApp persona prompt (like the Xbot generator, tuned for our pipeline).
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { name?: string; description?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const name = body.name?.trim() || "Assistant";
@@ -30,4 +31,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

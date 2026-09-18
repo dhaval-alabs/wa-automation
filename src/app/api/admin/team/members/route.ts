@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { listUsers } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // Lightweight assignee directory for the Live Chat "Assigned to" picker.
 // Any signed-in user (admin or member) can read it — names and titles only,
 // never password hashes or login history.
-export async function GET() {
+export const GET = scoped(async () => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const users = await listUsers();
   const members = users
@@ -21,4 +22,4 @@ export async function GET() {
     members.unshift({ name: owner, email: owner, title: "Owner", role: "admin", channelId: null });
   }
   return NextResponse.json({ members });
-}
+});

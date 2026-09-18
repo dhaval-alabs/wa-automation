@@ -1,0 +1,69 @@
+// Confine a portal route to the signed-in member's tenant.
+//
+// The webhooks resolve a tenant from the channel an event arrived on. A portal
+// request already knows its tenant — it is on the session — but nothing was
+// doing anything with it, so every one of the 111 admin routes ran on the
+// service client and saw every tenant's rows. The database wall built in 0085
+// existed; the portal walked around it.
+//
+// ── Why every route is wrapped, rather than one clever place ─────────────────
+//
+// There is no chokepoint. The routes reach for three different auth gates and
+// 28 of them have none at all, so no single function is on every path.
+//
+// The tempting fix is als.enterWith() inside the gate: one edit, and every
+// route downstream becomes scoped without being touched. It was measured on
+// Node before being rejected. Concurrent requests stayed correctly separated,
+// but the store LEAKED into the calling context and persisted there after the
+// handler returned — so a later request sharing that frame would run under an
+// earlier request's tenant. That is precisely the bug this is meant to prevent,
+// so the saving is not worth it.
+//
+// als.run(), which is what withTenantIfEnabled uses, restores the previous
+// store when the callback returns or throws. It cannot leak, but it has to wrap
+// something — hence a wrapper per handler, and a guard test that every handler
+// has one. Verbose and verifiable beats concise and subtle for the boundary
+// that decides whether one customer sees another's messages.
+//
+// ── What this does NOT do ────────────────────────────────────────────────────
+//
+// Owner routes are deliberately not wrapped. They are cross-tenant by purpose:
+// the board reads every tenant's stats through db(), and confining those reads
+// to the owner's own tenant would empty the screen.
+//
+// Platform tables are unaffected either way — wa_user_2fa, wa_user_passkeys,
+// wa_login_attempts and the rest are reached through serviceDb(), which ignores
+// the context, and a guard test keeps it that way. That is what lets login,
+// 2FA and passkey routes be wrapped uniformly rather than carved out: before a
+// session exists currentUser() returns null, the wrapper passes straight
+// through, and the request behaves exactly as it does today.
+import { currentUser } from "./auth";
+import { withTenantIfEnabled } from "./tenantcontext";
+
+/**
+ * Wrap a route handler so every db() call inside it is confined to the caller's
+ * tenant.
+ *
+ * Inert until enforcement is switched on, and inert for an unauthenticated
+ * request, in both cases by calling the handler directly.
+ */
+export function scoped<A extends unknown[], R>(
+  handler: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+  return async (...args: A): Promise<R> => {
+    // currentUser() is React-cached per request, so a route that also calls it
+    // for its own auth check pays for one session read, not two.
+    //
+    // A failure here must not take the route down: reading a session can fail
+    // for reasons that have nothing to do with tenancy, and the handler's own
+    // gate is what decides whether the request is allowed. Falling through
+    // unscoped is the same behaviour as today.
+    let tenantId: string | null = null;
+    try {
+      tenantId = (await currentUser())?.tenantId ?? null;
+    } catch {
+      tenantId = null;
+    }
+    return withTenantIfEnabled(tenantId, () => handler(...args));
+  };
+}

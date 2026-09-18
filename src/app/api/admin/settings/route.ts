@@ -5,21 +5,22 @@ import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { resetLsqPauseCache } from "@/lib/leadsquared";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — messaging settings (AI master switch + welcome + away/working hours).
-export async function GET() {
+export const GET = scoped(async () => {
   try {
     const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync, crmPaused] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false), getSetting<boolean>("lsq_paused", false)]);
     return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true }, crmPaused: { enabled: crmPaused === true } });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
 // POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...}, flowNudge?: {...}, flowReminders?: {...} }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting>; flowReminders?: Partial<FlowRemindersSetting>; crmOwnerSync?: { enabled?: boolean }; crmPaused?: { enabled?: boolean } };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
@@ -64,4 +65,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

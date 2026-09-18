@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { campaignFunnel, retargetRecipients, getCampaign, campaignFailureReasons, type RetargetSegment } from "@/lib/store";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +11,7 @@ const SEGMENTS: RetargetSegment[] = ["sent_not_delivered", "delivered_not_read",
 // GET — full stats for one campaign: delivery funnel + clicked/replied counts
 // + per-day series + campaign info (AiSensy-style detail page). Passing
 // ?segment= additionally returns retargetable recipients for that segment.
-export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const GET = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const segment = new URL(req.url).searchParams.get("segment") as RetargetSegment | null;
   try {
@@ -49,4 +50,4 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

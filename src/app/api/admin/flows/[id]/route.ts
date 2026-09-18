@@ -3,10 +3,11 @@ import { getFlow, updateFlow, deleteFlow, type FlowGraph } from "@/lib/flowengin
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   try {
     const flow = await getFlow(id);
@@ -15,10 +16,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
 // PUT — save builder state. Body: { name?, active?, triggerKeywords?, platform?, channelId?, channelIds?, graph? }
-export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const PUT = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   let body: { name?: string; active?: boolean; triggerKeywords?: string[]; platform?: string; channelId?: string | null; channelIds?: string[]; graph?: FlowGraph };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -29,9 +30,9 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   try {
     await deleteFlow(id);
@@ -40,4 +41,4 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

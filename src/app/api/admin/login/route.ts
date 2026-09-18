@@ -4,8 +4,9 @@ import { verifyTeamLogin, logActivity } from "@/lib/team";
 import { loginKey, loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { twoFactorStatus } from "@/lib/twofactor";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
+import { scoped } from "@/lib/routescope";
 
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { user?: string; password?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const login = (body.user ?? "").trim();
@@ -57,4 +58,4 @@ export async function POST(req: Request) {
   const res = NextResponse.json({ success: true, user: { email: user.email, name: user.name, role: user.role } });
   res.cookies.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
   return res;
-}
+});

@@ -5,6 +5,7 @@ import { credsFor, getDefaultChannel } from "@/lib/channels";
 import { getSetting, setSetting } from "@/lib/store";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -12,7 +13,7 @@ export const maxDuration = 60;
 // POST — generate, upload and publish a multi-screen in-chat checkout flow.
 // Returns the WhatsApp Flow id, usable in a flow's "WhatsApp form" node or sent
 // directly. The order is created from the open cart when the form is submitted.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { name?: string; channelId?: string | null };
   try { body = await req.json().catch(() => ({})); } catch { body = {}; }
@@ -48,4 +49,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

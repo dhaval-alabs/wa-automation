@@ -5,6 +5,7 @@ import { fetchLeads, type LeadCond } from "@/lib/leadsquared";
 import { getSequence, enroll } from "@/lib/sequences";
 import { optoutSet } from "@/lib/store";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,7 @@ const last10 = (p: string) => p.replace(/\D/g, "").slice(-10);
 // POST { action: "preview" | "enroll", conditions: LeadCond[], sequenceId?, max? }
 //   preview → { count, scanned, truncated, sample[] }   (no enrollment)
 //   enroll  → pulls matching LeadSquared leads and enrolls them into the drip
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { action?: string; conditions?: LeadCond[]; sequenceId?: string; max?: number };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -42,4 +43,4 @@ export async function POST(req: Request) {
   }
   logActivity(await currentUser(), "lsq.drip", `${enrolled} → ${seq.name}`);
   return NextResponse.json({ success: true, enrolled, skippedOptout, matched: r.leads.length, truncated: r.truncated });
-}
+});

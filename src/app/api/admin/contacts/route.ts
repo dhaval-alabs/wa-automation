@@ -4,13 +4,14 @@ import { fireTrigger } from "@/lib/autosend";
 import { grantConsentBulk, consentMissing, addBatchMembers } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — CRM-style contact list. Supports search, tag, created-at window,
 // last-seen window (last inbound message), and attribute conditions
 // (?attrs=[{"key","op":"is"|"is_not"|"contains","value"}] JSON-encoded).
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   const url = new URL(req.url);
   const tag = url.searchParams.get("tag");
   const search = url.searchParams.get("search");
@@ -34,7 +35,7 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});
 
 // POST — import a batch of contacts (from CSV parsed client-side).
 // Body: { contacts: [{ phone, name?, email?, tags?, attributes? }],
@@ -47,7 +48,7 @@ export async function GET(req: Request) {
 // then hold no opt-in and the send gate skips them for marketing templates.
 // The response says exactly how many, so "why did my broadcast only reach 40 of
 // 500?" is answered here rather than after a send.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: {
     contacts?: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[];
     consent?: { source?: string; method?: string; evidence?: string; at?: string };
@@ -107,4 +108,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});

@@ -2,12 +2,13 @@ import { NextResponse, after } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { moveContact, applyStageEffects } from "@/lib/pipeline";
 import { errorMessage } from "@/lib/errors";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // POST { contactId, stageId } — move a card. The stage update is synchronous
 // (instant UI); on-enter automation + LeadSquared sync run after the response.
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   let body: { contactId?: string; stageId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -20,4 +21,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

@@ -6,6 +6,7 @@ import { credsFor } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { adoptProfile } from "@/lib/profileguard";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +18,7 @@ const PHOTO_TYPES = new Set(["image/jpeg", "image/png"]);
 // ChannelsManager, itself rendered only for `isAdmin` — channel management
 // (including WhatsApp's public business identity) is admin-only by design,
 // which this only used to enforce as a hidden component, not a real gate.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const channel = await credsFor(new URL(req.url).searchParams.get("channelId"));
@@ -27,12 +28,12 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ profile: null, notice: errorMessage(err) });
   }
-}
+});
 
 // POST — JSON body updates the text fields; multipart (file) sets the photo.
 //   JSON:      { channelId?, about?, address?, description?, email?, vertical?, websites? }
 //   multipart: { channelId?, file }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   const ctype = req.headers.get("content-type") || "";
   try {
@@ -67,4 +68,4 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}
+});

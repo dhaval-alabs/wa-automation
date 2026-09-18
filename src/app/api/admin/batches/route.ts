@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { listBatches, createBatch, batchSize, consentStats, type BatchFilter } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
+import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 // compliance panel. Sizes are resolved per batch (a dynamic batch's size is only
 // knowable by running its filter), so this is capped to the batches a person
 // actually has rather than being a hot path.
-export async function GET(req: Request) {
+export const GET = scoped(async (req: Request) => {
   const includeArchived = new URL(req.url).searchParams.get("archived") === "1";
   try {
     const batches = await listBatches(includeArchived);
@@ -21,11 +22,11 @@ export async function GET(req: Request) {
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
-}
+});
 
 // POST — create a batch.
 // Body: { name, description?, kind?: "static"|"dynamic", filter? }
-export async function POST(req: Request) {
+export const POST = scoped(async (req: Request) => {
   let body: { name?: string; description?: string; kind?: string; filter?: BatchFilter };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const name = (body.name ?? "").trim();
@@ -45,4 +46,4 @@ export async function POST(req: Request) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: /already exists/i.test(msg) ? 409 : 500 });
   }
-}
+});
