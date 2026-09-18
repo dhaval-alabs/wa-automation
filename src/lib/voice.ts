@@ -11,21 +11,13 @@
 import { GoogleGenAI } from "@google/genai";
 import { errorMessage } from "./errors";
 import { resolveModel } from "./model-allowlist";
+import { genai } from "./genai";
 
 // Hard-coded, so it cannot drift the way env/database values can — but it still
 // goes through the allowlist so that list is the single, complete answer to
 // "which models can this app spend money on?".
 const TRANSCRIBE_MODEL = resolveModel("gemini-2.5-flash", "chat", "gemini-2.5-flash", "code:voice.transcribe");
 
-let client: GoogleGenAI | null = null;
-function genai(): GoogleGenAI {
-  if (!client) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY not configured");
-    client = new GoogleGenAI({ apiKey });
-  }
-  return client;
-}
 
 export interface InboundAudio { data: Buffer; mimeType: string }
 

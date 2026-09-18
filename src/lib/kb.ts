@@ -4,7 +4,7 @@ import { replaceChunks, setDocStatus, setDocSync, listSyncableUrlDocs, matchChun
 import { errorMessage } from "./errors";
 import { safeFetch } from "./ssrf";
 import { resolveModel } from "./model-allowlist";
-import { tenantSecret } from "./tenantsecrets";
+import { genai } from "./genai";
 
 // pdf-parse / mammoth / cheerio are loaded lazily inside the extract functions:
 // they do native/global work that crashes if evaluated at module load inside a
@@ -16,35 +16,6 @@ export const EMBED_DIM = 768;
 // into the KB and silently corrupts retrieval, so this one matters beyond cost.
 const EMBED_MODEL = resolveModel(process.env.GEMINI_EMBED_MODEL, "embed", "gemini-embedding-001", "env:GEMINI_EMBED_MODEL");
 
-// One client per distinct API key, not one for the whole process.
-//
-// This used to cache a single module-level client, which under multi-tenancy
-// is a cross-tenant bug rather than an optimisation: whichever tenant made the
-// first AI call would have its key baked in, and every other tenant's replies
-// and embeddings would then be billed to — and made with — that key. Keying the
-// cache by the resolved key instead means a tenant with their own gets their
-// own, everyone else shares the platform's, and rotating a key simply produces
-// a new client.
-//
-// Bounded, because the key space grows with tenants and a Map that only ever
-// grows is a leak. Clearing wholesale rather than evicting one entry: these are
-// cheap to rebuild and a correct-but-simple policy beats an LRU here.
-const clients = new Map<string, GoogleGenAI>();
-const MAX_CLIENTS = 64;
-
-async function genai(): Promise<GoogleGenAI> {
-  // "platform" fallback: a tenant without their own key uses Mindbird's, which
-  // is what already happens. Declared in tenantsecrets.ts so it is a decision.
-  const apiKey = await tenantSecret("GEMINI_API_KEY");
-  if (!apiKey) throw new Error("GEMINI_API_KEY not configured");
-  let c = clients.get(apiKey);
-  if (!c) {
-    if (clients.size >= MAX_CLIENTS) clients.clear();
-    c = new GoogleGenAI({ apiKey });
-    clients.set(apiKey, c);
-  }
-  return c;
-}
 
 // Embed a batch of texts. taskType tunes the embedding for storage vs. querying.
 export async function embedTexts(texts: string[], taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY"): Promise<number[][]> {

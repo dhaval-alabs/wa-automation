@@ -20,6 +20,7 @@ import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
 import { getSetting } from "./store";
 import { tenantSecret } from "./tenantsecrets";
+import { tenantCache } from "./tenantcache";
 
 // The tenant's own LeadSquared credentials, or none.
 //
@@ -79,24 +80,24 @@ export async function lsqConfigured(): Promise<boolean> {
 // the first successful read, which is also the only time there is no pause to
 // honour. Either way the pause never breaks message handling — that is why this
 // cannot throw.
-let pauseCache: { value: boolean; at: number } | null = null;
-const PAUSE_TTL_MS = 30_000;
+// Per tenant: lsq_paused is a tenant-scoped setting, and a single cache would
+// have let one business's pause silence another's CRM sync.
+const pauseCache = tenantCache<boolean>(30_000);
 
 export async function lsqPaused(): Promise<boolean> {
-  if (pauseCache && Date.now() - pauseCache.at < PAUSE_TTL_MS) return pauseCache.value;
+  const hit = pauseCache.get();
+  if (hit !== undefined) return hit;
   try {
-    const v = (await getSetting<boolean>("lsq_paused", false)) === true;
-    pauseCache = { value: v, at: Date.now() };
-    return v;
+    return pauseCache.set((await getSetting<boolean>("lsq_paused", false)) === true);
   } catch {
-    return pauseCache?.value ?? false;
+    return pauseCache.stale() ?? false;
   }
 }
 
 // Called by the settings route the moment somebody flips the switch, so the
-// change is instant in this process instead of up to PAUSE_TTL_MS later. Other
+// change is instant in this process instead of up to the TTL later. Other
 // serverless instances pick it up within the TTL.
-export function resetLsqPauseCache(): void { pauseCache = null; }
+export function resetLsqPauseCache(): void { pauseCache.clear(); }
 
 // How long a WhatsApp/chat session must go quiet before flushCrmSessions
 // combines its buffered messages into ONE LeadSquared activity — instead of

@@ -15,6 +15,7 @@
 
 import { getCreds } from "./whatsapp";
 import { db } from "./supabase";
+import { tenantCache } from "./tenantcache";
 
 const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
 
@@ -51,11 +52,14 @@ export function safeCapFromTier(tier: string | null | undefined): number | null 
 // is the only one who can tell us the real ceiling — they need to be able to set
 // it without shipping code.
 const CAP_SETTING_KEY = "daily_send_cap";
-let capCache: { at: number; value: number | null } | null = null;
+// Per tenant: the override lives in wa_settings, which is tenant-scoped, so a
+// single cache would have applied one business's daily cap to every other one.
 const CAP_TTL_MS = 60_000;   // getDailyCap runs per send; don't hit the DB each time
+const capCache = tenantCache<number | null>(CAP_TTL_MS);
 
 async function capOverride(): Promise<number | null> {
-  if (capCache && Date.now() - capCache.at < CAP_TTL_MS) return capCache.value;
+  const hit = capCache.get();
+  if (hit !== undefined) return hit;
   let value: number | null = null;
   try {
     const { data } = await db().from("wa_settings").select("value").eq("key", CAP_SETTING_KEY).maybeSingle();
@@ -63,7 +67,7 @@ async function capOverride(): Promise<number | null> {
     const n = typeof raw === "number" ? raw : parseInt(String(raw ?? ""), 10);
     if (Number.isFinite(n) && n > 0) value = Math.floor(n);
   } catch { /* setting unreadable → fall through to Meta/env */ }
-  capCache = { at: Date.now(), value };
+  capCache.set(value);
   return value;
 }
 
@@ -74,21 +78,24 @@ export async function setDailyCapOverride(n: number | null): Promise<void> {
   const { error } = await db().from("wa_settings")
     .upsert({ key: CAP_SETTING_KEY, value: clean, updated_at: new Date().toISOString() }, { onConflict: "tenant_id,key" });
   if (error) throw error;
-  capCache = { at: Date.now(), value: clean };
+  capCache.set(clean);
 }
 
 export interface MetaLimits { tier: string | null; quality: string | null; displayPhone: string | null; error: string | null }
 
 // Cache the Meta read (15 min) so hot send paths don't call the Graph API per
 // message; the tier changes at most a few times a month.
-let cache: { at: number; data: MetaLimits } | null = null;
+// Per tenant: these limits describe the tenant's OWN WhatsApp number, read
+// with their own credentials. Cached globally, one tenant's messaging tier and
+// quality rating would have been reported as everybody's.
 const TTL_MS = 15 * 60 * 1000;
+const cache = tenantCache<MetaLimits>(TTL_MS);
 
 export async function fetchMetaLimits(force = false): Promise<MetaLimits> {
-  if (!force && cache && Date.now() - cache.at < TTL_MS) return cache.data;
+  if (!force) { const hit = cache.get(); if (hit !== undefined) return hit; }
   const { token, phoneId } = getCreds();
   const blank: MetaLimits = { tier: null, quality: null, displayPhone: null, error: null };
-  if (!token || !phoneId) { const d = { ...blank, error: "WhatsApp number not configured" }; cache = { at: Date.now(), data: d }; return d; }
+  if (!token || !phoneId) { const d = { ...blank, error: "WhatsApp number not configured" }; cache.set(d); return d; }
   try {
     const r = await fetch(`${GRAPH}/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier`, {
       headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
@@ -97,11 +104,11 @@ export async function fetchMetaLimits(force = false): Promise<MetaLimits> {
     const data: MetaLimits = r.ok
       ? { tier: (j.messaging_limit_tier as string) ?? null, quality: (j.quality_rating as string) ?? null, displayPhone: (j.display_phone_number as string) ?? null, error: null }
       : { ...blank, error: j?.error?.message || `Meta error (HTTP ${r.status})` };
-    cache = { at: Date.now(), data };
+    cache.set(data);
     return data;
   } catch (e) {
     const d = { ...blank, error: e instanceof Error ? e.message : "Meta fetch error" };
-    cache = { at: Date.now(), data: d };
+    cache.set(d);
     return d;
   }
 }
