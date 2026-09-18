@@ -13,6 +13,7 @@
 
 import { redirect } from "next/navigation";
 import { isPlatformOwner } from "@/lib/auth";
+import { OwnerShell } from "./_shell";
 
 export const dynamic = "force-dynamic";
 
@@ -21,5 +22,5 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
   // lands here IS signed in, correctly, just not as the platform owner. Sending
   // them to /login would look like their session had broken.
   if (!(await isPlatformOwner())) redirect("/admin");
-  return <>{children}</>;
+  return <OwnerShell>{children}</OwnerShell>;
 }

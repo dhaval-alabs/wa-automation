@@ -14,8 +14,9 @@
 // be answerable for later.
 
 import { useState, useEffect, useCallback } from "react";
-import Link from "next/link";
-import { Loader2, Plus, X, ArrowLeft, ShieldAlert, History } from "lucide-react";
+import { Loader2, Plus, X, ShieldAlert, History } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Badge, ErrorNote, EmptyState, MetricTile, PageHead, Panel, STATUS_TONE, shortDate, when } from "../_ui";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 
 type Tenant = {
@@ -28,13 +29,6 @@ type Stats = { channels: number; members: number; conversations: number; message
 
 const COMPANY = "00000000-0000-0000-0000-000000000001";
 
-const STATUS_STYLE: Record<string, string> = {
-  active:    "bg-brand-50 text-brand-700",
-  trialing:  "bg-blue-50 text-blue-700",
-  grace:     "bg-amber-50 text-amber-700",
-  suspended: "bg-red-50 text-red-700",
-  cancelled: "bg-ink-100 text-ink-500",
-};
 const STATUSES = ["active", "trialing", "grace", "suspended", "cancelled"] as const;
 
 // Suspension and cancellation stop scheduled sending. Saying so at the point of
@@ -47,17 +41,16 @@ const STATUS_EFFECT: Record<string, string> = {
   cancelled: "Scheduled sending STOPS, permanently. Same effect as suspended; the difference is what it means commercially.",
 };
 
-const fmtDate = (s: string | null) =>
-  !s ? "—" : new Date(s).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-const fmtWhen = (s: string) =>
-  new Date(s).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 function Board() {
   const ask = useConfirm();
+  // ?open=<id> so the palette, and any link anyone sends, lands on the tenant
+  // rather than on the list with a note to scroll.
+  const params = useSearchParams();
   const [tenants, setTenants] = useState<Tenant[] | null>(null);
   const [audit, setAudit] = useState<Audit[]>([]);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(params.get("open"));
   const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
@@ -76,23 +69,14 @@ function Board() {
   useEffect(() => { void load(); }, [load]);
 
   return (
-    <main className="min-h-screen bg-canvas">
-      <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link href="/admin/owner" className="w-8 h-8 rounded-control border border-line bg-white flex items-center justify-center text-ink-400 hover:text-ink-900" title="Back to the board">
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <div>
-              <h1 className="text-xl font-bold text-ink-900">Tenants</h1>
-              <p className="text-sm text-ink-400">Every business on Mindbird</p>
-            </div>
-          </div>
+    <div className="space-y-4">
+      <PageHead title="Tenants" subtitle="Every business on Mindbird"
+        action={
           <button onClick={() => setCreating(true)}
-            className="flex items-center gap-2 px-3 h-9 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-sm font-semibold">
+            className="shrink-0 flex items-center gap-2 px-3 h-9 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-sm font-semibold">
             <Plus className="w-4 h-4" /> New tenant
           </button>
-        </div>
+        } />
 
         {error && (
           <div className="rounded-card border border-red-200 bg-red-50 p-4 text-sm text-red-700">
@@ -117,15 +101,13 @@ function Board() {
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-ink-900 text-sm truncate">{t.name}</span>
                     {t.id === COMPANY && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-ink-100 text-ink-500 font-medium">this portal</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-canvas text-ink-600 font-medium">this portal</span>
                     )}
                   </div>
-                  <div className="text-xs text-ink-400 truncate">/{t.slug} · joined {fmtDate(t.createdAt)}</div>
+                  <div className="text-xs text-ink-400 truncate">/{t.slug} · joined {shortDate(t.createdAt)}</div>
                 </div>
-                <span className="text-xs text-ink-500 hidden sm:block">{t.plan ?? "no plan"}</span>
-                <span className={`text-[11px] px-2 py-1 rounded-full font-medium ${STATUS_STYLE[t.status] ?? "bg-ink-100 text-ink-500"}`}>
-                  {t.status}
-                </span>
+                <span className="text-xs text-ink-600 hidden sm:block">{t.plan ?? "no plan"}</span>
+<Badge tone={STATUS_TONE[t.status] ?? "muted"}>{t.status}</Badge>
               </button>
             ))}
           </div>
@@ -138,9 +120,9 @@ function Board() {
             </div>
             <div className="space-y-1.5">
               {audit.slice(0, 10).map(a => (
-                <div key={a.id} className="text-xs text-ink-500 flex gap-2">
-                  <span className="text-ink-400 shrink-0 w-28">{fmtWhen(a.at)}</span>
-                  <span className="font-medium text-ink-700">{a.action}</span>
+                <div key={a.id} className="text-xs text-ink-600 flex gap-2">
+                  <span className="text-ink-400 shrink-0 w-28">{when(a.at)}</span>
+                  <span className="font-medium text-ink-900">{a.action}</span>
                   <span className="truncate">{describe(a.detail)}</span>
                   <span className="ml-auto text-ink-400 shrink-0 hidden sm:block">{a.actorEmail}</span>
                 </div>
@@ -148,11 +130,9 @@ function Board() {
             </div>
           </div>
         )}
-      </div>
-
       {open && <Drawer id={open} onClose={() => setOpen(null)} onSaved={load} ask={ask} />}
       {creating && <CreateDrawer onClose={() => setCreating(false)} onSaved={load} />}
-    </main>
+    </div>
   );
 }
 
@@ -237,7 +217,7 @@ function Drawer({ id, onClose, onSaved, ask }: {
             {error && <div className="rounded-control border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
 
             {tenant.id === COMPANY && (
-              <div className="rounded-control border border-line bg-canvas p-3 text-xs text-ink-500 flex gap-2">
+              <div className="rounded-control border border-line bg-canvas p-3 text-xs text-ink-600 flex gap-2">
                 <ShieldAlert className="w-4 h-4 shrink-0 text-ink-400" />
                 <span>This is the company&apos;s own tenant — it runs this portal. It cannot be suspended or cancelled.</span>
               </div>
@@ -253,7 +233,7 @@ function Drawer({ id, onClose, onSaved, ask }: {
                       title={blocked ? "The company's own tenant runs this portal" : STATUS_EFFECT[s]}
                       className={`text-xs px-2.5 py-1.5 rounded-control border font-medium transition-colors
                         ${tenant.status === s ? "border-ink-900 bg-ink-900 text-white"
-                          : blocked ? "border-line text-ink-300 cursor-not-allowed"
+                          : blocked ? "border-line text-ink-400 cursor-not-allowed"
                           : "border-line text-ink-600 hover:border-ink-400"}`}>
                       {s}
                     </button>
@@ -281,8 +261,8 @@ function Drawer({ id, onClose, onSaved, ask }: {
 
             <section className="space-y-2">
               <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide">Commercial</div>
-              {([["Plan", tenant.plan ?? "—"], ["Trial ends", fmtDate(tenant.trialEndsAt)],
-                 ["Renews", fmtDate(tenant.renewsAt)], ["Grace until", fmtDate(tenant.graceUntil)],
+              {([["Plan", tenant.plan ?? "—"], ["Trial ends", shortDate(tenant.trialEndsAt)],
+                 ["Renews", shortDate(tenant.renewsAt)], ["Grace until", shortDate(tenant.graceUntil)],
                  ["GSTIN", tenant.gstin || "—"]] as [string, string][]).map(([l, v]) => (
                 <div key={l} className="flex justify-between text-sm">
                   <span className="text-ink-400">{l}</span><span className="text-ink-900">{v}</span>
@@ -308,9 +288,9 @@ function Drawer({ id, onClose, onSaved, ask }: {
               ) : (
                 <div className="space-y-1.5">
                   {audit.map(a => (
-                    <div key={a.id} className="text-xs text-ink-500">
-                      <span className="text-ink-400">{fmtWhen(a.at)}</span>{" · "}
-                      <span className="font-medium text-ink-700">{a.action}</span>{" "}
+                    <div key={a.id} className="text-xs text-ink-600">
+                      <span className="text-ink-400">{when(a.at)}</span>{" · "}
+                      <span className="font-medium text-ink-900">{a.action}</span>{" "}
                       {describe(a.detail)}
                       <div className="text-ink-400">{a.actorEmail}</div>
                     </div>
@@ -385,7 +365,7 @@ function CreateDrawer({ onClose, onSaved }: { onClose: () => void; onSaved: () =
             </select>
           </label>
 
-          <div className="rounded-control border border-line bg-canvas p-3 text-xs text-ink-500">
+          <div className="rounded-control border border-line bg-canvas p-3 text-xs text-ink-600">
             This creates the register row only. The tenant has no WhatsApp number, no team
             member and no channel until those are added, so it cannot send or receive
             anything yet — which is the correct starting state, not a missing step.
