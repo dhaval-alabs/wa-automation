@@ -12143,6 +12143,122 @@ function WebchatTab() {
   );
 }
 
+type SecretState = {
+  key: string; label: string; hint: string;
+  set: boolean; source: "tenant" | "platform" | "none";
+  updatedAt: string | null; updatedBy: string | null;
+};
+
+// This business's own integration credentials.
+//
+// Until these existed there was one LeadSquared account for the whole platform,
+// so every tenant's leads pushed into the company's CRM. The panel shows what
+// each integration is actually using right now — the tenant's own key, the
+// platform's, or nothing — because "not configured" and "quietly using someone
+// else's" look identical from the outside and only one of them is acceptable.
+//
+// A stored value is never sent back to the browser. The person who typed it has
+// it; anyone else reading it is what the encryption is for. So a set credential
+// shows as dots and is replaced rather than edited.
+function CredentialsPanel() {
+  const [secrets, setSecrets] = useState<SecretState[] | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  const load = useCallback(() => {
+    fetch("/api/admin/settings/secrets")
+      .then(r => r.json())
+      .then(d => { if (d.error) setError(d.error); else setSecrets(d.secrets ?? []); })
+      .catch(() => setError("Could not load credentials"));
+  }, []);
+  useEffect(load, [load]);
+
+  async function save(key: string) {
+    setBusy(key); setError("");
+    try {
+      const r = await fetch("/api/admin/settings/secrets", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, value: drafts[key] ?? "" }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setSecrets(d.secrets); setDrafts(p => ({ ...p, [key]: "" }));
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(""); }
+  }
+
+  async function clear(key: string) {
+    setBusy(key); setError("");
+    try {
+      const r = await fetch(`/api/admin/settings/secrets?key=${encodeURIComponent(key)}`, { method: "DELETE" });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setSecrets(d.secrets);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(""); }
+  }
+
+  if (!secrets) return null;
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-4">
+      <div>
+        <p className="text-xs font-bold text-slate-400 uppercase">Your integration credentials</p>
+        <p className="text-xs text-ink-400 mt-1">
+          Used for this business only. Stored encrypted — once saved a credential is never shown again,
+          only replaced.
+        </p>
+      </div>
+      {error && <p className="text-xs text-red-700 bg-red-50 rounded-control px-3 py-2">{error}</p>}
+
+      {secrets.map(s => (
+        <div key={s.key} className="border-t border-line pt-3 first:border-0 first:pt-0">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-ink-900">{s.label}</p>
+              <p className="text-xs text-ink-400">{s.hint}</p>
+            </div>
+            <span className={`text-[11px] px-2 py-1 rounded-full font-medium shrink-0 ${
+              s.source === "tenant" ? "bg-brand-50 text-brand-700"
+              : s.source === "platform" ? "bg-blue-50 text-blue-700"
+              : "bg-ink-100 text-ink-500"}`}>
+              {s.source === "tenant" ? "yours" : s.source === "platform" ? "Mindbird's" : "not set"}
+            </span>
+          </div>
+
+          {/* The honest part: say what is actually happening, including when the
+              answer is "this integration is off for you". */}
+          <p className="text-xs text-ink-400 mt-1.5">
+            {s.source === "tenant" ? `Set${s.updatedBy ? ` by ${s.updatedBy}` : ""}. Enter a new value to replace it.`
+             : s.source === "platform" ? "Using Mindbird's key — billed to the platform. Add your own to use your account."
+             : "Not configured, so this integration is switched off for you."}
+          </p>
+
+          <div className="flex gap-2 mt-2">
+            <input
+              type="password" autoComplete="off"
+              value={drafts[s.key] ?? ""}
+              onChange={e => setDrafts(p => ({ ...p, [s.key]: e.target.value }))}
+              placeholder={s.set ? "••••••••  enter a new value to replace" : "Paste your key"}
+              className="flex-1 border border-line rounded-control px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400" />
+            <button disabled={busy === s.key || !(drafts[s.key] ?? "").trim()} onClick={() => save(s.key)}
+              className="px-3 py-2 rounded-control bg-ink-900 text-white text-xs font-semibold disabled:opacity-40">
+              Save
+            </button>
+            {s.set && (
+              <button disabled={busy === s.key} onClick={() => clear(s.key)}
+                className="px-3 py-2 rounded-control border border-line text-ink-500 text-xs font-medium hover:text-ink-900">
+                Remove
+              </button>
+            )}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
@@ -12281,6 +12397,8 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {isAdmin && <SystemHealthCard />}
       {isAdmin && <OtpServiceCard />}
       {isAdmin && <TeamManager />}
+
+      {isAdmin && <CredentialsPanel />}
 
       {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}
       {isAdmin && (
