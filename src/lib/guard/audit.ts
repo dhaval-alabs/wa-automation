@@ -61,7 +61,7 @@ export async function auditReply(input: AuditInput): Promise<AuditVerdict | null
   if (!reply || !question || !worthAuditing(reply)) return null;
 
   try {
-    const res = await genai().models.generateContent({
+    const res = await (await genai()).models.generateContent({
       model: AUDIT_MODEL,
       contents: [{ role: "user", parts: [{ text: `QUESTION:\n${question}\n\nCONTEXT:\n${input.context?.trim() || "(no business context was retrieved)"}\n\nREPLY:\n${reply}` }] }],
       config: {

@@ -219,7 +219,7 @@ export async function syncOwnerFromCrm(
   conv: Pick<Conversation, "id" | "phone" | "assignedTo" | "channelId" | "platform">,
   opts: { force?: boolean; changedBy?: string } = {},
 ): Promise<OwnerSyncOutcome> {
-  if (!lsqConfigured()) return idle("LeadSquared isn't configured", null, false);
+  if (!await lsqConfigured()) return idle("LeadSquared isn't configured", null, false);
 
   const lead = await fetchLeadDetails(conv.phone).catch(() => null);
   if (!lead) return idle("this number isn't in LeadSquared");
@@ -259,7 +259,7 @@ const SWEEP_EVERY_MS = 10 * 60_000;
 const SWEEP_WINDOW_DAYS = 30;
 
 export async function drainCrmOwnerSync(limit = 15): Promise<{ ran: boolean; checked: number; moved: number; reason?: string }> {
-  if (!lsqConfigured()) return { ran: false, checked: 0, moved: 0, reason: "LeadSquared not configured" };
+  if (!await lsqConfigured()) return { ran: false, checked: 0, moved: 0, reason: "LeadSquared not configured" };
   // The sweep READS from LSQ but MOVES conversations between teams' inboxes on
   // the strength of it, so a pause has to stop it too.
   if (await lsqPaused()) return { ran: false, checked: 0, moved: 0, reason: "paused" };

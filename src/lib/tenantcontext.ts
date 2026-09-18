@@ -30,14 +30,14 @@
 // the fallback as the known weak point of this mechanism rather than as a
 // safety net.
 
-import { AsyncLocalStorage } from "node:async_hooks";
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { tenantDb, tenantDbAvailable } from "./tenantdb";
 import { setTenantClientResolver } from "./supabase";
+import { tenantStore as als, currentTenantClient, currentTenantId, runUnscoped } from "./tenantstore";
 
-interface Ctx { tenantId: string; client: SupabaseClient }
-
-const als = new AsyncLocalStorage<Ctx>();
+// Re-exported so the many existing importers of this module keep working. The
+// store itself lives in tenantstore.ts, which imports nothing but async_hooks —
+// see there for why.
+export { currentTenantClient, currentTenantId, runUnscoped };
 
 /**
  * Run `fn` with every db() call inside it confined to `tenantId` by Postgres.
@@ -59,28 +59,6 @@ export async function runAsTenant<T>(tenantId: string, fn: () => Promise<T>): Pr
   // run() is kept because it is the API that guarantees restoration rather than
   // happening not to break, but that is a judgement here, not a tested property.
   return als.run({ tenantId, client }, fn);
-}
-
-// The confined client for the current context, or null outside one.
-export function currentTenantClient(): SupabaseClient | null {
-  return als.getStore()?.client ?? null;
-}
-
-// Which tenant the current work belongs to, or null outside a context. Useful
-// for attributing a write explicitly rather than relying on the column default.
-export function currentTenantId(): string | null {
-  return als.getStore()?.tenantId ?? null;
-}
-
-/**
- * Run `fn` with NO tenant context, so db() returns the service client.
- *
- * For work that is legitimately cross-tenant from inside a tenant-scoped call —
- * a cron sweep, the owner board. Named rather than achieved by accident, so that
- * reading it makes the intent obvious and a reviewer can ask why.
- */
-export function runUnscoped<T>(fn: () => T): T {
-  return als.exit(fn);
 }
 
 /**

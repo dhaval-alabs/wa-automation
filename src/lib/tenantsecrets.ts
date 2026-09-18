@@ -1,0 +1,185 @@
+// Per-tenant integration credentials.
+//
+// Until now LeadSquared and Gemini each ran on one set of credentials for the
+// whole platform. That is wrong in two different ways, and the difference is
+// what shapes this module.
+//
+// LeadSquared is a data leak: one LSQ_ACCESS_KEY means every tenant's leads and
+// activities push into the COMPANY's CRM account, and reads come back out of
+// it. Gemini is a cost leak: one GEMINI_API_KEY means every tenant's AI is
+// billed to the platform, unmetered.
+//
+// So the fallback is a per-secret POLICY, not a single rule:
+//
+//   • "platform" — when a tenant has not set their own, use the platform's.
+//     Correct for Gemini: an AI reply failing is worse for the customer than an
+//     AI reply the platform paid for. This is what already happens; declaring
+//     it makes it a decision rather than an accident.
+//
+//   • "company-only" — the env value IS the company's own credential, so only
+//     the company may fall back to it. Correct for LeadSquared: a tenant who
+//     has not configured it has the integration switched OFF, because the
+//     alternative is writing their customers into someone else's CRM. Failing
+//     closed here is the whole point.
+import { createCipheriv, createDecipheriv, randomBytes } from "crypto";
+import { deriveKey, TENANT_SECRET_KEY_INFO } from "./keys";
+import { db } from "./supabase";
+import { COMPANY_TENANT_ID } from "./tenant";
+import { currentTenantId } from "./tenantstore";
+
+export type Fallback = "platform" | "company-only";
+
+export interface SecretDef {
+  key: string;
+  env: string;
+  fallback: Fallback;
+  label: string;
+  /** Shown in the portal. Never the value. */
+  hint: string;
+}
+
+// The secrets a tenant may configure. A registry rather than free-form keys so
+// that "which credentials does a tenant own, and what happens if they have not
+// set one?" has an answer that can be read, tested and rendered.
+export const SECRETS: SecretDef[] = [
+  { key: "LSQ_ACCESS_KEY", env: "LSQ_ACCESS_KEY", fallback: "company-only",
+    label: "LeadSquared access key", hint: "LSQ → My Profile → Settings → API and Webhooks" },
+  { key: "LSQ_SECRET_KEY", env: "LSQ_SECRET_KEY", fallback: "company-only",
+    label: "LeadSquared secret key", hint: "Issued alongside the access key" },
+  { key: "LSQ_API_HOST", env: "LSQ_API_HOST", fallback: "company-only",
+    label: "LeadSquared API host", hint: "e.g. https://api-in21.leadsquared.com" },
+  { key: "GEMINI_API_KEY", env: "GEMINI_API_KEY", fallback: "platform",
+    label: "Gemini API key", hint: "Leave blank to use Mindbird's key — billed to the platform" },
+];
+
+export const SECRET_BY_KEY = new Map(SECRETS.map(s => [s.key, s]));
+
+// ── Encryption ───────────────────────────────────────────────────────────────
+// AES-256-GCM under its own HKDF label, so a database backup does not hand over
+// every customer's CRM credentials, and so this key cannot decrypt a 2FA secret.
+
+export function encryptValue(plain: string): string {
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", deriveKey(TENANT_SECRET_KEY_INFO), iv);
+  const ct = Buffer.concat([c.update(plain, "utf8"), c.final()]);
+  return `v1.${iv.toString("base64url")}.${c.getAuthTag().toString("base64url")}.${ct.toString("base64url")}`;
+}
+
+export function decryptValue(stored: string): string {
+  const [v, iv, tag, ct] = stored.split(".");
+  if (v !== "v1" || !iv || !tag || !ct) throw new Error("unrecognised tenant secret format");
+  const d = createDecipheriv("aes-256-gcm", deriveKey(TENANT_SECRET_KEY_INFO), Buffer.from(iv, "base64url"));
+  d.setAuthTag(Buffer.from(tag, "base64url"));
+  return Buffer.concat([d.update(Buffer.from(ct, "base64url")), d.final()]).toString("utf8");
+}
+
+// ── Cache ────────────────────────────────────────────────────────────────────
+// A Gemini call resolving its key through a database round trip every time
+// would put a query in front of every AI reply and every embedding. Short TTL
+// so that rotating a credential takes effect within a minute rather than
+// needing a redeploy.
+const TTL_MS = 60_000;
+const cache = new Map<string, { value: string | null; at: number }>();
+
+export function clearSecretCache(): void { cache.clear(); }
+
+/**
+ * The value for `key` in the CURRENT tenant context, or "" if there is none.
+ *
+ * Returns "" rather than throwing: a missing credential means the integration
+ * is not configured, which every caller already handles, whereas a throw would
+ * turn an unconfigured integration into a failed webhook.
+ */
+export async function tenantSecret(key: string): Promise<string> {
+  const def = SECRET_BY_KEY.get(key);
+  if (!def) throw new Error(`Unknown tenant secret "${key}"`);
+
+  // Outside a tenant context there is only the platform's own configuration —
+  // which is exactly right, because that is the company's own deployment.
+  const tenantId = currentTenantId();
+  if (!tenantId) return process.env[def.env] ?? "";
+
+  const cacheKey = `${tenantId}:${key}`;
+  const hit = cache.get(cacheKey);
+  const stored = hit && Date.now() - hit.at < TTL_MS
+    ? hit.value
+    : await readStored(tenantId, key);
+
+  if (stored) return stored;
+
+  // Nothing of their own. What happens now is the policy.
+  if (def.fallback === "platform") return process.env[def.env] ?? "";
+  return tenantId === COMPANY_TENANT_ID ? process.env[def.env] ?? "" : "";
+}
+
+async function readStored(tenantId: string, key: string): Promise<string | null> {
+  let value: string | null = null;
+  try {
+    // db(), not serviceDb(): inside a tenant context RLS confines this to the
+    // caller's own row, so a bug in the key string cannot read another
+    // tenant's credential.
+    const { data } = await db().from("tenant_secrets").select("value_enc").eq("key", key).maybeSingle();
+    const enc = (data as { value_enc?: string } | null)?.value_enc;
+    value = enc ? decryptValue(enc) : null;
+  } catch (e) {
+    // A decrypt failure means ADMIN_JWT_SECRET changed or the row is corrupt.
+    // Loud, because the symptom otherwise is an integration quietly reverting
+    // to the platform's credentials.
+    console.error(`[tenantsecrets] could not read ${key} for ${tenantId}`, e);
+    value = null;
+  }
+  cache.set(`${tenantId}:${key}`, { value, at: Date.now() });
+  return value;
+}
+
+/** Which of a tenant's secrets are set, and what happens for the ones that are not. */
+export interface SecretState extends SecretDef {
+  set: boolean;
+  /** What this tenant actually uses right now. */
+  source: "tenant" | "platform" | "none";
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export async function secretStates(tenantId: string): Promise<SecretState[]> {
+  const rows = new Map<string, { updated_at: string; updated_by: string }>();
+  try {
+    const { data } = await db().from("tenant_secrets").select("key,updated_at,updated_by");
+    for (const r of (data ?? []) as { key: string; updated_at: string; updated_by: string }[]) {
+      rows.set(r.key, r);
+    }
+  } catch { /* table missing → everything reads as unset, which is honest */ }
+
+  return SECRETS.map(def => {
+    const row = rows.get(def.key);
+    const set = !!row;
+    const platformHas = !!(process.env[def.env] ?? "").trim();
+    const mayFallBack = def.fallback === "platform" || tenantId === COMPANY_TENANT_ID;
+    return {
+      ...def,
+      set,
+      source: set ? "tenant" : (mayFallBack && platformHas ? "platform" : "none"),
+      updatedAt: row?.updated_at ?? null,
+      updatedBy: row?.updated_by ?? null,
+    };
+  });
+}
+
+export async function setTenantSecret(key: string, value: string, actor: string): Promise<void> {
+  if (!SECRET_BY_KEY.has(key)) throw new Error(`Unknown tenant secret "${key}"`);
+  const trimmed = value.trim();
+  if (!trimmed) return clearTenantSecret(key);
+
+  const { error } = await db().from("tenant_secrets").upsert(
+    { key, value_enc: encryptValue(trimmed), updated_at: new Date().toISOString(), updated_by: actor },
+    { onConflict: "tenant_id,key" },
+  );
+  if (error) throw new Error(error.message);
+  clearSecretCache();
+}
+
+export async function clearTenantSecret(key: string): Promise<void> {
+  const { error } = await db().from("tenant_secrets").delete().eq("key", key);
+  if (error) throw new Error(error.message);
+  clearSecretCache();
+}

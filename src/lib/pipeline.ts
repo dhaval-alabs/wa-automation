@@ -151,7 +151,7 @@ export async function applyStageEffects(contactId: string, stageId: string): Pro
   if (!stage) return;
   if (stage.onEnterTag) await addContactTag(phone, stage.onEnterTag).catch(() => {});
   if (stage.onEnterSequenceId) await enroll(stage.onEnterSequenceId, { phone, platform: "whatsapp" }).catch(() => {});
-  if (stage.lsqStage && lsqConfigured()) {
+  if (stage.lsqStage && await lsqConfigured()) {
     const leadId = await getLeadIdByPhone(phone).catch(() => null);
     if (leadId) await updateLeadStage(leadId, stage.lsqStage).catch(() => {});
   }

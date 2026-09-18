@@ -19,17 +19,38 @@ import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
 import { getSetting } from "./store";
+import { tenantSecret } from "./tenantsecrets";
 
-function cfg() {
-  const accessKey = process.env.LSQ_ACCESS_KEY ?? "";
-  const secretKey = process.env.LSQ_SECRET_KEY ?? "";
-  const host = (process.env.LSQ_API_HOST ?? "").replace(/\/+$/, "");
+// The tenant's own LeadSquared credentials, or none.
+//
+// Async now, because the answer depends on which tenant is asking. It used to
+// read the environment, which meant every tenant's leads and activities pushed
+// into the COMPANY's CRM account — a customer writing their prospects into
+// Analytix Labs' LeadSquared and reading contacts back out of it.
+//
+// tenantSecret() is what makes that safe: LSQ keys are registered
+// "company-only", so a tenant without their own gets nothing rather than the
+// company's. lsqConfigured() then reports false and every caller already
+// handles that by leaving the integration switched off. Failing closed is the
+// point — an unconfigured CRM is a missing feature, the alternative was a leak.
+//
+// activityCode stays on the environment: it is a LeadSquared schema identifier
+// rather than a credential, and making it per-tenant is only meaningful once a
+// tenant has their own LSQ account configured, which is what the keys above
+// decide. Tracked rather than assumed correct for every tenant.
+async function cfg() {
+  const [accessKey, secretKey, rawHost] = await Promise.all([
+    tenantSecret("LSQ_ACCESS_KEY"),
+    tenantSecret("LSQ_SECRET_KEY"),
+    tenantSecret("LSQ_API_HOST"),
+  ]);
+  const host = rawHost.replace(/\/+$/, "");
   const activityCode = parseInt(process.env.LSQ_ACTIVITY_CODE ?? "", 10);
   return { accessKey, secretKey, host, activityCode };
 }
 
-export function lsqConfigured(): boolean {
-  const { accessKey, secretKey, host, activityCode } = cfg();
+export async function lsqConfigured(): Promise<boolean> {
+  const { accessKey, secretKey, host, activityCode } = await cfg();
   return Boolean(accessKey && secretKey && host && Number.isFinite(activityCode));
 }
 
@@ -149,7 +170,7 @@ const RECENT_LEAD_TTL = 10 * 60_000;
 // curated are never overwritten). Returns the ProspectID, or null on failure /
 // when LSQ is unconfigured.
 export async function createOrUpdateLead(p: { phone: string; name?: string; source?: string; fields?: { Attribute: string; Value: string }[] }): Promise<string | null> {
-  if (!lsqConfigured()) return null;
+  if (!await lsqConfigured()) return null;
   const digits = (p.phone || "").replace(/\D/g, "");
   if (!digits) return null;
   const key = digits.slice(-10);
@@ -162,7 +183,7 @@ export async function createOrUpdateLead(p: { phone: string; name?: string; sour
 
 async function upsertLead(p: { phone: string; name?: string; source?: string; fields?: { Attribute: string; Value: string }[] }, digits: string, key: string): Promise<string | null> {
   try {
-    const { accessKey, secretKey, host } = cfg();
+    const { accessKey, secretKey, host } = await cfg();
     const recent = recentLeadIds.get(key);
     const existing = (recent && Date.now() - recent.at < RECENT_LEAD_TTL ? recent.id : null)
       ?? await findLeadId(digits).catch(() => null);
@@ -231,7 +252,7 @@ export function lsqAttributes(pairs: [string, string | null | undefined][], maxL
 // integration are preserved (never overwritten with "WhatsApp"). Only creates a
 // lead when none exists yet and auto-create is on. Fire-and-forget; never throws.
 export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: string | null; handle?: string | null; email?: string | null; city?: string | null; name?: string | null }): Promise<void> {
-  if (!lsqConfigured()) return;
+  if (!await lsqConfigured()) return;
   if (await lsqPaused()) return;
   try {
     const email = (p.email || "").trim();
@@ -253,7 +274,7 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
     if (handle && waField) fields.push({ Attribute: waField, Value: handle });
     if (!fields.length && !name) return;   // nothing CRM-relevant to write (no fields, no name to backfill)
 
-    const { accessKey, secretKey, host } = cfg();
+    const { accessKey, secretKey, host } = await cfg();
     // Resolve by phone first (full record — we need the current name); fall back
     // to the @handle when the number is unknown.
     const lead = phone ? await retrieveLead(phone) : null;
@@ -303,9 +324,9 @@ export async function getLeadIdByPhone(phone: string): Promise<string | null> {
 
 // Moves a lead to a new ProspectStage. Returns true on success.
 export async function updateLeadStage(leadId: string, stage: string): Promise<boolean> {
-  if (!lsqConfigured() || !leadId || !stage) return false;
+  if (!await lsqConfigured() || !leadId || !stage) return false;
   try {
-    const { accessKey, secretKey, host } = cfg();
+    const { accessKey, secretKey, host } = await cfg();
     const res = await fetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify([{ Attribute: "ProspectStage", Value: stage }]),
@@ -319,9 +340,9 @@ export async function updateLeadStage(leadId: string, stage: string): Promise<bo
 
 // Creates a follow-up task on a lead, due tomorrow by default. Returns true on success.
 export async function createLeadTask(leadId: string, p: { name: string; notes?: string; dueDate?: string }): Promise<boolean> {
-  if (!lsqConfigured() || !leadId || !p.name?.trim()) return false;
+  if (!await lsqConfigured() || !leadId || !p.name?.trim()) return false;
   try {
-    const { accessKey, secretKey, host } = cfg();
+    const { accessKey, secretKey, host } = await cfg();
     const category = process.env.LSQ_TASK_CATEGORY || "2";
     const due = p.dueDate || new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
     const res = await fetch(`${host}/v2/Task.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
@@ -340,7 +361,7 @@ export async function createLeadTask(leadId: string, p: { name: string; notes?: 
 // form so a lead saved WITHOUT a country code (common for Indian numbers) still
 // matches the WhatsApp sender id (e.g. 91XXXXXXXXXX vs a lead saved as XXXXXXXXXX).
 async function retrieveLead(phone: string): Promise<Record<string, unknown> | null> {
-  const { accessKey, secretKey, host } = cfg();
+  const { accessKey, secretKey, host } = await cfg();
   const digits = (phone || "").replace(/\D/g, "");
   if (!digits) return null;
   const last10 = digits.length > 10 ? digits.slice(-10) : "";
@@ -372,7 +393,7 @@ async function findLeadId(phone: string): Promise<string | null> {
 // (e.g. mx_Instagram). Tries the bare handle and the @-prefixed form. Returns null
 // when the field isn't configured or no lead matches.
 async function findLeadIdByHandle(handle: string, field: string = (process.env.LSQ_IG_HANDLE_FIELD ?? "").trim()): Promise<string | null> {
-  const { accessKey, secretKey, host } = cfg();
+  const { accessKey, secretKey, host } = await cfg();
   const h = (handle || "").replace(/^@/, "").trim();
   if (!field || !h) return null;
   let okResponses = 0;
@@ -465,10 +486,10 @@ function matchesCond(lead: Record<string, string>, c: LeadCond): boolean {
 // combination of fields/operators works without depending on LSQ's fragile
 // advanced-search payload. Requires ≥1 "eq" condition as the anchor.
 export async function fetchLeads(conditions: LeadCond[], max = 2000): Promise<{ leads: ExtractedLead[]; scanned: number; truncated: boolean; error?: string }> {
-  if (!lsqConfigured()) return { leads: [], scanned: 0, truncated: false, error: "LeadSquared isn't configured." };
+  if (!await lsqConfigured()) return { leads: [], scanned: 0, truncated: false, error: "LeadSquared isn't configured." };
   const anchor = conditions.find(c => c.op === "eq" && c.field.trim() && c.value.trim());
   if (!anchor) return { leads: [], scanned: 0, truncated: false, error: "Add at least one exact-match (equals) condition to anchor the search." };
-  const { accessKey, secretKey, host } = cfg();
+  const { accessKey, secretKey, host } = await cfg();
   const cols = "ProspectID,FirstName,LastName,Phone,Mobile,EmailAddress,ProspectStage,Source,Owner,OwnerIdName,mx_City,CreatedOn";
   const seen = new Set<string>();
   const leads: ExtractedLead[] = [];
@@ -504,9 +525,9 @@ export async function fetchLeads(conditions: LeadCond[], max = 2000): Promise<{ 
 // Reads the lead's core CRM fields by phone. Returns null when LSQ isn't
 // configured or the number isn't in the CRM. Never throws.
 export async function fetchLeadDetails(phone: string): Promise<CrmLead | null> {
-  if (!lsqConfigured()) return null;
+  if (!await lsqConfigured()) return null;
   try {
-    const { accessKey, secretKey, host } = cfg();
+    const { accessKey, secretKey, host } = await cfg();
     const digits = (phone || "").replace(/\D/g, "");
     if (!digits) return null;
     for (const candidate of [`+${digits}`, digits]) {
@@ -594,7 +615,7 @@ function lsqRejectedInput(body: string): boolean {
 }
 
 async function postActivity(leadId: string, note: string): Promise<PushResult> {
-  const { accessKey, secretKey, host, activityCode } = cfg();
+  const { accessKey, secretKey, host, activityCode } = await cfg();
   try {
     const res = await fetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
       method: "POST",
@@ -685,7 +706,7 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
 // timeline. Never throws — CRM sync must not break message delivery. A
 // retriably-failed push parks in wa_crm_sync and the cron replays it.
 export async function pushWaActivity(p: WaActivityInput): Promise<void> {
-  if (!lsqConfigured()) return;
+  if (!await lsqConfigured()) return;
   // Paused: park it rather than attempt. Attempting would still create the lead.
   if (await lsqPaused()) { await enqueueCrmSync("wa", p, "sync paused"); return; }
   const r = await tryWaActivity(p);
@@ -726,7 +747,7 @@ async function tryChatActivity(p: ChatActivityInput): Promise<PushResult> {
 }
 
 export async function pushChatActivity(p: ChatActivityInput): Promise<void> {
-  if (!lsqConfigured()) return;
+  if (!await lsqConfigured()) return;
   if (await lsqPaused()) { await enqueueCrmSync("chat", p, "sync paused"); return; }
   const r = await tryChatActivity(p);
   if (r.ok) return;
@@ -759,7 +780,7 @@ const CRM_SYNC_BACKOFF_MIN = [1, 5, 15, 60, 180, 360, 720, 1440];   // minutes b
 // Queue one push for the drain. Swallows DB errors (a missing table must never
 // break message handling) but says why, loudly.
 export async function enqueueCrmSync(kind: "wa" | "chat", payload: WaActivityInput | ChatActivityInput, error?: string): Promise<void> {
-  if (!lsqConfigured()) return;
+  if (!await lsqConfigured()) return;
   try {
     const { error: dbErr } = await db().from("wa_crm_sync").insert({
       kind, payload, last_error: error?.slice(0, 500) ?? null,
@@ -773,7 +794,7 @@ export async function enqueueCrmSync(kind: "wa" | "chat", payload: WaActivityInp
 
 // Batch enqueue (campaign sends) — one insert per 500 rows, due immediately.
 export async function enqueueCrmSyncBatch(rows: { kind: "wa" | "chat"; payload: WaActivityInput | ChatActivityInput }[]): Promise<void> {
-  if (!lsqConfigured() || !rows.length) return;
+  if (!await lsqConfigured() || !rows.length) return;
   try {
     for (let i = 0; i < rows.length; i += 500) {
       const { error: dbErr } = await db().from("wa_crm_sync").insert(rows.slice(i, i + 500).map(r => ({ kind: r.kind, payload: r.payload })));
@@ -789,7 +810,7 @@ export async function enqueueCrmSyncBatch(rows: { kind: "wa" | "chat"; payload: 
 // cron ticks don't double-post. Also prunes dead rows older than 14 days.
 export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ replayed: number; deferred: number; dead: number }> {
   let replayed = 0, deferred = 0, dead = 0;
-  if (!lsqConfigured()) return { replayed, deferred, dead };
+  if (!await lsqConfigured()) return { replayed, deferred, dead };
   if (await lsqPaused()) return { replayed, deferred, dead };   // rows stay queued
   try {
     const { data, error } = await db().from("wa_crm_sync")
@@ -855,7 +876,7 @@ export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ 
 // (a rare, explainable duplicate, never silent data loss).
 export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promise<{ flushed: number; deferred: number }> {
   let flushed = 0, deferred = 0, lastError = "";
-  if (!lsqConfigured()) return { flushed, deferred };
+  if (!await lsqConfigured()) return { flushed, deferred };
   if (await lsqPaused()) return { flushed, deferred };          // sessions keep buffering
   try {
     const cutoff = new Date(Date.now() - SESSION_GAP_MS).toISOString();
@@ -995,7 +1016,7 @@ export interface CrmPushHealth {
 // WRITE outage. What matters here is whether pushes are landing, which is
 // exactly what these counters record.
 export async function crmPushHealth(): Promise<CrmPushHealth> {
-  if (!lsqConfigured()) {
+  if (!await lsqConfigured()) {
     return { configured: false, state: "off", pending: 0, dead: 0, held: 0, lastOkAt: null, lastError: "",
              detail: "LeadSquared isn't configured, so nothing is being pushed." };
   }
@@ -1078,7 +1099,7 @@ export interface CrmChatStatuses {
 }
 
 export async function crmChatStatuses(): Promise<CrmChatStatuses> {
-  if (!lsqConfigured()) return { configured: false, statuses: {}, lastError: "" };
+  if (!await lsqConfigured()) return { configured: false, statuses: {}, lastError: "" };
   const statuses: Record<string, ChatCrmStatus> = {};
 
   // `lines` is deliberately not selected: it is jsonb of up to SESSION_NOTE_CAP
@@ -1177,9 +1198,9 @@ export async function crmSyncStats(): Promise<{ pending: number; dead: number; b
 // The activity CODE can't be checked without a write, but push failures are
 // logged (see pushWaActivity / pushChatActivity).
 export async function lsqHealthCheck(): Promise<{ ok: boolean; detail: string }> {
-  if (!lsqConfigured()) return { ok: false, detail: "Not configured — set LSQ_ACCESS_KEY, LSQ_SECRET_KEY, LSQ_API_HOST and LSQ_ACTIVITY_CODE." };
+  if (!await lsqConfigured()) return { ok: false, detail: "Not configured — set LSQ_ACCESS_KEY, LSQ_SECRET_KEY, LSQ_API_HOST and LSQ_ACTIVITY_CODE." };
   try {
-    const { accessKey, secretKey, host } = cfg();
+    const { accessKey, secretKey, host } = await cfg();
     // Harmless authenticated read: a dummy number returns 200 (+ []) when the keys
     // and host are valid, 401/403 when they're not.
     const res = await fetch(`${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent("+910000000000")}`, { signal: AbortSignal.timeout(6000) });

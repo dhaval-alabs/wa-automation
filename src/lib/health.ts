@@ -294,7 +294,7 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
   // LeadSquared connectivity — a live authenticated read. Catches a dead or
   // mis-escaped key (the \$ footgun) within the hour, with a WhatsApp alert,
   // instead of surfacing as days of silently missing CRM leads (18–20 Jul).
-  if (lsqConfigured()) {
+  if (await lsqConfigured()) {
     const lsq = await lsqHealthCheck();
     checks.push({ key: "lsq", label: "LeadSquared API", ok: lsq.ok, detail: lsq.detail, tenantId: COMPANY_TENANT_ID });
   }

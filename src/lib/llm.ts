@@ -8,6 +8,7 @@ import { readBehavior, behaviorBlock } from "./behavior";
 import { syncLeadProfile } from "./leadsquared";
 import { sanitizeOutbound, PUBLIC_CONTACT_EMAIL, type GroundingAction } from "./guard/sanitize";
 import { channelLabel, channelPlace, supportsAsteriskBold, identityIsPhone, type Platform } from "./channel-label";
+import { tenantSecret } from "./tenantsecrets";
 // Persona/email scrubbers now live in the shared guard module; re-exported so
 // existing importers (and tests) keep resolving them from "@/lib/llm".
 export { stripLeadingName, scrubContactEmails } from "./guard/sanitize";
@@ -102,14 +103,34 @@ function isLowStakes(text: string): boolean {
   return t.length <= 6 && !/[A-Za-z]{3,}/.test(t) && !HANDOFF_RE.test(t);
 }
 
-let client: GoogleGenAI | null = null;
-export function genai(): GoogleGenAI {
-  if (!client) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY not configured");
-    client = new GoogleGenAI({ apiKey });
+// One client per distinct API key, not one for the whole process.
+//
+// This used to cache a single module-level client, which under multi-tenancy
+// is a cross-tenant bug rather than an optimisation: whichever tenant made the
+// first AI call would have its key baked in, and every other tenant's replies
+// and embeddings would then be billed to — and made with — that key. Keying the
+// cache by the resolved key instead means a tenant with their own gets their
+// own, everyone else shares the platform's, and rotating a key simply produces
+// a new client.
+//
+// Bounded, because the key space grows with tenants and a Map that only ever
+// grows is a leak. Clearing wholesale rather than evicting one entry: these are
+// cheap to rebuild and a correct-but-simple policy beats an LRU here.
+const clients = new Map<string, GoogleGenAI>();
+const MAX_CLIENTS = 64;
+
+export async function genai(): Promise<GoogleGenAI> {
+  // "platform" fallback: a tenant without their own key uses Mindbird's, which
+  // is what already happens. Declared in tenantsecrets.ts so it is a decision.
+  const apiKey = await tenantSecret("GEMINI_API_KEY");
+  if (!apiKey) throw new Error("GEMINI_API_KEY not configured");
+  let c = clients.get(apiKey);
+  if (!c) {
+    if (clients.size >= MAX_CLIENTS) clients.clear();
+    c = new GoogleGenAI({ apiKey });
+    clients.set(apiKey, c);
   }
-  return client;
+  return c;
 }
 
 // The cheap "lite" model — used for one-shot briefs and the async grounding auditor.
@@ -129,7 +150,7 @@ const TRANSIENT = /\b(429|500|503)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|h
 async function generateContentResilient(params: GenParams, tries = 4, perTryMs = 24000) {
   for (let attempt = 0; attempt < tries; attempt++) {
     try {
-      const p = genai().models.generateContent(params);
+      const p = (await genai()).models.generateContent(params);
       p.catch(() => {}); // swallow if it loses the timeout race (avoids unhandled rejection)
       return await Promise.race([
         p,
@@ -607,7 +628,7 @@ export async function applyPersonaTone(answer: string, userMessage: string, agen
     const agent = await resolveAgent(agentId ?? null);
     if (!agent?.persona?.trim()) return answer;
 
-    const res = await genai().models.generateContent({
+    const res = await (await genai()).models.generateContent({
       model: resolveModel(agent.model, "chat", CHAT_MODEL, "wa_ai_agents.model"),
       contents: [{ role: "user", parts: [{ text: `CUSTOMER MESSAGE:\n${userMessage}\n\nFACTUAL ANSWER:\n${answer}` }] }],
       config: {
@@ -747,7 +768,7 @@ export async function generateExecutiveBrief(context: string): Promise<Executive
 
 // One-shot text transform for agent assist (tone change, translate, fix, etc).
 export async function transformText(instruction: string, text: string): Promise<string> {
-  const res = await genai().models.generateContent({
+  const res = await (await genai()).models.generateContent({
     model: CHAT_MODEL,
     contents: [{ role: "user", parts: [{ text: `${instruction}\n\nReturn ONLY the rewritten text, no preamble.\n\n--- TEXT ---\n${text}` }] }],
     config: { maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },

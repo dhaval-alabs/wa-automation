@@ -11,7 +11,7 @@ export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const digits = (new URL(req.url).searchParams.get("phone") ?? "").replace(/\D/g, "");
   if (!digits) return NextResponse.json({ error: "phone required" }, { status: 400 });
-  if (!lsqConfigured()) return NextResponse.json({ configured: false, lead: null });
+  if (!await lsqConfigured()) return NextResponse.json({ configured: false, lead: null });
   const lead = await fetchLeadDetails(digits);
   return NextResponse.json({ configured: true, lead });
 });

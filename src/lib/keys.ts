@@ -16,3 +16,7 @@ export function deriveKey(info: string, length = 32): Buffer {
 
 export const TICKET_KEY_INFO = "alabs-connect/2fa-pending-ticket/v1";
 export const TOTP_ENC_KEY_INFO = "alabs-connect/2fa-secret-encryption/v1";
+// Per-tenant integration credentials (0090). Its own label so that this
+// subsystem's key cannot decrypt a 2FA secret or verify a session ticket,
+// and so a compromise of one does not extend to the others.
+export const TENANT_SECRET_KEY_INFO = "mindbird/tenant-secret-encryption/v1";
