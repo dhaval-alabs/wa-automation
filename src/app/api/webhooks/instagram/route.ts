@@ -15,6 +15,7 @@ import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, within2
 import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
 import { handleFlowMessage } from "@/lib/flowengine";
 import { matchCommentRule, claimComment, bumpRuleMatch, getCommentRule, setFollowGate, getFollowGate, clearFollowGate, type IgCommentRule } from "@/lib/igcomments";
+import { withTenantIfEnabled } from "@/lib/tenantcontext";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 // A user replying to a follow-gate prompt to confirm they followed.
@@ -65,17 +66,31 @@ export async function POST(req: Request) {
         continue;
       }
 
-      for (const ev of (entry.messaging as Record<string, unknown>[]) ?? []) {
-        try {
-          if (ev.postback) await handlePostback(channel, ev);
-          else await handleMessage(channel, ev);
-        } catch (e) { console.error("[ig webhook] message", e); }
-      }
-      for (const change of (entry.changes as Record<string, unknown>[]) ?? []) {
-        if (change.field !== "comments") continue;
-        try { await handleComment(channel, change.value as Record<string, unknown>); }
-        catch (e) { console.error("[ig webhook] comment", e); }
-      }
+      // Past this point every read and write belongs to the channel's tenant,
+      // so open ONE context for the whole entry rather than one per event: the
+      // channel is already resolved and a single token covers the batch.
+      //
+      // The channel lookups above stay deliberately unscoped. wa_channels is
+      // how the tenant is discovered in the first place, so it cannot be read
+      // through a client that already has to know which tenant to confine to.
+      //
+      // `chan` exists because `channel` is a `let` that repairIgChannelId may
+      // reassign — TypeScript does not carry the non-null narrowing into an
+      // async closure over a mutable binding.
+      const chan = channel;
+      await withTenantIfEnabled(chan.tenantId, async () => {
+        for (const ev of (entry.messaging as Record<string, unknown>[]) ?? []) {
+          try {
+            if (ev.postback) await handlePostback(chan, ev);
+            else await handleMessage(chan, ev);
+          } catch (e) { console.error("[ig webhook] message", e); }
+        }
+        for (const change of (entry.changes as Record<string, unknown>[]) ?? []) {
+          if (change.field !== "comments") continue;
+          try { await handleComment(chan, change.value as Record<string, unknown>); }
+          catch (e) { console.error("[ig webhook] comment", e); }
+        }
+      });
     }
   } catch (err) {
     console.error("[ig webhook] parse error:", err);

@@ -7,6 +7,7 @@ import { isAiEnabled } from "@/lib/messaging-settings";
 import { handleFlowMessage, type WebchatOut } from "@/lib/flowengine";
 import { pushChatActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { corsHeaders, originAllowed, webchatConvId } from "@/lib/webchat";
+import { withTenantIfEnabled } from "@/lib/tenantcontext";
 
 const CLOSING_MSG = "Thanks! Our team will follow up with you shortly. 🙌";
 
@@ -56,82 +57,99 @@ export async function POST(req: Request) {
   if (!channel || !channel.active) return NextResponse.json({ error: "Unknown or inactive web-chat key" }, { status: 404, headers: cors });
   if (!originAllowed(origin, channel.allowedOrigins)) return NextResponse.json({ error: "Origin not allowed for this web-chat key" }, { status: 403, headers: cors });
 
-  const id = webchatConvId(visitorId);
-  let conv = await getOrCreateConversation(id, (body.name ?? "").trim() || "Website visitor", channel.id, "webchat");
-  await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound", channelId: channel.id });
-  await touchInbound(conv.id, text.slice(0, 200));
-  // Capture a phone the visitor types (web chat is anonymous) so the chat can be
-  // matched to a CRM lead by phone — now and on later messages.
-  if (!conv.leadPhone) {
-    const shared = extractPhone(text);
-    if (shared) {
-      await setConversationLeadPhone(conv.id, shared).catch(() => undefined);
-      conv = { ...conv, leadPhone: shared };
-      // New number → a Contacts row tagged web-chat; a returning lead → their
-      // existing contact gains the tag and this chat picks up their known name.
-      await landCapturedLead(conv.phone, shared, "web-chat");
-      // Stamp the raw utm_ fields onto the contact (mirrors WhatsApp's ad_id/
-      // ad_headline pattern) so they show up in the contact drawer even though
-      // the combined label above is what actually reaches the CRM Source.
-      if (body.utm) {
-        const attrs: Record<string, string> = {};
-        for (const k of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"]) {
-          const v = (body.utm[k] || "").trim();
-          if (v) attrs[k] = v.slice(0, 100);
+  // Everything below runs as the site key's tenant. The web chat is the one
+  // public write path with no authenticated caller at all — the visitor id is
+  // whatever the browser sends — so the confined client is what keeps a forged
+  // visitor id from appending to another tenant's conversation, and what stops
+  // a shared phone number from resolving to another tenant's contact.
+  //
+  // The site-key lookup above stays unscoped because it is what establishes
+  // which tenant this request belongs to.
+  //
+  // The two after() callbacks inside keep the context: Next binds an after
+  // callback with AsyncLocalStorage.bind at the point after() is CALLED, which
+  // captures every async store including this one. Pinned by a test, because a
+  // Next upgrade that changed it would silently move the CRM sync back onto the
+  // service client.
+  return withTenantIfEnabled(channel.tenantId, async (): Promise<NextResponse> => {
+
+    const id = webchatConvId(visitorId);
+    let conv = await getOrCreateConversation(id, (body.name ?? "").trim() || "Website visitor", channel.id, "webchat");
+    await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound", channelId: channel.id });
+    await touchInbound(conv.id, text.slice(0, 200));
+    // Capture a phone the visitor types (web chat is anonymous) so the chat can be
+    // matched to a CRM lead by phone — now and on later messages.
+    if (!conv.leadPhone) {
+      const shared = extractPhone(text);
+      if (shared) {
+        await setConversationLeadPhone(conv.id, shared).catch(() => undefined);
+        conv = { ...conv, leadPhone: shared };
+        // New number → a Contacts row tagged web-chat; a returning lead → their
+        // existing contact gains the tag and this chat picks up their known name.
+        await landCapturedLead(conv.phone, shared, "web-chat");
+        // Stamp the raw utm_ fields onto the contact (mirrors WhatsApp's ad_id/
+        // ad_headline pattern) so they show up in the contact drawer even though
+        // the combined label above is what actually reaches the CRM Source.
+        if (body.utm) {
+          const attrs: Record<string, string> = {};
+          for (const k of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"]) {
+            const v = (body.utm[k] || "").trim();
+            if (v) attrs[k] = v.slice(0, 100);
+          }
+          if (Object.keys(attrs).length) await setContactAttributes(shared, attrs).catch(() => undefined);
         }
-        if (Object.keys(attrs).length) await setContactAttributes(shared, attrs).catch(() => undefined);
       }
     }
-  }
-  after(() => syncWebToLsq(channel, conv, text, "inbound", "lead", visitSource));   // mirror to LeadSquared timeline
+    after(() => syncWebToLsq(channel, conv, text, "inbound", "lead", visitSource));   // mirror to LeadSquared timeline
 
-  // Human has taken over (bot off) or cap reached → no AI; the agent replies from
-  // the Live Chat inbox and the widget picks it up via polling.
-  if (!conv.botEnabled) return NextResponse.json({ ok: true }, { headers: cors });
+    // Human has taken over (bot off) or cap reached → no AI; the agent replies from
+    // the Live Chat inbox and the widget picks it up via polling.
+    if (!conv.botEnabled) return NextResponse.json({ ok: true }, { headers: cors });
 
-  // Chatbot flow first (a flow targeting "webchat"/"all" whose keyword matches, or
-  // an in-progress session). It runs synchronously and we return its messages —
-  // text bubbles + tappable quick-reply chips — inline so the widget shows them at
-  // once. If no flow handles the message, fall through to the AI reply below.
-  const flowOut: WebchatOut[] = [];
-  const flowHandled = await handleFlowMessage(conv.id, conv.phone, text, { channel, collector: flowOut }).catch(() => false);
-  if (flowHandled && flowOut.length) {
-    const at = flowOut[flowOut.length - 1]?.at;
-    return NextResponse.json({ ok: true, messages: flowOut, reply: flowOut[0]?.body, at }, { headers: cors });
-  }
+    // Chatbot flow first (a flow targeting "webchat"/"all" whose keyword matches, or
+    // an in-progress session). It runs synchronously and we return its messages —
+    // text bubbles + tappable quick-reply chips — inline so the widget shows them at
+    // once. If no flow handles the message, fall through to the AI reply below.
+    const flowOut: WebchatOut[] = [];
+    const flowHandled = await handleFlowMessage(conv.id, conv.phone, text, { channel, collector: flowOut }).catch(() => false);
+    if (flowHandled && flowOut.length) {
+      const at = flowOut[flowOut.length - 1]?.at;
+      return NextResponse.json({ ok: true, messages: flowOut, reply: flowOut[0]?.body, at }, { headers: cors });
+    }
 
-  const closeOut = async () => {
-    const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: CLOSING_MSG, source: "bot", channelId: channel.id });
-    await touchOutbound(conv.id, CLOSING_MSG);
-    await escalateConversation(conv.id);
-    return NextResponse.json({ ok: true, reply: CLOSING_MSG, messages: [{ id: saved?.id, at: saved?.createdAt, body: CLOSING_MSG, from: "bot" }], escalated: true, id: saved?.id, at: saved?.createdAt }, { headers: cors });
-  };
-  // Global AI switch (Settings → AI auto-replies): flows above still answered,
-  // but with the AI off the visitor must never get DEAD AIR — a web-chat form
-  // that bails out to "the AI" would otherwise end in silence (seen live,
-  // 2026-07-17). Hand off to the team ONCE (closing line + escalated banner);
-  // later messages stay quiet (agents reply from Live Chat; the widget polls).
-  if (!(await isAiEnabled())) {
-    return conv.status === "escalated" ? NextResponse.json({ ok: true }, { headers: cors }) : closeOut();
-  }
-  // No reply cap on web-chat DMs: like the IG/Messenger DM paths (which only cap
-  // public comment loops), a website chat is a real support/sales thread that
-  // legitimately runs many turns — capping it muted the bot to a canned line
-  // forever, which read exactly as "the bot stopped working". The AI keeps
-  // answering; only a human (or a genuine model escalate below) hands it off.
+    const closeOut = async () => {
+      const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: CLOSING_MSG, source: "bot", channelId: channel.id });
+      await touchOutbound(conv.id, CLOSING_MSG);
+      await escalateConversation(conv.id);
+      return NextResponse.json({ ok: true, reply: CLOSING_MSG, messages: [{ id: saved?.id, at: saved?.createdAt, body: CLOSING_MSG, from: "bot" }], escalated: true, id: saved?.id, at: saved?.createdAt }, { headers: cors });
+    };
+    // Global AI switch (Settings → AI auto-replies): flows above still answered,
+    // but with the AI off the visitor must never get DEAD AIR — a web-chat form
+    // that bails out to "the AI" would otherwise end in silence (seen live,
+    // 2026-07-17). Hand off to the team ONCE (closing line + escalated banner);
+    // later messages stay quiet (agents reply from Live Chat; the widget polls).
+    if (!(await isAiEnabled())) {
+      return conv.status === "escalated" ? NextResponse.json({ ok: true }, { headers: cors }) : closeOut();
+    }
+    // No reply cap on web-chat DMs: like the IG/Messenger DM paths (which only cap
+    // public comment loops), a website chat is a real support/sales thread that
+    // legitimately runs many turns — capping it muted the bot to a canned line
+    // forever, which read exactly as "the bot stopped working". The AI keeps
+    // answering; only a human (or a genuine model escalate below) hands it off.
 
-  const history = await getConvHistory(conv.id, 20);
-  // Same resolution chain as WhatsApp: conversation pin / flow-stamped KB tag
-  // first, then this widget's own persona + allocated KB, then global (this
-  // route used to hardcode a null KB scope and skip the conversation pin).
-  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), false, "webchat");
-  if (!r.reply || r.escalate) return closeOut();
+    const history = await getConvHistory(conv.id, 20);
+    // Same resolution chain as WhatsApp: conversation pin / flow-stamped KB tag
+    // first, then this widget's own persona + allocated KB, then global (this
+    // route used to hardcode a null KB scope and skip the conversation pin).
+    const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), false, "webchat");
+    if (!r.reply || r.escalate) return closeOut();
 
-  const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot", channelId: channel.id });
-  await touchOutbound(conv.id, r.reply);
-  const aiReply = r.reply;   // capture (closure loses the non-null narrowing)
-  after(() => syncWebToLsq(channel, conv, aiReply, "outbound", "bot", visitSource));   // AI reply → LeadSquared
-  // Return the saved message's id + timestamp so the widget seeds its dedup state
-  // and the next poll won't re-render this same reply (the double-bubble bug).
-  return NextResponse.json({ ok: true, reply: r.reply, messages: [{ id: saved?.id, at: saved?.createdAt, body: r.reply, from: "bot" }], id: saved?.id, at: saved?.createdAt }, { headers: cors });
+    const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot", channelId: channel.id });
+    await touchOutbound(conv.id, r.reply);
+    const aiReply = r.reply;   // capture (closure loses the non-null narrowing)
+    after(() => syncWebToLsq(channel, conv, aiReply, "outbound", "bot", visitSource));   // AI reply → LeadSquared
+    // Return the saved message's id + timestamp so the widget seeds its dedup state
+    // and the next poll won't re-render this same reply (the double-bubble bug).
+    return NextResponse.json({ ok: true, reply: r.reply, messages: [{ id: saved?.id, at: saved?.createdAt, body: r.reply, from: "bot" }], id: saved?.id, at: saved?.createdAt }, { headers: cors });
+  });
 }

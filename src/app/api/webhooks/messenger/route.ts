@@ -12,6 +12,7 @@ import { uploadAudio, uploadMedia } from "@/lib/supabase";
 import { sendFbMessage, getFbProfile, sendTypingOn, sendFbPrivateReply, replyToFbComment, type FbCreds, type FbButton } from "@/lib/messenger";
 import { matchCommentRule, claimComment, bumpRuleMatch } from "@/lib/fbcomments";
 import { handleFlowMessage } from "@/lib/flowengine";
+import { withTenantIfEnabled } from "@/lib/tenantcontext";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const AI_REPLY_CAP = 6;   // safety cap before escalating a runaway thread to a human
@@ -52,20 +53,24 @@ export async function POST(req: Request) {
         console.warn(`[fb webhook] received events for Page ${entry.id} but no ACTIVE Messenger channel matches that Page ID — add/activate a Facebook channel with this exact Page ID in the portal (Settings → Channels).`);
         continue;
       }
-      for (const ev of (entry.messaging as Record<string, unknown>[]) ?? []) {
-        try { await handleMessage(channel, ev); }
-        catch (e) { console.error("[fb webhook] message", e); }
-      }
-      // Page changes: feed → post comments (comment-to-DM); leadgen → Instant Form leads.
-      for (const change of (entry.changes as Record<string, unknown>[]) ?? []) {
-        if (change.field === "leadgen") {
-          try { await handleLeadgen(channel, change.value as Record<string, unknown>); }
-          catch (e) { console.error("[fb webhook] leadgen", e); }
-        } else if (change.field === "feed") {
-          try { await handleComment(channel, change.value as Record<string, unknown>); }
-          catch (e) { console.error("[fb webhook] comment", e); }
+      // One tenant context for the whole entry — see the Instagram webhook for
+      // why the batch is scoped once and why the Page lookup above is not.
+      await withTenantIfEnabled(channel.tenantId, async () => {
+        for (const ev of (entry.messaging as Record<string, unknown>[]) ?? []) {
+          try { await handleMessage(channel, ev); }
+          catch (e) { console.error("[fb webhook] message", e); }
         }
-      }
+        // Page changes: feed → post comments (comment-to-DM); leadgen → Instant Form leads.
+        for (const change of (entry.changes as Record<string, unknown>[]) ?? []) {
+          if (change.field === "leadgen") {
+            try { await handleLeadgen(channel, change.value as Record<string, unknown>); }
+            catch (e) { console.error("[fb webhook] leadgen", e); }
+          } else if (change.field === "feed") {
+            try { await handleComment(channel, change.value as Record<string, unknown>); }
+            catch (e) { console.error("[fb webhook] comment", e); }
+          }
+        }
+      });
     }
   } catch (err) {
     console.error("[fb webhook] parse error:", err);
