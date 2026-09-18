@@ -72,11 +72,30 @@ describe("the login flow is reachable without a session", () => {
 // The client is what decides which endpoints the login page hits. If someone
 // adds a step there, this catches the half of the change that is easy to miss.
 describe("the login page calls nothing the gate has not been told about", () => {
-  it("every /api/ path in login/page.tsx is exempt", () => {
+  it("every /api/ path in login/page.tsx is reachable signed out", () => {
     const page = readFileSync(join(ROOT, "src/app/login/page.tsx"), "utf8");
     const called = [...page.matchAll(/"(\/api\/[^"]+)"/g)].map(m => m[1]);
     expect(called.length).toBeGreaterThan(0);
     const exempt = exemptPaths();
-    for (const path of called) expect(exempt.has(path), `login page calls ${path}, which needs a session`).toBe(true);
+
+    // Two ways to be reachable, and conflating them is how a non-admin path
+    // ends up in the admin exemption list where it reads as a hole in the gate.
+    //
+    //   • an /api/admin path that is named in SESSIONLESS_AUTH_PATHS
+    //   • a path the middleware never matches at all — the matcher covers only
+    //     /api/admin and /api/owner, so /api/signup is public by construction
+    //     and does not belong in a list of admin exemptions
+    for (const path of called) {
+      const gated = path.startsWith("/api/admin") || path.startsWith("/api/owner");
+      const reachable = gated ? exempt.has(path) : true;
+      expect(reachable, `login page calls ${path}, which needs a session`).toBe(true);
+    }
+  });
+
+  it("the middleware matcher still covers only the two gated prefixes", () => {
+    // The test above leans on that fact. If the matcher widened, a path the
+    // login page calls could become gated without this file noticing.
+    const matcher = middleware.match(/export const config = \{ matcher: \[(.*?)\] \}/)?.[1] ?? "";
+    expect(matcher).toBe('"/admin/:path*", "/login", "/api/admin/:path*", "/api/owner/:path*"');
   });
 });

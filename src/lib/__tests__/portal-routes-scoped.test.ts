@@ -94,6 +94,21 @@ describe("portal routes", () => {
     expect(total, "no wrapped handlers found at all — the regex is probably wrong").toBeGreaterThan(190);
   });
 
+  it("SIGNUP is deliberately NOT scoped", () => {
+    // The request that CREATES a tenant cannot be confined to one: there is no
+    // tenant until it has run. Wrapping it would look like a consistency fix
+    // and would attribute the new business's first admin to whichever tenant
+    // the wrapper resolved — in practice the company, via the column default.
+    const wrongly = routesUnder("signup").filter(r => /\bscoped\(/.test(source(r)));
+    expect(wrongly, [
+      "These signup routes are tenant-scoped:",
+      ...wrongly.map(w => `  - api/${w}`),
+      "",
+      "Signup creates the tenant. There is nothing to confine it to, and the",
+      "writes it makes name their tenant explicitly.",
+    ].join("\n")).toEqual([]);
+  });
+
   it("OWNER routes are deliberately NOT scoped", () => {
     // The owner board is cross-tenant by purpose: it reads every tenant's
     // stats through db(). Confining those reads to the owner's own tenant

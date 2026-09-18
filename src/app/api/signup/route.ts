@@ -1,0 +1,65 @@
+import { NextResponse } from "next/server";
+import { createSession, SESSION_COOKIE, SESSION_COOKIE_OPTIONS } from "@/lib/auth";
+import { signup, signupOpen, SignupError, type SignupInput } from "@/lib/signup";
+import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
+
+export const dynamic = "force-dynamic";
+
+// Step 2: check the code, create the business, and sign the person in.
+//
+// Not wrapped in a tenant scope, and that is not an oversight — this is the
+// request that CREATES the tenant. There is nothing to confine it to until it
+// has run, and the writes it makes name their tenant explicitly.
+
+function clientKey(req: Request): string {
+  const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim()
+    || req.headers.get("x-real-ip") || "unknown";
+  return `signup:${ip}`;
+}
+
+// Is signup open? Public and deliberately says nothing else — the login page
+// uses it to decide whether to offer a "create an account" link, and a
+// marketing page could do the same.
+export async function GET() {
+  return NextResponse.json({ open: signupOpen() });
+}
+
+export async function POST(req: Request) {
+  if (!signupOpen()) return NextResponse.json({ error: "Signup is closed at the moment" }, { status: 403 });
+
+  const key = clientKey(req);
+  const gate = await loginThrottle(key);
+  if (!gate.allowed) {
+    return NextResponse.json(
+      { error: `Too many attempts. Try again in ${gate.retryAfterSec ?? 60}s.` },
+      { status: 429 },
+    );
+  }
+
+  let body: SignupInput;
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+
+  try {
+    const { tenant, user } = await signup(body);
+    await clearLoginFailures(key);
+
+    // Signed in immediately. Asking somebody to type the password they chose
+    // ninety seconds ago, on the next screen, is a step that exists only
+    // because it was easier to build.
+    const token = await createSession({
+      email: user.email, name: user.name, role: "admin", tenantId: tenant.id,
+    });
+    const res = NextResponse.json({ ok: true, tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug } });
+    res.cookies.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
+    return res;
+  } catch (e) {
+    if (e instanceof SignupError) {
+      // A wrong code is a failure worth counting; a taken email is not, since
+      // repeating it is what an honest person does after a typo.
+      if (e.field === "code") await recordLoginFailure(key);
+      return NextResponse.json({ error: e.message, field: e.field }, { status: e.status });
+    }
+    console.error("[signup]", e);
+    return NextResponse.json({ error: "Could not complete signup — try again" }, { status: 500 });
+  }
+}

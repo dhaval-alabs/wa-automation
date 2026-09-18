@@ -8,6 +8,12 @@ import { Loader2, MessageSquare, ShieldCheck, Copy, Check, KeyRound } from "luci
 type Stage = "password" | "verify" | "enrol" | "codes" | "forgot" | "reset";
 
 export default function LoginPage() {
+  const [signupOpen, setSignupOpen] = useState(false);
+  useEffect(() => {
+    // Fails closed: if this cannot be answered, no link is offered rather than
+    // one that leads nowhere.
+    fetch("/api/signup").then(r => r.json()).then(d => setSignupOpen(d.open === true)).catch(() => {});
+  }, []);
   const router = useRouter();
   const [stage, setStage] = useState<Stage>("password");
   const [canPasskey, setCanPasskey] = useState(false);
@@ -162,6 +168,15 @@ export default function LoginPage() {
             </button>
             <button type="button" onClick={() => { setStage("forgot"); setError(null); setNotice(null); setForgotId(user); }}
               className="w-full text-xs text-ink-400 hover:text-ink-900">Forgot your password?</button>
+            {/* Offered only when signup is actually open. Asked of the server
+                rather than read from a NEXT_PUBLIC_ variable, so the link and
+                the endpoint cannot disagree and send somebody to a form that
+                will refuse them. */}
+            {signupOpen && (
+              <p className="text-center text-xs text-ink-400">
+                New here? <a href="/signup" className="text-brand-700 font-semibold">Create a workspace</a>
+              </p>
+            )}
           </form>
         )}
 
