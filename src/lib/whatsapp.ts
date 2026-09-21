@@ -6,6 +6,8 @@ import { getTrackedUrls, mintLinks } from "./links";
 import { enqueueCrmSyncBatch } from "./leadsquared";
 import type { ChannelCreds } from "./channels";
 
+import { sendBlockedReason } from "./sendgate";
+
 const GRAPH = "https://graph.facebook.com/v22.0";
 const MSG_DELAY_MS = 100;   // ~10 msg/s
 const BATCH_SIZE = 30;
@@ -133,6 +135,10 @@ export async function sendCampaign(params: {
   headerImageUrl?: string | null;
   channel?: ChannelCreds;
 }): Promise<SendResult> {
+  // Subscription gate, in SendResult shape so the broadcast UI reports it
+  // as a skip reason rather than silently sending nothing.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { sentCount: 0, failedCount: 0, skippedCount: params.recipients.length, errors: [blocked], skipReasons: [] };
   const { token, phoneId } = getCreds(params.channel);
   if (!token || !phoneId) return { sentCount: 0, failedCount: params.recipients.length, skippedCount: 0, errors: ["WhatsApp credentials not configured"], skipReasons: [] };
 
@@ -257,6 +263,10 @@ export async function sendTemplateTest(params: {
   headerImageUrl?: string | null;
   channel?: ChannelCreds;
 }): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(params.channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const vars = params.variables.map(v => v.replace(/\{name\}/gi, firstName(params.name ?? "") || "there"));
@@ -293,6 +303,10 @@ export async function sendTemplateTest(params: {
 // Sends a free-form text message. Only valid within the 24h customer-service
 // window (i.e. in reply to a recent inbound message). Returns the Meta message id.
 export async function sendText(phone: string, body: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   if (!body.trim()) return { error: "Empty message body" };
@@ -320,6 +334,10 @@ export async function sendText(phone: string, body: string, channel?: ChannelCre
 // Not counted against the 24h window by Meta the same way free text is, but we
 // only ever call this from an open conversation so it's a non-issue in practice.
 export async function sendReaction(phone: string, messageId: string, emoji: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   if (!messageId) return { error: "Missing target message id" };
@@ -345,6 +363,10 @@ export async function sendReaction(phone: string, messageId: string, emoji: stri
 // Sends a single product card from the WABA's connected catalog (Meta Commerce
 // Manager). Free-form, 24h-window rules apply.
 export async function sendProduct(phone: string, body: string, catalogId: string, productRetailerId: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   return sendInteractive(phone, {
     type: "product",
     body: { text: body.slice(0, 1024) },
@@ -354,6 +376,10 @@ export async function sendProduct(phone: string, body: string, catalogId: string
 
 // Sends a multi-product list (≤30 products across ≤10 sections) from the catalog.
 export async function sendProductList(phone: string, header: string, body: string, catalogId: string, sections: { title: string; productRetailerIds: string[] }[], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   return sendInteractive(phone, {
     type: "product_list",
     header: { type: "text", text: header.slice(0, 60) },
@@ -388,6 +414,10 @@ async function sendInteractive(phone: string, interactive: Record<string, unknow
 // placeholders in order, positional ({{1}}..{{n}}) or NAMED
 // ({{customer_name}}); headerImageUrl supplies the media for an IMAGE header.
 export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = [], channel?: ChannelCreds, headerImageUrl?: string): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const components: Record<string, unknown>[] = [];
@@ -432,6 +462,10 @@ export async function sendCarouselTemplate(
   cards: { mediaUrl: string; kind?: "image" | "video"; bodyParams?: string[] }[],
   channel?: ChannelCreds,
 ): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const usable = cards.filter(c => c.mediaUrl?.trim());
@@ -471,6 +505,10 @@ export async function sendCarouselTemplate(
 // Sends a media message (image/video/document/audio) by public URL. Free-form,
 // so 24h-window rules apply just like sendText.
 export async function sendMedia(phone: string, kind: "image" | "video" | "document" | "audio", url: string, caption?: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const media: Record<string, unknown> = { link: url };
@@ -492,6 +530,10 @@ export async function sendMedia(phone: string, kind: "image" | "video" | "docume
 // Sends a message with a tappable URL button (interactive cta_url). Free-form,
 // 24h-window rules apply — used when an AI answer references a link.
 export async function sendCtaUrl(phone: string, body: string, buttonText: string, url: string, channel?: ChannelCreds, headerImageUrl?: string): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   return sendInteractive(phone, {
     type: "cta_url",
     ...(headerImageUrl ? { header: { type: "image", image: { link: headerImageUrl } } } : {}),
@@ -503,6 +545,10 @@ export async function sendCtaUrl(phone: string, body: string, buttonText: string
 // Sends an interactive quick-reply button message (max 3 buttons, titles ≤20 chars).
 // Free-form → 24h-window rules apply.
 export async function sendButtons(phone: string, body: string, buttons: { id: string; title: string }[], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   const btns = buttons.filter(b => b.title.trim()).slice(0, 3);
@@ -532,6 +578,10 @@ export async function sendButtons(phone: string, body: string, buttons: { id: st
 
 // Sends an interactive list message (≤10 rows across all sections).
 export async function sendList(phone: string, body: string, buttonText: string, sections: { title: string; rows: { id: string; title: string; description?: string }[] }[], channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
@@ -858,6 +908,10 @@ export async function createAuthTemplate(name: string, language: string, channel
 // Sends an AUTHENTICATION template: the code fills both the body {{1}} and the
 // copy-code button (Meta requires the button parameter, sub_type "url").
 export async function sendAuthTemplate(phone: string, templateName: string, languageCode: string, code: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+  // Subscription gate. Returns as a normal send error so every existing
+  // caller surfaces it the way it already surfaces a Meta failure.
+  const blocked = await sendBlockedReason();
+  if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {

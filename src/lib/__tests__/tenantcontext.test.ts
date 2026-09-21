@@ -36,6 +36,13 @@ vi.mock("../tenantdb", () => ({
 vi.mock("@supabase/supabase-js", () => ({
   createClient: () => ({ __label: "service" }),
 }));
+// A real tenant now passes through the preflight gate. These tests are about
+// the CONTEXT, so the gate is held open here; it has its own tests, and the
+// closed case is covered in company-not-confined.test.ts.
+vi.mock("../tenantpreflight", () => ({
+  verifyTenantDb: async () => ({ ok: true, role: "authenticated" }),
+  clearPreflightCache: () => {},
+}));
 
 const label = (c: unknown) => (c as { __label: string }).__label;
 
@@ -236,7 +243,20 @@ describe("the enforcement switch", () => {
     process.env.MINDBIRD_TENANT_DB = "on";
     const { withTenantIfEnabled } = await import("../tenantcontext");
     const { db } = await import("../supabase");
-    expect(label(await withTenantIfEnabled(A, async () => db()))).toBe(`tenant:${A}`);
+    // B, not A. A is the COMPANY id, and the company is deliberately exempt
+    // from confinement after the 2026-09-18 incident — so asserting on A here
+    // would be asserting the opposite of the policy. The exemption and the
+    // isolation it must not weaken are pinned in company-not-confined.test.ts.
+    expect(label(await withTenantIfEnabled(B, async () => db()))).toBe(`tenant:${B}`);
+  });
+
+  it("withTenantIfEnabled leaves the COMPANY on the service client", async () => {
+    // Stated here too, next to the switch it belongs to, so that reading this
+    // block does not leave the impression that "on" confines everybody.
+    process.env.MINDBIRD_TENANT_DB = "on";
+    const { withTenantIfEnabled } = await import("../tenantcontext");
+    const { db } = await import("../supabase");
+    expect(label(await withTenantIfEnabled(A, async () => db()))).toBe("service");
   });
 
   it("runs unscoped for a null tenant even when the switch is on", async () => {

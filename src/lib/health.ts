@@ -11,6 +11,8 @@
 
 import { getSetting, setSetting } from "./store";
 import { COMPANY_TENANT_ID } from "./tenant";
+import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
+import { enforcementEnabled } from "./tenantcontext";
 import { listChannels } from "./channels";
 import { crmSyncStats, lsqHealthCheck, lsqConfigured, lsqPaused } from "./leadsquared";
 import { sendText, getBusinessProfile } from "./whatsapp";
@@ -315,6 +317,37 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
       ? `SYNC PAUSED — ${crm.pending} buffered, nothing is reaching LeadSquared. Resume in Settings → LeadSquared.`
       : `${crm.pending} pending · ${crm.dead} dead${crm.dead ? " — pushes gave up after retries (key/config?)" : ""}`,
   });
+
+  // Tenant isolation — can a tenant token actually reach Postgres?
+  //
+  // This is the check that did not exist on 18 Sep. Enforcement was switched on
+  // with a SUPABASE_JWT_SECRET that did not match the project; current_tenant()
+  // came back NULL, every RLS policy matched nothing, and every table read back
+  // EMPTY with no error anywhere. The only way to discover it was to turn it on
+  // and watch the portal go blank.
+  //
+  // It runs whether or not enforcement is ON, and that is the whole point: it
+  // answers "would this work if I switched it on?" BEFORE anyone switches it
+  // on. A warn rather than a failure while it is off, because nothing is broken
+  // yet — but it is the gate on onboarding a second tenant, so it must be
+  // visible rather than discovered.
+  if (preflightPossible()) {
+    const v = await verifyTenantDb().catch(err => ({
+      ok: false as const,
+      reason: `preflight threw: ${err instanceof Error ? err.message : String(err)}`,
+      fix: "Check the Supabase URL and secret.",
+    }));
+    checks.push({
+      key: "tenant-isolation", label: "Tenant isolation (RLS token)", tenantId: COMPANY_TENANT_ID,
+      ...isolationCheck(v, enforcementEnabled()),
+    });
+  } else {
+    checks.push({
+      key: "tenant-isolation", label: "Tenant isolation (RLS token)", tenantId: COMPANY_TENANT_ID,
+      ok: false, warn: true,
+      detail: "Not configured — SUPABASE_JWT_SECRET is unset, so a second tenant cannot be isolated.",
+    });
+  }
 
   return checks;
 }

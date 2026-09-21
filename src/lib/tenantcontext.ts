@@ -31,7 +31,9 @@
 // safety net.
 
 import { tenantDb, tenantDbAvailable } from "./tenantdb";
-import { setTenantClientResolver } from "./supabase";
+import { setTenantClientResolver, serviceDb } from "./supabase";
+import { COMPANY_TENANT_ID } from "./tenant";
+import { verifyTenantDb } from "./tenantpreflight";
 import { tenantStore as als, currentTenantClient, currentTenantId, runUnscoped } from "./tenantstore";
 
 // Re-exported so the many existing importers of this module keep working. The
@@ -78,6 +80,53 @@ export function enforcementEnabled(): boolean {
 }
 
 /**
+ * Run `fn` as the COMPANY, on the service client rather than a confined one.
+ *
+ * ── Why this exists ──────────────────────────────────────────────────────────
+ *
+ * On 2026-09-18 enforcement was switched on in production with a
+ * SUPABASE_JWT_SECRET that did not match the Supabase project. PostgREST could
+ * not verify the token, so current_tenant() was NULL, so every policy's
+ * `tenant_id = current_tenant()` was NULL, so every table read back EMPTY.
+ *
+ * The internal portal went blank. 2,509 conversations, 22,819 messages and
+ * 2,249 contacts were all still in the database, on the correct tenant, and
+ * none of them were visible. Nothing errored, because RLS denies by returning
+ * nothing rather than by raising — the Settings page showed "1 person with
+ * portal access" purely because that count falls back to the ADMIN_USER env
+ * var when the database returns no rows.
+ *
+ * AnalytixLabs runs its business on this portal every day. It must not be
+ * reachable from a tenancy switch at all, so the company no longer goes through
+ * the confined client: it gets a context carrying its tenant id (so
+ * currentTenantId(), per-tenant secrets and attribution keep working) whose
+ * client is the plain service client.
+ *
+ * ── What this gives up, stated plainly ───────────────────────────────────────
+ *
+ * The guarantee customers need SURVIVES INTACT: a Mindbird tenant still runs on
+ * a confined client and still cannot see anybody else's rows, company included.
+ * Isolation is not weakened in the direction that protects customers.
+ *
+ * What is given up is the other direction. Company requests are not walled off
+ * from tenants' rows, so a company-facing query that forgets its own filter
+ * could surface a customer's data to an AnalytixLabs admin. That is accepted
+ * deliberately: AnalytixLabs operates the platform and the owner console reads
+ * across tenants by design anyway. It is a real trade and it is chosen, not
+ * overlooked.
+ *
+ * ── What this does NOT fix ───────────────────────────────────────────────────
+ *
+ * A wrong secret would still empty a REAL TENANT's view, just as silently. The
+ * internal portal is now out of that blast radius; a customer is not. A
+ * preflight that proves a signed token can actually read a row before
+ * enforcement engages is the fix for that, and is not in this change.
+ */
+export function runAsCompany<T>(fn: () => Promise<T>): Promise<T> {
+  return als.run({ tenantId: COMPANY_TENANT_ID, client: serviceDb() }, fn);
+}
+
+/**
  * Run `fn` confined to `tenantId` when enforcement is on, and exactly as before
  * when it is not.
  *
@@ -87,6 +136,30 @@ export function enforcementEnabled(): boolean {
  */
 export async function withTenantIfEnabled<T>(tenantId: string | null | undefined, fn: () => Promise<T>): Promise<T> {
   if (!tenantId || !enforcementEnabled()) return fn();
+  // The company runs unconfined — see runAsCompany for why.
+  if (tenantId === COMPANY_TENANT_ID) return runAsCompany(fn);
+
+  // Everything below is a REAL tenant, and from here the only acceptable
+  // outcomes are "correctly confined" or "loudly broken".
+  //
+  // If the token does not reach Postgres, running anyway would put this tenant
+  // on a client that can see nothing — and they would experience that as an
+  // empty account with no error, which is precisely how 18 Sep went unnoticed.
+  // Refusing is worse for one request and enormously better for everyone,
+  // because somebody finds out in minutes rather than never.
+  //
+  // It fails CLOSED and not open: the tempting alternative, dropping back to
+  // the service client so the request still works, would hand this tenant every
+  // other tenant's rows. An outage is recoverable; that is not.
+  //
+  // The verdict is cached (5 min healthy, 30s broken), so this costs a map
+  // lookup on the hot path and notices a corrected secret within half a minute.
+  const verdict = await verifyTenantDb();
+  if (!verdict.ok) {
+    throw new Error(
+      `Tenant isolation is not working, refusing to serve tenant ${tenantId}: ${verdict.reason}. ${verdict.fix}`,
+    );
+  }
   return runAsTenant(tenantId, fn);
 }
 
