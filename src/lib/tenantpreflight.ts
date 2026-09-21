@@ -35,6 +35,20 @@
 // What is being tested is the round trip — does the claim we sign arrive? —
 // and a fake id tests that exactly as well as a real one.
 
+// ── A live constraint on all of this ────────────────────────────────────────
+//
+// This project has migrated to ASYMMETRIC JWT signing keys: its current key is
+// ECC P-256 (ES256) and the JWKS endpoint advertises only that. Supabase holds
+// the private half, so nothing here can sign with it.
+//
+// The HS256 tokens this module and tenantDb mint verify against the LEGACY
+// shared secret, which Supabase now lists under "Previously used keys" with
+// the note "Revoke once all tokens have expired". They work today and will
+// stop the day that key is revoked — and they will stop the same silent way,
+// a 401 that reads as an empty table. Tenant isolation is therefore standing
+// on a deprecated key until either an HS256 key is made current again or the
+// tokens come from Supabase Auth instead.
+
 import { SignJWT } from "jose";
 import { tenantDbAvailable } from "./tenantdb";
 
@@ -72,7 +86,7 @@ async function probe(): Promise<Verdict> {
     return {
       ok: false,
       reason: "SUPABASE_JWT_SECRET is missing or shorter than 32 characters",
-      fix: "Copy it from Supabase → Project Settings → API → JWT Settings → JWT Secret.",
+      fix: "It is on Settings → JWT Keys → **Legacy JWT Secret**. Note a Key ID from the 'JWT Signing Keys' tab is 36 characters and would pass this length check while never verifying.",
     };
   }
 
@@ -140,7 +154,7 @@ async function probe(): Promise<Verdict> {
         : `Postgres could not verify the tenant token (HTTP ${res.status})`,
       fix: gatewayRejected
         ? "The apikey header must be the project's anon/publishable or service key, NOT the signed tenant token. Set NEXT_PUBLIC_SUPABASE_ANON_KEY."
-        : "SUPABASE_JWT_SECRET does not match this project. Copy it from Project Settings → API → JWT Settings → JWT Secret, and use it RAW — do not base64-decode it.",
+        : "SUPABASE_JWT_SECRET does not match this project. It is on the **Legacy JWT Secret** tab of Settings → JWT Keys — NOT the 'JWT Signing Keys' tab, whose Key ID is a public identifier and not a secret. Paste it raw, with no quotes.",
     };
   }
   if (res.status === 404) {
