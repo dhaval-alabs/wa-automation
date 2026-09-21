@@ -14,6 +14,11 @@ let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   process.env.SUPABASE_JWT_SECRET = SECRET;
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+  // The gateway key. Required since the apikey fix: Supabase validates this
+  // header against the project's own keys, so the probe cannot be made at all
+  // without one.
+  process.env.SUPABASE_SERVICE_KEY = "service-key";
+  delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
   vi.resetModules();
@@ -49,13 +54,38 @@ describe("a healthy round trip", () => {
     expect(PROBE_TENANT_ID).not.toBe("00000000-0000-0000-0000-000000000001");
   });
 
-  it("sends the token as BOTH apikey and Authorization, as tenantDb does", async () => {
+  it("sends a PROJECT key as apikey and the tenant token as Authorization", async () => {
+    // These are not interchangeable on Supabase. The gateway validates apikey
+    // against the project's own keys and rejects anything else with 401 before
+    // PostgREST sees the request — so sending the signed token there means the
+    // JWT is never even evaluated. The previous version of this test asserted
+    // the two headers were EQUAL, which pinned the bug in place.
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key-abc";
     const { verifyTenantDb, PROBE_TENANT_ID } = await load();
     reply(200, [{ seen_tenant: PROBE_TENANT_ID, seen_role: "authenticated" }]);
     await verifyTenantDb();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toContain("/rest/v1/rpc/mindbird_tenant_probe");
-    expect(init.headers.apikey).toBe(init.headers.Authorization.replace("Bearer ", ""));
+    expect(init.headers.apikey).toBe("anon-key-abc");
+    expect(init.headers.Authorization).toMatch(/^Bearer ey/);
+    expect(init.headers.apikey).not.toBe(init.headers.Authorization.replace("Bearer ", ""));
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  });
+
+  it("distinguishes a gateway rejection from a bad signature", async () => {
+    // Same HTTP status, opposite fixes: one is a header, one is a secret.
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key-abc";
+    const { verifyTenantDb } = await load();
+    fetchMock.mockResolvedValue({
+      ok: false, status: 401,
+      json: async () => ({ message: "Invalid API key" }),
+      text: async () => JSON.stringify({ message: "Invalid API key" }),
+    });
+    const v = await verifyTenantDb(true);
+    expect(v.ok).toBe(false);
+    expect(!v.ok && v.reason).toMatch(/gateway/i);
+    expect(!v.ok && v.fix).toMatch(/apikey header/);
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   });
 });
 
@@ -71,12 +101,17 @@ describe("the 18 Sep failure, and the others near it", () => {
     expect(!v.ok && v.fix).toMatch(/SUPABASE_JWT_SECRET/);
   });
 
-  it("catches a token the project refuses outright", async () => {
+  it("catches a signature the project cannot verify", async () => {
     const { verifyTenantDb } = await load();
-    reply(401, { message: "invalid signature" });
+    reply(401, { code: "PGRST301", message: "No suitable key or wrong key type" });
     const v = await verifyTenantDb();
     expect(v.ok).toBe(false);
-    expect(!v.ok && v.fix).toMatch(/does not match this Supabase project/);
+    expect(!v.ok && v.reason).toMatch(/could not verify/i);
+    expect(!v.ok && v.fix).toMatch(/SUPABASE_JWT_SECRET does not match/);
+    // Measured against the live project: the secret works as RAW utf-8 and is
+    // rejected if base64-decoded first. Saying so turns a two-hour hunt into a
+    // one-line fix.
+    expect(!v.ok && v.fix).toMatch(/RAW|base64/i);
   });
 
   it("catches the wrong ROLE, which would look scoped and be subject to nothing", async () => {

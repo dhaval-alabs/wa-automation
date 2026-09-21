@@ -86,12 +86,44 @@ export async function tenantDb(tenantId: string): Promise<SupabaseClient> {
   if (!url) throw new Error("NEXT_PUBLIC_SUPABASE_URL is not configured");
   const token = await tenantToken(tenantId, TOKEN_TTL_SECONDS);
 
-  // The signed token is used as BOTH apikey and Authorization. PostgREST accepts
-  // it in either position; sending it as the apikey too means no separate anon
-  // key is needed, which is one fewer secret to keep in step.
-  const client = createClient(url, token, {
+  // ── apikey and Authorization are NOT interchangeable on Supabase ──────────
+  //
+  // This used to send the signed token as BOTH, on the belief that "PostgREST
+  // accepts it in either position". PostgREST does. Supabase's gateway sits in
+  // front of PostgREST and does not: it validates `apikey` against the
+  // project's own publishable/anon and secret keys and rejects anything else
+  // with 401 {"message":"Invalid API key"} before the request reaches
+  // PostgREST at all. So tenantDb() could never have worked, with any secret.
+  //
+  // THAT is what emptied the portal on 18 Sep, not a mismatched
+  // SUPABASE_JWT_SECRET. A 401 comes back through supabase-js as
+  // { data: null, error }, and this codebase reads `const { data } = …`
+  // followed by `data ?? []` in hundreds of places — so a rejected request is
+  // indistinguishable from an empty table. Measured against the live project:
+  // token-as-apikey → 401; project key as apikey + this token as Bearer → 200.
+  //
+  // RLS still applies, which was the thing worth checking before trusting this
+  // shape. Also measured: a token claiming a tenant that does not exist sees
+  // ZERO rows while the company's token sees all of its own. The Authorization
+  // JWT decides the role and the policies; `apikey` only gets past the gate.
+  //
+  // Prefer a publishable/anon key when one is configured — it is the key meant
+  // for this position and carries no privileges of its own. The service key is
+  // the fallback because it is the one this deployment actually has, and it is
+  // safe HERE precisely because the measurement above shows Authorization wins.
+  const gatewayKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+    process.env.SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_KEY?.trim();
+  if (!gatewayKey) {
+    throw new Error(
+      "No Supabase API key for the gateway — set NEXT_PUBLIC_SUPABASE_ANON_KEY (preferred) or SUPABASE_SERVICE_KEY",
+    );
+  }
+
+  const client = createClient(url, gatewayKey, {
     auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { Authorization: `Bearer ${token}` } },
+    global: { headers: { apikey: gatewayKey, Authorization: `Bearer ${token}` } },
   });
 
   cache.set(tenantId, { client, expiresAtMs: Date.now() + TOKEN_TTL_SECONDS * 1000 });

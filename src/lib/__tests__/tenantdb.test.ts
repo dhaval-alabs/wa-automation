@@ -11,8 +11,18 @@
 //                available outcome: isolation that appears to work.
 //   tenant_id  — what the policies compare against, and what the column default
 //                uses to attribute inserts.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { jwtVerify, decodeJwt } from "jose";
+
+// Records how the client is constructed. The real createClient makes no
+// network call, but the HEADERS it is given are the thing under test here.
+const calls = vi.hoisted(() => ({ list: [] as { url: string; key: string; opts: Record<string, never> }[] }));
+vi.mock("@supabase/supabase-js", () => ({
+  createClient: (url: string, key: string, opts: Record<string, never>) => {
+    calls.list.push({ url, key, opts });
+    return { __client: true };
+  },
+}));
 
 const SECRET = "s".repeat(48);
 const A = "00000000-0000-0000-0000-000000000001";
@@ -27,6 +37,12 @@ async function load() {
 beforeEach(() => {
   process.env.SUPABASE_JWT_SECRET = SECRET;
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+  // Supabase's gateway validates the `apikey` header against the project's own
+  // keys, so a client cannot be built without one. tenantDb used to send the
+  // signed token there, which the gateway rejects with 401 before PostgREST
+  // ever sees the JWT — the bug that emptied the portal on 18 Sep.
+  process.env.SUPABASE_SERVICE_KEY = "service-key";
+  calls.list.length = 0;
 });
 afterEach(async () => { (await import("../tenantdb")).clearTenantDbCache(); });
 
@@ -117,5 +133,51 @@ describe("caching", () => {
     const first = await tenantDb(A);
     clearTenantDbCache();
     expect(await tenantDb(A)).not.toBe(first);
+  });
+});
+
+describe("the gateway key", () => {
+  const last = () => calls.list.at(-1)!;
+
+  it("goes in apikey, with the tenant token in Authorization", async () => {
+    // Pinned because the two are NOT interchangeable on Supabase and the old
+    // code sent the same value in both. Measured against the live project:
+    // token-as-apikey → 401 "Invalid API key", never reaching PostgREST, which
+    // surfaces through supabase-js as empty data rather than as an error.
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-abc";
+    const { tenantDb } = await load();
+    await tenantDb(A);
+    const { key, opts } = last();
+    const headers = (opts as unknown as { global: { headers: Record<string, string> } }).global.headers;
+    expect(key).toBe("anon-abc");
+    expect(headers.apikey).toBe("anon-abc");
+    expect(headers.Authorization).toMatch(/^Bearer ey/);
+    expect(headers.Authorization).not.toContain("anon-abc");
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  });
+
+  it("carries a token for the RIGHT tenant in Authorization", async () => {
+    const { tenantDb } = await load();
+    await tenantDb(B);
+    const headers = (last().opts as unknown as { global: { headers: Record<string, string> } }).global.headers;
+    const claims = decodeJwt(headers.Authorization.replace("Bearer ", ""));
+    expect(claims.tenant_id).toBe(B);
+    expect(claims.role).toBe("authenticated");
+  });
+
+  it("prefers the anon key over the service key", async () => {
+    // The anon key is the one meant for this header and carries no privileges.
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-abc";
+    const { tenantDb } = await load();
+    await tenantDb(A);
+    expect(last().key).toBe("anon-abc");
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  });
+
+  it("refuses to build a client with no gateway key at all", async () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_KEY;
+    const { tenantDb } = await load();
+    await expect(tenantDb(A)).rejects.toThrow(/gateway/i);
   });
 });

@@ -93,10 +93,26 @@ async function probe(): Promise<Verdict> {
 
   let res: Response;
   try {
+    // apikey must be a key the Supabase GATEWAY recognises; the tenant token
+    // goes in Authorization, where PostgREST reads it for RLS. Sending the
+    // token as apikey gets 401 "Invalid API key" from the gateway before
+    // PostgREST sees anything — which is the bug that emptied the portal on
+    // 18 Sep, and which this preflight would itself have reproduced.
+    const gatewayKey =
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+      process.env.SUPABASE_PUBLISHABLE_KEY?.trim() ||
+      process.env.SUPABASE_SERVICE_KEY?.trim();
+    if (!gatewayKey) {
+      return {
+        ok: false,
+        reason: "No Supabase API key configured for the gateway",
+        fix: "Set NEXT_PUBLIC_SUPABASE_ANON_KEY (preferred) or SUPABASE_SERVICE_KEY.",
+      };
+    }
     res = await fetch(`${url}/rest/v1/rpc/mindbird_tenant_probe`, {
       method: "POST",
       headers: {
-        apikey: token,
+        apikey: gatewayKey,
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -109,11 +125,22 @@ async function probe(): Promise<Verdict> {
   }
 
   if (res.status === 401 || res.status === 403) {
-    // The headline case. A token the project cannot verify.
+    // Two very different causes share this status, and telling them apart is
+    // the difference between "rotate a secret" and "fix a header". Supabase's
+    // gateway says "Invalid API key" when it does not recognise `apikey`;
+    // PostgREST says PGRST301 / "wrong key type" when the JWT signature does
+    // not verify. Blaming the secret for both is what sent the 18 Sep
+    // diagnosis in the wrong direction for three days.
+    const body = await res.text().catch(() => "");
+    const gatewayRejected = /Invalid API key/i.test(body);
     return {
       ok: false,
-      reason: `Postgres rejected the tenant token (HTTP ${res.status})`,
-      fix: "SUPABASE_JWT_SECRET does not match this Supabase project. Copy it from Project Settings → API → JWT Settings → JWT Secret.",
+      reason: gatewayRejected
+        ? `Supabase's gateway rejected the apikey header (HTTP ${res.status})`
+        : `Postgres could not verify the tenant token (HTTP ${res.status})`,
+      fix: gatewayRejected
+        ? "The apikey header must be the project's anon/publishable or service key, NOT the signed tenant token. Set NEXT_PUBLIC_SUPABASE_ANON_KEY."
+        : "SUPABASE_JWT_SECRET does not match this project. Copy it from Project Settings → API → JWT Settings → JWT Secret, and use it RAW — do not base64-decode it.",
     };
   }
   if (res.status === 404) {
