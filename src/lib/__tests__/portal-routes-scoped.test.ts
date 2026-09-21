@@ -109,14 +109,29 @@ describe("portal routes", () => {
     ].join("\n")).toEqual([]);
   });
 
+  it("the owner check still catches a genuinely scoped route — the control", () => {
+    // This check was loosened so a comment could not trip it. That is exactly
+    // the change that can quietly disable a guard, so the matcher is exercised
+    // against both shapes here rather than trusted.
+    const re = () => new RegExp(WRAPPED.source);
+    expect(re().test('export const GET = scoped(async () => {});')).toBe(true);
+    expect(re().test('export const POST = companyScoped(async () => {});')).toBe(true);
+    expect(re().test('// Deliberately NOT wrapped in scoped() — owner routes are cross-tenant.')).toBe(false);
+  });
+
   it("OWNER routes are deliberately NOT scoped", () => {
     // The owner board is cross-tenant by purpose: it reads every tenant's
     // stats through db(). Confining those reads to the owner's own tenant
     // would empty the screen, so scoping an owner route is a bug in the
     // opposite direction and is worth failing on.
+    // Matched on the WRAPPED shape, not on the substring "scoped(". The loose
+    // version could not tell code from prose, so an owner route whose comment
+    // explained WHY it is not scoped failed this check — which trains people to
+    // stop explaining. Same regex the positive check above uses, so there is one
+    // definition of "wrapped" rather than two that can drift.
     const wrongly: string[] = [];
     for (const r of routesUnder("owner")) {
-      if (source(r).includes("scoped(")) wrongly.push(`api/${r}`);
+      if (new RegExp(WRAPPED.source).test(source(r))) wrongly.push(`api/${r}`);
     }
     expect(wrongly, [
       "These owner routes are tenant-scoped:",

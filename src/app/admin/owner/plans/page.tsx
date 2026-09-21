@@ -14,6 +14,7 @@ import Link from "next/link";
 import { CreditCard } from "lucide-react";
 import { rupees } from "@/lib/money";
 import { useOwnerData, type Limit } from "../_data";
+import Catalogue from "./_catalogue";
 import { Badge, EmptyState, ErrorNote, PageHead, Panel, Spinner, STATUS_TONE, shortDate } from "../_ui";
 
 function LimitBar({ label, l }: { label: string; l: Limit | undefined }) {
@@ -45,7 +46,11 @@ export default function Plans() {
 
   return (
     <div className="space-y-4">
-      <PageHead title="Plans" subtitle="What each business is on, and what it is using." />
+      <PageHead title="Plans" subtitle="What each tier costs, what each business is on, and what it is using." />
+
+      {/* The catalogue first: a price that is not set is the reason a tenant
+          below reads "unpriced", so the fix belongs above the symptom. */}
+      <Catalogue />
 
       {d.statsError && <ErrorNote>{d.statsError}</ErrorNote>}
       {!d.plansAvailable && (

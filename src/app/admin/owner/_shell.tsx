@@ -13,10 +13,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import {
-  ShieldCheck, LayoutDashboard, Users, Activity, CreditCard,
-  Search, CornerDownLeft, Loader2, ArrowLeft,
-} from "lucide-react";
+import { Activity, ArrowLeft, CornerDownLeft, CreditCard, LayoutDashboard, Loader2, Search, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
 import { Badge, STATUS_TONE } from "./_ui";
 
 // Only sections that exist. A nav item leading to a page that says "coming
@@ -26,6 +23,7 @@ const NAV = [
   { href: "/admin/owner/tenants", label: "Tenants", icon: Users },
   { href: "/admin/owner/health", label: "Health", icon: Activity },
   { href: "/admin/owner/plans", label: "Plans", icon: CreditCard },
+  { href: "/admin/owner/platform", label: "Platform", icon: SlidersHorizontal },
 ];
 
 export function OwnerShell({ children }: { children: ReactNode }) {
