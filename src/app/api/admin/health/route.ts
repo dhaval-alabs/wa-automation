@@ -19,16 +19,42 @@ export const GET = scoped(async () => {
   // screen being touched again — and, crucially, never sees anyone else's.
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const [checks, alertPhone] = await Promise.all([runHealthChecks(user.tenantId), getSetting<string>("alert_phone", "")]);
-  return NextResponse.json({ checks, alertPhone, checkedAt: new Date().toISOString() });
+  const [checks, alertPhone, allowedAppIds] = await Promise.all([
+    runHealthChecks(user.tenantId),
+    getSetting<string>("alert_phone", ""),
+    getSetting<string[]>("waba_allowed_app_ids", []),
+  ]);
+  return NextResponse.json({ checks, alertPhone, allowedAppIds, checkedAt: new Date().toISOString() });
 });
 
-// POST { alertPhone } — set (or clear with "") the number that receives hourly
-// failure alerts on WhatsApp. Digits with country code.
+// POST { alertPhone? , allowedAppIds? } — the two settings this card owns.
+//
+// `allowedAppIds` is the acknowledgement list behind the "UNRECOGNISED APP ON
+// THIS WABA" check. The check's own text has always said "add the id to
+// Settings → allowed app ids" and there was NO SUCH SCREEN — the setting was
+// read by health.ts and written by nothing, so the only way to clear a warning
+// about an app you own was to edit the database by hand. An instruction that
+// cannot be followed trains people to ignore the check, which is the one thing
+// this check must not become: it is what would surface a WABA hijack.
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { alertPhone?: string };
+  let body: { alertPhone?: string; allowedAppIds?: string[] | string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+
+  if (body.allowedAppIds !== undefined) {
+    // Accept a textarea or an array. Meta app ids are numeric; anything else is
+    // a paste accident and is rejected rather than silently stored, because a
+    // malformed entry would never match and the warning would stay up with no
+    // explanation.
+    const raw = Array.isArray(body.allowedAppIds) ? body.allowedAppIds : String(body.allowedAppIds).split(/[\s,]+/);
+    const ids = [...new Set(raw.map(v => String(v).trim()).filter(Boolean))];
+    const bad = ids.filter(v => !/^\d{6,25}$/.test(v));
+    if (bad.length) return NextResponse.json({ error: `Not Meta app ids: ${bad.join(", ")}. They are numeric, e.g. 481783677132218.` }, { status: 400 });
+    await setSetting("waba_allowed_app_ids", ids);
+    logActivity(await currentUser(), "health.allowedapps", ids.join(", ") || "cleared");
+    return NextResponse.json({ allowedAppIds: ids });
+  }
+
   const phone = (body.alertPhone ?? "").replace(/\D/g, "");
   if (phone && (phone.length < 10 || phone.length > 15)) return NextResponse.json({ error: "Alert phone must be 10–15 digits (with country code) or empty to disable." }, { status: 400 });
   await setSetting("alert_phone", phone);

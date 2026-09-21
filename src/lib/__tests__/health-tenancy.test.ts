@@ -155,3 +155,65 @@ describe("the env primary number", () => {
     expect(checks.filter(c => c.label.includes("Primary (env)"))).toEqual([]);
   });
 });
+
+// The Graph error an admin actually sees.
+//
+// Six of the eleven failing checks on 21 Sep read "Unsupported get request.
+// Object with ID … does not exist, cannot be loaded due to missing
+// permissions, or does not support this operation" — Meta's verbatim text,
+// which tells an admin nothing they can do. It is the same message whether the
+// id is wrong or the asset is simply not assigned to the token's system user,
+// because Meta deliberately will not let you tell those apart.
+describe("explaining a Graph failure", () => {
+  it("turns code 100 into something an admin can act on", async () => {
+    const { runHealthChecks } = await import("../health");
+    expect(typeof runHealthChecks).toBe("function");
+    const src = (await import("fs")).readFileSync(
+      (await import("path")).join(__dirname, "../health.ts"), "utf8");
+    // Names both causes and both places to look.
+    expect(src).toMatch(/either the id is wrong, or this \$\{kind\} is not assigned/);
+    expect(src).toMatch(/WhatsApp Manager/);
+    expect(src).toMatch(/Business Settings → Users → System users → Assign assets/);
+  });
+
+  it("still calls a dead token dead, which is a different fix entirely", () => {
+    const src = require("fs").readFileSync(require("path").join(__dirname, "../health.ts"), "utf8");
+    expect(src).toMatch(/err\?\.code === 190 \|\| status === 401/);
+    expect(src).toMatch(/ACCESS TOKEN DEAD/);
+  });
+
+  it("does not claim to know which of the two causes it is", () => {
+    // Meta returns the same error for both, so asserting one would be a guess
+    // presented as a diagnosis.
+    const src = require("fs").readFileSync(require("path").join(__dirname, "../health.ts"), "utf8");
+    expect(src).toMatch(/It does that on purpose/);
+  });
+});
+
+// The allowlist the "UNRECOGNISED APP" check tells you to edit.
+describe("the allowed-app-ids setting is reachable from the UI", () => {
+  it("is written by the health route, not only read by health.ts", () => {
+    // It was read and never written: the check said "add the id to Settings →
+    // allowed app ids" and there was no such screen, so the only way to
+    // acknowledge an app you own was to edit the database by hand. An
+    // instruction that cannot be followed teaches people to ignore the check —
+    // and this is the check that would surface a WABA hijack.
+    const { readFileSync } = require("fs");
+    const { join } = require("path");
+    const route = readFileSync(join(__dirname, "../../app/api/admin/health/route.ts"), "utf8");
+    expect(route).toMatch(/setSetting\("waba_allowed_app_ids"/);
+    expect(route).toMatch(/getSetting<string\[\]>\("waba_allowed_app_ids"/);
+    const page = readFileSync(join(__dirname, "../../app/admin/page.tsx"), "utf8");
+    expect(page).toMatch(/Allowed app ids/);
+    expect(page).toMatch(/saveAllowedApps/);
+  });
+
+  it("rejects anything that is not a Meta app id", () => {
+    // A malformed entry would never match a real app, so the warning would stay
+    // up with no explanation — worse than refusing the input.
+    const route = require("fs").readFileSync(
+      require("path").join(__dirname, "../../app/api/admin/health/route.ts"), "utf8");
+    expect(route).toContain("^\\d{6,25}$");   // numeric-only, 6-25 digits
+    expect(route).toMatch(/Not Meta app ids/);
+  });
+});

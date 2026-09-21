@@ -47,6 +47,25 @@ const ago = (iso: string) => Math.round((Date.now() - new Date(iso).getTime()) /
 // owner-wide call (no tenant) and for the company, which operates Mindbird.
 const platformInScope = (tenantId?: string) => !tenantId || tenantId === COMPANY_TENANT_ID;
 
+// Meta answers "this object is not yours" and "this object does not exist"
+// with the SAME error — code 100, "Unsupported get request. Object with ID X
+// does not exist, cannot be loaded due to missing permissions, or does not
+// support this operation." It does that on purpose, so you cannot probe which
+// ids are real. The cost is that the raw message tells an admin nothing they
+// can act on, and it is what six of the eleven failing checks say verbatim.
+//
+// Two causes are worth separating for the reader even though Meta will not
+// separate them, because the checks are the only place this is diagnosable.
+function explainGraphError(kind: "number" | "WABA", id: string, status: number, err?: { code?: number; message?: string }): string {
+  if (err?.code === 190 || status === 401) {
+    return `ACCESS TOKEN DEAD — sends AND inbound for this number are broken (${err?.message ?? status})`;
+  }
+  if (err?.code === 100) {
+    return `Meta cannot see this ${kind} (${id}) with the token saved for it. The token itself is valid — so either the id is wrong, or this ${kind} is not assigned to the system user the token belongs to. Check the id in WhatsApp Manager first, then Business Settings → Users → System users → Assign assets.`;
+  }
+  return `HTTP ${status}: ${err?.message ?? ""}`;
+}
+
 async function checkNumber(name: string, phoneId: string, token: string): Promise<UntaggedCheck> {
   const key = `token:${phoneId}`, label = `${name} — Meta token & number`;
   try {
@@ -56,8 +75,7 @@ async function checkNumber(name: string, phoneId: string, token: string): Promis
       const q = data.quality_rating ?? "?";
       return { key, label, ok: q !== "RED", warn: q === "YELLOW", detail: `status ${data.status ?? "?"}, quality ${q}` };
     }
-    const dead = res.status === 401 || data.error?.code === 190;
-    return { key, label, ok: false, detail: dead ? `ACCESS TOKEN DEAD — sends AND inbound for this number are broken (${data.error?.message ?? res.status})` : `HTTP ${res.status}: ${data.error?.message ?? ""}` };
+    return { key, label, ok: false, detail: explainGraphError("number", phoneId, res.status, data.error) };
   } catch (err) {
     return { key, label, ok: false, detail: `Meta unreachable: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -116,7 +134,7 @@ async function checkSubscription(name: string, wabaId: string, token: string, ap
   try {
     const res = await fetch(`${GRAPH}/${wabaId}/subscribed_apps`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
     const data = (await res.json().catch(() => ({}))) as { data?: SubApp[]; error?: { message?: string } };
-    if (!res.ok) return both(`HTTP ${res.status}: ${data.error?.message ?? ""}`);
+    if (!res.ok) return both(explainGraphError("WABA", wabaId, res.status, (data as { error?: { code?: number; message?: string } }).error));
     const apps = data.data ?? [];
     const ours = appId ? apps.some(a => (a.whatsapp_business_api_data?.id ?? "") === appId) : apps.length > 0;
     const allowed = await getSetting<string[]>("waba_allowed_app_ids", []);

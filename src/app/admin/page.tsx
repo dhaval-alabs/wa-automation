@@ -9472,6 +9472,9 @@ type HealthCheckRow = { key: string; label: string; ok: boolean; warn?: boolean;
 function SystemHealthCard() {
   const [checks, setChecks] = useState<HealthCheckRow[] | null>(null);
   const [alertPhone, setAlertPhone] = useState("");
+  // Apps you have acknowledged as yours on a WABA. The "UNRECOGNISED APP" check
+  // has always told people to edit this and there was no screen for it.
+  const [allowedApps, setAllowedApps] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -9479,7 +9482,7 @@ function SystemHealthCard() {
     setBusy(true); setMsg(null);
     try {
       const d = await fetch("/api/admin/health").then(r => r.json()).catch(() => null);
-      if (d?.checks) { setChecks(d.checks); setAlertPhone(d.alertPhone ?? ""); }
+      if (d?.checks) { setChecks(d.checks); setAlertPhone(d.alertPhone ?? ""); setAllowedApps((d.allowedAppIds ?? []).join(", ")); }
       else { setChecks(cs => cs ?? []); setMsg(d?.error ?? "Could not run the checks — try again (Meta may be slow)."); }
     } finally { setBusy(false); }
   }, []);
@@ -9511,6 +9514,20 @@ function SystemHealthCard() {
       const d = await fetch("/api/admin/health", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ alertPhone }) }).then(r => r.json());
       if (d.error) setMsg(d.error);
       else { setAlertPhone(d.alertPhone ?? ""); setMsg(d.alertPhone ? "Saved ✓ — alerts go to this number (message the primary number once from it so alerts can deliver)." : "Alerts disabled."); }
+    } finally { setBusy(false); }
+  }
+
+  async function saveAllowedApps() {
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/health", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allowedAppIds: allowedApps }),
+      }).then(r => r.json());
+      if (d.error) { setMsg(d.error); return; }
+      setAllowedApps((d.allowedAppIds ?? []).join(", "));
+      setMsg((d.allowedAppIds ?? []).length ? "Saved ✓ — re-check to clear the warning." : "Cleared — every app but this portal's will be reported.");
+      load();   // the check re-runs against the new list
     } finally { setBusy(false); }
   }
 
@@ -9550,6 +9567,18 @@ function SystemHealthCard() {
           )}
         </div>
       ))}
+
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide shrink-0">Allowed app ids</span>
+        <input className={`${inp} !py-1.5 text-xs w-72 font-mono`} placeholder="481783677132218, … (empty = only ours)"
+          value={allowedApps} onChange={e => setAllowedApps(e.target.value)} />
+        <button onClick={saveAllowedApps} disabled={busy} className="px-3 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas disabled:opacity-60">Save</button>
+      </div>
+      <p className="text-[11px] text-ink-400">
+        Other Meta apps subscribed to your WABAs. Any app listed here can SEND as your numbers, so only add ids you
+        recognise — the point of the check is that an app you did not put there is how a number gets hijacked. Leaving
+        it empty means every app except this portal&apos;s own is reported.
+      </p>
 
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide shrink-0">Alert WhatsApp</span>
