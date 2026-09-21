@@ -37,6 +37,7 @@
 // 2FA and passkey routes be wrapped uniformly rather than carved out: before a
 // session exists currentUser() returns null, the wrapper passes straight
 // through, and the request behaves exactly as it does today.
+import { NextResponse } from "next/server";
 import { currentUser } from "./auth";
 import { withTenantIfEnabled } from "./tenantcontext";
 import { COMPANY_TENANT_ID } from "./tenant";
@@ -60,11 +61,45 @@ export function scoped<A extends unknown[], R>(
     // gate is what decides whether the request is allowed. Falling through
     // unscoped is the same behaviour as today.
     let tenantId: string | null = null;
+    let impersonating = false;
     try {
-      tenantId = (await currentUser())?.tenantId ?? null;
+      const u = await currentUser();
+      tenantId = u?.tenantId ?? null;
+      impersonating = !!u?.impersonating;
     } catch {
       tenantId = null;
     }
+
+    // ── Impersonation is READ-ONLY ─────────────────────────────────────────────
+    //
+    // A write made while the owner is viewing a customer's workspace lands in
+    // that customer's data looking exactly like something their own team did.
+    // Their audit trail cannot tell the difference, so the platform operator
+    // could alter a customer's records with no way for the customer to see it.
+    //
+    // Enforced here rather than in middleware because middleware runs on Edge
+    // and the impersonation key is derived with node:crypto's HKDF, which is
+    // not available there. Enforced at all rather than trusted to a banner
+    // because "please remember you are impersonating" is not a control.
+    //
+    // The method is read off the Request. A handler that takes no Request is
+    // treated as a read: POST/PATCH/DELETE handlers need the body or the params
+    // and so always receive one, while GETs frequently do not. That inference
+    // is load-bearing, so a test enumerates the handlers and checks it holds.
+    if (impersonating) {
+      const req = args.find((a): a is Request => typeof Request !== "undefined" && a instanceof Request);
+      const method = (req?.method ?? "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+        // A 403 with a reason, not a thrown error: throwing would surface as an
+        // opaque 500 and in production the message would not reach the screen
+        // at all, so a deliberate policy refusal would read as a crash.
+        return NextResponse.json(
+          { error: "Read-only while viewing as the platform owner. Leave impersonation to make changes." },
+          { status: 403 },
+        ) as unknown as R;
+      }
+    }
+
     return withTenantIfEnabled(tenantId, () => handler(...args));
   };
 }

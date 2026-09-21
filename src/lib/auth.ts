@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
+import { readImpersonation, applyImpersonation, IMPERSONATION_COOKIE } from "./impersonation";
 import { cache } from "react";
 import { timingSafeEqual } from "crypto";
 import { verifyPassword, getMemberAuthState } from "./team";
@@ -58,6 +59,15 @@ export interface SessionUser {
   // them unverifiable, which is a portal-wide logout dressed up as a schema
   // change.
   tenantId: string;
+  // Set only while the platform owner is viewing a customer's workspace. The
+  // presence of this field is what every "you are impersonating" affordance
+  // keys off, and what makes the session read-only (see routescope.ts).
+  //
+  // `tenantId` above is ALREADY the impersonated tenant when this is set — the
+  // overlay happens in currentUser() so that scoped() and every db() call
+  // downstream need no knowledge of impersonation at all. This field records
+  // where the owner actually belongs, so they can be sent back.
+  impersonating?: { ofTenantId: string; ownTenantId: string; startedAt: number };
 }
 
 function secret(): Uint8Array {
@@ -124,8 +134,29 @@ export function checkCredentials(user: string, password: string): boolean {
 // verifySession runs at most once per request even when several helpers
 // (requireAdmin, requireRoleAdmin…) all call currentUser.
 export const currentUser = cache(async (): Promise<SessionUser | null> => {
-  const token = (await cookies()).get(COOKIE)?.value;
-  return verifySession(token);
+  const jar = await cookies();
+  const user = await verifySession(jar.get(COOKIE)?.value);
+  if (!user) return null;
+
+  // ── Impersonation overlay ──────────────────────────────────────────────────
+  //
+  // Applied here, at the single place the rest of the application asks "who is
+  // this and which business are they in?", so that scoped(), withTenantIfEnabled
+  // and all 202 handlers get the impersonated tenant without one of them being
+  // edited or needing to know this exists.
+  //
+  // Three independent conditions, all re-checked per request:
+  //
+  //   1. a cookie that verifies under the impersonation key — which no other
+  //      subsystem holds, so a session or 2FA ticket cannot be replayed here
+  //   2. the live session is the PLATFORM OWNER, read from the environment and
+  //      not from the cookie. This is what makes the impersonation cookie
+  //      worthless on its own: stolen and replayed by anybody else it does
+  //      nothing at all.
+  //   3. the cookie names the same person as the session, so one owner's
+  //      cookie cannot be used under another account
+  const imp = await readImpersonation(jar.get(IMPERSONATION_COOKIE)?.value);
+  return applyImpersonation(user, imp, isOwnerEmail(user.email));
 });
 
 // ── Half-authenticated tickets (password proven, second factor still owed) ────

@@ -14,7 +14,7 @@
 // be answerable for later.
 
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, Plus, X, ShieldAlert, History } from "lucide-react";
+import { Eye, History, Loader2, Plus, ShieldAlert, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Badge, ErrorNote, EmptyState, MetricTile, PageHead, Panel, STATUS_TONE, shortDate, when } from "../_ui";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
@@ -31,14 +31,18 @@ const COMPANY = "00000000-0000-0000-0000-000000000001";
 
 const STATUSES = ["active", "trialing", "grace", "suspended", "cancelled"] as const;
 
-// Suspension and cancellation stop scheduled sending. Saying so at the point of
-// the decision is the whole reason this map exists.
+// Suspension and cancellation stop sending. Saying so at the point of the
+// decision is the whole reason this map exists — and keeping it TRUE matters
+// just as much: this text used to say replies were unaffected, which was
+// accurate only while the status gated the cron alone. It now gates every
+// outbound message (sendgate.ts), so the old wording would have understated a
+// suspension to the person deciding whether to apply one.
 const STATUS_EFFECT: Record<string, string> = {
   active:    "Everything runs normally.",
   trialing:  "Everything runs normally. The trial end date is for your records — nothing enforces it yet.",
   grace:     "Everything still runs. Grace is the window after a failed payment, before sending stops.",
-  suspended: "Scheduled sending STOPS — queued broadcasts, drip sequences and AI follow-ups will not go out. Replies to customers who message in are unaffected.",
-  cancelled: "Scheduled sending STOPS, permanently. Same effect as suspended; the difference is what it means commercially.",
+  suspended: "ALL sending stops — broadcasts, drip sequences, AI follow-ups AND replies to customers who message in. Inbound messages are still received and stored; nothing goes back out.",
+  cancelled: "All sending stops, permanently. Same effect as suspended; the difference is what it means commercially.",
 };
 
 
@@ -207,7 +211,10 @@ function Drawer({ id, onClose, onSaved, ask }: {
             <div className="font-bold text-ink-900 truncate">{tenant?.name ?? "…"}</div>
             {tenant && <div className="text-xs text-ink-400">/{tenant.slug}</div>}
           </div>
-          <button onClick={onClose} className="text-ink-400 hover:text-ink-900"><X className="w-5 h-5" /></button>
+          <div className="flex items-center gap-2 shrink-0">
+            {tenant && tenant.id !== COMPANY && <ViewAsButton tenantId={tenant.id} />}
+            <button onClick={onClose} className="text-ink-400 hover:text-ink-900"><X className="w-5 h-5" /></button>
+          </div>
         </div>
 
         {!tenant ? (
@@ -383,4 +390,41 @@ function CreateDrawer({ onClose, onSaved }: { onClose: () => void; onSaved: () =
 
 export default function TenantsPage() {
   return <ConfirmProvider><Board /></ConfirmProvider>;
+}
+
+// "View as" — open this business's workspace read-only, for support.
+//
+// Not offered for the company's own tenant: that is the workspace the owner is
+// already in, so it would be a no-op that looks like a feature.
+function ViewAsButton({ tenantId }: { tenantId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function go() {
+    setBusy(true); setErr(null);
+    try {
+      const res = await fetch("/api/owner/impersonate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setErr(d.error || "Could not start"); setBusy(false); return; }
+      // Straight to the portal, not back to the owner board: the point is to
+      // see what they see. A full navigation so nothing rendered as the owner
+      // survives into the impersonated view.
+      window.location.href = "/admin";
+    } catch {
+      setErr("Could not start"); setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {err && <span className="text-[11px] text-red-700">{err}</span>}
+      <button onClick={go} disabled={busy} title="Open their workspace read-only, for support"
+        className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:border-brand-500 hover:text-ink-900 disabled:opacity-60 flex items-center gap-1.5">
+        <Eye className="w-3.5 h-3.5" /> {busy ? "Opening…" : "View as"}
+      </button>
+    </div>
+  );
 }

@@ -20,3 +20,8 @@ export const TOTP_ENC_KEY_INFO = "alabs-connect/2fa-secret-encryption/v1";
 // subsystem's key cannot decrypt a 2FA secret or verify a session ticket,
 // and so a compromise of one does not extend to the others.
 export const TENANT_SECRET_KEY_INFO = "mindbird/tenant-secret-encryption/v1";
+// Owner impersonation (view-as-tenant). Its own label so an impersonation
+// cookie cannot verify as a session, as a 2FA ticket, or decrypt a secret —
+// the separation is what makes a stolen impersonation cookie useless rather
+// than merely short-lived.
+export const IMPERSONATION_KEY_INFO = "mindbird/owner-impersonation/v1";
