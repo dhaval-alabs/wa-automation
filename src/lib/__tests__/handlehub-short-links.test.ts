@@ -284,3 +284,56 @@ describe("the /s/<slug> route", () => {
     expect(src).toMatch(/status:\s*404/);
   });
 });
+
+// The country code, which every entry point was missing.
+//
+// All three were stored as bare 10-digit numbers, so every tracked link, QR
+// code and short link pointed at wa.me/9266090124 — which WhatsApp reads as
+// country code 92, Pakistan. Nothing normalised, validated or warned. Google
+// Business Profile refused the link ("Invalid WhatsApp click to chat link"),
+// which is how it was noticed, after weeks of assets carrying it.
+describe("an entry point number must carry its country code", () => {
+  it("accepts a full international number", async () => {
+    const { entryPointNumberProblem } = await import("../handlehub");
+    expect(entryPointNumberProblem("919266090124")).toBeNull();
+    expect(entryPointNumberProblem("+91 92660 90124")).toBeNull();   // punctuation is stripped
+    expect(entryPointNumberProblem("14155552671")).toBeNull();       // US, 11 digits
+  });
+
+  it("rejects the bare national number that caused this", async () => {
+    const { entryPointNumberProblem } = await import("../handlehub");
+    for (const n of ["9266090124", "9555525908"]) {
+      const p = entryPointNumberProblem(n);
+      expect(p, n).toMatch(/country code/i);
+      expect(p, n).toContain(`91${n}`);   // says what it should have been
+    }
+  });
+
+  it("does NOT silently prepend 91", async () => {
+    // Guessing a country is right for India and wrong everywhere else, and a
+    // number saved under the wrong country fails exactly as invisibly as no
+    // country at all. Refuse and explain instead.
+    const { entryPointNumberProblem } = await import("../handlehub");
+    expect(entryPointNumberProblem("9266090124")).not.toBeNull();
+  });
+
+  it("catches a leading national dialling 0", async () => {
+    const { entryPointNumberProblem } = await import("../handlehub");
+    expect(entryPointNumberProblem("09555219007")).toMatch(/leading 0/);
+  });
+
+  it("still refuses an empty number, and an absurdly long one", async () => {
+    const { entryPointNumberProblem } = await import("../handlehub");
+    expect(entryPointNumberProblem("")).toMatch(/required/);
+    expect(entryPointNumberProblem("   ")).toMatch(/required/);
+    expect(entryPointNumberProblem("9".repeat(16))).toMatch(/at most 15/);
+  });
+
+  it("is actually wired into create AND update, not just exported", async () => {
+    // A validator nothing calls is the same as no validator.
+    const src = (await import("fs")).readFileSync(
+      (await import("path")).join(__dirname, "../handlehub.ts"), "utf8");
+    const calls = src.split("entryPointNumberProblem(number)").length - 1;
+    expect(calls, "expected createEntryPoint and updateEntryPoint to both check").toBe(2);
+  });
+});

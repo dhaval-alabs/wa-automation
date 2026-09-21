@@ -39,6 +39,37 @@ export interface HandleSource {
 }
 const DEFAULT_GREETING = "Hi! I'd like to know more.";
 
+// wa.me needs a number in FULL INTERNATIONAL FORMAT, and it fails in the worst
+// possible way without one: the link still looks right, still builds, and
+// simply does not reach the business.
+//
+// All three entry points were stored as bare 10-digit numbers — "9266090124"
+// instead of "919266090124" — so every tracked link, QR code and short link in
+// the system pointed at wa.me/9266090124. WhatsApp reads a leading 92 as
+// Pakistan. Google Business Profile refused the link outright ("Invalid
+// WhatsApp click to chat link"), which is how it was finally noticed, after
+// weeks of QR codes and ad assets carrying it.
+//
+// Nothing normalised, validated or warned. This is that check. It is
+// deliberately a REJECTION rather than a silent "helpfully add 91": guessing a
+// country would be right for India and wrong everywhere else, and a number
+// saved under the wrong country is the same invisible failure with a different
+// cause.
+const MIN_MSISDN = 11;   // a country code (1-3) plus a national number
+const MAX_MSISDN = 15;   // E.164's own ceiling
+
+/** What is wrong with this number, or null when it is usable. */
+export function entryPointNumberProblem(raw: string): string | null {
+  const n = (raw || "").replace(/\D/g, "");
+  if (!n) return "A WhatsApp number is required";
+  if (n.length < MIN_MSISDN) {
+    return `Include the country code — "${n}" is ${n.length} digits, which is a national number. An Indian mobile becomes 91${n}. wa.me links built from a bare number do not reach anyone.`;
+  }
+  if (n.length > MAX_MSISDN) return `That is ${n.length} digits; a phone number is at most ${MAX_MSISDN}`;
+  if (n.startsWith("0")) return "Drop the leading 0 — it is a national dialling prefix, not part of the international number";
+  return null;
+}
+
 // ── Entry points (CRUD) — one per WhatsApp number ─────────────────────────────
 function mapEntryPoint(r: Record<string, unknown>): HandleEntryPoint {
   return {
@@ -55,7 +86,8 @@ export async function listEntryPoints(): Promise<HandleEntryPoint[]> {
 
 export async function createEntryPoint(p: { label?: string; number: string; handle?: string; greeting?: string }): Promise<HandleEntryPoint> {
   const number = (p.number || "").replace(/\D/g, "");
-  if (!number) throw new Error("A WhatsApp number is required");
+  const problem = entryPointNumberProblem(number);
+  if (problem) throw new Error(problem);
   const ins = await db().from("wa_handle_entry_points").insert({
     label: (p.label || "").trim().slice(0, 80) || `WhatsApp ${number.slice(-4)}`,
     number,
@@ -73,7 +105,8 @@ export async function updateEntryPoint(id: string, p: { label?: string; number?:
   // ad landing page on it — reject rather than store an unusable entry point.
   if (p.number !== undefined) {
     const number = p.number.replace(/\D/g, "");
-    if (!number) throw new Error("A WhatsApp number is required");
+    const problem = entryPointNumberProblem(number);
+    if (problem) throw new Error(problem);
     patch.number = number;
   }
   if (p.handle !== undefined) patch.handle = p.handle.replace(/^@+/, "").trim().slice(0, 60);
