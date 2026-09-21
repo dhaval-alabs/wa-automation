@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { checkCredentials, createSession, createPendingTicket, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, type SessionUser } from "@/lib/auth";
+import { isReviewExempt } from "@/lib/reviewaccess";
 import { verifyTeamLogin, logActivity } from "@/lib/team";
 import { loginKey, loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { twoFactorStatus } from "@/lib/twofactor";
@@ -48,6 +49,26 @@ export const POST = scoped(async (req: Request) => {
     // Unreadable 2FA storage must not become "no 2FA required" — see twofactor.ts.
     return NextResponse.json({ error: "Could not verify two-factor authentication. Try again shortly." }, { status: 503 });
   }
+  // The one named exception: the Meta App Review account (META_REVIEW_EMAIL).
+  //
+  // A reviewer cannot complete a TOTP enrolment — no paired authenticator, and
+  // a resubmission may be a different person — so without this the submission
+  // fails on access rather than on merit. The password was proven above; only
+  // the SECOND factor is waived, for ONE address, named in the environment
+  // where an admin cannot grant it to themselves.
+  //
+  // Logged at every use rather than only when switched on, so the trail shows
+  // how often it was actually used and whether it is still being used after
+  // review ended. Health carries a standing warning for as long as it is set.
+  if (status.available && isReviewExempt(user.email)) {
+    console.warn(`[auth] META REVIEW BYPASS — ${user.email} signed in WITHOUT a second factor (META_REVIEW_EMAIL is set). Remove it when review is finished.`);
+    logActivity(user, "auth.login", "signed in via the Meta review bypass (no second factor)");
+    const token = await createSession(user);
+    const res = NextResponse.json({ success: true, user: { email: user.email, name: user.name, role: user.role } });
+    res.cookies.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
+    return res;
+  }
+
   if (status.available) {
     const stage = status.enrolled ? "verify" : "enrol";
     return NextResponse.json({ twoFactor: stage, ticket: await createPendingTicket(user, stage) });

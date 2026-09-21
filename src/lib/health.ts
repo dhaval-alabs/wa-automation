@@ -12,6 +12,8 @@
 import { getSetting, setSetting } from "./store";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
+import { reviewExemptEmail } from "./reviewaccess";
+import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
 import { listChannels } from "./channels";
 import { crmSyncStats, lsqHealthCheck, lsqConfigured, lsqPaused } from "./leadsquared";
@@ -364,6 +366,32 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
       key: "tenant-isolation", label: "Tenant isolation (RLS token)", tenantId: COMPANY_TENANT_ID,
       ok: false, warn: true,
       detail: "Not configured — SUPABASE_JWT_SECRET is unset, so a second tenant cannot be isolated.",
+    });
+  }
+
+  // The Meta App Review 2FA bypass, while it is switched on.
+  //
+  // Reported for as long as META_REVIEW_EMAIL is set, and never as "ok": one
+  // account can sign in to this portal with a password alone. That is a
+  // deliberate, temporary state and the only thing that makes it safe is that
+  // somebody remembers to undo it — so it is on the board rather than left to
+  // memory. It is a WARN and not a failure because it was chosen; the point is
+  // visibility, not alarm.
+  //
+  // The account's role is named, because the difference between a reviewer
+  // holding a member login and holding an admin login is the difference
+  // between a small exposure and a large one.
+  const reviewEmail = reviewExemptEmail();
+  if (reviewEmail) {
+    let role = "unknown — no such user?";
+    try {
+      const u = (await listUsers()).find(x => x.email.toLowerCase() === reviewEmail);
+      role = u ? `${u.role}${u.active ? "" : ", INACTIVE"}` : "no matching user — the bypass currently applies to nobody";
+    } catch { /* the warning matters more than the role lookup */ }
+    checks.push({
+      key: "meta-review-bypass", label: "Meta review 2FA bypass", tenantId: COMPANY_TENANT_ID,
+      ok: true, warn: true,
+      detail: `ON for ${reviewEmail} (role: ${role}) — this account signs in with a password and NO second factor. Remove META_REVIEW_EMAIL from the deployment when App Review is finished.`,
     });
   }
 
