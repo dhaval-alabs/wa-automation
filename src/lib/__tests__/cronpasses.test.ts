@@ -32,6 +32,7 @@ let cursor = 0;
 const tenant = (id: string, status: Tenant["status"] = "active"): Tenant => ({
   id, name: id.slice(0, 4), slug: id.slice(0, 4), status,
   createdAt: "2026-01-01T00:00:00Z", plan: null, trialEndsAt: null,
+  deletedAt: null, purgeAfter: null,
   renewsAt: null, graceUntil: null, gstin: null,
 });
 

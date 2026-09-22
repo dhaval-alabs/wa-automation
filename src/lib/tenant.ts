@@ -63,6 +63,10 @@ export interface Tenant {
   renewsAt: string | null;
   graceUntil: string | null;
   gstin: string | null;
+  // 0096. deletedAt non-null = the workspace is dark: no sending, no sign-in,
+  // nothing destroyed. purgeAfter null WITH deletedAt set = already purged.
+  deletedAt: string | null;
+  purgeAfter: string | null;
 }
 
 // The tenant register. Throws rather than returning [] on failure: the only
@@ -92,5 +96,7 @@ export async function listTenants(): Promise<Tenant[]> {
     renewsAt: (r.renews_at as string | null) ?? null,
     graceUntil: (r.grace_until as string | null) ?? null,
     gstin: (r.gstin as string | null) ?? null,
+    deletedAt: (r.deleted_at as string | null) ?? null,
+    purgeAfter: (r.purge_after as string | null) ?? null,
   }));
 }

@@ -112,6 +112,8 @@ function mapTenant(r: Record<string, unknown>): Tenant & { notes: string } {
     renewsAt: (r.renews_at as string | null) ?? null,
     graceUntil: (r.grace_until as string | null) ?? null,
     gstin: (r.gstin as string | null) ?? null,
+    deletedAt: (r.deleted_at as string | null) ?? null,
+    purgeAfter: (r.purge_after as string | null) ?? null,
     notes: (r.notes as string) ?? "",
   };
 }

@@ -23,11 +23,17 @@ type Tenant = {
   id: string; name: string; slug: string; status: string; createdAt: string;
   plan: string | null; trialEndsAt: string | null; renewsAt: string | null;
   graceUntil: string | null; gstin: string | null; notes?: string;
+  // 0096. deletedAt set = dark. deletedAt set with purgeAfter null = purged.
+  deletedAt: string | null; purgeAfter: string | null;
 };
 type Audit = { id: string; tenantId: string | null; actorEmail: string; action: string; detail: Record<string, unknown>; at: string };
 type Stats = { channels: number; members: number; conversations: number; messages30d: number; partial: boolean };
 
 const COMPANY = "00000000-0000-0000-0000-000000000001";
+
+// Mirrors DELETION_WINDOW_DAYS in tenantdelete.ts. Stated rather than fetched:
+// it is a sentence in a dialog, and the server is what actually enforces it.
+const DELETION_WINDOW_DAYS = 30;
 
 const STATUSES = ["active", "trialing", "grace", "suspended", "cancelled"] as const;
 
@@ -187,6 +193,25 @@ function Drawer({ id, onClose, onSaved, ask }: {
     } finally { setSaving(false); }
   };
 
+  // Request / cancel / purge. Separate from patch() because these are not
+  // field edits — they are stage changes, and the server refuses an impossible
+  // one (purging before the window, purging the company) with a message worth
+  // showing verbatim.
+  const deletion = async (body: Record<string, unknown>) => {
+    setSaving(true); setError("");
+    try {
+      const r = await fetch(`/api/owner/tenants/${id}/deletion`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      await load();
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { setSaving(false); }
+  };
+
   const changeStatus = async (next: string) => {
     if (!tenant || next === tenant.status) return;
     const stops = next === "suspended" || next === "cancelled";
@@ -286,6 +311,86 @@ function Drawer({ id, onClose, onSaved, ask }: {
                 className="mt-2 text-xs px-3 py-1.5 rounded-control bg-ink-900 text-white font-medium disabled:opacity-40">
                 Save note
               </button>
+            </section>
+
+            {/* Offboarding. Two stages with a window between them, because a
+                button that immediately destroys a business's history is one
+                misclick from an incident nobody can undo. */}
+            <section>
+              <div className="text-xs font-semibold text-rose-600 uppercase tracking-wide mb-2">Deletion</div>
+              {!tenant.deletedAt ? (
+                <>
+                  <p className="text-xs text-ink-400 mb-2">
+                    Stops sending and sign-in at once. Nothing is destroyed for {DELETION_WINDOW_DAYS} days,
+                    and it can be undone at any point in that time.
+                  </p>
+                  <button
+                    disabled={saving || tenant.id === COMPANY}
+                    onClick={async () => {
+                      const ok = await ask({
+                        title: `Delete ${tenant.name}?`,
+                        message: `Their workspace goes dark immediately — no sending, and nobody on their team can sign in. Nothing is destroyed yet: you have ${DELETION_WINDOW_DAYS} days to undo this.`,
+                        facts: [
+                          { label: "Business", value: tenant.name },
+                          { label: "Conversations", value: String(stats?.conversations ?? "—") },
+                          { label: "Team members", value: String(stats?.members ?? "—") },
+                        ],
+                        confirmLabel: "Go dark",
+                        tone: "danger",
+                      });
+                      if (ok) await deletion({ action: "request", reason: notes });
+                    }}
+                    className="text-xs px-3 py-1.5 rounded-control border border-rose-300 text-rose-700 font-medium disabled:opacity-40"
+                  >
+                    {tenant.id === COMPANY ? "The company cannot be deleted" : "Delete this business"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs text-ink-600 mb-2">
+                    {tenant.purgeAfter
+                      ? <>Dark since {shortDate(tenant.deletedAt)}. Data can be destroyed from {shortDate(tenant.purgeAfter)}, and not before.</>
+                      : <>Purged. Only an anonymised record remains.</>}
+                  </p>
+                  {tenant.purgeAfter && (
+                    <div className="flex gap-2">
+                      <button
+                        disabled={saving}
+                        onClick={() => deletion({ action: "cancel" })}
+                        className="text-xs px-3 py-1.5 rounded-control bg-ink-900 text-white font-medium disabled:opacity-40"
+                      >
+                        Restore
+                      </button>
+                      <button
+                        disabled={saving}
+                        onClick={async () => {
+                          const due = new Date(tenant.purgeAfter!).getTime() <= Date.now();
+                          const ok = await ask({
+                            title: "Destroy this data permanently?",
+                            message: due
+                              ? "Every conversation, contact, template and message belonging to this business is deleted. This cannot be undone and there is no backup to restore from here."
+                              : `This business is not due until ${shortDate(tenant.purgeAfter)}. Purging now destroys their data before the window they were given has passed.`,
+                            facts: [
+                              { label: "Business", value: tenant.name },
+                              { label: "Conversations", value: String(stats?.conversations ?? "—") },
+                              { label: "Team members", value: String(stats?.members ?? "—") },
+                              { label: "Due", value: shortDate(tenant.purgeAfter) },
+                            ],
+                            confirmLabel: "Destroy permanently",
+                            tone: "danger",
+                            // The one action on the platform with no way back.
+                            typeToConfirm: tenant.name,
+                          });
+                          if (ok) await deletion({ action: "purge", confirm: tenant.id, force: !due });
+                        }}
+                        className="text-xs px-3 py-1.5 rounded-control bg-rose-600 text-white font-medium disabled:opacity-40"
+                      >
+                        Purge data
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </section>
 
             <section>

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { checkCredentials, createSession, createPendingTicket, SESSION_COOKIE, SESSION_COOKIE_OPTIONS, type SessionUser } from "@/lib/auth";
 import { isReviewExempt } from "@/lib/reviewaccess";
+import { signInBlockedReason } from "@/lib/tenantdelete";
 import { verifyTeamLogin, logActivity } from "@/lib/team";
 import { loginKey, loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { twoFactorStatus } from "@/lib/twofactor";
@@ -36,6 +37,12 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
   }
   await clearLoginFailures(key);
+
+  // A deleted workspace must not merely stop sending — its team must not be
+  // able to work in it. Checked after the password so this reveals nothing to
+  // someone who does not already hold valid credentials.
+  const blocked = await signInBlockedReason(user.tenantId);
+  if (blocked) return NextResponse.json({ error: blocked }, { status: 403 });
 
   // The password is proven; the session is NOT issued yet. Everyone owes a
   // second factor — either a code from an authenticator they already have, or
