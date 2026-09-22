@@ -8,6 +8,7 @@ import { handleFlowMessage, type WebchatOut } from "@/lib/flowengine";
 import { pushChatActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { corsHeaders, originAllowed, webchatConvId } from "@/lib/webchat";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
+import { rateLimitAll, clientIp, WIDGET_MSG_PER_IP, widgetMsgPerSite } from "@/lib/ratelimit";
 
 const CLOSING_MSG = "Thanks! Our team will follow up with you shortly. 🙌";
 
@@ -51,6 +52,23 @@ export async function POST(req: Request) {
   const visitorId = (body.visitorId ?? "").trim();
   const text = (body.text ?? "").trim();
   if (!siteKey || !visitorId || !text) return NextResponse.json({ error: "siteKey, visitorId and text are required" }, { status: 400, headers: cors });
+
+  // Before the channel lookup, and well before the LLM turn below. This is the
+  // only public write path with no authenticated caller: the site key sits in
+  // the customer's own page source, the origin allowlist is optional, and the
+  // visitor id is whatever the browser says. Everything past this line costs
+  // money.
+  const gate = await rateLimitAll([
+    { bucket: `widget:msg:ip:${clientIp(req)}`, limit: WIDGET_MSG_PER_IP },
+    { bucket: `widget:msg:site:${siteKey}`, limit: widgetMsgPerSite() },
+  ]);
+  if (!gate.allowed) {
+    return NextResponse.json(
+      { error: "Too many messages. Please wait a moment." },
+      { status: 429, headers: { ...cors, "Retry-After": String(gate.retryAfterSec) } },
+    );
+  }
+
   const visitSource = utmSourceLabel(body.utm);
 
   const channel = await getChannelBySiteKey(siteKey);

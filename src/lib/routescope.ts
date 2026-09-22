@@ -42,6 +42,7 @@ import { currentUser } from "./auth";
 import { withTenantIfEnabled } from "./tenantcontext";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { resolveApiKey, type ApiScope } from "./apikeys";
+import { rateLimit, apiPerKey } from "./ratelimit";
 
 /**
  * Wrap a route handler so every db() call inside it is confined to the caller's
@@ -166,6 +167,22 @@ export function keyScoped<A extends [Request, ...unknown[]], R>(
       // existing integration sees no change in the failure it already handles.
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    // Authenticated, but not therefore unlimited. A leaked key that can
+    // broadcast should not be able to empty an account before a person
+    // notices, and a runaway integration should be slowed rather than left to
+    // run. Counted per KEY, so one customer's loop cannot spend another's
+    // allowance — and the platform's own credential gets its own bucket rather
+    // than sharing one with every tenant.
+    const who = principal.keyId ?? `env:${principal.tenantId}`;
+    const gate = await rateLimit(`api:${who}:${scope}`, apiPerKey());
+    if (!gate.allowed) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded. Slow down and retry." },
+        { status: 429, headers: { "Retry-After": String(gate.retryAfterSec) } },
+      );
+    }
+
     return withTenantIfEnabled(principal.tenantId, () => handler(...args));
   };
 }

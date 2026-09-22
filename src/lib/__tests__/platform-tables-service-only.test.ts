@@ -17,6 +17,8 @@
 //   tenants            a confined client could otherwise enumerate every other
 //                      business on the platform
 //   wa_plans           the catalogue reads as empty, so every tier looks unpriced
+//   wa_rate_limits     every counter reads zero, so the limiter stops limiting
+//                      while still appearing to run — the worst of both
 //
 // Each would appear only once an entry point opened a tenant context, which is a
 // different commit from the one that introduced the call — so the failure and
@@ -37,6 +39,7 @@ const PLATFORM_TABLES = [
   "tenants",
   "wa_plans",
   "tenant_audit",
+  "wa_rate_limits",
 ];
 
 function sourceFiles(dir: string, acc: string[] = []): string[] {

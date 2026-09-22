@@ -12,6 +12,7 @@
 import { getSetting, setSetting } from "./store";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
+import { rateLimit } from "./ratelimit";
 import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
@@ -337,6 +338,38 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
       ? `SYNC PAUSED — ${crm.pending} buffered, nothing is reaching LeadSquared. Resume in Settings → LeadSquared.`
       : `${crm.pending} pending · ${crm.dead} dead${crm.dead ? " — pushes gave up after retries (key/config?)" : ""}`,
   });
+
+  // Is the request limiter actually counting?
+  //
+  // It degrades OPEN by design: if the counter cannot be read the request is
+  // allowed, because every surface it protects needs the database on its very
+  // next line and refusing would convert an outage into a different outage.
+  //
+  // The cost of that choice is that an unapplied 0094 looks exactly like a
+  // working limiter — the public widget accepts every message and runs an LLM
+  // for each one, and nothing anywhere says the protection is off. A security
+  // control that fails silently is worse than none, because it is believed. So
+  // the board asks it directly, with a bucket that is never allowed to pass.
+  try {
+    const probe = await rateLimit("health:probe", { limit: 0, windowSec: 1 });
+    checks.push(probe.allowed
+      ? {
+          key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+          ok: false, warn: true,
+          detail: "NOT counting — a bucket with a limit of zero was allowed through. The public web-chat widget and the integration API are unthrottled. Apply 0094_rate_limits.sql.",
+        }
+      : {
+          key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+          ok: true, warn: false,
+          detail: "Counting. The widget and the integration API are throttled.",
+        });
+  } catch (e) {
+    checks.push({
+      key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+      ok: false, warn: true,
+      detail: `Could not be checked: ${e instanceof Error ? e.message : String(e)}`,
+    });
+  }
 
   // Tenant isolation — can a tenant token actually reach Postgres?
   //

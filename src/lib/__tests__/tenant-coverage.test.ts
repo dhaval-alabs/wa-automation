@@ -32,6 +32,7 @@ const PLATFORM_TABLES: Record<string, string> = {
   wa_plans: "the catalogue of tiers Mindbird sells — one list, identical for every tenant. Which tier a tenant is ON lives on tenants.plan, which IS tenant-scoped",
   wa_webhook_dedup: "dedup on Meta's globally-unique message id, not per business",
   wa_login_attempts: "brute-force throttling, keyed on a global email/IP",
+  wa_rate_limits: "request counters keyed on an IP or a key id, for surfaces with no authenticated caller. Tenant-scoping it would be actively harmful: a confined client would read zero hits, so the limiter would stop limiting while still appearing to run",
   wa_user_2fa: "a person's own credentials; email is the global identity",
   wa_user_passkeys: "a person's own credentials; email is the global identity",
   wa_user_recovery: "a person's own credentials; email is the global identity",
