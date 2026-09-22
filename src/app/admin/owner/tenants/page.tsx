@@ -313,6 +313,23 @@ function Drawer({ id, onClose, onSaved, ask }: {
               </button>
             </section>
 
+            {/* The other half of offboarding, and the one customers ask for far
+                more often than deletion. Offered above it deliberately: taking
+                a copy before destroying anything is the right order. */}
+            <section>
+              <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide mb-2">Data</div>
+              <p className="text-xs text-ink-400 mb-2">
+                Contacts, conversations, every message, campaigns and the knowledge base, as one
+                JSON file. Credentials are never included.
+              </p>
+              <a
+                href={`/api/owner/tenants/${id}/export`}
+                className="inline-block text-xs px-3 py-1.5 rounded-control border border-line text-ink-900 font-medium hover:bg-canvas"
+              >
+                Export their data
+              </a>
+            </section>
+
             {/* Offboarding. Two stages with a window between them, because a
                 button that immediately destroys a business's history is one
                 misclick from an incident nobody can undo. */}
