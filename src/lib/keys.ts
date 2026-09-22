@@ -25,3 +25,8 @@ export const TENANT_SECRET_KEY_INFO = "mindbird/tenant-secret-encryption/v1";
 // the separation is what makes a stolen impersonation cookie useless rather
 // than merely short-lived.
 export const IMPERSONATION_KEY_INFO = "mindbird/owner-impersonation/v1";
+// Email verification links (0095). Its own label so a verification link — which
+// travels through mail servers, browser history and link scanners, and is the
+// least protected token this system issues — can never be presented as a
+// session, a 2FA ticket or an impersonation cookie.
+export const EMAIL_VERIFY_KEY_INFO = "mindbird/email-verification/v1";

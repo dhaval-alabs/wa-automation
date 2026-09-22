@@ -13,6 +13,7 @@ import { getSetting, setSetting } from "./store";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
 import { rateLimit } from "./ratelimit";
+import { signupBlockedReason } from "./signup";
 import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
@@ -338,6 +339,24 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
       ? `SYNC PAUSED — ${crm.pending} buffered, nothing is reaching LeadSquared. Resume in Settings → LeadSquared.`
       : `${crm.pending} pending · ${crm.dead} dead${crm.dead ? " — pushes gave up after retries (key/config?)" : ""}`,
   });
+
+  // Public signup: meant to be open, but closed because it cannot send.
+  //
+  // signupOpen() requires BOTH the flag and a mail transport that delivers, so
+  // setting MINDBIRD_SIGNUP=open without one leaves the page saying "signup is
+  // closed" while the operator believes they opened it. The interlock is
+  // deliberate — an address nobody can prove is a permanent claim on someone
+  // else's login — but it must not be silent, or it reads as a bug.
+  {
+    const blocked = signupBlockedReason();
+    if (blocked) {
+      checks.push({
+        key: "signup-blocked", label: "Public signup", tenantId: COMPANY_TENANT_ID,
+        ok: false, warn: true,
+        detail: `MINDBIRD_SIGNUP=open, but signup is still CLOSED. ${blocked}`,
+      });
+    }
+  }
 
   // Is the request limiter actually counting?
   //

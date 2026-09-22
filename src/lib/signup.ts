@@ -11,36 +11,72 @@
 // flag the page says signup is closed and the endpoints refuse, so this can be
 // deployed and reviewed before anyone can use it.
 //
-// ── The phone is verified, not the email ────────────────────────────────────
+// ── BOTH the phone and the email are proved ─────────────────────────────────
 //
-// There is no mail infrastructure in this codebase — nothing sends an email, so
-// there is no confirmation link and no way to prove an address belongs to the
-// person typing it. That matters more than usual here, because wa_users.email
-// is the GLOBAL login identity (deliberately: login resolves a member before
-// any tenant is known). An unverified open signup would therefore let anyone
-// permanently claim any email address on the platform, and the real owner of
-// that address could never use it.
+// The phone is proved first and synchronously, over the OTP service that
+// already exists and is already hardened — per-phone cooldown, a daily cap, an
+// attempt limit and expiry, all enforced in the database. For a WhatsApp
+// product the phone is the more meaningful identity anyway: it is the thing
+// the business will actually operate on.
 //
-// So the thing proved is the WhatsApp number, over the OTP service that already
-// exists and is already hardened — per-phone cooldown, a daily cap, an attempt
-// limit and expiry, all enforced in the database rather than here. For a
-// WhatsApp product the phone is the more meaningful identity anyway: it is the
-// thing the business will actually operate on.
+// The email used to be taken at face value, because nothing in this codebase
+// could send one. That was a real hole rather than a cosmetic one:
+// wa_users.email is the GLOBAL login identity (deliberately — login resolves a
+// member before any tenant is known), so an open signup let anyone claim any
+// address on the platform for the price of one WhatsApp number, and its real
+// owner could never use the product.
 //
-// The email is still taken at face value. That is a known gap, and it is a
-// smaller one: a squatted address costs somebody a login name, where an
-// unverified phone would cost a send.
+// 0095 adds email_verified_at and mail.ts can now deliver, so signup sends a
+// signed link. The proof is ASYNCHRONOUS: the business is created and usable
+// immediately, and the address is marked proved whenever the link is followed.
+// Blocking the account until then would punish a real customer for a slow mail
+// server, and the phone — already proved — is what the product actually runs
+// on.
+//
+// What is NOT optional is the ability to send at all: see signupOpen().
 import { serviceDb } from "./supabase";
 import { hashPassword } from "./team";
 import { createTenant, normaliseSlug, slugProblem } from "./tenantadmin";
 import { verifyOtp } from "./otp";
+import { mailConfigured, mailProblem } from "./mail";
 import type { Tenant } from "./tenant";
 
 /** How long a self-serve trial runs before it needs a decision. */
 export const TRIAL_DAYS = 14;
 
+/**
+ * Is public signup open?
+ *
+ * TWO conditions, and the second is a safety interlock rather than a setting.
+ *
+ * The flag alone used to be enough. But wa_users.email is the global login
+ * identity and signup takes it on trust, so an open signup with no way to send
+ * an email lets anyone permanently claim any address on the platform — for the
+ * price of one WhatsApp number — and its real owner can never use the product.
+ *
+ * Rather than leaving that as a line in the runbook that somebody has to
+ * remember on the day they flip the flag, opening the door REQUIRES a mail
+ * transport that can actually deliver. The two cannot drift apart, because
+ * there is no order of operations in which they can.
+ *
+ * mailConfigured() is false for the `log` transport on purpose: it prints to a
+ * server console nobody outside the building can read, so it would satisfy
+ * this gate while guaranteeing no address is ever proved.
+ */
 export function signupOpen(): boolean {
+  return signupFlagOn() && mailConfigured();
+}
+
+/** The flag by itself — for telling "switched off" apart from "cannot deliver". */
+export function signupFlagOn(): boolean {
   return (process.env.MINDBIRD_SIGNUP ?? "").trim().toLowerCase() === "open";
+}
+
+/** Why signup is closed, when the operator meant it to be open. */
+export function signupBlockedReason(): string | null {
+  if (!signupFlagOn()) return null;          // deliberately closed; nothing to explain
+  if (mailConfigured()) return null;
+  return `${mailProblem()} Public signup stays closed until an email can be delivered, because an unverifiable address is a permanent claim on someone else's identity.`;
 }
 
 export interface SignupInput {

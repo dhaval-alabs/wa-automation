@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { createSession, SESSION_COOKIE, SESSION_COOKIE_OPTIONS } from "@/lib/auth";
 import { signup, signupOpen, SignupError, type SignupInput } from "@/lib/signup";
 import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
+import { sendVerification } from "@/lib/emailverify";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,13 @@ export async function POST(req: Request) {
   try {
     const { tenant, user } = await signup(body);
     await clearLoginFailures(key);
+
+    // Prove the address. Deliberately AFTER the business exists and outside
+    // anything that could undo it: the account is created, the phone is
+    // already proved, and a mail provider having a bad minute must not cost
+    // somebody the signup they just completed. sendVerification never throws;
+    // an unproved address simply stays unproved and shows on the owner board.
+    after(() => sendVerification(user.email, user.name).catch(() => {}));
 
     // Signed in immediately. Asking somebody to type the password they chose
     // ninety seconds ago, on the next screen, is a step that exists only

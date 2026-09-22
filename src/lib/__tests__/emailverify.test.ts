@@ -1,0 +1,190 @@
+// Proving an email address, and the interlock that stops public signup from
+// running without that proof.
+//
+// wa_users.email is the GLOBAL login identity. The failure this guards against
+// is not "verification is inconvenient" — it is that one WhatsApp number buys
+// a permanent claim on any address on the platform, and its real owner can
+// never use the product.
+//
+// So the things worth driving here are:
+//
+//   • a link that proves nothing is refused (expired, tampered, wrong purpose)
+//   • the `log` transport does NOT count as being able to deliver
+//   • signup closes itself when it cannot send
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+let updateResult: { data: unknown; error: unknown } = { data: [{ id: "u1" }], error: null };
+let updateCalls: { fn: string; args: unknown[] }[] = [];
+
+function chain() {
+  const o: Record<string, unknown> = {};
+  for (const m of ["from", "update", "eq", "is", "select"]) {
+    o[m] = (...args: unknown[]) => { updateCalls.push({ fn: m, args }); return o; };
+  }
+  o.maybeSingle = async () => updateResult;
+  o.then = (res: (v: unknown) => unknown) => Promise.resolve(updateResult).then(res);
+  return o;
+}
+vi.mock("../supabase", () => ({ serviceDb: () => chain(), db: () => chain() }));
+
+beforeEach(() => {
+  updateResult = { data: [{ id: "u1" }], error: null };
+  updateCalls = [];
+  process.env.ADMIN_JWT_SECRET = "a-test-secret-that-is-long-enough-to-derive";
+  delete process.env.RESEND_API_KEY;
+  delete process.env.MAIL_FROM;
+  delete process.env.MAIL_TRANSPORT;
+  process.env.NEXT_PUBLIC_SITE_URL = "https://portal.example";
+  vi.resetModules();
+});
+
+describe("the link", () => {
+  it("proves the address it was issued for", async () => {
+    const { createVerifyToken, emailFromToken } = await import("../emailverify");
+    const t = await createVerifyToken("Priya@Acme.com");
+    // Normalised, because login resolves the address in lower case.
+    expect(await emailFromToken(t)).toBe("priya@acme.com");
+  });
+
+  it("proves nothing when it is absent, empty or gibberish", async () => {
+    const { emailFromToken } = await import("../emailverify");
+    for (const t of [undefined, "", "not-a-token", "a.b.c"]) {
+      expect(await emailFromToken(t as string | undefined), String(t)).toBeNull();
+    }
+  });
+
+  it("proves nothing once tampered with", async () => {
+    const { createVerifyToken, emailFromToken } = await import("../emailverify");
+    const t = await createVerifyToken("priya@acme.com");
+    const [h, p, s] = t.split(".");
+    // Re-encode the payload for a different address, keeping the signature.
+    const forged = `${h}.${Buffer.from(JSON.stringify({ sub: "owner@victim.com", exp: 9999999999 })).toString("base64url")}.${s}`;
+    expect(await emailFromToken(forged)).toBeNull();
+  });
+
+  it("CANNOT be used as a 2FA ticket, and a ticket cannot verify an email", async () => {
+    // The reason this token has its own derived key. A verification link goes
+    // through mail servers, browser history and link scanners before anyone
+    // clicks it — it is the least protected token the system issues, so the
+    // one property that must hold is that it is accepted nowhere else.
+    const { createVerifyToken, emailFromToken } = await import("../emailverify");
+    const { createPendingTicket, verifyPendingTicket } = await import("../auth");
+
+    const verifyLink = await createVerifyToken("priya@acme.com");
+    const ticket = await createPendingTicket(
+      { email: "priya@acme.com", name: "Priya", role: "admin", tokenVersion: 0, tenantId: "t1" },
+      "verify",
+    );
+
+    expect(await verifyPendingTicket(verifyLink)).toBeNull();
+    expect(await emailFromToken(ticket)).toBeNull();
+  });
+
+  it("points at the deployment's own address", async () => {
+    const { verifyUrl } = await import("../emailverify");
+    expect(verifyUrl("abc")).toBe("https://portal.example/api/signup/verify?token=abc");
+  });
+});
+
+describe("recording the proof", () => {
+  it("only ever sets a timestamp that is still null", async () => {
+    // Following an old link must not move an existing timestamp and rewrite
+    // when the proof actually happened.
+    const { markVerified } = await import("../emailverify");
+    await markVerified("priya@acme.com");
+    expect(updateCalls).toContainEqual({ fn: "is", args: ["email_verified_at", null] });
+    expect(updateCalls).toContainEqual({ fn: "eq", args: ["email", "priya@acme.com"] });
+  });
+});
+
+describe("can this deployment actually deliver?", () => {
+  it("no, with nothing configured", async () => {
+    const { mailConfigured, transport, mailProblem } = await import("../mail");
+    expect(transport()).toBe("none");
+    expect(mailConfigured()).toBe(false);
+    expect(mailProblem()).toMatch(/RESEND_API_KEY/);
+  });
+
+  it("NO for the log transport — it prints, it does not deliver", async () => {
+    // The load-bearing one. If `log` counted as configured, the signup
+    // interlock below would be satisfied by a setting that guarantees no
+    // address is ever proved — a safety property nobody can rely on.
+    process.env.MAIL_TRANSPORT = "log";
+    const { mailConfigured, transport } = await import("../mail");
+    expect(transport()).toBe("log");
+    expect(mailConfigured()).toBe(false);
+  });
+
+  it("no when a key is set but there is no from address", async () => {
+    process.env.RESEND_API_KEY = "re_123";
+    const { mailConfigured, mailProblem } = await import("../mail");
+    expect(mailConfigured()).toBe(false);
+    expect(mailProblem()).toMatch(/MAIL_FROM/);
+  });
+
+  it("yes with both", async () => {
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "Mindbird <hello@example.com>";
+    const { mailConfigured, mailProblem } = await import("../mail");
+    expect(mailConfigured()).toBe(true);
+    expect(mailProblem()).toBeNull();
+  });
+
+  it("never throws when a send fails", async () => {
+    // Called at the end of a signup that has already created a business. An
+    // exception here would undo work that was otherwise correct.
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "Mindbird <hello@example.com>";
+    vi.stubGlobal("fetch", async () => { throw new Error("network down"); });
+    const { sendMail } = await import("../mail");
+    await expect(sendMail({ to: "a@b.com", subject: "x", text: "y" })).resolves.toMatchObject({ ok: false });
+    vi.unstubAllGlobals();
+  });
+
+  it("never puts the API key in a log line", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.RESEND_API_KEY = "re_super_secret_value";
+    process.env.MAIL_FROM = "Mindbird <hello@example.com>";
+    vi.stubGlobal("fetch", async () => new Response("no", { status: 403 }));
+    const { sendMail } = await import("../mail");
+    await sendMail({ to: "a@b.com", subject: "x", text: "y" });
+    expect(JSON.stringify(err.mock.calls)).not.toContain("re_super_secret_value");
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("signup will not open without a way to prove an address", () => {
+  it("stays closed when the flag is on but nothing can be sent", async () => {
+    process.env.MINDBIRD_SIGNUP = "open";
+    const { signupOpen, signupFlagOn, signupBlockedReason } = await import("../signup");
+    expect(signupFlagOn()).toBe(true);
+    expect(signupOpen()).toBe(false);
+    // And it says WHY, rather than looking like somebody left the flag off.
+    expect(signupBlockedReason()).toMatch(/RESEND_API_KEY/);
+  });
+
+  it("stays closed on the log transport", async () => {
+    process.env.MINDBIRD_SIGNUP = "open";
+    process.env.MAIL_TRANSPORT = "log";
+    const { signupOpen } = await import("../signup");
+    expect(signupOpen()).toBe(false);
+  });
+
+  it("opens when the flag is on AND mail works", async () => {
+    process.env.MINDBIRD_SIGNUP = "open";
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "Mindbird <hello@example.com>";
+    const { signupOpen, signupBlockedReason } = await import("../signup");
+    expect(signupOpen()).toBe(true);
+    expect(signupBlockedReason()).toBeNull();
+  });
+
+  it("says nothing when signup is simply switched off", async () => {
+    // "Closed because you closed it" is not a problem to report.
+    delete process.env.MINDBIRD_SIGNUP;
+    const { signupOpen, signupBlockedReason } = await import("../signup");
+    expect(signupOpen()).toBe(false);
+    expect(signupBlockedReason()).toBeNull();
+  });
+});

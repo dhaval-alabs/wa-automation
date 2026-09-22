@@ -79,6 +79,12 @@ const GOOD = {
 beforeEach(() => {
   users = []; tenantRows = []; otpValid = { valid: true }; insertUserFails = false;
   process.env.MINDBIRD_SIGNUP = "open";
+  // Signup is gated on being able to DELIVER an email as well as on the flag
+  // (0095): an address nobody can prove is a permanent claim on someone else's
+  // identity. Every test below that expects signup to work therefore needs a
+  // working transport, the same as production would.
+  process.env.RESEND_API_KEY = "test-key";
+  process.env.MAIL_FROM = "Mindbird <hello@example.com>";
   vi.resetModules();
 });
 
