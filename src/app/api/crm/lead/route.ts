@@ -1,15 +1,13 @@
 import { NextResponse } from "next/server";
-import { crmAuthorized } from "@/lib/crm";
 import { ensureLead, getLeadIdByPhone, updateLeadStage, createLeadTask } from "@/lib/leadsquared";
-import { companyScoped } from "@/lib/routescope";
+import { keyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Opportunity", "Customer", "Lost"];
 
 // GET — the stage options for the panel's dropdown (LSQ_STAGES env, comma-sep).
-export const GET = companyScoped(async (req: Request) => {
-  if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const GET = keyScoped("crm", async (req: Request) => {
   const env = (process.env.LSQ_STAGES ?? "").split(",").map(s => s.trim()).filter(Boolean);
   return NextResponse.json({ stages: env.length ? env : DEFAULT_STAGES });
 });
@@ -18,8 +16,7 @@ export const GET = companyScoped(async (req: Request) => {
 //   ensure: create/sync the lead         → { leadId }
 //   stage:  { stage }                     → move ProspectStage
 //   task:   { taskName, taskNotes?, dueDate? } → create a follow-up task
-export const POST = companyScoped(async (req: Request) => {
-  if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const POST = keyScoped("crm", async (req: Request) => {
   let body: { action?: string; phone?: string; name?: string; stage?: string; taskName?: string; taskNotes?: string; dueDate?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const phone = (body.phone ?? "").replace(/\D/g, "");

@@ -1,14 +1,12 @@
 import { NextResponse } from "next/server";
-import { apiKeyOk } from "@/lib/apiauth";
 import { upsertContacts, getContactByPhone } from "@/lib/store";
 import { fireTrigger } from "@/lib/autosend";
-import { companyScoped } from "@/lib/routescope";
+import { keyScoped } from "@/lib/routescope";
 
 // POST /api/contacts — push contacts in (server-to-server).
 // Body: { contacts: [{ phone, name?, email?, tags? }] }
 // Newly-added contacts fire the 'contact_added' auto-send (if configured).
-export const POST = companyScoped(async (req: Request) => {
-  if (!apiKeyOk(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const POST = keyScoped("contacts", async (req: Request) => {
   let body: { contacts?: { phone: string; name?: string; email?: string; tags?: string[] }[] };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const rows = Array.isArray(body.contacts) ? body.contacts : [];

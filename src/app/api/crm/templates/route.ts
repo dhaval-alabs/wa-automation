@@ -1,14 +1,12 @@
 import { NextResponse } from "next/server";
-import { crmAuthorized } from "@/lib/crm";
 import { fetchTemplates } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
-import { companyScoped } from "@/lib/routescope";
+import { keyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // GET — approved templates for the CRM panel's template gallery. Token-gated.
-export const GET = companyScoped(async (req: Request) => {
-  if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const GET = keyScoped("crm", async (req: Request) => {
   try {
     const channel = await credsFor(new URL(req.url).searchParams.get("channelId"));
     const all = await fetchTemplates(channel);

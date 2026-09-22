@@ -1,16 +1,14 @@
 export const maxDuration = 300;
 import { NextResponse } from "next/server";
-import { crmAuthorized } from "@/lib/crm";
 import { runBroadcast, BroadcastError } from "@/lib/broadcast";
-import { companyScoped } from "@/lib/routescope";
+import { keyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 // POST { templateName, languageCode?, variables?, headerImageUrl?, recipients:[{phone,name?}] }
 // Broadcast an approved template to a list of leads (e.g. a LeadSquared SmartView
 // segment). Token-gated; reuses the normal broadcast engine (recipients mode).
-export const POST = companyScoped(async (req: Request) => {
-  if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const POST = keyScoped("crm", async (req: Request) => {
   let body: { templateName?: string; languageCode?: string; variables?: string[]; headerImageUrl?: string | null; recipients?: { phone?: string; name?: string }[] };
   try { body = await req.json(); } catch { return NextResponse.json({ success: false, error: "Invalid JSON" }, { status: 400 }); }
 

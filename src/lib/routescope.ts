@@ -41,6 +41,7 @@ import { NextResponse } from "next/server";
 import { currentUser } from "./auth";
 import { withTenantIfEnabled } from "./tenantcontext";
 import { COMPANY_TENANT_ID } from "./tenant";
+import { resolveApiKey, type ApiScope } from "./apikeys";
 
 /**
  * Wrap a route handler so every db() call inside it is confined to the caller's
@@ -127,4 +128,44 @@ export function companyScoped<A extends unknown[], R>(
 ): (...args: A) => Promise<R> {
   return async (...args: A): Promise<R> =>
     withTenantIfEnabled(COMPANY_TENANT_ID, () => handler(...args));
+}
+
+/**
+ * The same thirteen routes, with the tenant taken FROM the credential.
+ *
+ * companyScoped above decides the tenant before anything has looked at the
+ * request, which is why a second tenant cannot use those routes: the only
+ * credential that works belongs to the company, and it grants the company's
+ * data. Here the presented key finds its own row, and that row names the
+ * tenant — so a customer's key reaches a customer's data and nothing else.
+ *
+ * ── Why this wrapper authenticates, when scoped() does not ──────────────────
+ *
+ * scoped() reads a session that some other gate already established, so it can
+ * stay out of the auth question entirely. There is no such gate here: the
+ * credential IS the request, and resolving it is the same act as deciding
+ * which tenant to become. Splitting those apart would mean a window in which
+ * the tenant is chosen but the caller is not yet known, which is the shape of
+ * the bug this replaces.
+ *
+ * So handlers wrapped in this DO NOT repeat their own key check — the 401 is
+ * returned here, before the handler runs at all. A behavioural test drives each
+ * converted route with a missing key and a wrong key to prove that is true,
+ * because "the wrapper does it" is exactly the assumption that is worth
+ * checking rather than asserting.
+ */
+export function keyScoped<A extends [Request, ...unknown[]], R>(
+  scope: ApiScope,
+  handler: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R | NextResponse> {
+  return async (...args: A): Promise<R | NextResponse> => {
+    const req = args[0];
+    const principal = await resolveApiKey(req, scope);
+    if (!principal) {
+      // The same body and status the handlers returned themselves, so an
+      // existing integration sees no change in the failure it already handles.
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    return withTenantIfEnabled(principal.tenantId, () => handler(...args));
+  };
 }

@@ -6,10 +6,9 @@ import {
 } from "@/lib/store";
 import { sendText, sendTemplateSingle } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
-import { crmAuthorized } from "@/lib/crm";
 import { pushWaActivity } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
-import { companyScoped } from "@/lib/routescope";
+import { keyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
@@ -31,8 +30,7 @@ const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 //
 // Inside 24h window  → message is sent as free-form text.
 // Outside the window → templateName is required (Meta policy); message is ignored.
-export const POST = companyScoped(async (req: Request) => {
-  if (!crmAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const POST = keyScoped("crm", async (req: Request) => {
 
   let body: {
     phone?: string; name?: string; message?: string;

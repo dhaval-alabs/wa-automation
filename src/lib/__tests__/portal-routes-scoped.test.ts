@@ -47,7 +47,7 @@ const adminRoutes = SCOPED_DIRS.flatMap(routesUnder);
 const source = (rel: string) => readFileSync(join(API, rel), "utf8");
 
 // `export const GET = scoped(async (…)` — wrapped.
-const WRAPPED = new RegExp(String.raw`export const (${METHODS.join("|")})\s*=\s*(?:scoped|companyScoped)\(`, "g");
+const WRAPPED = new RegExp(String.raw`export const (${METHODS.join("|")})\s*=\s*(?:scoped|companyScoped|keyScoped)\(`, "g");
 // `export async function GET(` — the unwrapped shape.
 const BARE = new RegExp(String.raw`export async function (${METHODS.join("|")})\s*\(`, "g");
 
@@ -116,6 +116,7 @@ describe("portal routes", () => {
     const re = () => new RegExp(WRAPPED.source);
     expect(re().test('export const GET = scoped(async () => {});')).toBe(true);
     expect(re().test('export const POST = companyScoped(async () => {});')).toBe(true);
+    expect(re().test('export const POST = keyScoped("broadcast", async () => {});')).toBe(true);
     expect(re().test('// Deliberately NOT wrapped in scoped() — owner routes are cross-tenant.')).toBe(false);
   });
 
