@@ -162,6 +162,11 @@ export default function Admin() {
               <Settings className="w-4 h-4" /> System setup
             </a>
           )}
+          {isAdmin && (
+            <a href="/admin/apikeys" className="w-full flex items-center gap-3 h-9 px-3 rounded-full text-[12px] font-medium text-ink-400 hover:bg-canvas hover:text-ink-700 transition-colors" title="Keys for calling Mindbird from your own systems">
+              <KeyRound className="w-4 h-4" /> API keys
+            </a>
+          )}
           {/* Only for the platform owner, never for an admin of a business on
               the platform — so nobody is shown a door that redirects them. */}
           {isOwner && (
