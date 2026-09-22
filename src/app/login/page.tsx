@@ -256,6 +256,15 @@ export default function LoginPage() {
             </button>
           </div>
         )}
+
+        {/* Reachable without signing in, on purpose: Meta's App Review checks
+            the privacy policy URL, and somebody who wants their data deleted
+            has no account to log into. */}
+        <footer className="mt-8 flex justify-center gap-4 text-[11px] text-ink-400">
+          <a href="/legal/privacy" className="hover:text-ink-900">Privacy</a>
+          <a href="/legal/terms" className="hover:text-ink-900">Terms</a>
+          <a href="/legal/data-deletion" className="hover:text-ink-900">Delete my data</a>
+        </footer>
       </div>
     </main>
   );
