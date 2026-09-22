@@ -23,8 +23,19 @@ export const COMPANY_TENANT_ID = "00000000-0000-0000-0000-000000000001";
 //
 // The moment a second tenant exists that reasoning expires — a null would then
 // be a row of unknown ownership, and guessing "company" could show one
-// business another's data. Phase 2 makes tenant_id NOT NULL, which removes the
-// possibility rather than the guess, and this fallback becomes unreachable.
+// business another's data.
+//
+// 0098 is that phase and it is written: it makes tenant_id NOT NULL on every
+// tenant-scoped table, so there is no null left to interpret and this fallback
+// becomes unreachable rather than merely unwise. Until it has been APPLIED the
+// guess is still live, which is why Owner → Health carries a "Row ownership
+// (stage 3)" row that turns red the moment a second business goes live with
+// unattributed rows still present.
+//
+// The line below is kept afterwards rather than deleted. A NOT NULL column
+// cannot produce a null, so it costs nothing; and if it ever did fire again —
+// a new table that missed the migration, a restored backup — returning the
+// company is still a better answer than crashing a webhook.
 export function asTenantId(value: unknown): string {
   return typeof value === "string" && value.trim() ? value : COMPANY_TENANT_ID;
 }

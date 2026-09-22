@@ -10,10 +10,11 @@
 // card says so. Failures are also always visible in the card and cron logs.
 
 import { getSetting, setSetting } from "./store";
-import { COMPANY_TENANT_ID } from "./tenant";
+import { COMPANY_TENANT_ID, listTenants } from "./tenant";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
 import { rateLimit } from "./ratelimit";
 import { signupBlockedReason } from "./signup";
+import { tenantIdGaps, stage3Check } from "./tenantstage";
 import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
@@ -356,6 +357,34 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
         detail: `MINDBIRD_SIGNUP=open, but signup is still CLOSED. ${blocked}`,
       });
     }
+  }
+
+  // Stage 3 — is any row still owned by nobody?
+  //
+  // asTenantId() reads a null tenant_id as the company, and its own comment
+  // gives that reasoning an expiry date: it holds while the company is the
+  // only tenant and becomes a way to show one business another's data the
+  // moment a second exists. 0098 removes the null rather than the guess.
+  //
+  // Reported whether or not 0098 has run, because the useful question is
+  // "would it apply cleanly?" — and the answer changes the day a second
+  // business is onboarded, which is exactly when nobody is looking at this.
+  try {
+    const [gaps, tenants] = await Promise.all([
+      tenantIdGaps(),
+      listTenants().catch(() => []),
+    ]);
+    const live = tenants.filter(t => !t.deletedAt).length || 1;
+    checks.push({
+      key: "tenant-id-not-null", label: "Row ownership (stage 3)", tenantId: COMPANY_TENANT_ID,
+      ...stage3Check(gaps, live),
+    });
+  } catch (e) {
+    checks.push({
+      key: "tenant-id-not-null", label: "Row ownership (stage 3)", tenantId: COMPANY_TENANT_ID,
+      ok: false, warn: true,
+      detail: `Could not be checked: ${e instanceof Error ? e.message : String(e)}`,
+    });
   }
 
   // The legal pages exist, but do they name anybody?
