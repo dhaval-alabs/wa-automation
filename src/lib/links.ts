@@ -39,6 +39,54 @@ export function siteUrlUsable(): boolean {
   return usableOrigin(siteUrl());
 }
 
+/**
+ * A stored URL that is safe to put in a Location header, or null.
+ *
+ * Three public routes 302 to a value read out of the database: /r/<code> (a
+ * template button's tracked target), /g/<slug> (a growth tool's link) and
+ * /s/<slug> (a short link, which is always built as wa.me and so was never at
+ * risk). None of them checked what they were redirecting to.
+ *
+ * ── Why this matters more after signup opens than before ────────────────────
+ *
+ * Today the target is set by an admin of the one business on the platform.
+ * With self-serve signup, anyone with a WhatsApp number and two minutes
+ * becomes an admin — and gets a redirector on the production domain, which is
+ * the domain every WhatsApp template links to. A phishing page reached through
+ * it costs the domain its reputation, and a domain flagged by Safe Browsing or
+ * by Meta takes template delivery down with it.
+ *
+ * ── What this does and does not prevent ─────────────────────────────────────
+ *
+ * It rejects schemes that are not http(s): javascript:, data:, vbscript:,
+ * file:, intent:. Most browsers already ignore those in a Location header, but
+ * "most browsers, probably" is not a control, and the same stored value is
+ * rendered as an href elsewhere, where javascript: very much does run.
+ *
+ * It does NOT restrict the host, and cannot: the entire purpose is to send
+ * somebody to a customer's own site. Host-level abuse is answered by the
+ * target being set by an authenticated admin, by the audit trail, and by
+ * suspension — not here.
+ */
+export function safeRedirectTarget(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim();
+  if (!s) return null;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    // Relative or malformed. A redirect target is stored absolute; anything
+    // else is a bug or an attempt, and neither should be followed.
+    return null;
+  }
+  // http is allowed alongside https because existing customer links use it and
+  // silently breaking them would be a worse outcome than the downgrade. The
+  // scheme list is an allowlist rather than a denylist, so a scheme nobody has
+  // thought of yet is refused by default rather than permitted by omission.
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  return u.toString();
+}
+
 // Origin to bake into a template's tracked button URL. The configured value
 // wins when it's real (it's the deliberate, canonical choice), but a stale or
 // placeholder NEXT_PUBLIC_SITE_URL shouldn't block anyone — the host the admin
