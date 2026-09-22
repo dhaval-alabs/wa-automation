@@ -8,7 +8,6 @@
 // (Voice REPLIES — the bot speaking back — need a text-to-speech provider such as
 // OpenAI and aren't built here yet; this is the inbound half.)
 
-import { GoogleGenAI } from "@google/genai";
 import { errorMessage } from "./errors";
 import { resolveModel } from "./model-allowlist";
 import { genai } from "./genai";

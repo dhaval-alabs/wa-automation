@@ -16,7 +16,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { Eye, History, Loader2, Plus, ShieldAlert, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { Badge, ErrorNote, EmptyState, MetricTile, PageHead, Panel, STATUS_TONE, shortDate, when } from "../_ui";
+import { Badge, PageHead, STATUS_TONE, shortDate, when } from "../_ui";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 
 type Tenant = {

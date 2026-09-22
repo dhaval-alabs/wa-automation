@@ -46,7 +46,7 @@ beforeEach(() => {
   h.subscribeOk = {};
   h.subscribeCalls.length = 0;
 
-  vi.stubGlobal("fetch", async (input: unknown, init?: { method?: string }) => {
+  vi.stubGlobal("fetch", async (input: unknown, _init?: { method?: string }) => {
     const url = String(input);
     h.calls.push(url);
     const json = (body: unknown, ok = true, status = 200) => ({ ok, status, json: async () => body }) as unknown as Response;

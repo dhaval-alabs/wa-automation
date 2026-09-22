@@ -61,7 +61,7 @@ beforeEach(() => {
   h.subscribeOk = { "messages,comments": true, messages: true };
   h.subscribeCalls.length = 0;
 
-  vi.stubGlobal("fetch", async (input: unknown, init?: { method?: string }) => {
+  vi.stubGlobal("fetch", async (input: unknown, _init?: { method?: string }) => {
     const url = String(input);
     if (url.includes("/subscribed_apps")) {
       const fields = decodeURIComponent(new URL(url).searchParams.get("subscribed_fields") ?? "");

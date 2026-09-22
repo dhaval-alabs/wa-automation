@@ -91,7 +91,7 @@ export async function launchWhatsAppSignup(variant: WaSignupVariant = "new"): Pr
   await loadSdk();
   if (!WA_CONFIG_ID) throw new Error("WhatsApp Embedded Signup is not configured yet");
   return new Promise((resolve, reject) => {
-    let session: { wabaId?: string; phoneNumberId?: string } = {};
+    const session: { wabaId?: string; phoneNumberId?: string } = {};
     const seen: string[] = [];   // WA_EMBEDDED_SIGNUP events, for diagnosis on failure
     const onMessage = (event: MessageEvent) => {
       // https + exact facebook.com or a *.facebook.com subdomain — never a

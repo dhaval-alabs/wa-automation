@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 const DEFAULT_STAGES = ["New", "Contacted", "Qualified", "Opportunity", "Customer", "Lost"];
 
 // GET — the stage options for the panel's dropdown (LSQ_STAGES env, comma-sep).
-export const GET = keyScoped("crm", async (req: Request) => {
+export const GET = keyScoped("crm", async (_req: Request) => {
   const env = (process.env.LSQ_STAGES ?? "").split(",").map(s => s.trim()).filter(Boolean);
   return NextResponse.json({ stages: env.length ? env : DEFAULT_STAGES });
 });

@@ -3,7 +3,7 @@
 // applied) so a missing migration never bricks login — but once applied it
 // locks a key after MAX_FAILS failures within WINDOW_MIN.
 
-import { db, serviceDb } from "./supabase";
+import { serviceDb } from "./supabase";
 
 const MAX_FAILS = 5;
 const WINDOW_MIN = 15;   // count failures within this window

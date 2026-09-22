@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, CircleDashed, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
@@ -6375,10 +6375,6 @@ type AdsData = {
 };
 type Delivery = { label: string; phase: "active" | "learning" | "limited" | "off" | "review" | "error" | "other" };
 type AdDraftSummary = { id: string; name: string; updatedAt: string };
-type AdsDrill = {
-  adsets: { id: string; name: string; effectiveStatus: string; delivery?: Delivery; dailyBudget: number | null; optimizationGoal: string; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number; results: number; resultLabel: string }[];
-  ads: { id: string; name: string; effectiveStatus: string; delivery?: Delivery; thumbnailUrl: string | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number; results: number; resultLabel: string }[];
-};
 
 // Meta's "Delivery" column → pill colours. Learning = amber (still optimising),
 // Active = green, Learning limited = orange (stuck), Off = grey, issues = red.
@@ -7169,7 +7165,6 @@ function CreateAdBuilder({ currency, hasPage, campaigns = [], onClose, onCreated
         if (res?.thumb) setVideoPreview(res.thumb as string);
       }
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const serialize = (): Record<string, unknown> => ({
@@ -7377,7 +7372,7 @@ function CreateAdBuilder({ currency, hasPage, campaigns = [], onClose, onCreated
       } catch { setPreviewErr("Preview unavailable"); } finally { setPreviewLoading(false); }
     }, 900);
     return () => clearTimeout(handle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [step, mediaReady, creativeFormat, imageHash, videoId, cards, primaryText, headline, description, urlTags, destination, objective, websiteUrl, ctaType, pixelId, conversionEvent, leadFormId]);
 
   // Debounced audience-size estimate from Meta — shown on the audience step.
@@ -8371,7 +8366,6 @@ function AdNodeDetail({ node, preset, currency, isAdmin, onBack, onOpen }: {
   }
 
   const levelLabel = node.level === "campaign" ? "Campaign" : node.level === "adset" ? "Ad set" : "Ad";
-  const childLevel: "adset" | "ad" = node.level === "campaign" ? "adset" : "ad";
 
   // The metric tiles — everything Meta reports, grouped reach → clicks → cost.
   const tiles: { label: string; value: string; hint?: string }[] = full ? [
@@ -11571,7 +11565,7 @@ function InstagramManager() {
               </label>
               {ruleForm.requireFollow && <>
                 <textarea className={`${inp} w-full`} rows={2} placeholder="Follow prompt, e.g. Almost there! Follow us, then tap “I've followed” to unlock your guide 🎁" value={ruleForm.followPrompt} onChange={e => setRuleForm({ ...ruleForm, followPrompt: e.target.value })} />
-                <p className="text-[11px] text-ink-400">We DM a “Visit profile” + “I've followed ✅” button. On tap we re-check the follow and then send the link above. Verified blocking needs Meta App Review (<code className="font-mono">is_user_follow_business</code>); until then we trust the tap.</p>
+                <p className="text-[11px] text-ink-400">We DM a “Visit profile” + “I&apos;ve followed ✅” button. On tap we re-check the follow and then send the link above. Verified blocking needs Meta App Review (<code className="font-mono">is_user_follow_business</code>); until then we trust the tap.</p>
               </>}
             </div>
 
@@ -12715,7 +12709,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <button onClick={() => fetch("/api/admin/quick-replies", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: q.id }) }).then(loadQr)} className="p-1.5 text-red-400 hover:text-red-600 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
             </div>
           ))}
-          {quickReplies.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No quick replies yet — add shortcuts like "fees", "location", "demo".</p>}
+          {quickReplies.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No quick replies yet — add shortcuts like &quot;fees&quot;, &quot;location&quot;, &quot;demo&quot;.</p>}
         </div>
       </section>
     </div>

@@ -1192,7 +1192,9 @@ export async function getConvMessagesSince(conversationId: string, since: string
     const { data, error } = await q.order("created_at", { ascending: true }).limit(50);
     return { data: (data ?? []) as unknown as Record<string, unknown>[], error };
   };
-  let { data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type");
+  const first = await fetchRows("id, role, body, source, created_at, media_url, media_type");
+  let data = first.data;
+  const error = first.error;
   if (error && (error as { code?: string }).code === "42703") ({ data } = await fetchRows("id, role, body, source, created_at"));
   return data.map(r => ({
     id: r.id as string, role: r.role as "user" | "assistant", body: r.body as string,

@@ -56,7 +56,7 @@ describe("the link", () => {
   it("proves nothing once tampered with", async () => {
     const { createVerifyToken, emailFromToken } = await import("../emailverify");
     const t = await createVerifyToken("priya@acme.com");
-    const [h, p, s] = t.split(".");
+    const [h, , s] = t.split(".");
     // Re-encode the payload for a different address, keeping the signature.
     const forged = `${h}.${Buffer.from(JSON.stringify({ sub: "owner@victim.com", exp: 9999999999 })).toString("base64url")}.${s}`;
     expect(await emailFromToken(forged)).toBeNull();

@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "build:check": "NEXT_DIST_DIR=.next-build next build",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "lint": "eslint ."
   },
   "dependencies": {
     "@google/genai": "^2.8.0",
@@ -30,6 +31,7 @@
     "react-leaflet": "^5.0.0"
   },
   "devDependencies": {
+    "@eslint/eslintrc": "^3.3.7",
     "@types/leaflet": "^1.9.21",
     "@types/node": "^22.10.7",
     "@types/pdf-parse": "^1.1.5",
@@ -38,6 +40,8 @@
     "@types/react-dom": "^19.0.3",
     "@vitest/coverage-v8": "^4.1.9",
     "autoprefixer": "^10.4.20",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.25",
     "postcss": "^8.5.28",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",

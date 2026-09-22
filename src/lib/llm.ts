@@ -7,7 +7,7 @@ import { getContactByPhone, setContactAttributes, updateContactProfile, setConve
 import { readBehavior, behaviorBlock } from "./behavior";
 import { syncLeadProfile } from "./leadsquared";
 import { sanitizeOutbound, PUBLIC_CONTACT_EMAIL, type GroundingAction } from "./guard/sanitize";
-import { channelLabel, channelPlace, supportsAsteriskBold, identityIsPhone, type Platform } from "./channel-label";
+import { channelLabel, supportsAsteriskBold, identityIsPhone, type Platform } from "./channel-label";
 import { genai } from "./genai";
 export { genai };
 // Persona/email scrubbers now live in the shared guard module; re-exported so
