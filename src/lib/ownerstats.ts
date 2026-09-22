@@ -12,6 +12,7 @@
 // building for it.
 
 import { db } from "./supabase";
+import { usageFor, monthlyLimit } from "./aibudget";
 
 export interface TenantStats {
   channels: number;
@@ -25,11 +26,16 @@ export interface TenantStats {
   // than a zero, because "no conversations" and "we could not ask" are
   // different facts and only one of them is reassuring.
   partial: boolean;
+  /** AI operations charged to the PLATFORM's key this month. */
+  aiCalls: number;
+  /** The monthly ceiling. 0 = none.
+   *  A tenant on their own key is never charged against it. */
+  aiLimit: number;
 }
 
 const EMPTY: TenantStats = {
   channels: 0, members: 0, conversations: 0, escalated: 0,
-  needsReply: 0, messages30d: 0, lastInboundAt: null, partial: true,
+  needsReply: 0, messages30d: 0, lastInboundAt: null, aiCalls: 0, aiLimit: 0, partial: true,
 };
 
 // Filters as data rather than a callback, so the Supabase builder's types are
@@ -63,6 +69,11 @@ export async function tenantStats(tenantId: string): Promise<TenantStats> {
     lastInboundAt(tenantId),
   ]);
 
+  // What this tenant has spent of the platform's AI allowance this month.
+  // Zero is the honest answer for a tenant on their own key as well as for one
+  // that has not used any — they are not metered, because Google bills them.
+  const aiCalls = await usageFor(tenantId);
+
   const counts = [channels, members, conversations, escalated, needsReply, messages30d];
   return {
     channels: channels ?? 0,
@@ -72,6 +83,8 @@ export async function tenantStats(tenantId: string): Promise<TenantStats> {
     needsReply: needsReply ?? 0,
     messages30d: messages30d ?? 0,
     lastInboundAt: lastInbound,
+    aiCalls,
+    aiLimit: monthlyLimit(),
     partial: counts.some(c => c === null),
   };
 }
