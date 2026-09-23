@@ -3,6 +3,7 @@ import { getContactByPhone } from "@/lib/store";
 import { fireTrigger } from "@/lib/autosend";
 import { processEvent } from "@/lib/apirules";
 import { keyScoped } from "@/lib/routescope";
+import { apiFailure } from "@/lib/apierror";
 
 // POST /api/events — the single entry point for API broadcasting.
 // Body: { event: string, phone: string, name?: string, data?: object }
@@ -38,6 +39,6 @@ export const POST = keyScoped("events", async (req: Request) => {
       legacyAutomation: legacyFired,
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return apiFailure("events", err);
   }
 });

@@ -7,8 +7,8 @@ import {
 import { sendText, sendTemplateSingle } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { pushWaActivity } from "@/lib/leadsquared";
-import { errorMessage } from "@/lib/errors";
 import { keyScoped } from "@/lib/routescope";
+import { apiFailure } from "@/lib/apierror";
 
 export const dynamic = "force-dynamic";
 
@@ -92,6 +92,6 @@ export const POST = keyScoped("crm", async (req: Request) => {
       sentAs: windowOpen && message ? "text" : "template",
     });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return apiFailure("crm/send", err);
   }
 });

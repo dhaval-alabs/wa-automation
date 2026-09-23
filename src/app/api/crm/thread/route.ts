@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getConversationByPhone, getConvHistory, getContactByPhone, listQuickReplies, getIgConversationByLeadPhone } from "@/lib/store";
-import { errorMessage } from "@/lib/errors";
 import { keyScoped } from "@/lib/routescope";
+import { apiFailure } from "@/lib/apierror";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +32,6 @@ export const GET = keyScoped("crm", async (req: Request) => {
     const windowOpen = !!conversation.lastInboundAt && Date.now() - new Date(conversation.lastInboundAt).getTime() < WINDOW_MS;
     return NextResponse.json({ conversation, messages, window: windowOpen ? "open" : "closed", quickReplies, ig });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return apiFailure("crm/thread", err);
   }
 });

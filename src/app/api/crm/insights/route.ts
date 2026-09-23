@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { getConversationByPhone } from "@/lib/store";
 import { db } from "@/lib/supabase";
-import { errorMessage } from "@/lib/errors";
 import { keyScoped } from "@/lib/routescope";
+import { apiFailure } from "@/lib/apierror";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +49,6 @@ export const GET = keyScoped("crm", async (req: Request) => {
       lastInboundAt, lastOutboundAt, status, botEnabled, window: windowOpen ? "open" : "closed",
     });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return apiFailure("crm/insights", err);
   }
 });
