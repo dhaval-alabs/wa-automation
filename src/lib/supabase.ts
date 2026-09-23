@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { uploadProblem, safeStorageName, storedContentType, inertContentType } from "./uploadguard";
 
 let cached: SupabaseClient | null = null;
 
@@ -65,12 +66,22 @@ export async function ensureBucket() {
   bucketEnsured = true;
 }
 
+// Throws UploadRefused when the file is not one we store. The bucket is
+// public, so this is the only place that decides what becomes world-readable.
+export class UploadRefused extends Error {}
+
 export async function uploadPublic(file: File): Promise<string> {
+  const problem = uploadProblem({ type: file.type, size: file.size, name: file.name });
+  if (problem) throw new UploadRefused(problem);
+
   const supabase = db();
   await ensureBucket();
-  const filename = `${Date.now()}_${file.name.replace(/\s+/g, "_")}`;
+  const filename = safeStorageName(file.name, file.type);
   const { error } = await supabase.storage.from(BUCKET).upload(filename, file, {
-    contentType: file.type || undefined,
+    // Our type, not the client's. Storage serves what it is told, and what it
+    // is told is one of the types we accepted — so a file whose declared type
+    // was a lie is served as the harmless thing it claimed to be.
+    contentType: storedContentType(file.type),
     upsert: false,
   });
   if (error) throw error;
@@ -126,7 +137,11 @@ export async function uploadMedia(data: Buffer, mimeType: string): Promise<strin
     await ensureBucket();
     const supabase = db();
     const filename = `${folder}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${mediaExt(type, sub)}`;
-    const { error } = await supabase.storage.from(BUCKET).upload(filename, data, { contentType: mime, upsert: false });
+    // inertContentType, not `mime`: a customer can send an .svg or .html as a
+    // WhatsApp document, and this bucket is public. Stored with its real type
+    // it runs script for whichever agent opens it from the inbox. Stored as
+    // bytes it downloads instead, and nothing else in the path changes.
+    const { error } = await supabase.storage.from(BUCKET).upload(filename, data, { contentType: inertContentType(mime), upsert: false });
     if (error) return null;
     return supabase.storage.from(BUCKET).getPublicUrl(filename).data.publicUrl;
   } catch {

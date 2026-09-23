@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getChannelBySiteKey } from "@/lib/channels";
 import { getConversationByExactPhone, getConvMessagesSince } from "@/lib/store";
-import { corsHeaders, originAllowed, webchatConvId } from "@/lib/webchat";
+import { corsHeaders, originAllowed, webchatConvId, validVisitorId } from "@/lib/webchat";
 import { rateLimit, clientIp, WIDGET_POLL_PER_IP } from "@/lib/ratelimit";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 
@@ -22,6 +22,9 @@ export async function GET(req: Request) {
   const visitorId = (url.searchParams.get("visitorId") ?? "").trim();
   const since = url.searchParams.get("since");
   if (!siteKey || !visitorId) return NextResponse.json({ error: "siteKey and visitorId required" }, { status: 400, headers: cors });
+  // Poll is the READ side — an id here fetches somebody's chat history, so the
+  // same rule applies as on the write side.
+  if (!validVisitorId(visitorId)) return NextResponse.json({ error: "visitorId is not valid" }, { status: 400, headers: cors });
 
   // Looser than the send limit: polling is frequent by design and a poll is a
   // read, where a message is a write plus an LLM turn. This is here to stop a

@@ -36,7 +36,34 @@ export function corsHeaders(origin: WebchatOrigin): Record<string, string> {
 }
 
 // The conversation identifier for a web-chat visitor. Visitors have no phone;
-// the widget generates a UUID and we key the conversation on web:<uuid>.
+// the widget generates an id in localStorage and we key the conversation on
+// web:<id>.
 export function webchatConvId(visitorId: string): string {
   return `web:${visitorId.trim().slice(0, 80)}`;
+}
+
+/**
+ * Is this a visitor id we are willing to key a conversation on?
+ *
+ * ── What this does and does not protect against ─────────────────────────────
+ *
+ * The id arrives in the request body, so it is whatever the caller says it is.
+ * Guessing another visitor's id means reading their chat through /poll, and no
+ * format check prevents guessing — only entropy does, which is why the loader
+ * now mints a crypto.randomUUID() where the browser has one.
+ *
+ * What this DOES stop is the rest of it: an id with a newline in it, an id
+ * three characters long chosen to collide with somebody, an id carrying
+ * punctuation into the conversation keys that appear in logs and in queries.
+ * Cheap, and it removes a whole class of "what happens if I send…".
+ *
+ * The rule is deliberately loose about SHAPE and strict about CHARACTERS,
+ * because ids already in visitors' localStorage are not UUIDs — they are
+ * "v_" + Math.random() + Date.now() in base 36, minted by earlier versions of
+ * the loader. Demanding a UUID here would log out every existing visitor and
+ * orphan their conversation mid-sentence, to protect against an attack that a
+ * format check does not protect against anyway.
+ */
+export function validVisitorId(id: string): boolean {
+  return /^[A-Za-z0-9_-]{8,80}$/.test((id ?? "").trim());
 }

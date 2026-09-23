@@ -438,18 +438,31 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
 
   // Is the request limiter actually counting?
   //
-  // It degrades OPEN by design: if the counter cannot be read the request is
-  // allowed, because every surface it protects needs the database on its very
-  // next line and refusing would convert an outage into a different outage.
+  // It does not fail closed: if the counter cannot be read the request is
+  // allowed by a per-instance fallback, because every surface it protects
+  // needs the database on its very next line and refusing would convert an
+  // outage into a different outage.
   //
   // The cost of that choice is that an unapplied 0094 looks exactly like a
   // working limiter — the public widget accepts every message and runs an LLM
   // for each one, and nothing anywhere says the protection is off. A security
   // control that fails silently is worse than none, because it is believed. So
   // the board asks it directly, with a bucket that is never allowed to pass.
+  //
+  // The probe reads `degraded` BEFORE it reads `allowed`, and the order is the
+  // whole point. The fallback refuses a zero limit too, so a limiter answering
+  // from one lambda's memory looks identical to a working one from the outside
+  // — which would have turned the outage this board exists to surface into a
+  // green row.
   try {
     const probe = await rateLimit("health:probe", { limit: 0, windowSec: 1 });
-    checks.push(probe.allowed
+    checks.push(probe.degraded
+      ? {
+          key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+          ok: false, warn: true,
+          detail: "Running on the per-instance fallback — the shared counter could not be reached, so each serverless instance is limiting only itself and the real ceiling is not being enforced. Usually means 0094_rate_limits.sql is not applied, or the database is unreachable. See the [ratelimit] lines in the logs.",
+        }
+      : probe.allowed
       ? {
           key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
           ok: false, warn: true,

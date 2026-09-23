@@ -40,7 +40,22 @@ export async function GET(req: Request, { params }: { params: Promise<{ siteKey:
 "  var CFG = " + cfg + ";\n" +
 "  var LS = 'alabs_wc_visitor_' + CFG.siteKey;\n" +
 "  var vid = localStorage.getItem(LS);\n" +
-"  if (!vid) { vid = 'v_' + Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem(LS, vid); }\n" +
+"  // The id is the ONLY thing standing between this visitor's chat history and\n" +
+"  // anyone who asks /poll for it, so it is minted from crypto.randomUUID()\n" +
+"  // (122 bits, unguessable) wherever the browser has one. The old scheme is\n" +
+"  // kept only as a fallback for browsers without it: Math.random() is not a\n" +
+"  // CSPRNG and Date.now() is public knowledge, which made a visitor id worth\n" +
+"  // trying to guess. Ids already in localStorage are left alone — rotating\n" +
+"  // them would orphan every open conversation.\n" +
+"  if (!vid) {\n" +
+"    var fresh;\n" +
+"    try { fresh = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : null; } catch (e) { fresh = null; }\n" +
+"    if (!fresh && window.crypto && window.crypto.getRandomValues) {\n" +
+"      try { var a = new Uint8Array(16); window.crypto.getRandomValues(a); fresh = 'v_' + Array.prototype.map.call(a, function(x){ return ('0'+x.toString(16)).slice(-2); }).join(''); } catch (e) { fresh = null; }\n" +
+"    }\n" +
+"    vid = fresh || ('v_' + Math.random().toString(36).slice(2) + Date.now().toString(36));\n" +
+"    localStorage.setItem(LS, vid);\n" +
+"  }\n" +
 "  // First-touch UTM capture: read once from the landing page's URL, then stick\n" +
 "  // in localStorage for the life of this visitor — so a lead who lands from an\n" +
 "  // ad, browses a few pages, then opens the chat still carries the campaign.\n" +

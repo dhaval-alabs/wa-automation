@@ -24,15 +24,30 @@
 // precision a round trip. The boundary burst is bounded and acceptable; the
 // thing being prevented is a sustained flood, not a two-second spike.
 //
-// ── Why it degrades OPEN ────────────────────────────────────────────────────
+// ── What happens when the counter cannot be read ────────────────────────────
 //
-// If the counter cannot be read, the request is allowed and the failure is
-// logged. That is the same stance as loginthrottle.ts, and here it costs
-// nothing at all: every caller this protects needs the database on its very
-// next line — the widget persists the message, the integration API reads
+// It does NOT fail closed. That is the same stance as loginthrottle.ts, and
+// here it costs nothing: every caller this protects needs the database on its
+// very next line — the widget persists the message, the integration API reads
 // contacts — so a database that cannot count is a database that is about to
-// fail the request anyway. Refusing here would convert an outage into a
-// different outage, while protecting nothing.
+// fail the request anyway. Refusing would convert an outage into a different
+// outage, while protecting nothing.
+//
+// But "not closed" does not have to mean "wide open". A shared outage is
+// exactly when an unlimited surface is worth the most to somebody, and until
+// recently a Supabase blip meant no limit at all on login attempts, widget
+// messages or a leaked API key.
+//
+// So the fallback is a per-instance counter in module scope. The objection
+// above is still true — it is one lambda's view of the world, several
+// instances each admit their own allowance, and a cold start forgets
+// everything — which is precisely why it is a fallback and not the mechanism.
+// It cannot hold a real limit. It can stop one instance from being an open
+// firehose, and N x limit is a different kind of number from unlimited.
+//
+// Every verdict it produces is marked `degraded`, because a caller that cannot
+// tell the two apart will eventually report the wrong thing — the health
+// board's limiter probe being the first place that would have happened.
 
 import { serviceDb } from "./supabase";
 
@@ -77,6 +92,13 @@ export interface Verdict {
   allowed: boolean;
   /** Seconds until the window rolls. 0 when allowed. */
   retryAfterSec: number;
+  /**
+   * The shared counter was unavailable and this answer came from the
+   * per-instance fallback. Means "the real limiter is not running", which is
+   * not the same as "you are within your limit" — the health board reads this
+   * so a working fallback cannot be mistaken for a working limiter.
+   */
+  degraded?: boolean;
 }
 
 const ALLOW: Verdict = { allowed: true, retryAfterSec: 0 };
@@ -107,16 +129,76 @@ export async function rateLimit(bucket: string, { limit, windowSec }: Limit): Pr
     if (error) {
       // Most likely 0094 has not been applied. Logged loudly rather than
       // swallowed, because "the limiter is not running" must not be silent.
-      console.error(`[ratelimit] ${bucket} not counted — ${error.message}`);
-      return ALLOW;
+      return degrade(bucket, limit, windowSec, error.message);
     }
     const row = Array.isArray(data) ? data[0] : data;
-    if (!row || typeof row.allowed !== "boolean") return ALLOW;
+    if (!row || typeof row.allowed !== "boolean") return degrade(bucket, limit, windowSec, "no verdict returned");
     return { allowed: row.allowed, retryAfterSec: Math.max(0, Number(row.retry_after) || 0) };
   } catch (e) {
-    console.error(`[ratelimit] ${bucket} threw`, e);
-    return ALLOW;
+    return degrade(bucket, limit, windowSec, e instanceof Error ? e.message : String(e));
   }
+}
+
+// ── The fallback ────────────────────────────────────────────────────────────
+
+interface MemWindow { count: number; start: number }
+
+// Module scope, so it lives as long as the lambda instance does and no longer.
+const mem = new Map<string, MemWindow>();
+
+// A flood is the only time this fills up, so it has to have a ceiling. 5,000
+// live buckets is far more than any real traffic shape produces and small
+// enough that holding them costs nothing worth measuring.
+const MEM_MAX = 5000;
+
+function memoryHit(bucket: string, limit: number, windowSec: number): Verdict {
+  const now = Date.now();
+  const windowMs = Math.max(1, windowSec) * 1000;
+
+  if (mem.size >= MEM_MAX) {
+    for (const [k, w] of mem) if (now - w.start >= windowMs) mem.delete(k);
+    if (mem.size >= MEM_MAX) {
+      // Everything is live and we are still over. Drop the oldest half rather
+      // than refusing to count: an evicted bucket gets a fresh window, which
+      // is the same leniency the whole degraded path already has.
+      const oldest = [...mem.entries()].sort((a, b) => a[1].start - b[1].start);
+      for (let i = 0; i < Math.ceil(oldest.length / 2); i++) mem.delete(oldest[i][0]);
+    }
+  }
+
+  const cur = mem.get(bucket);
+  const w: MemWindow = !cur || now - cur.start >= windowMs ? { count: 0, start: now } : cur;
+  // Counted even when refused, so a caller sitting on the limit keeps their
+  // own window full — the same rule the SQL version follows.
+  w.count += 1;
+  mem.set(bucket, w);
+
+  const allowed = w.count <= limit;
+  return {
+    allowed,
+    retryAfterSec: allowed ? 0 : Math.max(1, Math.ceil((w.start + windowMs - now) / 1000)),
+    degraded: true,
+  };
+}
+
+// An outage plus a flood is the one situation where per-request logging turns
+// a database problem into a log-volume problem. One line a minute, carrying
+// the count of everything it stands in for.
+let lastDegradeLog = 0;
+let suppressed = 0;
+const DEGRADE_LOG_EVERY_MS = 60_000;
+
+function degrade(bucket: string, limit: number, windowSec: number, why: string): Verdict {
+  const now = Date.now();
+  if (now - lastDegradeLog >= DEGRADE_LOG_EVERY_MS) {
+    const also = suppressed ? ` (+${suppressed} more since the last line)` : "";
+    console.error(`[ratelimit] shared counter unavailable — ${why}. Falling back to a per-instance limit; the real limit is NOT being enforced across instances. First seen on bucket ${bucket}${also}`);
+    lastDegradeLog = now;
+    suppressed = 0;
+  } else {
+    suppressed += 1;
+  }
+  return memoryHit(bucket, limit, windowSec);
 }
 
 /**

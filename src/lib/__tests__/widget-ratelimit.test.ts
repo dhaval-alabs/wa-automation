@@ -37,7 +37,7 @@ describe("the public widget", () => {
     const res = await POST(new Request("https://x.test/api/widget/message", {
       method: "POST",
       headers: { origin: "https://shop.example" },
-      body: JSON.stringify({ siteKey: "sk_live", visitorId: "v1", text: "hello" }),
+      body: JSON.stringify({ siteKey: "sk_live", visitorId: "v_9f3a21c8b704", text: "hello" }),
     }));
     expect(res.status).toBe(429);
     // A client that is told to wait can wait. Without this it retries at once.
@@ -50,7 +50,7 @@ describe("the public widget", () => {
   it("refuses polling once the limit is reached", async () => {
     allowed = false;
     const { GET } = await import("../../app/api/widget/poll/route");
-    const res = await GET(new Request("https://x.test/api/widget/poll?siteKey=sk_live&visitorId=v1", {
+    const res = await GET(new Request("https://x.test/api/widget/poll?siteKey=sk_live&visitorId=v_9f3a21c8b704", {
       headers: { origin: "https://shop.example" },
     }));
     expect(res.status).toBe(429);
@@ -65,9 +65,28 @@ describe("the public widget", () => {
     const { POST } = await import("../../app/api/widget/message/route");
     const res = await POST(new Request("https://x.test/api/widget/message", {
       method: "POST",
-      body: JSON.stringify({ siteKey: "no-such-key-at-all", visitorId: "v1", text: "hi" }),
+      body: JSON.stringify({ siteKey: "no-such-key-at-all", visitorId: "v_9f3a21c8b704", text: "hi" }),
     }));
     expect(res.status).toBe(429);
+  });
+
+  it("refuses a visitor id that could not be a real one", async () => {
+    // The id keys the conversation and is whatever the body says, so junk has
+    // to be turned away on both the write and the read side — /poll is where a
+    // guessed id would hand back somebody else's chat history.
+    allowed = true;
+    const { POST } = await import("../../app/api/widget/message/route");
+    for (const visitorId of ["v1", "has space", "line\nbreak", "a".repeat(81)]) {
+      const res = await POST(new Request("https://x.test/api/widget/message", {
+        method: "POST",
+        body: JSON.stringify({ siteKey: "sk_live", visitorId, text: "hi" }),
+      }));
+      expect(res.status, visitorId).toBe(400);
+    }
+
+    const { GET } = await import("../../app/api/widget/poll/route");
+    const poll = await GET(new Request("https://x.test/api/widget/poll?siteKey=sk_live&visitorId=v1"));
+    expect(poll.status).toBe(400);
   });
 
   it("still validates the request before counting it", async () => {

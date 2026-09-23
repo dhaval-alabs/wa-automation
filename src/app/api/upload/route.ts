@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
-import { uploadPublic } from "@/lib/supabase";
+import { uploadPublic, UploadRefused } from "@/lib/supabase";
 import { scoped } from "@/lib/routescope";
 
 export const POST = scoped(async (req: Request) => {
@@ -12,6 +12,13 @@ export const POST = scoped(async (req: Request) => {
     const url = await uploadPublic(file as File);
     return NextResponse.json({ url });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    // A refused file is the caller's problem and the message is written for
+    // them — "SVG images can carry scripts" tells somebody what to do next.
+    if (err instanceof UploadRefused) return NextResponse.json({ error: err.message }, { status: 400 });
+    // Anything else is ours. `String(err)` here used to hand the browser
+    // whatever the storage client threw, which is a bucket name and an
+    // internal error code that the person cannot act on either way.
+    console.error("[upload] failed", err);
+    return NextResponse.json({ error: "Upload failed. Try again." }, { status: 500 });
   }
 });

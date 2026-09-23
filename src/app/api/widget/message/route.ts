@@ -6,7 +6,7 @@ import { generateReply } from "@/lib/llm";
 import { isAiEnabled } from "@/lib/messaging-settings";
 import { handleFlowMessage, type WebchatOut } from "@/lib/flowengine";
 import { pushChatActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
-import { corsHeaders, originAllowed, webchatConvId } from "@/lib/webchat";
+import { corsHeaders, originAllowed, webchatConvId, validVisitorId } from "@/lib/webchat";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { rateLimitAll, clientIp, WIDGET_MSG_PER_IP, widgetMsgPerSite } from "@/lib/ratelimit";
 
@@ -52,6 +52,12 @@ export async function POST(req: Request) {
   const visitorId = (body.visitorId ?? "").trim();
   const text = (body.text ?? "").trim();
   if (!siteKey || !visitorId || !text) return NextResponse.json({ error: "siteKey, visitorId and text are required" }, { status: 400, headers: cors });
+  // The id keys a conversation, so it must be something that can safely BE a
+  // key. Ahead of the limiter because it is a regex against a string already
+  // in hand, where the limiter is a database round trip — not because it
+  // protects the limiter, which buckets on the address and cannot be split up
+  // by varying this field.
+  if (!validVisitorId(visitorId)) return NextResponse.json({ error: "visitorId is not valid" }, { status: 400, headers: cors });
 
   // Before the channel lookup, and well before the LLM turn below. This is the
   // only public write path with no authenticated caller: the site key sits in
