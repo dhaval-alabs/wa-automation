@@ -230,13 +230,49 @@ describe("can this deployment actually deliver?", () => {
     }
   });
 
-  it("no when MAIL_FROM is not an address at all", async () => {
-    // Resend answers 422 for this and the signup would have opened on it.
+  it("no when MAIL_FROM is not a from-header the provider will accept", async () => {
+    // Resend answers 422 for each of these, and signup would have opened on
+    // all of them. The third is the one that matters: a dashboard has a Key
+    // box and a Value box, and the whole line goes into the Value box.
     process.env.RESEND_API_KEY = "re_123";
-    process.env.MAIL_FROM = "Mindbird";
-    const { mailConfigured, mailProblem } = await import("../mail");
-    expect(mailConfigured()).toBe(false);
-    expect(mailProblem()).toMatch(/not an email address/);
+    for (const v of [
+      "Mindbird",
+      "Mindbird <>",
+      "Mindbird <hello@mindbird>",
+      "MAIL_FROM=Mindbird <hello@mindbird.ai>",
+      "Mindbird, Inc. <hello@mindbird.ai>",          // unquoted comma: RFC-invalid
+      "Mindbird <hello@mindbird.ai>\nBcc: x@y.com",  // a newline is header injection
+    ]) {
+      process.env.MAIL_FROM = v;
+      vi.resetModules();
+      const { mailConfigured, mailProblem } = await import("../mail");
+      expect(mailConfigured(), v).toBe(false);
+      expect(mailProblem(), v).toBeTruthy();
+    }
+  });
+
+  it("names the pasted-whole-line mistake instead of calling it invalid", async () => {
+    // It contains a perfectly good address, so "MAIL_FROM is not valid" would
+    // send somebody looking at the address rather than at the box they typed
+    // it into.
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "MAIL_FROM=Mindbird <hello@mindbird.ai>";
+    const { mailProblem } = await import("../mail");
+    expect(mailProblem()).toMatch(/whole \.env line/);
+    expect(mailProblem()).toMatch(/part after the "="/);
+  });
+
+  it("accepts a quoted display name, including one with a comma", async () => {
+    // RFC 5322's rule, not an invented one — and the same one the provider
+    // applies, so refusing these would be us being stricter than the thing we
+    // are protecting.
+    process.env.RESEND_API_KEY = "re_123";
+    for (const v of ['"Mindbird, Inc." <hello@mindbird.ai>', "Mindbird Support <hello@mindbird.ai>"]) {
+      process.env.MAIL_FROM = v;
+      vi.resetModules();
+      const { mailConfigured } = await import("../mail");
+      expect(mailConfigured(), v).toBe(true);
+    }
   });
 
   it("refuses to send from the testing sender, rather than delivering to one person", async () => {

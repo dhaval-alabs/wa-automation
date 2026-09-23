@@ -79,6 +79,47 @@ export function sandboxSender(): boolean {
   return /@resend\.dev$/.test(fromAddress());
 }
 
+const ADDRESS = /^[^<>@\s]+@[^<>@\s]+\.[^<>@\s]{2,}$/;
+
+/**
+ * Is MAIL_FROM a from-header the provider will accept?
+ *
+ * The mistake this exists for: a dashboard has a Key box and a Value box, and
+ * the whole `MAIL_FROM=Mindbird <hello@mindbird.ai>` line goes into the Value
+ * box. fromAddress() still finds a perfectly good address inside the angle
+ * brackets, so mailConfigured() says yes, signup opens — and the provider
+ * rejects every send with a 422 because the from header begins "MAIL_FROM=".
+ *
+ * Third instance of one failure: something that is not delivery satisfying the
+ * check that guards public signup. A malformed header, the testing sender and
+ * a dead confirmation link all end in the same place — a door open on a
+ * promise nothing can keep — so this is checked here rather than left to be
+ * noticed in a provider log.
+ *
+ * The display name rules are RFC 5322's, not invented ones: an unquoted name
+ * may not contain the specials, and a quoted one may contain anything. So
+ * `Mindbird, Inc. <…>` is refused and `"Mindbird, Inc." <…>` is accepted,
+ * which is also exactly what the provider does with them.
+ */
+export function fromWellFormed(): boolean {
+  const raw = mailFrom();
+  // The newline arm is belt-and-braces and currently unreachable: ADDRESS
+  // excludes whitespace and the angle-bracket match cannot span lines, so a
+  // value carrying a second header is already refused below. Deleting a
+  // mutation test cannot tell it from a no-op — it stays because it is the
+  // only line here whose subject is header injection rather than typos, and
+  // it should not depend on a regex two lines down keeping that property.
+  if (!raw || /[\r\n]/.test(raw)) return false;
+
+  const angled = raw.match(/^(.*)<([^<>]*)>$/);
+  if (!angled) return ADDRESS.test(raw);
+
+  const name = angled[1].trim();
+  const quoted = name.match(/^"([^"]*)"$/);
+  if (!quoted && /[=;:,<>@"]/.test(name)) return false;
+  return ADDRESS.test(angled[2].trim());
+}
+
 /**
  * Which transport is in play right now.
  *
@@ -99,7 +140,7 @@ export function transport(): Transport {
  * can read, so it is not delivery.
  */
 export function mailConfigured(): boolean {
-  return transport() === "resend" && !sandboxSender() && fromAddress().includes("@");
+  return transport() === "resend" && !sandboxSender() && fromWellFormed();
 }
 
 /** Why mail is not configured, phrased as something to go and do. */
@@ -110,8 +151,13 @@ export function mailProblem(): string | null {
   if (sandboxSender()) {
     return `MAIL_FROM is ${fromAddress()}, the provider's shared testing sender — it can only deliver to the address the Resend account was opened with, so no customer would ever receive a confirmation. Set it to your own verified domain, e.g. "Mindbird <hello@mindbird.ai>".`;
   }
-  if (!fromAddress().includes("@")) {
-    return `MAIL_FROM is "${mailFrom()}", which is not an email address — use "Name <address@domain>" or a bare address.`;
+  if (!fromWellFormed()) {
+    // Named precisely, because the pasted-whole-line version contains a valid
+    // address and so reads as correct at a glance.
+    const pastedLine = /^\s*MAIL_FROM\s*=/i.test(mailFrom());
+    return pastedLine
+      ? `MAIL_FROM is "${mailFrom()}" — the whole .env line went into the value box. The value is just the part after the "=": Mindbird <hello@mindbird.ai>. The provider rejects the send as it stands.`
+      : `MAIL_FROM is "${mailFrom()}", which is not a from-address the provider will accept — use "Name <address@domain>" or a bare address, and quote the name if it contains a comma.`;
   }
   return "Email is not configured.";
 }
