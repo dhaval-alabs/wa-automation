@@ -137,7 +137,6 @@ export function safeStorageName(name: string, type: string): string {
     .replace(/\\/g, "/")
     .split("/").pop()!                       // drop any directory part
     .replace(/\.[^.]*$/, "")                 // drop the client's extension
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, "")   // control characters
     .replace(/[^A-Za-z0-9._-]+/g, "_")       // everything else → underscore
     .replace(/^[._]+/, "")                   // no hidden files, no leading junk
