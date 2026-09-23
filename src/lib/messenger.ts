@@ -1,3 +1,4 @@
+import { extFetch } from "./extfetch";
 // Facebook Messenger — compliance-first sender.
 //
 // Structurally identical to instagram.ts (both use Meta's Graph `/{id}/messages`
@@ -53,7 +54,7 @@ function allowSend(pageId: string): boolean {
 
 async function postMessage(creds: FbCreds, payload: Record<string, unknown>): Promise<FbSendResult> {
   try {
-    const r = await fetch(`${GRAPH}/${creds.pageId}/messages`, {
+    const r = await extFetch(`${GRAPH}/${creds.pageId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${creds.token}`, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -188,7 +189,7 @@ export async function sendFbButtons(
 export async function replyToFbComment(creds: FbCreds, commentId: string, text: string): Promise<{ ok: boolean; error?: string }> {
   if (!commentId || !text.trim()) return { ok: false, error: "commentId and text required" };
   try {
-    const r = await fetch(`${GRAPH}/${commentId}/comments`, {
+    const r = await extFetch(`${GRAPH}/${commentId}/comments`, {
       method: "POST",
       headers: { Authorization: `Bearer ${creds.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ message: text.slice(0, 2000) }),
@@ -215,7 +216,7 @@ export async function fetchFbPosts(creds: FbCreds, limit = 25): Promise<{ media:
   if (!creds.token) return { media: [], error: "This Page has no access token saved." };
   try {
     const fields = "id,message,full_picture,permalink_url,created_time,status_type";
-    const r = await fetch(`${GRAPH}/${creds.pageId}/posts?fields=${fields}&limit=${limit}`, {
+    const r = await extFetch(`${GRAPH}/${creds.pageId}/posts?fields=${fields}&limit=${limit}`, {
       headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store",
     });
     const j = await r.json().catch(() => ({}));
@@ -244,7 +245,7 @@ export interface FbProfile { name?: string; profilePic?: string }
 export async function getFbProfile(creds: FbCreds, psid: string): Promise<FbProfile> {
   if (!psid) return {};
   try {
-    const r = await fetch(`${GRAPH}/${psid}?fields=name,profile_pic`, { headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store" });
+    const r = await extFetch(`${GRAPH}/${psid}?fields=name,profile_pic`, { headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store" });
     const j = await r.json();
     if (!r.ok) return {};
     return { name: j.name as string | undefined, profilePic: j.profile_pic as string | undefined };

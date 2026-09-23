@@ -7,6 +7,7 @@ import { enqueueCrmSyncBatch } from "./leadsquared";
 import type { ChannelCreds } from "./channels";
 
 import { sendBlockedReason } from "./sendgate";
+import { extFetch, TIMEOUT } from "./extfetch";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 const MSG_DELAY_MS = 100;   // ~10 msg/s
@@ -34,11 +35,11 @@ export async function downloadMedia(mediaId: string, channel?: ChannelCreds): Pr
   const { token } = getCreds(channel);
   if (!token || !mediaId) return null;
   try {
-    const meta = await fetch(`${GRAPH}/${mediaId}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+    const meta = await extFetch(`${GRAPH}/${mediaId}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
     if (!meta.ok) return null;
     const { url, mime_type } = (await meta.json()) as { url?: string; mime_type?: string };
     if (!url) return null;
-    const bin = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
+    const bin = await extFetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
     if (!bin.ok) return null;
     const buf = Buffer.from(await bin.arrayBuffer());
     if (buf.length > 25 * 1024 * 1024) return null;
@@ -55,7 +56,7 @@ export async function sendTypingIndicator(messageId: string, channel?: ChannelCr
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId || !messageId) return;
   try {
-    await fetch(`${GRAPH}/${phoneId}/messages`, {
+    await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ messaging_product: "whatsapp", status: "read", message_id: messageId, typing_indicator: { type: "text" } }),
@@ -200,7 +201,7 @@ export async function sendCampaign(params: {
     }
 
     try {
-      const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+      const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -282,7 +283,7 @@ export async function sendTemplateTest(params: {
     components.push({ type: "button", sub_type: "url", index: String(t.index), parameters: [{ type: "text", text: "0" }] });
   }
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -311,7 +312,7 @@ export async function sendText(phone: string, body: string, channel?: ChannelCre
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   if (!body.trim()) return { error: "Empty message body" };
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -342,7 +343,7 @@ export async function sendReaction(phone: string, messageId: string, emoji: stri
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   if (!messageId) return { error: "Missing target message id" };
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -396,7 +397,7 @@ async function sendInteractive(phone: string, interactive: Record<string, unknow
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ messaging_product: "whatsapp", to: (phone || "").replace(/\D/g, ""), type: "interactive", interactive }),
@@ -431,7 +432,7 @@ export async function sendTemplateSingle(phone: string, templateName: string, la
     if (params.length) components.push({ type: "body", parameters: params });
   }
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -484,7 +485,7 @@ export async function sendCarouselTemplate(
     }),
   });
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -514,7 +515,7 @@ export async function sendMedia(phone: string, kind: "image" | "video" | "docume
   const media: Record<string, unknown> = { link: url };
   if (caption && (kind === "image" || kind === "video" || kind === "document")) media.caption = caption;
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ messaging_product: "whatsapp", to: (phone || "").replace(/\D/g, ""), type: kind, [kind]: media }),
@@ -554,7 +555,7 @@ export async function sendButtons(phone: string, body: string, buttons: { id: st
   const btns = buttons.filter(b => b.title.trim()).slice(0, 3);
   if (!body.trim() || btns.length === 0) return { error: "Body and at least one button required" };
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -585,7 +586,7 @@ export async function sendList(phone: string, body: string, buttonText: string, 
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -623,17 +624,19 @@ export async function uploadSampleMedia(file: { bytes: ArrayBuffer; mime: string
   if (!token) return { error: "Missing META_WA_ACCESS_TOKEN" };
   if (!appId) return { error: "Missing META_WA_APP_ID — the Meta App ID is required to upload template sample media" };
   try {
-    const start = await fetch(`${GRAPH}/${appId}/uploads?file_length=${file.bytes.byteLength}&file_type=${encodeURIComponent(file.mime)}`, {
+    const start = await extFetch(`${GRAPH}/${appId}/uploads?file_length=${file.bytes.byteLength}&file_type=${encodeURIComponent(file.mime)}`, {
       method: "POST",
       headers: { Authorization: `OAuth ${token}` },
     });
     const session = await start.json().catch(() => ({}));
     if (!start.ok || !session?.id) return { error: session?.error?.message || `Upload session failed (HTTP ${start.status})` };
-    const up = await fetch(`${GRAPH}/${session.id}`, {
+    // The one call that puts real bytes on the wire. Slow here is normal, not
+    // broken, so it gets the long deadline rather than the default.
+    const up = await extFetch(`${GRAPH}/${session.id}`, {
       method: "POST",
       headers: { Authorization: `OAuth ${token}`, file_offset: "0" },
       body: file.bytes,
-    });
+    }, TIMEOUT.upload);
     const data = await up.json().catch(() => ({}));
     if (!up.ok || !data?.h) return { error: data?.error?.message || `Upload failed (HTTP ${up.status})` };
     return { handle: data.h as string };
@@ -663,7 +666,7 @@ export async function getBusinessProfile(channel?: ChannelCreds): Promise<{ prof
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
     const fields = "about,address,description,email,profile_picture_url,websites,vertical";
-    const r = await fetch(`${GRAPH}/${phoneId}/whatsapp_business_profile?fields=${fields}`, {
+    const r = await extFetch(`${GRAPH}/${phoneId}/whatsapp_business_profile?fields=${fields}`, {
       headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
     });
     const j = await r.json().catch(() => ({}));
@@ -701,7 +704,7 @@ export async function updateBusinessProfile(fields: BusinessProfile, channel?: C
   if (sites.length) body.websites = sites;
   if (Object.keys(body).length === 1) return { success: true };   // nothing to update
   try {
-    const r = await fetch(`${GRAPH}/${phoneId}/whatsapp_business_profile`, {
+    const r = await extFetch(`${GRAPH}/${phoneId}/whatsapp_business_profile`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -725,7 +728,7 @@ export async function setProfilePicture(file: { bytes: ArrayBuffer; mime: string
   if (!up.handle) return { success: false, error: up.error || "Photo upload failed" };
   const { token, phoneId } = getCreds(channel);
   try {
-    const r = await fetch(`${GRAPH}/${phoneId}/whatsapp_business_profile`, {
+    const r = await extFetch(`${GRAPH}/${phoneId}/whatsapp_business_profile`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ messaging_product: "whatsapp", profile_picture_handle: up.handle }),
@@ -847,7 +850,7 @@ export async function createTemplate(input: CreateTemplateInput, channel?: Chann
   if (built.error || !built.components) return { error: built.error ?? "Invalid template" };
   const components = built.components;
   try {
-    const res = await fetch(`${GRAPH}/${wabaId}/message_templates`, {
+    const res = await extFetch(`${GRAPH}/${wabaId}/message_templates`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ name: input.name, language: input.language, category: input.category, components }),
@@ -865,7 +868,7 @@ export async function deleteTemplate(name: string, channel?: ChannelCreds): Prom
   const { token, wabaId } = getCreds(channel);
   if (!token || !wabaId) return { success: false, error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   try {
-    const res = await fetch(`${GRAPH}/${wabaId}/message_templates?name=${encodeURIComponent(name)}`, {
+    const res = await extFetch(`${GRAPH}/${wabaId}/message_templates?name=${encodeURIComponent(name)}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -885,7 +888,7 @@ export async function createAuthTemplate(name: string, language: string, channel
   if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   if (!/^[a-z0-9_]{1,512}$/.test(name)) return { error: "Template name must be lowercase letters, digits, underscores" };
   try {
-    const res = await fetch(`${GRAPH}/${wabaId}/message_templates`, {
+    const res = await extFetch(`${GRAPH}/${wabaId}/message_templates`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -915,7 +918,7 @@ export async function sendAuthTemplate(phone: string, templateName: string, lang
   const { token, phoneId } = getCreds(channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
   try {
-    const res = await fetch(`${GRAPH}/${phoneId}/messages`, {
+    const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -953,7 +956,7 @@ export interface WaTemplate {
 export async function fetchTemplates(channel?: ChannelCreds): Promise<WaTemplate[]> {
   const { token, wabaId } = getCreds(channel);
   if (!token || !wabaId) throw new Error("Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID");
-  const res = await fetch(`${GRAPH}/${wabaId}/message_templates?fields=id,name,status,language,category,components,rejected_reason&limit=200`, {
+  const res = await extFetch(`${GRAPH}/${wabaId}/message_templates?fields=id,name,status,language,category,components,rejected_reason&limit=200`, {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
   });

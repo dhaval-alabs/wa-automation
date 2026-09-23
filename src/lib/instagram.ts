@@ -1,3 +1,4 @@
+import { extFetch } from "./extfetch";
 // Instagram Messaging — compliance-first sender.
 //
 // Built to NOT get the account banned. Every rule Meta enforces for IG messaging
@@ -38,7 +39,7 @@ export interface IgCreds {
 // cron can persist it before expiry.
 export async function refreshIgToken(token: string): Promise<{ ok: boolean; token?: string; expiresInSec?: number; error?: string }> {
   try {
-    const r = await fetch(`https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`, { cache: "no-store" });
+    const r = await extFetch(`https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`, { cache: "no-store" });
     const j = await r.json();
     if (!r.ok || !j.access_token) return { ok: false, error: j.error?.message || `Token refresh failed (${r.status})` };
     return { ok: true, token: j.access_token as string, expiresInSec: j.expires_in as number };
@@ -62,7 +63,7 @@ export interface IgProfile { name?: string; username?: string; profilePic?: stri
 export async function getIgProfile(creds: IgCreds, igsid: string): Promise<IgProfile> {
   if (!igsid) return {};
   try {
-    const r = await fetch(`${GRAPH}/${igsid}?fields=name,username,profile_pic`, {
+    const r = await extFetch(`${GRAPH}/${igsid}?fields=name,username,profile_pic`, {
       headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store",
     });
     const j = await r.json();
@@ -94,7 +95,7 @@ function allowSend(igUserId: string): boolean {
 
 async function postMessage(creds: IgCreds, payload: Record<string, unknown>): Promise<IgSendResult> {
   try {
-    const r = await fetch(`${GRAPH}/${creds.igUserId}/messages`, {
+    const r = await extFetch(`${GRAPH}/${creds.igUserId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${creds.token}`, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -232,7 +233,7 @@ export async function sendIgButtons(
 export async function getFollowStatus(creds: IgCreds, igsid: string): Promise<boolean | null> {
   if (!igsid) return null;
   try {
-    const r = await fetch(`${GRAPH}/${igsid}?fields=is_user_follow_business`, {
+    const r = await extFetch(`${GRAPH}/${igsid}?fields=is_user_follow_business`, {
       headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store",
     });
     const j = await r.json();
@@ -259,7 +260,7 @@ export async function fetchIgMedia(creds: IgCreds, limit = 25): Promise<{ media:
   if (!creds.token) return { media: [], error: "This account has no access token saved." };
   try {
     const fields = "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp";
-    const r = await fetch(`${GRAPH}/${creds.igUserId}/media?fields=${fields}&limit=${limit}`, {
+    const r = await extFetch(`${GRAPH}/${creds.igUserId}/media?fields=${fields}&limit=${limit}`, {
       headers: { Authorization: `Bearer ${creds.token}` }, cache: "no-store",
     });
     const j = await r.json().catch(() => ({}));
@@ -286,7 +287,7 @@ export async function fetchIgMedia(creds: IgCreds, limit = 25): Promise<{ media:
 export async function replyToComment(creds: IgCreds, commentId: string, text: string): Promise<{ ok: boolean; error?: string }> {
   if (!commentId || !text.trim()) return { ok: false, error: "commentId and text required" };
   try {
-    const r = await fetch(`${GRAPH}/${commentId}/replies`, {
+    const r = await extFetch(`${GRAPH}/${commentId}/replies`, {
       method: "POST",
       headers: { Authorization: `Bearer ${creds.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ message: text.slice(0, 1000) }),

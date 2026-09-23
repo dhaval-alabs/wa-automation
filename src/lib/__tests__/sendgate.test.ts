@@ -140,7 +140,12 @@ describe("every sender is gated", () => {
     for (const line of lines) {
       const m = line.match(/^export async function (\w+)\(/);
       if (m) current = m[1];
-      if (current && /fetch\(`\$\{GRAPH\}\/\$\{phoneId\}\/messages`/.test(line)) {
+      // "etch(" rather than "fetch(", so this matches both a bare fetch and
+      // the extFetch wrapper that gave every outbound call a timeout. That
+      // rename broke this scan to zero matches, and the control below is the
+      // only reason anyone noticed — a scan that silently finds nothing passes
+      // every assertion built on it.
+      if (current && /etch\(`\$\{GRAPH\}\/\$\{phoneId\}\/messages`/.test(line)) {
         if (!out.includes(current)) out.push(current);
       }
     }

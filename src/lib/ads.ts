@@ -7,6 +7,7 @@
 
 import { getSetting, setSetting } from "./store";
 import { db } from "./supabase";
+import { extFetch } from "./extfetch";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 
@@ -28,7 +29,7 @@ async function graphGet(path: string, params: Record<string, string> = {}): Prom
   if (!token) return { ok: false, error: "No Meta access token configured" };
   const qs = new URLSearchParams(params).toString();
   try {
-    const r = await fetch(`${GRAPH}/${path}${qs ? `?${qs}` : ""}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    const r = await extFetch(`${GRAPH}/${path}${qs ? `?${qs}` : ""}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
     const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok) return { ok: false, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
     return { ok: true, data: d };
@@ -53,7 +54,7 @@ async function graphGetAll(path: string, params: Record<string, string> = {}, ca
     if (!next) return { ok: true, rows };
     const token = adsToken();
     try {
-      const res = await fetch(next, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      const res = await extFetch(next, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
       const d = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) return { ok: false, rows, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${res.status}` };
       r = { ok: true, data: d };
@@ -69,7 +70,7 @@ async function graphPost(path: string, params: Record<string, string>): Promise<
   const token = adsToken();
   if (!token) return { ok: false, error: "No Meta access token configured" };
   try {
-    const r = await fetch(`${GRAPH}/${path}`, {
+    const r = await extFetch(`${GRAPH}/${path}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params).toString(),
@@ -523,7 +524,7 @@ export async function searchTargeting(kind: "geo" | "interest" | "locale", q: st
 // Uses OpenStreetMap Nominatim (no key). Powers the map search + custom_locations.
 export async function geocodePlaces(q: string): Promise<{ name: string; context: string; lat: number; lng: number; type: string; countryCode?: string }[]> {
   try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&q=${encodeURIComponent(q)}`, {
+    const r = await extFetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&q=${encodeURIComponent(q)}`, {
       headers: { "User-Agent": "Mindbird/1.0 (ads geo search)", "Accept-Language": "en" }, cache: "no-store",
     });
     if (!r.ok) return [];
@@ -573,7 +574,7 @@ export interface MetaLead {
 export async function fetchLeadgen(leadgenId: string, pageToken: string): Promise<MetaLead | null> {
   if (!leadgenId || !pageToken) return null;
   try {
-    const r = await fetch(`${GRAPH}/${leadgenId}?fields=id,created_time,form_id,field_data&access_token=${encodeURIComponent(pageToken)}`, { cache: "no-store" });
+    const r = await extFetch(`${GRAPH}/${leadgenId}?fields=id,created_time,form_id,field_data&access_token=${encodeURIComponent(pageToken)}`, { cache: "no-store" });
     const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok) { console.error(`[leadgen] fetch ${leadgenId} failed:`, ((d?.error as Record<string, unknown>)?.message) ?? `HTTP ${r.status}`); return null; }
     const fields: Record<string, string> = {};
@@ -629,7 +630,7 @@ export async function uploadAdImage(accountId: string, bytes: ArrayBuffer, filen
   try {
     const fd = new FormData();
     fd.append("source", new Blob([bytes]), filename || "ad.jpg");
-    const r = await fetch(`${GRAPH}/act_${accountId}/adimages`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
+    const r = await extFetch(`${GRAPH}/act_${accountId}/adimages`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
     const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok) return { ok: false, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
     const images = d.images as Record<string, { hash: string }> | undefined;
@@ -666,7 +667,7 @@ export async function uploadAdVideo(accountId: string, bytes: ArrayBuffer, filen
   try {
     const fd = new FormData();
     fd.append("source", new Blob([bytes]), filename || "ad.mp4");
-    const r = await fetch(`${GRAPH}/act_${accountId}/advideos`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
+    const r = await extFetch(`${GRAPH}/act_${accountId}/advideos`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
     const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok) return { ok: false, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
     return d.id ? { ok: true, videoId: d.id as string } : { ok: false, error: "Upload returned no video id" };
