@@ -64,19 +64,62 @@ export const TRIAL_DAYS = 14;
  * this gate while guaranteeing no address is ever proved.
  */
 export function signupOpen(): boolean {
-  return signupFlagOn() && mailConfigured();
+  if (!signupFlagOn()) return false;
+  return signupSkipsEmailProof() || mailConfigured();
 }
+
+const flag = (): string => (process.env.MINDBIRD_SIGNUP ?? "").trim().toLowerCase();
 
 /** The flag by itself — for telling "switched off" apart from "cannot deliver". */
 export function signupFlagOn(): boolean {
-  return (process.env.MINDBIRD_SIGNUP ?? "").trim().toLowerCase() === "open";
+  return flag() === "open" || flag() === OPEN_UNVERIFIED;
+}
+
+/**
+ * The escape hatch, and why it is a third VALUE rather than a second variable.
+ *
+ * Signup needs to be usable before a mail provider exists — to test the flow,
+ * and to onboard a business by hand while the domain is still being verified.
+ * The phone is genuinely proved either way: the OTP is consumed over WhatsApp
+ * before the tenant row is written, which is the identity this product
+ * actually runs on. What is given up is the email, which is taken on trust and
+ * never proved.
+ *
+ * That is a real cost and it is worth naming: wa_users.email is the GLOBAL
+ * login identity, so an unproved address is a standing claim on someone else's
+ * login. In a deployment nobody has the URL for that is an acceptable trade for
+ * a few days. On a public signup page it is not, which is why this cannot be
+ * reached by forgetting to set something — it has to be typed.
+ *
+ * One variable with three states rather than two variables, so there is no
+ * arrangement in which they can disagree and no question about which wins.
+ * "open-unverified" is not a value anybody sets by accident.
+ */
+const OPEN_UNVERIFIED = "open-unverified";
+
+export function signupSkipsEmailProof(): boolean {
+  return flag() === OPEN_UNVERIFIED;
 }
 
 /** Why signup is closed, when the operator meant it to be open. */
 export function signupBlockedReason(): string | null {
   if (!signupFlagOn()) return null;          // deliberately closed; nothing to explain
+  if (signupSkipsEmailProof()) return null;  // open on purpose, without the proof
   if (mailConfigured()) return null;
   return `${mailProblem()} Public signup stays closed until an email can be delivered, because an unverifiable address is a permanent claim on someone else's identity.`;
+}
+
+/**
+ * Signup is open AND nothing is proving the email addresses it accepts.
+ *
+ * Separate from signupBlockedReason() because it is the opposite situation —
+ * not "you meant to open this and it is shut", but "this is open and weaker
+ * than it looks". Returns null once mail works, even if the flag still says
+ * open-unverified, because at that point the proof is being sent anyway.
+ */
+export function signupUnverifiedWarning(): string | null {
+  if (!signupOpen() || !signupSkipsEmailProof() || mailConfigured()) return null;
+  return "MINDBIRD_SIGNUP=open-unverified — signup works and the phone is proved by WhatsApp OTP, but email addresses are accepted WITHOUT proof. Since wa_users.email is the global login identity, anyone signing up can claim any address. Intended for testing and hand-onboarding; set RESEND_API_KEY + MAIL_FROM and return the flag to `open` before this page is public.";
 }
 
 export interface SignupInput {

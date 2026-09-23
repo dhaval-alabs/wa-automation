@@ -13,7 +13,7 @@ import { getSetting, setSetting } from "./store";
 import { COMPANY_TENANT_ID, listTenants } from "./tenant";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
 import { rateLimit } from "./ratelimit";
-import { signupBlockedReason } from "./signup";
+import { signupBlockedReason, signupUnverifiedWarning } from "./signup";
 import { tenantIdGaps, stage3Check } from "./tenantstage";
 import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
@@ -389,6 +389,19 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
         key: "signup-blocked", label: "Public signup", tenantId: COMPANY_TENANT_ID,
         ok: false, warn: true,
         detail: `MINDBIRD_SIGNUP=open, but signup is still CLOSED. ${blocked}`,
+      });
+    }
+
+    // The opposite state, and it needs saying at least as loudly: signup is
+    // OPEN and nothing is proving the addresses it accepts. A temporary
+    // testing setting becomes permanent by being invisible, and this one hands
+    // out claims on the global login identity while it lasts.
+    const unverified = signupUnverifiedWarning();
+    if (unverified) {
+      checks.push({
+        key: "signup-unverified", label: "Public signup", tenantId: COMPANY_TENANT_ID,
+        ok: false, warn: true,
+        detail: unverified,
       });
     }
   }
