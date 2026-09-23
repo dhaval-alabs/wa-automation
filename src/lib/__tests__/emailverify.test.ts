@@ -195,6 +195,66 @@ describe("can this deployment actually deliver?", () => {
     expect(mailProblem()).toBeNull();
   });
 
+  it("NO for the provider's shared testing sender, however it is written", async () => {
+    // The one that looks most like working email and is not. Resend hands out
+    // onboarding@resend.dev so a key can be tried before a domain is verified,
+    // and it delivers to exactly ONE address: the one the Resend account was
+    // opened with. So it succeeds perfectly for whoever is testing it and
+    // reaches no customer at all — worse than `log`, which at least fails
+    // where you can see it.
+    process.env.RESEND_API_KEY = "re_123";
+    for (const v of [
+      "onboarding@resend.dev",
+      "Mindbird <onboarding@resend.dev>",
+      "Mindbird <ONBOARDING@Resend.Dev>",
+      "  Mindbird <onboarding@resend.dev>  ",
+    ]) {
+      process.env.MAIL_FROM = v;
+      vi.resetModules();
+      const { mailConfigured, mailProblem, sandboxSender } = await import("../mail");
+      expect(sandboxSender(), v).toBe(true);
+      expect(mailConfigured(), v).toBe(false);
+      expect(mailProblem(), v).toMatch(/account was opened with|account owner/);
+    }
+  });
+
+  it("yes for a real address on a verified domain, with or without a name", async () => {
+    process.env.RESEND_API_KEY = "re_123";
+    for (const v of ["Mindbird <hello@mindbird.ai>", "hello@mindbird.ai"]) {
+      process.env.MAIL_FROM = v;
+      vi.resetModules();
+      const { mailConfigured, sandboxSender, fromAddress } = await import("../mail");
+      expect(sandboxSender(), v).toBe(false);
+      expect(fromAddress(), v).toBe("hello@mindbird.ai");
+      expect(mailConfigured(), v).toBe(true);
+    }
+  });
+
+  it("no when MAIL_FROM is not an address at all", async () => {
+    // Resend answers 422 for this and the signup would have opened on it.
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "Mindbird";
+    const { mailConfigured, mailProblem } = await import("../mail");
+    expect(mailConfigured()).toBe(false);
+    expect(mailProblem()).toMatch(/not an email address/);
+  });
+
+  it("refuses to send from the testing sender, rather than delivering to one person", async () => {
+    // Belt and braces: the refusal belongs to the module, not to whichever
+    // caller remembered to ask mailConfigured() first. Resend WOULD accept
+    // this call — that is the misleading part.
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "Mindbird <onboarding@resend.dev>";
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const { sendMail } = await import("../mail");
+    await expect(sendMail({ to: "a@b.com", subject: "x", text: "y" })).resolves.toMatchObject({ ok: false });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   it("never throws when a send fails", async () => {
     // Called at the end of a signup that has already created a business. An
     // exception here would undo work that was otherwise correct.
@@ -234,6 +294,19 @@ describe("signup will not open without a way to prove an address", () => {
     process.env.MAIL_TRANSPORT = "log";
     const { signupOpen } = await import("../signup");
     expect(signupOpen()).toBe(false);
+  });
+
+  it("stays closed on the provider's testing sender", async () => {
+    // The load-bearing one. This configuration passes every surface check —
+    // key set, from-address set, provider answering — and opens a public door
+    // that hands out claims on the global login identity with nothing able to
+    // prove a single one of them.
+    process.env.MINDBIRD_SIGNUP = "open";
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "Mindbird <onboarding@resend.dev>";
+    const { signupOpen, signupBlockedReason } = await import("../signup");
+    expect(signupOpen()).toBe(false);
+    expect(signupBlockedReason()).toMatch(/testing sender/);
   });
 
   it("opens when the flag is on AND mail works", async () => {

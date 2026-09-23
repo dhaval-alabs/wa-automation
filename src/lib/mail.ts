@@ -45,9 +45,38 @@ export interface SendResult {
 
 const env = (k: string) => (process.env[k] ?? "").trim();
 
-/** The address mail is sent from, e.g. "Mindbird <hello@example.com>". */
+/** The address mail is sent from, e.g. "Mindbird <hello@mindbird.ai>". */
 export function mailFrom(): string {
   return env("MAIL_FROM");
+}
+
+/** Just the address out of "Name <addr>", or the whole value if it is bare. */
+export function fromAddress(): string {
+  const raw = mailFrom();
+  const angled = raw.match(/<([^>]+)>/);
+  return (angled ? angled[1] : raw).trim().toLowerCase();
+}
+
+/**
+ * Is the from-address the provider's shared testing sender?
+ *
+ * Resend hands out onboarding@resend.dev so a key can be tried before a domain
+ * is verified, and it accepts ONE recipient: the address the Resend account
+ * was opened with. Every other send is rejected.
+ *
+ * That makes it the exact shape of hole this module was built to refuse. A key
+ * is set, a from-address is set, the provider answers, mailConfigured() says
+ * yes — and public signup opens on the strength of it while being incapable of
+ * confirming a single customer's address. It is worse than the `log`
+ * transport, which at least fails obviously: this one delivers perfectly to
+ * whoever is testing it and to nobody else, so it reads as working right up
+ * until the first real signup.
+ *
+ * Same rule as `log`, then, for the same reason: reaching only the person who
+ * configured it is not delivery.
+ */
+export function sandboxSender(): boolean {
+  return /@resend\.dev$/.test(fromAddress());
 }
 
 /**
@@ -70,14 +99,20 @@ export function transport(): Transport {
  * can read, so it is not delivery.
  */
 export function mailConfigured(): boolean {
-  return transport() === "resend";
+  return transport() === "resend" && !sandboxSender() && fromAddress().includes("@");
 }
 
 /** Why mail is not configured, phrased as something to go and do. */
 export function mailProblem(): string | null {
   if (mailConfigured()) return null;
   if (!env("RESEND_API_KEY")) return "RESEND_API_KEY is not set — no email can be delivered.";
-  if (!mailFrom()) return 'MAIL_FROM is not set — e.g. "Mindbird <hello@yourdomain.com>", on a domain verified with the provider.';
+  if (!mailFrom()) return 'MAIL_FROM is not set — e.g. "Mindbird <hello@mindbird.ai>", on a domain verified with the provider.';
+  if (sandboxSender()) {
+    return `MAIL_FROM is ${fromAddress()}, the provider's shared testing sender — it can only deliver to the address the Resend account was opened with, so no customer would ever receive a confirmation. Set it to your own verified domain, e.g. "Mindbird <hello@mindbird.ai>".`;
+  }
+  if (!fromAddress().includes("@")) {
+    return `MAIL_FROM is "${mailFrom()}", which is not an email address — use "Name <address@domain>" or a bare address.`;
+  }
   return "Email is not configured.";
 }
 
@@ -96,6 +131,16 @@ export async function sendMail(mail: Mail): Promise<SendResult> {
 
   if (t === "none") {
     return { ok: false, transport: t, error: mailProblem() ?? "Email is not configured." };
+  }
+
+  // Refused here as well as in mailConfigured(), so "this deployment cannot
+  // mail a stranger" is a property of the module rather than of whoever
+  // remembered to ask first. Resend would accept the call and deliver to the
+  // account owner, which is the misleading part: the send looks successful to
+  // the one person who can never be the customer.
+  if (sandboxSender()) {
+    console.error(`[mail] refusing to send as ${fromAddress()} — the provider's testing sender reaches nobody but the account owner. Set MAIL_FROM to a verified domain.`);
+    return { ok: false, transport: t, error: mailProblem() ?? "The from-address cannot reach anyone but the account owner." };
   }
 
   if (t === "log") {
