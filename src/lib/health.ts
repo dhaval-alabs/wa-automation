@@ -13,7 +13,7 @@ import { getSetting, setSetting } from "./store";
 import { COMPANY_TENANT_ID, listTenants } from "./tenant";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
 import { rateLimit } from "./ratelimit";
-import { signupBlockedReason, signupUnverifiedWarning } from "./signup";
+import { signupBlockedReason, signupUnverifiedWarning, signupVerifyLinkBroken } from "./signup";
 import { tenantIdGaps, stage3Check } from "./tenantstage";
 import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
@@ -403,6 +403,28 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
         key: "signup-unverified", label: "Public signup", tenantId: COMPANY_TENANT_ID,
         ok: false, warn: true,
         detail: unverified,
+      });
+    }
+
+    // The third state, and the only one nobody chose.
+    //
+    // The two above are visible by construction: one means signup is shut, the
+    // other is a value somebody typed. This one is an open public signup where
+    // the confirmation email CANNOT BE SENT AT ALL, and every existing signal
+    // says things are fine — signupOpen() is true because the flag is set and
+    // Resend answers, signupUnverifiedWarning() is silent for exactly the same
+    // reason, and the accounts are created normally. Only the link is dead,
+    // and the only place that shows is a server log nobody is reading.
+    //
+    // That is the precise state the mail interlock exists to prevent: signup
+    // open, addresses accepted, nothing proving them. Red rather than amber
+    // because the other two are deliberate positions and this is a mistake.
+    const deadLink = signupVerifyLinkBroken();
+    if (deadLink) {
+      checks.push({
+        key: "signup-verify-link", label: "Public signup", tenantId: COMPANY_TENANT_ID,
+        ok: false, warn: false,
+        detail: deadLink,
       });
     }
   }

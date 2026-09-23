@@ -39,6 +39,7 @@ import { hashPassword } from "./team";
 import { createTenant, normaliseSlug, slugProblem } from "./tenantadmin";
 import { verifyOtp } from "./otp";
 import { mailConfigured, mailProblem } from "./mail";
+import { siteUrl, siteUrlUsable } from "./links";
 import type { Tenant } from "./tenant";
 
 /** How long a self-serve trial runs before it needs a decision. */
@@ -120,6 +121,26 @@ export function signupBlockedReason(): string | null {
 export function signupUnverifiedWarning(): string | null {
   if (!signupOpen() || !signupSkipsEmailProof() || mailConfigured()) return null;
   return "MINDBIRD_SIGNUP=open-unverified — signup works and the phone is proved by WhatsApp OTP, but email addresses are accepted WITHOUT proof. Since wa_users.email is the global login identity, anyone signing up can claim any address. Intended for testing and hand-onboarding; set RESEND_API_KEY + MAIL_FROM and return the flag to `open` before this page is public.";
+}
+
+/**
+ * Signup is open, mail works — and the confirmation link cannot be built.
+ *
+ * The third state, and the only one nobody chooses. The other two announce
+ * themselves: signupBlockedReason() means the page is shut, and the warning
+ * above is a value somebody typed on purpose. This one looks healthy from
+ * every angle — the flag is set, Resend answers, signupOpen() is true, the
+ * accounts are created and usable — and the only broken part is
+ * NEXT_PUBLIC_SITE_URL, which defaults to localhost and is routinely left at a
+ * copied-from-.env.example placeholder.
+ *
+ * The result is exactly the state the mail interlock exists to prevent: signup
+ * open, addresses accepted, nothing proving them. sendVerification() refuses
+ * to send a dead link, so the only other trace is one server log line.
+ */
+export function signupVerifyLinkBroken(): string | null {
+  if (!signupOpen() || !mailConfigured() || siteUrlUsable()) return null;
+  return `Signup is OPEN and email works, but NEXT_PUBLIC_SITE_URL is "${siteUrl()}" — a confirmation link built from it cannot be clicked in a mail client, so NO confirmation is being sent and every new address stays unproved. Set NEXT_PUBLIC_SITE_URL to the live domain and redeploy.`;
 }
 
 export interface SignupInput {

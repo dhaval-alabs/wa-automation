@@ -18,7 +18,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   signupOpen, signupFlagOn, signupSkipsEmailProof,
-  signupBlockedReason, signupUnverifiedWarning,
+  signupBlockedReason, signupUnverifiedWarning, signupVerifyLinkBroken,
 } from "../signup";
 
 const ENV = { ...process.env };
@@ -27,6 +27,7 @@ beforeEach(() => {
   delete process.env.RESEND_API_KEY;
   delete process.env.MAIL_FROM;
   delete process.env.MAIL_TRANSPORT;
+  process.env.NEXT_PUBLIC_SITE_URL = "https://portal.example";
 });
 afterEach(() => { process.env = { ...ENV }; });
 
@@ -123,6 +124,63 @@ describe("it cannot be left on quietly", () => {
         if (mail) withMail();
         const both = !!signupBlockedReason() && !!signupUnverifiedWarning();
         expect(both, `${v} mail=${mail}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe("the state nobody chooses: open, sending, and the link is dead", () => {
+  // Everything reads healthy — flag set, Resend answering, signupOpen() true,
+  // accounts created — and the confirmation cannot be built because
+  // NEXT_PUBLIC_SITE_URL still says localhost. That is the exact state the
+  // mail interlock exists to prevent, arrived at without tripping it.
+
+  it("says so when the site URL cannot be clicked from a mail client", () => {
+    process.env.MINDBIRD_SIGNUP = "open";
+    withMail();
+    for (const v of ["http://localhost:3000", "https://your-deployed-url.vercel.app"]) {
+      process.env.NEXT_PUBLIC_SITE_URL = v;
+      const w = signupVerifyLinkBroken();
+      expect(w, v).toMatch(/NEXT_PUBLIC_SITE_URL/);
+      expect(w, v).toMatch(/stays unproved/);
+      // And signup is still OPEN — which is the whole problem, not a typo.
+      expect(signupOpen(), v).toBe(true);
+    }
+  });
+
+  it("says nothing when the site URL is real", () => {
+    process.env.MINDBIRD_SIGNUP = "open";
+    withMail();
+    expect(signupVerifyLinkBroken()).toBeNull();
+  });
+
+  it("says nothing when signup is closed, or when no mail is being sent anyway", () => {
+    // A bad site URL on a shut signup page is not this warning's business, and
+    // neither is one where nothing is trying to send. Otherwise it fires on
+    // every local dev machine and is learnt as noise.
+    process.env.NEXT_PUBLIC_SITE_URL = "http://localhost:3000";
+    expect(signupVerifyLinkBroken()).toBeNull();                 // closed
+
+    process.env.MINDBIRD_SIGNUP = "open-unverified";
+    expect(signupOpen()).toBe(true);
+    expect(signupVerifyLinkBroken()).toBeNull();                 // open, but not sending
+  });
+
+  it("no two of the three signup warnings are ever live at once", () => {
+    // Three mutually exclusive statements about one page: it is shut, it is
+    // unproved on purpose, or it is trying to prove and cannot. Any pair at
+    // once would be incoherent on the board.
+    for (const v of ["", "open", "open-unverified"]) {
+      for (const mail of [true, false]) {
+        for (const site of ["https://portal.example", "http://localhost:3000"]) {
+          process.env.MINDBIRD_SIGNUP = v;
+          process.env.NEXT_PUBLIC_SITE_URL = site;
+          delete process.env.RESEND_API_KEY; delete process.env.MAIL_FROM;
+          if (mail) withMail();
+          const live = [signupBlockedReason(), signupUnverifiedWarning(), signupVerifyLinkBroken()]
+            .filter(Boolean).length;
+          expect(live, `${v} mail=${mail} site=${site}`).toBeLessThanOrEqual(1);
+        }
       }
     }
   });

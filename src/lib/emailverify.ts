@@ -25,6 +25,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { serviceDb } from "./supabase";
 import { deriveKey, EMAIL_VERIFY_KEY_INFO } from "./keys";
 import { sendMail, mailConfigured } from "./mail";
+import { siteUrl, usableOrigin } from "./links";
 
 // Long enough to survive a weekend and a spam folder. Short enough that a link
 // leaked from an old mailbox is not a permanent key to the account.
@@ -54,8 +55,25 @@ export async function emailFromToken(token: string | undefined): Promise<string 
   }
 }
 
-export function verifyUrl(token: string): string {
-  const base = (process.env.NEXT_PUBLIC_SITE_URL ?? "").replace(/\/$/, "");
+/**
+ * The clickable link, or null when this deployment does not know its own
+ * address.
+ *
+ * Nullable rather than best-effort, and that is the whole point. This is the
+ * one URL in the product that is read in a MAIL CLIENT, on a device that has
+ * never visited the site — so unlike every other link, a relative path or a
+ * stale placeholder is not a degraded version of the feature, it is a dead
+ * link, and the person who follows it cannot get back to the right one.
+ *
+ * NEXT_PUBLIC_SITE_URL defaults to localhost and is routinely left at a
+ * copied-from-.env.example placeholder; usableOrigin() already exists because
+ * the same variable, baked into a Meta-approved template, cannot be corrected
+ * afterwards. Same variable, same hazard, so the same check rather than a
+ * second opinion about what counts as a real domain.
+ */
+export function verifyUrl(token: string): string | null {
+  const base = siteUrl();
+  if (!usableOrigin(base)) return null;
   return `${base}/api/signup/verify?token=${encodeURIComponent(token)}`;
 }
 
@@ -96,7 +114,20 @@ export async function isVerified(email: string): Promise<boolean> {
  */
 export async function sendVerification(email: string, name: string): Promise<boolean> {
   if (!mailConfigured()) return false;
+
+  // Refuse rather than send a confirmation whose link goes nowhere. An email
+  // that arrives and cannot be acted on is worse than none: it burns the one
+  // 48-hour token, it teaches a brand-new customer that the product is broken,
+  // and the provider still reports it as delivered — so the failure is
+  // invisible on both sides. Loud, because nothing else will say it.
   const link = verifyUrl(await createVerifyToken(email));
+  if (!link) {
+    console.error(
+      `[emailverify] NOT sending a confirmation to ${email}: NEXT_PUBLIC_SITE_URL is ` +
+      `"${siteUrl()}", which cannot be clicked from a mail client. Set it to the live domain.`,
+    );
+    return false;
+  }
   const who = (name ?? "").trim().split(/\s+/)[0] || "there";
   const res = await sendMail({
     to: email,

@@ -84,6 +84,71 @@ describe("the link", () => {
     const { verifyUrl } = await import("../emailverify");
     expect(verifyUrl("abc")).toBe("https://portal.example/api/signup/verify?token=abc");
   });
+
+  it("is refused outright when the deployment does not know its own address", async () => {
+    // This link is the one URL in the product that is opened in a MAIL CLIENT,
+    // on a device that has never visited the site. A relative path or a
+    // copied-from-.env.example placeholder is not a degraded link here, it is
+    // a dead one, and the person who follows it cannot find their way to the
+    // right one.
+    const { verifyUrl } = await import("../emailverify");
+    for (const v of [undefined, "", "http://localhost:3000", "https://your-deployed-url.vercel.app", "https://example.com"]) {
+      if (v === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+      else process.env.NEXT_PUBLIC_SITE_URL = v;
+      expect(verifyUrl("abc"), String(v)).toBeNull();
+    }
+  });
+});
+
+describe("sending the confirmation", () => {
+  const mailWorks = () => {
+    process.env.RESEND_API_KEY = "re_123";
+    process.env.MAIL_FROM = "Mindbird <hello@example.com>";
+  };
+
+  it("sends the absolute link when everything is in place", async () => {
+    mailWorks();
+    let body = "";
+    vi.stubGlobal("fetch", async (_u: string, init: { body: string }) => {
+      body = init.body;
+      return new Response("{}", { status: 200 });
+    });
+    const { sendVerification } = await import("../emailverify");
+    expect(await sendVerification("priya@acme.com", "Priya Sharma")).toBe(true);
+    expect(body).toContain("https://portal.example/api/signup/verify?token=");
+    expect(body).toContain("Priya");          // greets by first name, not the whole one
+    vi.unstubAllGlobals();
+  });
+
+  it("sends NOTHING rather than a confirmation whose link goes nowhere", async () => {
+    // The state this guards is the quiet one: the flag is set, Resend answers,
+    // signupOpen() is true, accounts are created — and the only broken part is
+    // a URL, which the provider still reports as delivered. Sending it would
+    // burn the one 48-hour token and teach a brand-new customer that the
+    // product is broken.
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    mailWorks();
+    process.env.NEXT_PUBLIC_SITE_URL = "http://localhost:3000";
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { sendVerification } = await import("../emailverify");
+    expect(await sendVerification("priya@acme.com", "Priya")).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    // And it says so where somebody can find it, naming the variable to fix.
+    expect(JSON.stringify(err.mock.calls)).toContain("NEXT_PUBLIC_SITE_URL");
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("does not send when mail is not configured at all", async () => {
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const { sendVerification } = await import("../emailverify");
+    expect(await sendVerification("priya@acme.com", "Priya")).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("recording the proof", () => {

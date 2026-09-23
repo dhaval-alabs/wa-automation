@@ -33,6 +33,33 @@ export default function LoginPage() {
   const [forgotId, setForgotId] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
+  // What happened when they followed the confirmation link.
+  //
+  // /api/signup/verify carefully distinguishes three outcomes and redirects
+  // here with each one — and this page showed none of them, so every click
+  // landed on a plain sign-in form with no sign that anything had happened.
+  // Somebody who confirms an address and is told nothing assumes it failed and
+  // clicks again, which is how a dead 48-hour link gets discovered late.
+  //
+  // window.location rather than useSearchParams(), which would need a Suspense
+  // boundary here for no gain.
+  //
+  // Nothing offers to re-send, because nothing can: there is no resend path
+  // yet, so saying "we'll send another" would be an invention. The honest and
+  // more useful thing is that the account still works either way — the phone
+  // was proved over WhatsApp before it was created.
+  useEffect(() => {
+    const v = new URLSearchParams(window.location.search).get("verified");
+    if (!v) return;
+    setNotice(
+      v === "1"
+        ? "Email confirmed. Sign in below."
+        : v === "invalid"
+        ? "That confirmation link is no longer valid — they expire after 48 hours. Your account still works; sign in as usual."
+        : "We could not confirm that address just now. Your account still works; sign in as usual and try the link again later.",
+    );
+  }, []);
+
   const post = async (url: string, payload: unknown) => {
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     const data = await res.json().catch(() => ({}));
