@@ -25,6 +25,7 @@ import { verifyProfile, describe as describeProfileChanges } from "./profileguar
 import { compareSends, describeGap, type Bucket } from "./sendgap";
 import { templateNames, verifyTemplates, describeTemplates } from "./templateguard";
 import { auditActiveFlows, describeDrops } from "./flowaudit";
+import { overdueRenewal, describeOverdue } from "./billingsweep";
 
 export interface HealthCheck {
   key: string;            // stable id, used for alert-state transitions
@@ -404,6 +405,30 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
         detail: unverified,
       });
     }
+  }
+
+  // Renewals that have gone by on a tenant still marked active.
+  //
+  // The billing sweep deliberately will NOT suspend these: nothing charges
+  // anybody yet, so a passed renewal date is a date somebody has not moved,
+  // not a failed payment, and acting on it would cut off a customer who paid
+  // by bank transfer. Reported rather than acted on, and a warning rather than
+  // a failure — a red row for a bookkeeping task teaches people to ignore red
+  // rows.
+  try {
+    const now = new Date();
+    const overdue = (await listTenants())
+      .filter(t => overdueRenewal(t, now))
+      .map(t => ({ tenantId: t.id, name: t.name, renewsAt: t.renewsAt }));
+    if (overdue.length) {
+      checks.push({
+        key: "renewals-overdue", label: "Renewals", tenantId: COMPANY_TENANT_ID,
+        ok: true, warn: true,
+        detail: describeOverdue(overdue, now),
+      });
+    }
+  } catch (e) {
+    console.error("[health] renewals", e);
   }
 
   // Stage 3 — is any row still owned by nobody?

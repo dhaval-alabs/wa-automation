@@ -12,6 +12,7 @@ import { drainCrmSync, crmSyncStats, flushCrmSessions } from "@/lib/leadsquared"
 import { drainCrmOwnerSync } from "@/lib/handover";
 import { drainAdsSnapshot } from "@/lib/adsarchive";
 import { drainHealthAlerts } from "@/lib/health";
+import { advanceBilling } from "@/lib/billingsweep";
 import { drainEscalationSweep } from "@/lib/escalations";
 import { drainAbandonedCarts } from "@/lib/commerce";
 import { refreshDueUrlDocuments } from "@/lib/kb";
@@ -230,8 +231,24 @@ export async function POST(req: Request) {
     // confined client with no policy for them, silently prune nothing.
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
+    // Billing lifecycle, also once and unscoped: it reads the tenant REGISTER,
+    // which is platform-level, and its whole job is to act on tenants the
+    // per-tenant passes above have already skipped. Running it inside a pass
+    // would scope it to a tenant that, by definition, is still allowed to send.
+    //
+    // Until this existed, `trial_ends_at` and `grace_until` were written by the
+    // owner and then only ever displayed: a trial set to expire on the 14th
+    // stayed `trialing` after the 14th, tenantMaySend() kept returning true,
+    // and the tenant broadcast for free indefinitely.
+    let billing = { suspended: 0, overdue: 0 };
+    try {
+      const r = await advanceBilling();
+      billing = { suspended: r.applied.length, overdue: r.overdue.length };
+      for (const f of r.failed) console.error("[cron] billing sweep could not update", f.tenantId, f.error);
+    } catch (e) { console.error("[cron] billing", e); }
+
     const total = passes.reduce(mergePasses, {});
-    return NextResponse.json(perTenant.length > 1 ? { ...total, tenants: perTenant } : total);
+    return NextResponse.json({ ...(perTenant.length > 1 ? { ...total, tenants: perTenant } : total), billing });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
