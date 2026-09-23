@@ -24,6 +24,7 @@ import { sendText, getBusinessProfile } from "./whatsapp";
 import { verifyProfile, describe as describeProfileChanges } from "./profileguard";
 import { compareSends, describeGap, type Bucket } from "./sendgap";
 import { templateNames, verifyTemplates, describeTemplates } from "./templateguard";
+import { auditActiveFlows, describeDrops } from "./flowaudit";
 
 export interface HealthCheck {
   key: string;            // stable id, used for alert-state transitions
@@ -315,6 +316,39 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
   checks.push(!inbound
     ? { key: "inbound", label: "Inbound webhooks", ok: true, warn: true, detail: "no inbound recorded yet (heartbeat starts after the next deploy + first message)", tenantId: COMPANY_TENANT_ID }
     : { key: "inbound", label: "Inbound webhooks", ok: true, warn: ago(inbound) > 24 * 60, detail: `last inbound message ${ago(inbound) < 120 ? `${ago(inbound)} min` : `${Math.round(ago(inbound) / 60)} h`} ago`, tenantId: COMPANY_TENANT_ID });
+
+  // Does any live flow strand the person talking to it?
+  //
+  // A branch that sends a message and then has nowhere to go ends the session
+  // and still reports "handled", so the AI stays quiet too: one message, then
+  // silence. That is correct for "thanks, goodbye" and catastrophic for an
+  // after-hours notice, which is exactly where it was found — the AnalytixLabs
+  // chatbot told every out-of-hours visitor the team was offline, promised
+  // "let's continue 👇", and dropped them. Nothing failed. No error, no log,
+  // a conversation row that looks like every healthy one, and a lost lead for
+  // every night and Sunday it ran.
+  //
+  // The seeded graph is fine and a test proves it. The drift happened in the
+  // portal, in the database, which is where the flow people actually talk to
+  // lives and where no test can reach. Hence a live check.
+  try {
+    const audits = await auditActiveFlows();
+    if (audits.length) {
+      checks.push({
+        key: "flow-dead-ends", label: "Chatbot flows", tenantId: COMPANY_TENANT_ID,
+        ok: false, warn: false,
+        detail: describeDrops(audits),
+      });
+    }
+  } catch (e) {
+    // Degrades to a warning rather than a failure: not being able to read the
+    // flows says nothing about whether they are sound.
+    checks.push({
+      key: "flow-dead-ends", label: "Chatbot flows", tenantId: COMPANY_TENANT_ID,
+      ok: true, warn: true,
+      detail: `Could not be checked: ${e instanceof Error ? e.message : String(e)}`,
+    });
+  }
 
   // LeadSquared connectivity — a live authenticated read. Catches a dead or
   // mis-escaped key (the \$ footgun) within the hour, with a WhatsApp alert,
