@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 // fuseHybrid is pure; stub the DB leaf so importing kb.ts stays offline.
 vi.mock("@/lib/supabase", () => ({ db: () => { throw new Error("db() should not be called in pure fusion tests"); } }));
 
-import { fuseHybrid } from "@/lib/kb";
+import { fuseHybrid, RELEVANCE_FLOOR } from "@/lib/kb";
 
 describe("fuseHybrid — Reciprocal Rank Fusion", () => {
   it("a chunk both retrievers rank highly wins the top slot", () => {
@@ -25,7 +25,7 @@ describe("fuseHybrid — Reciprocal Rank Fusion", () => {
     const out = fuseHybrid(vec, kw, 5);
     const kwHit = out.find(c => c.content === "kw-only");
     expect(kwHit).toBeTruthy();
-    expect(kwHit!.similarity).toBeGreaterThanOrEqual(0.45);   // survives MIN_SIMILARITY in llm.ts
+    expect(kwHit!.similarity).toBeGreaterThanOrEqual(RELEVANCE_FLOOR);   // survives the floor llm.ts filters on
   });
 
   it("a vector-only hit keeps its real cosine similarity", () => {
@@ -50,5 +50,25 @@ describe("fuseHybrid — Reciprocal Rank Fusion", () => {
 
   it("empty inputs yield an empty result", () => {
     expect(fuseHybrid([], [], 6)).toEqual([]);
+  });
+});
+
+// The invariant that makes hybrid retrieval hybrid.
+//
+// A keyword hit carries a fixed similarity, and the same relevance floor is
+// applied to it downstream. Raise the floor past that number and keyword
+// matches stop surviving — retrieval quietly becomes vector-only, which is not
+// a worse setting, it is a different system, and nothing would report it.
+//
+// The floor is now one exported constant precisely so it can be tuned; this is
+// the wall that tuning must not go through.
+describe("the relevance floor and the keyword score", () => {
+  // The fusion tests above already prove a keyword hit comes out above the
+  // floor. This states the bound directly, so the reason survives even if
+  // fusion is rewritten.
+  it("the floor sits below the score a keyword match is given", () => {
+    // Stated as a bound rather than an equality: the floor may be tuned, and
+    // this fails the moment tuning would switch keyword retrieval off.
+    expect(RELEVANCE_FLOOR).toBeLessThan(0.5);
   });
 });

@@ -332,7 +332,18 @@ export async function reingestDocument(doc: KbDocument): Promise<"updated" | "fa
 // (llm.ts MIN_SIMILARITY). The router calls this before letting a canned FAQ/cache
 // DEFLECTION ("contact our counsellor") stand: if the KB has the answer, we defer
 // to it instead. Returns the embedding so the caller can reuse it (no double cost).
-const COVERAGE_FLOOR = 0.45;   // keep in sync with MIN_SIMILARITY in llm.ts
+/**
+ * Below this cosine similarity a retrieved chunk is treated as irrelevant.
+ *
+ * One number, exported, because it was three: llm.ts filtered RAG context on
+ * it, kbCoverage() probed on it, and hybrid retrieval dropped weak vector hits
+ * on it — each a separate literal held together by a comment saying "keep in
+ * sync". Tuning retrieval meant editing three places and a test, and getting
+ * it wrong degraded answers silently rather than failing.
+ */
+export const RELEVANCE_FLOOR = 0.45;
+
+const COVERAGE_FLOOR = RELEVANCE_FLOOR;
 export async function kbCoverage(query: string, embedding?: number[] | null): Promise<{ covered: boolean; top: number; embedding: number[] }> {
   const emb = embedding ?? await embedQuery(query);
   const top = (await matchChunks(emb, 1))[0]?.similarity ?? 0;
@@ -341,8 +352,12 @@ export async function kbCoverage(query: string, embedding?: number[] | null): Pr
 
 // ── Hybrid retrieval (vector + keyword, fused by RRF) ─────────────────────────
 const RRF_K = 60;            // standard Reciprocal Rank Fusion constant
-const VEC_FLOOR = 0.45;      // drop weak vector hits before fusing (matches MIN_SIMILARITY in llm.ts)
-const KW_SIM = 0.5;          // similarity assigned to a keyword match (survives the floor)
+const VEC_FLOOR = RELEVANCE_FLOOR;   // drop weak vector hits before fusing
+// The similarity a keyword match is given. It MUST stay above RELEVANCE_FLOOR:
+// keyword hits are filtered by the same floor downstream, so a floor raised
+// past this number does not tune retrieval — it switches the keyword half of
+// hybrid retrieval off altogether, and nothing would say so. Pinned by a test.
+const KW_SIM = 0.5;
 const HYBRID_POOL = 20;      // candidates pulled from each retriever before fusion
 
 // Reciprocal Rank Fusion: combine the vector list and the keyword list by RANK,

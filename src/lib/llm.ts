@@ -1,6 +1,6 @@
 import { GoogleGenAI, type Content, type Part } from "@google/genai";
 import { resolveModel } from "./model-allowlist";
-import { retrieve } from "./kb";
+import { retrieve, RELEVANCE_FLOOR } from "./kb";
 import { downloadRemoteMedia, visionInlineMime } from "./voice";
 import { resolveAgent, listFunctions, toGeminiTools, executeAiFunction, isToneEnabled } from "./aihub";
 import { getContactByPhone, setContactAttributes, updateContactProfile, setConversationName } from "./store";
@@ -36,7 +36,10 @@ const CHAT_THINKING_BUDGET = (() => {
 })();
 
 // Below this cosine similarity, retrieved context is treated as irrelevant.
-const MIN_SIMILARITY = 0.45;
+// Owned by kb.ts, which applies the same floor when probing coverage and when
+// fusing hybrid results — three copies of one number is how retrieval gets
+// tuned in one place and silently untuned in another.
+const MIN_SIMILARITY = RELEVANCE_FLOOR;
 // Above this, a single chunk is strong enough to quote specifics from confidently.
 const SOLID_SIMILARITY = 0.62;
 

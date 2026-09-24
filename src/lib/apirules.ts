@@ -254,10 +254,76 @@ export async function processEvent(params: {
   return results;
 }
 
+// ── Stranded claims ──────────────────────────────────────────────────────────
+//
+// drainRuleSends claims a row by flipping it pending → sending, then writes a
+// terminal status once the send returns. If the process dies in between — the
+// function hits maxDuration, a deploy lands mid-drain, the runner is killed —
+// the row stays `sending` for good: the drain only ever selects `pending`, so
+// nothing ever looks at it again.
+//
+// That is worse than one lost send. The frequency cap above counts
+// pending/sending/sent, so a single stranded row SUPPRESSES that rule for that
+// phone for the whole cap window. A lead who filled in the form is never
+// welcomed, never retried, and nothing anywhere says so — the same shape as an
+// after-hours enquiry falling into a flow dead end.
+//
+// Both other queues here already answer this. wa_send_queue reclaims a claim
+// older than CLAIM_TTL_MS (0072, after 1,739 duplicate sends taught it), and
+// wa_sequence_enrollments takes a five-minute lease with a comment saying
+// exactly why. This queue was the exception, so it gets the same fifteen
+// minutes rather than a third opinion about when a claim is abandoned.
+const CLAIM_TTL_MS = 15 * 60_000;
+
+// A row still unfinished a day after it came due is not going to finish. Left
+// alone it would bounce between sending and pending indefinitely, which is a
+// queue quietly working on nothing; given a terminal status it shows up as a
+// failure with a reason, which is something somebody can act on.
+const ABANDON_AFTER_MS = 24 * 3600_000;
+
+/**
+ * Return claims whose runner never came back, and retire the hopeless ones.
+ *
+ * Run at the top of every drain rather than wired separately into the cron, so
+ * there is no arrangement in which the queue is drained without it.
+ *
+ * The two updates are disjoint by construction — one takes send_after below the
+ * abandon cutoff, the other at or above it — so they cannot both touch a row,
+ * and running them in either order gives the same result.
+ *
+ * `processed_at is null` is included deliberately: rows claimed before this
+ * existed carry no claim timestamp at all, and they are precisely the ones that
+ * have been stuck longest.
+ */
+export async function reclaimStalledRuleSends(now = new Date()): Promise<{ requeued: number; abandoned: number }> {
+  const out = { requeued: 0, abandoned: 0 };
+  const stale = `processed_at.is.null,processed_at.lt.${new Date(now.getTime() - CLAIM_TTL_MS).toISOString()}`;
+  const abandonBefore = new Date(now.getTime() - ABANDON_AFTER_MS).toISOString();
+  try {
+    const { data: dead } = await db().from("wa_rule_sends")
+      .update({ status: "failed", detail: "abandoned — claimed by a runner that never finished", processed_at: now.toISOString() })
+      .eq("status", "sending").or(stale).lt("send_after", abandonBefore).select("id");
+    out.abandoned = (dead ?? []).length;
+
+    const { data: back } = await db().from("wa_rule_sends")
+      .update({ status: "pending", detail: "requeued after a stalled claim" })
+      .eq("status", "sending").or(stale).gte("send_after", abandonBefore).select("id");
+    out.requeued = (back ?? []).length;
+  } catch { /* table missing — same as the drain, there is nothing to do */ }
+  return out;
+}
+
 // ── Drain (called from the cron) ─────────────────────────────────────────────
 
-export async function drainRuleSends(max = 100): Promise<{ sent: number; failed: number; skipped: number }> {
-  const out = { sent: 0, failed: 0, skipped: 0 };
+export async function drainRuleSends(max = 100): Promise<{ sent: number; failed: number; skipped: number; requeued: number }> {
+  const out = { sent: 0, failed: 0, skipped: 0, requeued: 0 };
+
+  // Before anything else: hand back the rows a dead runner is still holding, so
+  // they are in this pass rather than waiting for one that never comes.
+  const reclaimed = await reclaimStalledRuleSends();
+  out.requeued = reclaimed.requeued;
+  out.failed += reclaimed.abandoned;
+
   let due: Record<string, unknown>[] = [];
   try {
     const { data } = await db().from("wa_rule_sends").select("*")
@@ -273,9 +339,13 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
   for (const row of due) {
     if (out.sent >= headroom) break;
     const id = row.id as string;
-    // Atomic claim — only one runner wins this row.
+    // Atomic claim — only one runner wins this row. processed_at is stamped
+    // here as well as on completion: it is the only record of WHEN the claim
+    // was taken, and without it a claim left behind by a dead runner cannot be
+    // told from one taken a second ago.
     const { data: claimed } = await db().from("wa_rule_sends")
-      .update({ status: "sending" }).eq("id", id).eq("status", "pending").select("id");
+      .update({ status: "sending", processed_at: new Date().toISOString() })
+      .eq("id", id).eq("status", "pending").select("id");
     if (!claimed?.length) continue;
 
     const ruleId = row.rule_id as string;
