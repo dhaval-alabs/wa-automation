@@ -14,8 +14,8 @@ const IMAGE_HOSTS = [
 ];
 
 // Baseline security headers (clickjacking, MIME sniffing, transport pinning,
-// referrer leakage). Frame protection is applied separately so the embeddable
-// /crm/chat panel can still be iframed by the CRM.
+// referrer leakage). Frame protection is applied separately so two pages that
+// are MEANT to be embedded still can be — see FRAMEABLE below.
 const BASE_HEADERS = [
   { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" },
   { key: "X-Content-Type-Options", value: "nosniff" },
@@ -26,6 +26,33 @@ const FRAME_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
 ];
+
+// The two pages that exist to be embedded, and therefore cannot carry frame
+// protection. Everything else does.
+//
+//   /crm/chat   the conversation panel, iframed inside LeadSquared.
+//   /chat       the WhatsApp bridge. It is the link we hand out for email
+//               templates, ad destinations and anywhere else that is not a
+//               browser address bar, because those places follow a link and
+//               render what comes back. A wa.me URL cannot survive that —
+//               wa.me returns X-Frame-Options: DENY of its own, so an email
+//               builder previewing the destination shows "wa.me refused to
+//               connect" and the marketer concludes the link is broken. This
+//               page is the on-domain answer: it renders, and the person taps
+//               through themselves.
+//
+// Framing it is safe in a way that framing the portal is not. There is no
+// session here, nothing to authorise and nothing to change: the only action on
+// the page is a link to WhatsApp, and the worst a clickjack achieves is
+// opening WhatsApp with a message addressed to the business that published the
+// link. Every byte of it is already served to anyone who asks.
+//
+// Anchored with (?:/|$) so the exemption covers the page and its sub-paths and
+// NOTHING ELSE. Unanchored, a future /chatbot or /crm/chats would inherit the
+// exemption silently and be frameable without anybody deciding that — which is
+// why frame-headers.test.ts exists.
+const FRAMEABLE = ["crm/chat", "chat"];
+const FRAME_PROTECTED = `/((?!${FRAMEABLE.map(p => `${p}(?:/|$)`).join("|")}).*)`;
 
 // ── Content-Security-Policy, in REPORT-ONLY mode ────────────────────────────
 //
@@ -80,8 +107,8 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/:path*", headers: [...BASE_HEADERS, { key: "Content-Security-Policy-Report-Only", value: CSP_REPORT_ONLY }] },
-      // Frame protection everywhere EXCEPT the embeddable CRM chat panel.
-      { source: "/((?!crm/chat).*)", headers: FRAME_HEADERS },
+      // Frame protection everywhere except the pages meant to be embedded.
+      { source: FRAME_PROTECTED, headers: FRAME_HEADERS },
     ];
   },
   // Verification builds (`NEXT_DIST_DIR=.next-build npm run build`) write to a
