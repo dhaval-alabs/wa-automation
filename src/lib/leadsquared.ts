@@ -483,6 +483,33 @@ function matchesCond(lead: Record<string, string>, c: LeadCond): boolean {
   }
 }
 
+/**
+ * The lead fields pulled back for condition matching.
+ *
+ * Only the ANCHOR condition is evaluated by LeadSquared; every other condition
+ * is checked here, against these columns. A field missing from this list is
+ * therefore not "unfiltered" — matchesCond() reads it as empty and refuses the
+ * lead, so the whole query silently returns nobody.
+ *
+ * That is what happened with the score fields. A counsellor grades a lead Hot
+ * in LeadSquared, somebody writes "Lead Score equals Hot" as a second
+ * condition, and the answer comes back empty with nothing to explain it. As
+ * the single anchor it worked, because then LeadSquared does the filtering;
+ * combined with anything else it could not.
+ *
+ * mx_Lead_Score is a CUSTOM field and will not exist in another LeadSquared
+ * account. That is safe: Leads.Get ignores a column it does not recognise and
+ * returns the rest (checked against the live API, not assumed), so this list
+ * costs a missing key rather than an error.
+ */
+export const LEAD_COLUMNS = [
+  "ProspectID", "FirstName", "LastName", "Phone", "Mobile", "EmailAddress",
+  "ProspectStage", "Source", "Owner", "OwnerIdName", "mx_City", "CreatedOn",
+  // Scores. mx_Lead_Score is the one a counsellor sets by hand (Hot / Warm /
+  // Cold / Junk); the other three are LeadSquared's own numeric scoring.
+  "mx_Lead_Score", "Score", "EngagementScore", "QualityScore01",
+];
+
 // Extracts leads matching ALL conditions. The first equals-condition anchors a
 // server-side LSQ query (Leads.Get, paged); the rest filter locally — so any
 // combination of fields/operators works without depending on LSQ's fragile
@@ -492,7 +519,7 @@ export async function fetchLeads(conditions: LeadCond[], max = 2000): Promise<{ 
   const anchor = conditions.find(c => c.op === "eq" && c.field.trim() && c.value.trim());
   if (!anchor) return { leads: [], scanned: 0, truncated: false, error: "Add at least one exact-match (equals) condition to anchor the search." };
   const { accessKey, secretKey, host } = await cfg();
-  const cols = "ProspectID,FirstName,LastName,Phone,Mobile,EmailAddress,ProspectStage,Source,Owner,OwnerIdName,mx_City,CreatedOn";
+  const cols = LEAD_COLUMNS.join(",");
   const seen = new Set<string>();
   const leads: ExtractedLead[] = [];
   let scanned = 0, truncated = false;
