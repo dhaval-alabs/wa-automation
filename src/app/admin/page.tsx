@@ -6,6 +6,7 @@ import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/brow
 import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
+import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
@@ -10071,7 +10072,6 @@ function BusinessProfileEditor({ channelId, name, onClose }: { channelId: string
 type StepDraft = { delayMinutes: number; action: { type: "text" | "template" | "media"; text?: string; templateName?: string; languageCode?: string; mediaKind?: "image" | "video" | "document" | "audio"; url?: string; caption?: string } };
 type SeqRow = { id: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string | null; channelId: string | null; active: boolean; steps: { delayMinutes: number; action: StepDraft["action"] }[] };
 type SeqDraft = { id?: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string; channelId: string | null; active: boolean; steps: StepDraft[] };
-const SEQ_TRIGGERS: [string, string][] = [["manual", "Manual / API"], ["keyword", "Keyword reply"], ["opt_in", "Opt-in (growth tool)"], ["story_reply", "Instagram story reply"], ["comment", "Comment"], ["tag_added", "Tag added"], ["cart_abandoned", "Cart abandoned"], ["order_placed", "Order placed"], ["ad_referral", "Ad referral"], ["inactivity", "Inactivity (no reply) — trigger value = minutes of silence before the first nudge"]];
 const EMPTY_SEQ: SeqDraft = { name: "", platform: "whatsapp", triggerKind: "manual", triggerValue: "", channelId: null, active: true, steps: [{ delayMinutes: 0, action: { type: "text", text: "" } }] };
 
 // Format a step delay (minutes) as a human label for the preview timeline.
@@ -10079,6 +10079,48 @@ function fmtDelay(min: number): string {
   if (!min || min <= 0) return "immediately";
   const d = Math.floor(min / 1440), h = Math.floor((min % 1440) / 60), m = min % 60;
   return "after " + [d && `${d}d`, h && `${h}h`, m && `${m}m`].filter(Boolean).join(" ");
+}
+
+// A labelled field. The sequence editor had none: four controls sat in a grid
+// with placeholder text on the two inputs and nothing at all on the two
+// selects, so the trigger dropdown simply read "Manual / API" with no
+// indication that it was the trigger. A select cannot carry a placeholder, so
+// the label is the only thing that can say what it is.
+function SeqField({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <p className="text-[10px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">{label}</p>
+      {children}
+      {hint && <p className="text-[11px] text-ink-400 mt-1 leading-snug">{hint}</p>}
+    </div>
+  );
+}
+
+// A wait, in whatever unit the person is thinking in.
+//
+// This was a box of raw minutes, which asks somebody planning a three-day
+// follow-up to type 4320. The stored value is still minutes; only the typing
+// changes. The unit is held in state rather than re-derived on every render, so
+// typing 24 while in hours does not rewrite itself as "1 day" mid-keystroke.
+const DELAY_UNITS: [string, number][] = [["minutes", 1], ["hours", 60], ["days", 1440]];
+function DelayPicker({ minutes, onChange }: { minutes: number; onChange: (m: number) => void }) {
+  const [unit, setUnit] = useState(() =>
+    minutes && minutes % 1440 === 0 ? 1440 : minutes && minutes % 60 === 0 ? 60 : 1);
+  const shown = unit === 1 ? minutes : Math.round((minutes / unit) * 100) / 100;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <input type="number" min={0} className={`${inp} !py-1 w-16`} value={shown}
+        onChange={e => onChange(Math.max(0, Math.round((Number(e.target.value) || 0) * unit)))} />
+      <select className={`${inp} !py-1`} value={unit}
+        onChange={e => {
+          // Keep the real wait unchanged when the unit changes — this is a
+          // change of how it reads, not of what it does.
+          setUnit(Number(e.target.value));
+        }}>
+        {DELAY_UNITS.map(([l, v]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+    </span>
+  );
 }
 
 // Chat-style preview of a sequence — each step shown as the message the contact
@@ -10460,7 +10502,7 @@ function SequencesTab() {
           <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Workflow className="w-4 h-4" /></div>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink-900 truncate">{s.name} {!s.active && <span className="text-[10px] font-bold text-red-500">· OFF</span>}</p>
-            <p className="text-[11px] text-ink-400">{s.platform} · trigger: {SEQ_TRIGGERS.find(t => t[0] === s.triggerKind)?.[1] ?? s.triggerKind}{s.triggerValue ? ` “${s.triggerValue}”` : ""} · {s.steps.length} step{s.steps.length === 1 ? "" : "s"}</p>
+            <p className="text-[11px] text-ink-400">{s.platform} · starts when: {triggerLabel(s.triggerKind)}{s.triggerValue ? ` “${s.triggerValue}”` : ""} · {s.steps.length} step{s.steps.length === 1 ? "" : "s"}</p>
           </div>
           <button onClick={() => editRow(s)} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
           <button onClick={() => remove(s.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
@@ -10476,29 +10518,95 @@ function SequencesTab() {
       {form && (
         <div className="bg-white rounded-card border-2 border-brand-700/30 p-4 flex flex-col xl:flex-row gap-5">
           <div className="flex-1 min-w-0 space-y-3">
-          <div className="grid grid-cols-2 gap-2">
-            <input className={inp} placeholder="Sequence name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
-            <select className={inp} value={form.platform} onChange={e => setForm({ ...form, platform: e.target.value as SeqDraft["platform"], channelId: null })}>
-              <option value="whatsapp">WhatsApp</option><option value="instagram">Instagram</option>
-            </select>
-            <select className={inp} value={form.triggerKind} onChange={e => setForm({ ...form, triggerKind: e.target.value })}>
-              {SEQ_TRIGGERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-            <input className={inp} placeholder="Trigger value (keyword / tag / ref id)" value={form.triggerValue} onChange={e => setForm({ ...form, triggerValue: e.target.value })} />
+          <div className="grid grid-cols-2 gap-3">
+            <SeqField label="Name it" hint="Only you see this.">
+              <input className={`${inp} w-full`} placeholder="Brochure follow-up" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+            </SeqField>
+            <SeqField label="Where it sends" hint="Changing this changes which triggers are available.">
+              <select className={`${inp} w-full`} value={form.platform}
+                onChange={e => {
+                  // A trigger that does not exist on the new platform would stay
+                  // selected and invisible, so move to one that does.
+                  const platform = e.target.value as SeqDraft["platform"];
+                  const keep = triggerSpec(form.triggerKind)?.platforms.includes(platform);
+                  setForm({ ...form, platform, channelId: null, triggerKind: keep ? form.triggerKind : "manual", triggerValue: keep ? form.triggerValue : "" });
+                }}>
+                <option value="whatsapp">WhatsApp</option><option value="instagram">Instagram</option>
+              </select>
+            </SeqField>
           </div>
-          <div className="flex items-center gap-3">
-            <ChannelSelect kind={form.platform} value={form.channelId} onChange={v => setForm({ ...form, channelId: v })} allLabel={form.platform === "instagram" ? "Account: default" : "Number: default"} className={`${inp} !py-1.5 text-xs`} />
-            <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
+
+          <SeqField label="What starts it" hint="A sequence sends nothing until something enrols a contact.">
+            <div className="space-y-1.5">
+              {SEQ_TRIGGERS.filter(t => t.platforms.includes(form.platform)).map(t => {
+                const on = form.triggerKind === t.value;
+                return (
+                  <label key={t.value}
+                    className={`flex gap-2.5 items-start rounded-control border p-2.5 cursor-pointer transition-colors ${on ? "border-brand-700 bg-brand-50/60" : "border-line hover:bg-canvas"}`}>
+                    <input type="radio" name="seq-trigger" className="accent-brand-700 mt-0.5" checked={on}
+                      onChange={() => setForm({ ...form, triggerKind: t.value, triggerValue: "" })} />
+                    <span className="min-w-0">
+                      <span className="block text-[13px] font-semibold text-ink-900">{t.label}</span>
+                      <span className="block text-[11px] text-ink-600">{t.when}</span>
+                      {t.note && <span className="block text-[11px] text-ink-400 mt-0.5">{t.note}</span>}
+                    </span>
+                  </label>
+                );
+              })}
+              {/* Only ever rendered for a sequence already saved on one of the
+                  dead four, so the setting is visible instead of silently kept. */}
+              {SEQ_TRIGGERS_DEAD[form.triggerKind] && (
+                <label className="flex gap-2.5 items-start rounded-control border border-amber-300 bg-amber-50 p-2.5">
+                  <input type="radio" name="seq-trigger" className="accent-amber-500 mt-0.5" checked readOnly />
+                  <span className="min-w-0">
+                    <span className="block text-[13px] font-semibold text-ink-900">{SEQ_TRIGGERS_DEAD[form.triggerKind]}</span>
+                    <span className="block text-[11px] text-ink-700">This one was never connected to anything — nobody is being enrolled by it. Pick one above instead.</span>
+                  </span>
+                </label>
+              )}
+            </div>
+          </SeqField>
+
+          {triggerSpec(form.triggerKind)?.field && (() => {
+            const f = triggerSpec(form.triggerKind)!.field!;
+            return (
+              <SeqField label={f.label} hint={f.help}>
+                <input className={`${inp} w-full max-w-xs`} inputMode={f.numeric ? "numeric" : undefined}
+                  placeholder={f.placeholder} value={form.triggerValue}
+                  onChange={e => setForm({ ...form, triggerValue: e.target.value })} />
+              </SeqField>
+            );
+          })()}
+
+          <div className="grid grid-cols-2 gap-3">
+            <SeqField label={form.platform === "instagram" ? "Which account it sends from" : "Which number it sends from"}
+              hint="Templates only work on the account they were approved for.">
+              <ChannelSelect kind={form.platform} value={form.channelId} onChange={v => setForm({ ...form, channelId: v })} allLabel={form.platform === "instagram" ? "Account: default" : "Number: default"} className={`${inp} w-full`} />
+            </SeqField>
+            <SeqField label="Live?" hint="Switching this off also stops everyone part-way through.">
+              <label className="flex items-center gap-2 text-sm text-ink-700 cursor-pointer py-2">
+                <input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} />
+                {form.active ? "On — it can enrol people" : "Off — nothing will be sent"}
+              </label>
+            </SeqField>
           </div>
 
           <p className="text-xs font-bold text-slate-400 uppercase pt-1">Steps</p>
-          {form.steps.map((st, i) => (
+          {form.steps.map((st, i) => {
+            // Minutes from enrolment, so a step that will land outside the
+            // 24-hour window can be flagged where the mistake is being made
+            // rather than discovered as a campaign that went quiet after day
+            // one. Text and media steps are SKIPPED outside the window, not
+            // failed, so nothing else would ever draw attention to it.
+            const elapsed = form.steps.slice(0, i + 1).reduce((n, x) => n + Math.max(0, x.delayMinutes), 0);
+            const willBeSkipped = elapsed >= 1440 && st.action.type !== "template";
+            return (
             <div key={i} className="border border-line rounded-control p-2.5 space-y-2">
-              <div className="flex items-center gap-2 text-xs text-ink-500">
+              <div className="flex items-center gap-2 text-xs text-ink-500 flex-wrap">
                 <span className="font-bold">#{i + 1}</span>
-                <span>wait</span>
-                <input type="number" min={0} className={`${inp} !py-1 w-20`} value={st.delayMinutes} onChange={e => setStep(i, { delayMinutes: Math.max(0, Number(e.target.value) || 0) })} />
-                <span>min, then send</span>
+                <span>{i === 0 ? "after enrolling, wait" : "then wait"}</span>
+                <DelayPicker minutes={st.delayMinutes} onChange={m => setStep(i, { delayMinutes: m })} />
+                <span>and send</span>
                 <select className={`${inp} !py-1`} value={st.action.type} onChange={e => setStepAction(i, { type: e.target.value as StepDraft["action"]["type"] })}>
                   <option value="text">Text</option><option value="template">Template</option><option value="media">Media</option>
                 </select>
@@ -10508,8 +10616,15 @@ function SequencesTab() {
               {st.action.type === "text" && <textarea className={`${inp} w-full`} rows={2} placeholder="Message text (sends inside the 24h window)" value={st.action.text ?? ""} onChange={e => setStepAction(i, { text: e.target.value })} />}
               {st.action.type === "template" && <div className="grid grid-cols-2 gap-2"><input className={inp} placeholder="Template name" value={st.action.templateName ?? ""} onChange={e => setStepAction(i, { templateName: e.target.value })} /><input className={inp} placeholder="Language (e.g. en_US)" value={st.action.languageCode ?? ""} onChange={e => setStepAction(i, { languageCode: e.target.value })} /></div>}
               {st.action.type === "media" && <div className="grid grid-cols-2 gap-2"><select className={inp} value={st.action.mediaKind ?? "image"} onChange={e => setStepAction(i, { mediaKind: e.target.value as NonNullable<StepDraft["action"]["mediaKind"]> })}><option value="image">Image</option><option value="video">Video</option><option value="document">Document</option></select><input className={inp} placeholder="Media URL" value={st.action.url ?? ""} onChange={e => setStepAction(i, { url: e.target.value })} /></div>}
+              {willBeSkipped && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-2.5 py-1.5 leading-snug">
+                  <b>This step will be skipped.</b> It lands more than 24 hours after the contact
+                  wrote to you, and WhatsApp only allows an approved template that far out. Change
+                  it to a <b>Template</b>, or move it earlier.
+                </p>
+              )}
             </div>
-          ))}
+          );})}
           <button onClick={() => setForm({ ...form, steps: [...form.steps, { delayMinutes: 60, action: { type: "text", text: "" } }] })} className="text-xs font-bold text-brand-700 hover:text-brand-600 flex items-center gap-1"><Plus className="w-3.5 h-3.5" /> Add step</button>
 
           <div className="flex items-center gap-2 pt-1">
