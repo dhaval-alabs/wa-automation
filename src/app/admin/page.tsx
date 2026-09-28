@@ -392,6 +392,17 @@ const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-
  * wherever the panel happens to be — including the cases where the button is
  * BELOW it and reordering would only move the problem.
  */
+// A list that visibly belongs to the card above it.
+//
+// Tracked Links read as one flat stream: each number was a white card with a
+// white bordered row per link, same border, same weight, so you could not tell
+// where one number's links ended and the next number began. The fix is depth
+// rather than more lines — white card, tinted well, white rows — and it lives
+// here as two names so the next grouped list inherits it instead of inventing
+// a fifth look.
+const groupWell = "rounded-control bg-canvas p-2.5 space-y-2.5";
+const groupRow = "bg-white border border-line rounded-control p-3";
+
 /**
  * Close an open editor when the row it is editing has just been deleted.
  *
@@ -11443,7 +11454,7 @@ function HandleHubTab() {
         const src = sourceDraft[ep.id] ?? { label: "", kind: "ad" };
         return (
           <div key={ep.id} className="bg-white rounded-card border border-line p-4 space-y-3">
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start justify-between gap-2 border-b border-line pb-3">
               {draft ? (
                 <div className="grid grid-cols-3 gap-2 flex-1">
                   <input className={inp} placeholder="Label" value={draft.label} onChange={e => setEditDraft(d => ({ ...d, [ep.id]: { ...draft, label: e.target.value } }))} />
@@ -11452,7 +11463,12 @@ function HandleHubTab() {
                 </div>
               ) : (
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-ink-900 truncate">{ep.label}</p>
+                  <p className="text-base font-bold text-ink-900 truncate flex items-center gap-2">
+                    {ep.label}
+                    <span className="shrink-0 text-[10px] font-bold text-ink-500 bg-canvas border border-line rounded-full px-2 py-0.5">
+                      {ep.sources.length} {ep.sources.length === 1 ? "link" : "links"}
+                    </span>
+                  </p>
                   <p className="text-[11px] text-ink-400 font-mono truncate">{ep.number} · &ldquo;{ep.greeting}&rdquo;</p>
                 </div>
               )}
@@ -11469,16 +11485,10 @@ function HandleHubTab() {
               </div>
             </div>
 
-            {/* New tracked link for this number */}
-            <div className="grid grid-cols-[1fr_auto_auto] gap-2">
-              <input className={inp} placeholder="Source name → CRM Source (e.g. ppc-whatsapp)" value={src.label} onChange={e => setSourceDraft(s => ({ ...s, [ep.id]: { ...src, label: e.target.value } }))} onKeyDown={e => { if (e.key === "Enter") addSource(ep.id); }} />
-              <select className={inp} value={src.kind} onChange={e => setSourceDraft(s => ({ ...s, [ep.id]: { ...src, kind: e.target.value } }))}>{HH_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-              <button onClick={() => addSource(ep.id)} disabled={busy} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Create</button>
-            </div>
-
-            {/* Sources for this number */}
+            {/* The links belonging to this number, visibly inside it. */}
+            <div className={groupWell}>
             {ep.sources.map(s => (
-              <div key={s.id} className="border border-line rounded-control p-3 space-y-2">
+              <div key={s.id} className={`${groupRow} space-y-2`}>
               <div className="flex items-center gap-3">
                 {s.qr ? <img src={s.qr} alt="QR" className="w-16 h-16 rounded bg-white border border-line shrink-0" /> : <div className="w-16 h-16 rounded bg-canvas border border-line shrink-0 flex items-center justify-center text-ink-300"><Link2 className="w-5 h-5" /></div>}
                 <div className="min-w-0 flex-1">
@@ -11525,7 +11535,15 @@ function HandleHubTab() {
               </div>
               </div>
             ))}
-            {!ep.sources.length && <p className="text-xs text-ink-400">No tracked links yet for this number — create one above.</p>}
+            {!ep.sources.length && <p className="text-xs text-ink-400 px-1 py-2">No tracked links for this number yet — add one below.</p>}
+            </div>
+
+            {/* Adding one comes after the list, the way a compose box does. */}
+            <div className="grid grid-cols-[1fr_auto_auto] gap-2">
+              <input className={inp} placeholder="Source name → CRM Source (e.g. ppc-whatsapp)" value={src.label} onChange={e => setSourceDraft(s => ({ ...s, [ep.id]: { ...src, label: e.target.value } }))} onKeyDown={e => { if (e.key === "Enter") addSource(ep.id); }} />
+              <select className={inp} value={src.kind} onChange={e => setSourceDraft(s => ({ ...s, [ep.id]: { ...src, kind: e.target.value } }))}>{HH_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <button onClick={() => addSource(ep.id)} disabled={busy} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Create</button>
+            </div>
           </div>
         );
       })}
