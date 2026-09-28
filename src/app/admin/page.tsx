@@ -7,6 +7,7 @@ import dynamic from "next/dynamic";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
+import { KNOWN_SCORES } from "@/lib/scoredrips";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
@@ -10268,10 +10269,69 @@ function StageDripsPanel({ seqs }: { seqs: SeqRow[] }) {
   );
 }
 
+// Auto-drip by the grade a counsellor gives a lead. Same shape as the stage
+// panel above, on the other axis LeadSquared grades on — kept separate because
+// a lead moves on one without moving on the other, so one combined screen
+// would force a choice the CRM does not.
+function ScoreDripsPanel({ seqs }: { seqs: SeqRow[] }) {
+  const [drips, setDrips] = useState<{ score: string; sequenceId: string }[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => { fetch("/api/admin/lead-score-drips").then(r => r.json()).then(d => setDrips(d.drips ?? [])).catch(() => setDrips([])); }, []);
+
+  async function save() {
+    if (!drips) return;
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/lead-score-drips", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drips: drips.filter(x => x.score.trim() && x.sequenceId) }) }).then(r => r.json());
+      if (d.error) setMsg(d.error);
+      else { setDrips(d.drips ?? []); setMsg("Saved ✓"); }
+    } finally { setBusy(false); }
+  }
+
+  if (drips === null) return null;
+  const clash = drips.some((d, i) => d.score.trim() && drips.findIndex(x => x.score.trim().toLowerCase() === d.score.trim().toLowerCase()) !== i);
+  const waSeqs = seqs.filter(s => s.platform === "whatsapp");
+  return (
+    <div className="bg-white rounded-card border border-line p-4 space-y-3">
+      <div>
+        <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><Database className="w-4 h-4 text-brand-700" /> Auto-drip by lead score</p>
+        <p className="text-[11px] text-ink-400">When a counsellor grades a lead in LeadSquared (the <b>Lead Score</b> field), start that grade&apos;s sequence — and stop the other score-managed ones. Needs a LeadSquared automation posting to the portal webhook on a Lead Score change. Opted-out leads are never enrolled.</p>
+      </div>
+      <datalist id="lsq-scores">{KNOWN_SCORES.map(v => <option key={v} value={v} />)}</datalist>
+      {drips.map((d, i) => (
+        <div key={i} className="flex items-center gap-2 flex-wrap">
+          <input list="lsq-scores" className={`${inp} !py-1.5 text-xs w-44`} placeholder="Lead Score, e.g. Hot" value={d.score}
+            onChange={e => setDrips(a => (a ?? []).map((x, j) => (j === i ? { ...x, score: e.target.value } : x)))} />
+          <span className="text-[11px] text-ink-400">→</span>
+          <select className={`${inp} !py-1.5 text-xs`} value={d.sequenceId}
+            onChange={e => setDrips(a => (a ?? []).map((x, j) => (j === i ? { ...x, sequenceId: e.target.value } : x)))}>
+            <option value="">Pick a sequence…</option>
+            {waSeqs.map(s => <option key={s.id} value={s.id}>{s.name}{s.active ? "" : " (inactive)"}</option>)}
+          </select>
+          <button onClick={() => setDrips(a => (a ?? []).filter((_, j) => j !== i))} className="p-1 text-ink-400 hover:text-red-500 shrink-0"><X className="w-4 h-4" /></button>
+        </div>
+      ))}
+      <div className="flex items-center gap-2 flex-wrap">
+        <button onClick={() => setDrips(a => [...(a ?? []), { score: "", sequenceId: "" }])} className="text-xs font-semibold text-brand-700 flex items-center gap-1 hover:underline"><Plus className="w-3.5 h-3.5" /> Add score rule</button>
+        <button onClick={save} disabled={busy || clash} className="px-3 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "…" : "Save rules"}</button>
+        {clash && <span className="text-[11px] text-red-500">Duplicate score.</span>}
+        {msg && <span className="text-[11px] text-ink-500">{msg}</span>}
+      </div>
+      <p className="text-[11px] text-ink-400">A counsellor grading a lead is almost never inside Meta&apos;s 24h window — make each mapped sequence&apos;s <b>step 1 an approved template</b> or it will be skipped.</p>
+    </div>
+  );
+}
+
 // Run a drip from LeadSquared: pull leads matching an advanced (multi-condition)
 // search and enroll them into a sequence. Preview before enrolling.
 const LSQ_OPS: [string, string][] = [["eq", "equals"], ["contains", "contains"], ["gt", "after / greater"], ["lt", "before / less"]];
-const LSQ_FIELDS = ["ProspectStage", "Source", "Owner", "OwnerIdName", "mx_City", "CreatedOn", "EmailAddress"];
+// Suggestions for the condition field box (a datalist, so anything else can
+// still be typed). mx_Lead_Score leads because grading a lead by hand is the
+// most common reason to build an audience, and it was absent — typeable in
+// principle, undiscoverable in practice.
+const LSQ_FIELDS = ["mx_Lead_Score", "ProspectStage", "Source", "Owner", "OwnerIdName", "mx_City", "CreatedOn", "EmailAddress", "Score", "EngagementScore"];
 function LsqDripPanel({ seqs }: { seqs: SeqRow[] }) {
   const ask = useConfirm();
   const [conds, setConds] = useState<{ field: string; op: string; value: string }[]>([{ field: "ProspectStage", op: "eq", value: "" }]);
@@ -10513,6 +10573,7 @@ function SequencesTab() {
       <SeqMonitorPanel seqs={seqs} />
       <LeadWelcomePanel />
       <StageDripsPanel seqs={seqs} />
+      <ScoreDripsPanel seqs={seqs} />
       <LsqDripPanel seqs={seqs} />
 
       {form && (

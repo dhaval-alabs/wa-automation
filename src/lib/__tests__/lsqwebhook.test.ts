@@ -23,6 +23,10 @@ describe("parseLsqWebhook", () => {
       ownerEmail: "counselor.one@analytixlabs.co.in",
       ownerName: "Counselor One",
       stage: "Future Interest",
+      // Absent from this payload, and null rather than missing: a stage-change
+      // automation posts no score, and treating that as a re-grading would
+      // fire a nurture nobody asked for.
+      leadScore: null,
       leadId: "abc-123",
       source: "PPC",
     });
@@ -88,5 +92,26 @@ describe("parseLsqWebhook", () => {
     // fuzzy fallback still works when no exact field carries a usable number
     const ev2 = parseLsqWebhook({ Phone: "", AlternatePhone: "911111111111" });
     expect(ev2.phone).toBe("911111111111");
+  });
+
+  it("reads the lead score a counsellor set", () => {
+    const ev = parseLsqWebhook({ Phone: "918368872108", mx_Lead_Score: "Hot" });
+    expect(ev.leadScore).toBe("Hot");
+    expect(parseLsqWebhook({ Phone: "918368872108", Lead_Score: "Warm" }).leadScore).toBe("Warm");
+  });
+
+  it("does NOT mistake LeadSquared's automatic scores for the counsellor's", () => {
+    // The load-bearing one. EngagementScore and QualityScore01 move on their
+    // own as the lead browses, so a fuzzy /score/ match would fire a nurture
+    // nobody configured, at a moment nobody chose. Only the hand-set field
+    // counts.
+    const ev = parseLsqWebhook({ Phone: "918368872108", EngagementScore: "72", QualityScore01: "40", Score: "15" });
+    expect(ev.leadScore).toBeNull();
+  });
+
+  it("carries no score when the payload does not include the field", () => {
+    // A stage-change automation posts no score, and must not be read as one —
+    // an empty value would look like a re-grading to Junk-or-nothing.
+    expect(parseLsqWebhook({ Phone: "918368872108", ProspectStage: "Enquiry" }).leadScore).toBeNull();
   });
 });

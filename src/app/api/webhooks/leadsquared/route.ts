@@ -5,6 +5,7 @@ import { parseLsqWebhook } from "@/lib/lsqwebhook";
 import { upsertContacts, setContactAttributes, getContactByPhoneLoose, optoutSet, armFlow } from "@/lib/store";
 import { syncOwnerByPhone } from "@/lib/handover";
 import { getStageDrips, stageTransition } from "@/lib/stagedrips";
+import { getScoreDrips, scoreTransition } from "@/lib/scoredrips";
 import { getLeadWelcome, shouldWelcome, toWaNumber } from "@/lib/leadwelcome";
 import { enroll, stopEnrollment } from "@/lib/sequences";
 import { sendTemplateSingle } from "@/lib/whatsapp";
@@ -80,6 +81,7 @@ export async function POST(req: Request) {
     const existing = await getContactByPhoneLoose(ev.phone).catch(() => null);
     const canonical = existing?.phone ?? ev.phone;
     const prevStage = existing?.attributes?.lsq_stage;
+    const prevScore = existing?.attributes?.lsq_lead_score;
 
     // 2) Stamp the LSQ picture (incoming wins — stage/owner changes must stick).
     const attrs: Record<string, string> = {};
@@ -87,6 +89,7 @@ export async function POST(req: Request) {
     if (ev.stage) attrs.lsq_stage = ev.stage;
     if (ev.ownerEmail || ev.ownerName) attrs.lsq_owner = ev.ownerName ?? ev.ownerEmail!;
     if (ev.source) attrs.lsq_source = ev.source;
+    if (ev.leadScore) attrs.lsq_lead_score = ev.leadScore;
     if (Object.keys(attrs).length) await setContactAttributes(canonical, attrs).catch(() => undefined);
 
     // 2b) Stage drips (Phase 6): a stage TRANSITION starts the new stage's
@@ -103,6 +106,30 @@ export async function POST(req: Request) {
           if (!optedOut) { await enroll(t.enroll, { phone: canonical }).catch(() => undefined); enrolled = t.enroll; }
         }
         drip = { enrolled, stopped: t.stop.length };
+      }
+    }
+
+    // 2b-ii) Lead-SCORE drips. The same shape as the stage drips above, on the
+    // other grading LeadSquared carries: mx_Lead_Score, which a counsellor sets
+    // by hand (Hot / Warm / Cold / Junk). The two are configured separately
+    // because the business uses them for different things, and a lead can move
+    // on one without moving on the other.
+    //
+    // Run as its own transition rather than folded into the stage one: a
+    // payload that carries both a new stage AND a new score is a lead that
+    // genuinely changed twice, and silently dropping one of the two enrolments
+    // would be a bug nobody could see from the outside.
+    let scoreDrip: { enrolled: string | null; stopped: number } | undefined;
+    if (ev.leadScore && ev.leadScore !== prevScore) {
+      const t = scoreTransition(prevScore, ev.leadScore, await getScoreDrips());
+      if (t.enroll || t.stop.length) {
+        for (const sid of t.stop) await stopEnrollment(sid, canonical).catch(() => undefined);
+        let enrolled: string | null = null;
+        if (t.enroll) {
+          const optedOut = (await optoutSet().catch(() => new Set<string>())).has(last10(canonical));
+          if (!optedOut) { await enroll(t.enroll, { phone: canonical }).catch(() => undefined); enrolled = t.enroll; }
+        }
+        scoreDrip = { enrolled, stopped: t.stop.length };
       }
     }
 
@@ -156,8 +183,8 @@ export async function POST(req: Request) {
       }
     }
 
-    console.log(JSON.stringify({ tag: "lsq_webhook", event: ev.event, phone: `…${ev.phone.slice(-4)}`, stage: ev.stage ?? undefined, assigned: assigned || undefined, moved: moved || undefined, drip, welcomed: welcomed || undefined, note: assignNote }));
-    return NextResponse.json({ handled: true, event: ev.event, phone: `…${ev.phone.slice(-4)}`, attributes: Object.keys(attrs), assigned, ...(moved ? { moved } : {}), ...(drip ? { drip } : {}), ...(welcomed ? { welcomed } : {}), ...(assignNote ? { note: assignNote } : {}) });
+    console.log(JSON.stringify({ tag: "lsq_webhook", event: ev.event, phone: `…${ev.phone.slice(-4)}`, stage: ev.stage ?? undefined, leadScore: ev.leadScore ?? undefined, assigned: assigned || undefined, moved: moved || undefined, drip, scoreDrip, welcomed: welcomed || undefined, note: assignNote }));
+    return NextResponse.json({ handled: true, event: ev.event, phone: `…${ev.phone.slice(-4)}`, attributes: Object.keys(attrs), assigned, ...(moved ? { moved } : {}), ...(drip ? { drip } : {}), ...(scoreDrip ? { scoreDrip } : {}), ...(welcomed ? { welcomed } : {}), ...(assignNote ? { note: assignNote } : {}) });
   });
 }
 

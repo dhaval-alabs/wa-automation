@@ -12,6 +12,7 @@ export interface LsqEvent {
   ownerEmail: string | null;   // counselor to assign, matched to wa_users.email
   ownerName: string | null;
   stage: string | null;
+  leadScore: string | null;    // mx_Lead_Score — the grade a counsellor sets by hand
   leadId: string | null;       // LSQ ProspectID
   source: string | null;
 }
@@ -100,6 +101,11 @@ export function parseLsqWebhook(body: unknown): LsqEvent {
     ownerEmail,
     ownerName,
     stage: pick(rec, [/^prospectstage$/i, /^(currentstage|leadstage|stage)$/i, /^mx_.*stage.*$/i]),
+    // The grade a counsellor sets by hand. Exact schema name first — a fuzzy
+    // /score/ pass alone would happily pick up EngagementScore or
+    // QualityScore01, which LeadSquared moves on its own, and a drip fired by
+    // an automatic score is not what anybody configured.
+    leadScore: pick(rec, [/^mx_lead_score$/i, /^lead_?score$/i, /^mx_.*lead.*score.*$/i]),
     leadId: pick(rec, [/^prospectid$/i, /^(leadid|relatedprospectid)$/i]),
     source: pick(rec, [/^(source|leadsource)$/i]),
   };
