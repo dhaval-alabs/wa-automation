@@ -379,6 +379,33 @@ function TeamProgressTab({ me, goTo }: { me: { role: Role; team?: Team | null } 
 
 // ── Shared component grammar (Emerald Fintech theme) ──
 const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400";
+
+/**
+ * Bring an edit panel into view when it opens.
+ *
+ * Every editor in this file renders where it sits in the layout, which is
+ * routinely far below the button that opened it — the Sequences editor sits
+ * under five configuration panels, so clicking Edit on the first row looked
+ * like nothing had happened. The form was open; it was just off-screen.
+ *
+ * Scrolling rather than reordering eleven components, because it is correct
+ * wherever the panel happens to be — including the cases where the button is
+ * BELOW it and reordering would only move the problem.
+ */
+function useRevealOnOpen<T extends HTMLElement = HTMLDivElement>(open: boolean) {
+  const ref = useRef<T | null>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    // Only on the transition into open. Reacting to every render would drag
+    // the page back to the top of the form on every keystroke.
+    if (open && !wasOpen.current && ref.current) {
+      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      ref.current.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    }
+    wasOpen.current = open;
+  }, [open]);
+  return ref;
+}
 const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-60";
 
 // ── Multi-number channels (shared) ──
@@ -5937,6 +5964,7 @@ function ApiBroadcasting() {
 
   const hourOpts = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
+  const editorRef = useRevealOnOpen<HTMLElement>(!!editing);
   return (
     <div className="max-w-4xl space-y-5">
       <div className="flex items-start justify-between gap-4">
@@ -5964,7 +5992,7 @@ function ApiBroadcasting() {
       </section>
 
       {editing && (
-        <section className="bg-white rounded-card border-2 border-brand-dark/30 p-5 space-y-4">
+        <section ref={editorRef} className="bg-white rounded-card border-2 border-brand-dark/30 p-5 space-y-4">
           <p className="text-xs font-bold text-slate-400 uppercase">{editing.id ? "Edit rule" : "New rule"}</p>
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Rule name, e.g. Demo booked → confirmation" value={editing.name} onChange={e => setEd({ name: e.target.value })} />
@@ -8551,6 +8579,7 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
   const sentence = (r: AdRuleRow) =>
     `${r.action === "pause" ? "Pause" : "Alert"} ${r.scopeCampaignId ? (campaigns.find(c => c.id === r.scopeCampaignId)?.name ?? "one campaign") : "any campaign"} when ${metricLabel(r.metric).toLowerCase()} ${RULE_WINDOWS.find(w => w[0] === r.windowPreset)?.[1]} ${r.op === "gt" ? ">" : "<"} ${r.threshold}`;
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between">
@@ -8577,7 +8606,7 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
       {rules !== null && rules.length === 0 && !form && <p className="text-xs text-slate-400">No rules yet — try: <i>pause any campaign when cost per lead today &gt; 500</i>.</p>}
 
       {form && (
-        <div className="border-t border-slate-100 pt-3 space-y-2">
+        <div ref={editorRef} className="border-t border-slate-100 pt-3 space-y-2">
           <input className={`${inp} w-full`} placeholder="Rule name — e.g. CPL guard" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
           <div className="grid grid-cols-2 gap-2">
             <select className={inp} value={form.action} onChange={e => setForm({ ...form, action: e.target.value })}>
@@ -9040,6 +9069,7 @@ function TeamManager() {
     load();
   }
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between">
@@ -9086,7 +9116,7 @@ function TeamManager() {
       ))}
 
       {form && (
-        <div className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="email@company.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} disabled={!!form.id} />
             <input className={inp} placeholder="Full name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
@@ -9330,6 +9360,7 @@ function ChannelsManager() {
     load();
   }
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
@@ -9424,7 +9455,7 @@ function ChannelsManager() {
       {profileFor && <BusinessProfileEditor key={profileFor.id} channelId={profileFor.id} name={profileFor.name} onClose={() => setProfileFor(null)} />}
 
       {form && (
-        <div className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. Sales India" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Phone Number ID (Meta → API Setup)" value={form.phoneId} onChange={e => setForm({ ...form, phoneId: e.target.value.trim() })} />
@@ -9661,6 +9692,10 @@ function CannedTemplatesCard() {
     setForm({ ...form, templateName: name, language: tpl(name)?.language ?? "en_US", params: Array.from({ length: n }, (_, i) => form.params[i] ?? ""), headerImageUrl: hasImageHeader(name) ? form.headerImageUrl : undefined });
   }
 
+  // Above the early return: a hook that only runs once the list has loaded is
+  // called in a different order on the first render than on the second, which
+  // is the one thing React's hook model cannot tolerate.
+  const editorRef = useRevealOnOpen(!!form);
   if (list === null) return null;
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
@@ -9686,7 +9721,7 @@ function CannedTemplatesCard() {
       {!list.length && !form && <p className="text-xs text-ink-400">None yet — add “RNR” and “Post-call follow-up” to give counselors one-click sends.</p>}
 
       {form && (
-        <div className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
           {channels.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide shrink-0">Browse templates on</span>
@@ -10590,6 +10625,7 @@ function SequencesTab() {
   const setStep = (i: number, patch: Partial<StepDraft>) => setForm(f => f ? { ...f, steps: f.steps.map((s, j) => j === i ? { ...s, ...patch } : s) } : f);
   const setStepAction = (i: number, patch: Partial<StepDraft["action"]>) => setForm(f => f ? { ...f, steps: f.steps.map((s, j) => j === i ? { ...s, action: { ...s.action, ...patch } } : s) } : f);
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
@@ -10622,15 +10658,8 @@ function SequencesTab() {
       ))}
       {!seqs.length && !form && <p className="text-xs text-ink-400">No sequences yet.</p>}
 
-      <FunnelCoverage seqs={seqs} />
-      <SeqMonitorPanel seqs={seqs} />
-      <LeadWelcomePanel />
-      <StageDripsPanel seqs={seqs} />
-      <ScoreDripsPanel seqs={seqs} />
-      <LsqDripPanel seqs={seqs} />
-
       {form && (
-        <div className="bg-white rounded-card border-2 border-brand-700/30 p-4 flex flex-col xl:flex-row gap-5">
+        <div ref={editorRef} className="bg-white rounded-card border-2 border-brand-700/30 p-4 flex flex-col xl:flex-row gap-5">
           <div className="flex-1 min-w-0 space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <SeqField label="Name it" hint="Only you see this.">
@@ -10767,6 +10796,14 @@ function SequencesTab() {
           <SequencePreview platform={form.platform} steps={form.steps} />
         </div>
       )}
+
+      <FunnelCoverage seqs={seqs} />
+      <SeqMonitorPanel seqs={seqs} />
+      <LeadWelcomePanel />
+      <StageDripsPanel seqs={seqs} />
+      <ScoreDripsPanel seqs={seqs} />
+      <LsqDripPanel seqs={seqs} />
+
     </div>
   );
 }
@@ -10826,6 +10863,7 @@ function CatalogTab() {
     load();
   }
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
@@ -10855,7 +10893,7 @@ function CatalogTab() {
       {!products.length && !form && <p className="text-xs text-ink-400">No products yet.</p>}
 
       {form && (
-        <div className="bg-white rounded-card border-2 border-brand-700/30 p-4 flex flex-col xl:flex-row gap-5">
+        <div ref={editorRef} className="bg-white rounded-card border-2 border-brand-700/30 p-4 flex flex-col xl:flex-row gap-5">
           <div className="flex-1 space-y-2 min-w-0">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Product name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
@@ -11146,6 +11184,7 @@ function GrowthTab() {
     load();
   }
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <div className="max-w-3xl space-y-5">
       <div className="flex items-center justify-between">
@@ -11184,7 +11223,7 @@ function GrowthTab() {
       {!tools.length && !form && <p className="text-xs text-ink-400">No growth tools yet.</p>}
 
       {form && (
-        <div className="bg-white rounded-card border-2 border-brand-700/30 p-4 space-y-2">
+        <div ref={editorRef} className="bg-white rounded-card border-2 border-brand-700/30 p-4 space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <select className={inp} value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>{GROWTH_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
@@ -11636,6 +11675,7 @@ function InstagramManager() {
     window.addEventListener("message", onMessage);
   }
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between">
@@ -11679,7 +11719,7 @@ function InstagramManager() {
       ))}
 
       {form && (
-        <div className="border-2 border-pink-500/30 rounded-control p-3 space-y-2">
+        <div ref={editorRef} className="border-2 border-pink-500/30 rounded-control p-3 space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. @analytixlabs" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Instagram account id (IG professional id)" value={form.igUserId} onChange={e => setForm({ ...form, igUserId: e.target.value.trim() })} />
@@ -11971,6 +12011,7 @@ function MessengerCard() {
     } finally { setConnecting(false); }
   }
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -12035,7 +12076,7 @@ function MessengerCard() {
       ))}
 
       {form && (
-        <div className="border-2 border-blue-500/30 rounded-control p-3 space-y-2">
+        <div ref={editorRef} className="border-2 border-blue-500/30 rounded-control p-3 space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. Main Page" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Facebook Page ID" value={form.pageId} onChange={e => setForm({ ...form, pageId: e.target.value.trim() })} />
@@ -12232,6 +12273,7 @@ function WebchatCard() {
     load();
   }
 
+  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -12265,7 +12307,7 @@ function WebchatCard() {
       ))}
 
       {form && (
-        <div className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
           <input className={`${inp} w-full`} placeholder="Widget name, e.g. Marketing site" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
           <div>
             <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Allowed website origins (one per line — blank = allow anywhere)</p>
