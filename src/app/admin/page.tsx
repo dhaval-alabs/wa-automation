@@ -392,6 +392,27 @@ const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-
  * wherever the panel happens to be — including the cases where the button is
  * BELOW it and reordering would only move the problem.
  */
+/**
+ * Close an open editor when the row it is editing has just been deleted.
+ *
+ * Deleting a sequence left its form on screen, filled in, for something that
+ * no longer existed — and Save would then write to a deleted row and report
+ * success. The same handler shape is repeated for rules, people, numbers,
+ * products, growth tools and Instagram accounts; none of them closed the
+ * editor.
+ *
+ * Conditional on the id, NOT an unconditional setForm(null). Deleting row B
+ * while halfway through editing row A must not throw away the edits to A —
+ * that trades a stale form for silent data loss, which is the worse of the
+ * two.
+ */
+function closeIfDeleted<T extends { id?: string }>(
+  set: Dispatch<SetStateAction<T | null>>,
+  deletedId: string,
+) {
+  set(f => (f && f.id === deletedId ? null : f));
+}
+
 function useRevealOnOpen<T extends HTMLElement = HTMLDivElement>(open: boolean) {
   const ref = useRef<T | null>(null);
   const wasOpen = useRef(false);
@@ -5941,6 +5962,7 @@ function ApiBroadcasting() {
       message: "Sends already queued by it are cancelled and will not go out.",
     }))) return;
     await fetch("/api/admin/api-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setEditing, id);
     load();
   }
 
@@ -9066,6 +9088,7 @@ function TeamManager() {
       facts: [{ label: "Account", value: u.email }],
     }))) return;
     await fetch("/api/admin/team", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: u.id, email: u.email }) });
+    closeIfDeleted(setForm, u.id);
     load();
   }
 
@@ -9357,6 +9380,7 @@ function ChannelsManager() {
       message: "Its conversations stay, but replies will go out through the default credentials instead — which may be a different WhatsApp Business Account, where this number's templates do not exist.",
     }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setForm, id);
     load();
   }
 
@@ -10620,6 +10644,7 @@ function SequencesTab() {
       message: "Anyone part-way through it stops receiving the rest of its messages.",
     }))) return;
     await fetch("/api/admin/sequences", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setForm, id);
     load();
   }
   const setStep = (i: number, patch: Partial<StepDraft>) => setForm(f => f ? { ...f, steps: f.steps.map((s, j) => j === i ? { ...s, ...patch } : s) } : f);
@@ -10860,6 +10885,7 @@ function CatalogTab() {
   async function remove(id: string) {
     if (!(await ask({ title: "Delete this product?", tone: "danger", confirmLabel: "Delete product" }))) return;
     await fetch("/api/admin/products", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setForm, id);
     load();
   }
 
@@ -11181,6 +11207,7 @@ function GrowthTab() {
   async function remove(id: string) {
     if (!(await ask({ title: "Delete this growth tool?", tone: "danger", confirmLabel: "Delete tool" }))) return;
     await fetch("/api/admin/growth", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setForm, id);
     load();
   }
 
@@ -11616,6 +11643,7 @@ function InstagramManager() {
       message: "Its conversations stay in Live Chat, but the app stops answering comments and DMs on it. You will need the access token again to reconnect.",
     }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setForm, id);
     load();
   }
 
@@ -11640,6 +11668,7 @@ function InstagramManager() {
       message: "Comments matching it stop getting a reply or a DM.",
     }))) return;
     await fetch("/api/admin/ig-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
+    closeIfDeleted(setRuleForm, id);
     loadRules();
   }
 
@@ -11948,6 +11977,7 @@ function MessengerCard() {
       message: "Its conversations stay in Live Chat, but the app stops replying to comments and messages on it. You will need the Page access token again to reconnect.",
     }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setForm, id);
     load();
   }
 
@@ -11972,6 +12002,7 @@ function MessengerCard() {
       message: "Comments matching it stop getting a reply or a DM.",
     }))) return;
     await fetch("/api/admin/fb-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
+    closeIfDeleted(setRuleForm, id);
     loadRules();
   }
 
@@ -12270,6 +12301,7 @@ function WebchatCard() {
       message: "The embed snippet already on the site stops working, so the chat bubble disappears for visitors.",
     }))) return;
     await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    closeIfDeleted(setForm, id);
     load();
   }
 
