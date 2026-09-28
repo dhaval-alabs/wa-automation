@@ -13,6 +13,7 @@ import { sendText, sendTemplateSingle, sendMedia } from "./whatsapp";
 import { sendIgMessage, within24hWindow } from "./instagram";
 import { getConversationByPhone } from "./store";
 import { pushWaActivity } from "./leadsquared";
+import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
 
 export type SequenceTriggerKind =
   | "manual" | "keyword" | "tag_added" | "opt_in" | "story_reply"
@@ -29,6 +30,11 @@ export interface Sequence {
   id: string; name: string; channelId: string | null;
   platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind;
   triggerValue: string | null; active: boolean;
+  // 0100. Null means unfiled — the journey predates the lanes and no lane
+  // check is applied to it, so shipping this could not switch off a working
+  // automation.
+  team: Lane | null;
+  aidaStage: AidaStage | null;
 }
 
 function mapSeq(r: Record<string, unknown>): Sequence {
@@ -37,6 +43,10 @@ function mapSeq(r: Record<string, unknown>): Sequence {
     platform: (r.platform as Sequence["platform"]) ?? "whatsapp",
     triggerKind: (r.trigger_kind as SequenceTriggerKind) ?? "manual",
     triggerValue: (r.trigger_value as string | null) ?? null, active: (r.active as boolean) ?? true,
+    // Narrowed rather than cast: the column accepts ops and api for consistency
+    // with 0073, and neither runs a funnel, so they read here as unfiled.
+    team: isLane(r.team) ? r.team : null,
+    aidaStage: isAidaStage(r.aida_stage) ? r.aida_stage : null,
   };
 }
 
@@ -51,16 +61,17 @@ export async function getSequence(id: string): Promise<Sequence | null> {
   return data ? mapSeq(data as Record<string, unknown>) : null;
 }
 
-export async function createSequence(p: { name: string; channelId?: string | null; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null }): Promise<Sequence> {
+export async function createSequence(p: { name: string; channelId?: string | null; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; team?: Lane | null; aidaStage?: AidaStage | null }): Promise<Sequence> {
   const { data, error } = await db().from("wa_sequences").insert({
     name: p.name.trim(), channel_id: p.channelId ?? null, platform: p.platform ?? "whatsapp",
     trigger_kind: p.triggerKind ?? "manual", trigger_value: p.triggerValue ?? null,
+    team: p.team ?? null, aida_stage: p.aidaStage ?? null,
   }).select().single();
   if (error) throw error;
   return mapSeq(data as Record<string, unknown>);
 }
 
-export async function updateSequence(id: string, p: Partial<{ name: string; channelId: string | null; platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind; triggerValue: string | null; active: boolean }>): Promise<void> {
+export async function updateSequence(id: string, p: Partial<{ name: string; channelId: string | null; platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind; triggerValue: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null }>): Promise<void> {
   const row: Record<string, unknown> = {};
   if (p.name !== undefined) row.name = p.name.trim();
   if (p.channelId !== undefined) row.channel_id = p.channelId;
@@ -68,6 +79,8 @@ export async function updateSequence(id: string, p: Partial<{ name: string; chan
   if (p.triggerKind !== undefined) row.trigger_kind = p.triggerKind;
   if (p.triggerValue !== undefined) row.trigger_value = p.triggerValue;
   if (p.active !== undefined) row.active = p.active;
+  if (p.team !== undefined) row.team = p.team;
+  if (p.aidaStage !== undefined) row.aida_stage = p.aidaStage;
   if (Object.keys(row).length) { const { error } = await db().from("wa_sequences").update(row).eq("id", id); if (error) throw error; }
 }
 
@@ -113,9 +126,37 @@ export async function matchKeywordSequence(platform: "whatsapp" | "instagram", t
 }
 
 // ── Enrollment ──────────────────────────────────────────────────────────────
-export async function enroll(sequenceId: string, p: { phone: string; platform?: "whatsapp" | "instagram"; conversationId?: string | null }): Promise<void> {
+export interface EnrolResult { enrolled: boolean; reason?: string }
+
+/**
+ * Put a contact into a journey.
+ *
+ * Refuses when the lead is in the other lane. Marketing journeys speak to
+ * strangers at scale; sales journeys speak as the counsellor who owns the
+ * lead. Sending either to the other lane's audience is the mistake the whole
+ * split exists to prevent, and it has to be refused HERE rather than at each
+ * of the eleven places that enrol somebody — a rule enforced per call site is
+ * a rule that is missing from the twelfth.
+ *
+ * Checked at enrolment rather than at send: a send-time check would leave the
+ * enrolment in the queue quietly accumulating skipped steps, which reads on
+ * the monitor as a broken sequence rather than as a lead who moved on.
+ *
+ * Unfiled sequences (no team) enrol anybody, so shipping the lanes could not
+ * switch off an automation that was working the day before.
+ */
+export async function enroll(sequenceId: string, p: { phone: string; platform?: "whatsapp" | "instagram"; conversationId?: string | null }): Promise<EnrolResult> {
   const steps = await getSequenceSteps(sequenceId);
-  if (!steps.length) return;
+  if (!steps.length) return { enrolled: false, reason: "the sequence has no steps" };
+
+  const seq = await getSequence(sequenceId);
+  if (seq?.team) {
+    const lane = await leadLane(p.phone);
+    if (!laneAllows(seq.team, lane)) {
+      return { enrolled: false, reason: `"${seq.name}" is a ${seq.team} journey and this lead is in the ${lane} lane` };
+    }
+  }
+
   const firstDelayMs = Math.max(0, steps[0].delayMinutes) * 60_000;
   const nextRun = new Date(Date.now() + firstDelayMs).toISOString();
   await db().from("wa_sequence_enrollments").upsert({
@@ -123,6 +164,30 @@ export async function enroll(sequenceId: string, p: { phone: string; platform?: 
     conversation_id: p.conversationId ?? null, current_step: 0, status: "active",
     next_run_at: nextRun, updated_at: new Date().toISOString(),
   }, { onConflict: "sequence_id,phone" });
+  return { enrolled: true };
+}
+
+/**
+ * Stop every MARKETING journey this contact is part-way through.
+ *
+ * Called when LeadSquared reports that a counsellor now owns the lead. Not a
+ * handover — a stop. Somebody is talking to them personally, and a mass
+ * nurture arriving alongside that conversation is what makes automation feel
+ * cheap.
+ *
+ * Sales journeys are deliberately left running: being reassigned from one
+ * counsellor to another is a change of owner, not a reason to abandon the
+ * nurture the lead is already receiving.
+ */
+export async function stopMarketingEnrollments(phone: string): Promise<number> {
+  const { data } = await db().from("wa_sequences").select("id").eq("team", "marketing");
+  const ids = ((data ?? []) as { id: string }[]).map(r => r.id);
+  if (!ids.length) return 0;
+  const { data: stopped } = await db().from("wa_sequence_enrollments")
+    .update({ status: "stopped", updated_at: new Date().toISOString() })
+    .eq("phone", phone).eq("status", "active").in("sequence_id", ids)
+    .select("id");
+  return ((stopped ?? []) as unknown[]).length;
 }
 
 export async function stopEnrollment(sequenceId: string, phone: string): Promise<void> {

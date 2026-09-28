@@ -35,12 +35,19 @@ export const POST = scoped(async (req: Request) => {
   if (!seq) return NextResponse.json({ error: "Sequence not found" }, { status: 404 });
 
   const optout = await optoutSet().catch(() => new Set<string>());
-  let enrolled = 0, skippedOptout = 0;
+  let enrolled = 0, skippedOptout = 0, skippedLane = 0;
+  let laneReason: string | undefined;
   for (const lead of r.leads) {
     if (optout.has(last10(lead.phone))) { skippedOptout++; continue; }
-    try { await enroll(seq.id, { phone: lead.phone, platform: seq.platform }); enrolled++; }
-    catch { /* skip individual failures */ }
+    try {
+      // enroll() refuses a lead in the other lane. Counting a refusal as an
+      // enrolment would report a campaign that reached nobody as a success,
+      // which is the one number an operator acts on.
+      const res = await enroll(seq.id, { phone: lead.phone, platform: seq.platform });
+      if (res.enrolled) enrolled++;
+      else { skippedLane++; laneReason ??= res.reason; }
+    } catch { /* skip individual failures */ }
   }
   logActivity(await currentUser(), "lsq.drip", `${enrolled} → ${seq.name}`);
-  return NextResponse.json({ success: true, enrolled, skippedOptout, matched: r.leads.length, truncated: r.truncated });
+  return NextResponse.json({ success: true, enrolled, skippedOptout, ...(skippedLane ? { skippedLane, laneReason } : {}), matched: r.leads.length, truncated: r.truncated });
 });

@@ -6,6 +6,7 @@ import { upsertContacts, setContactAttributes, getContactByPhoneLoose, optoutSet
 import { syncOwnerByPhone } from "@/lib/handover";
 import { getStageDrips, stageTransition } from "@/lib/stagedrips";
 import { getScoreDrips, scoreTransition } from "@/lib/scoredrips";
+import { stopMarketingEnrollments } from "@/lib/sequences";
 import { getLeadWelcome, shouldWelcome, toWaNumber } from "@/lib/leadwelcome";
 import { enroll, stopEnrollment } from "@/lib/sequences";
 import { sendTemplateSingle } from "@/lib/whatsapp";
@@ -82,6 +83,7 @@ export async function POST(req: Request) {
     const canonical = existing?.phone ?? ev.phone;
     const prevStage = existing?.attributes?.lsq_stage;
     const prevScore = existing?.attributes?.lsq_lead_score;
+    const prevOwner = (existing?.attributes?.lsq_owner ?? "").trim();
 
     // 2) Stamp the LSQ picture (incoming wins — stage/owner changes must stick).
     const attrs: Record<string, string> = {};
@@ -91,6 +93,23 @@ export async function POST(req: Request) {
     if (ev.source) attrs.lsq_source = ev.source;
     if (ev.leadScore) attrs.lsq_lead_score = ev.leadScore;
     if (Object.keys(attrs).length) await setContactAttributes(canonical, attrs).catch(() => undefined);
+
+    // 2a-ii) A counsellor just took this lead. Stop the marketing nurture.
+    //
+    // The two funnels have different audiences: marketing speaks to strangers
+    // at scale, sales speaks as the person who owns the lead. The moment
+    // somebody owns them, a mass nurture landing alongside a personal
+    // conversation is what makes the automation feel cheap — so it stops. Not
+    // a handover; sales journeys are started by their own triggers.
+    //
+    // Only on a CHANGE from unowned to owned. A replayed webhook carrying the
+    // same owner is a no-op, and a reassignment between two counsellors leaves
+    // everything alone — the lead was never in the marketing lane for either.
+    let marketingStopped = 0;
+    const nowOwner = (ev.ownerName ?? ev.ownerEmail ?? "").trim();
+    if (nowOwner && !prevOwner) {
+      marketingStopped = await stopMarketingEnrollments(canonical).catch(() => 0);
+    }
 
     // 2b) Stage drips (Phase 6): a stage TRANSITION starts the new stage's
     // nurture sequence and stops the other stage-managed ones. Idempotent
@@ -183,8 +202,8 @@ export async function POST(req: Request) {
       }
     }
 
-    console.log(JSON.stringify({ tag: "lsq_webhook", event: ev.event, phone: `…${ev.phone.slice(-4)}`, stage: ev.stage ?? undefined, leadScore: ev.leadScore ?? undefined, assigned: assigned || undefined, moved: moved || undefined, drip, scoreDrip, welcomed: welcomed || undefined, note: assignNote }));
-    return NextResponse.json({ handled: true, event: ev.event, phone: `…${ev.phone.slice(-4)}`, attributes: Object.keys(attrs), assigned, ...(moved ? { moved } : {}), ...(drip ? { drip } : {}), ...(scoreDrip ? { scoreDrip } : {}), ...(welcomed ? { welcomed } : {}), ...(assignNote ? { note: assignNote } : {}) });
+    console.log(JSON.stringify({ tag: "lsq_webhook", event: ev.event, phone: `…${ev.phone.slice(-4)}`, stage: ev.stage ?? undefined, leadScore: ev.leadScore ?? undefined, assigned: assigned || undefined, moved: moved || undefined, drip, scoreDrip, marketingStopped: marketingStopped || undefined, welcomed: welcomed || undefined, note: assignNote }));
+    return NextResponse.json({ handled: true, event: ev.event, phone: `…${ev.phone.slice(-4)}`, attributes: Object.keys(attrs), assigned, ...(moved ? { moved } : {}), ...(drip ? { drip } : {}), ...(scoreDrip ? { scoreDrip } : {}), ...(marketingStopped ? { marketingStopped } : {}), ...(welcomed ? { welcomed } : {}), ...(assignNote ? { note: assignNote } : {}) });
   });
 }
 

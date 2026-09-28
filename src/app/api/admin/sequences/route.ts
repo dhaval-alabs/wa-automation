@@ -3,6 +3,7 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listSequences, getSequenceSteps, createSequence, updateSequence, deleteSequence, setSequenceSteps, type SequenceTriggerKind, type SequenceStepAction } from "@/lib/sequences";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { isLane, isAidaStage } from "@/lib/lanes";
 import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
@@ -22,15 +23,20 @@ export const GET = scoped(async () => {
 // POST — create/update a sequence + its steps.
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { id?: string; name?: string; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; channelId?: string | null; active?: boolean; steps?: { delayMinutes: number; action: SequenceStepAction }[] };
+  let body: { id?: string; name?: string; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; channelId?: string | null; active?: boolean; team?: string | null; aidaStage?: string | null; steps?: { delayMinutes: number; action: SequenceStepAction }[] };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "Name is required" }, { status: 400 });
+  // Narrowed, not cast. These arrive from a form and end up in a CHECK
+  // constraint; an unrecognised value would fail the insert with a Postgres
+  // error rather than "that is not a lane".
+  const team = isLane(body.team) ? body.team : null;
+  const aidaStage = isAidaStage(body.aidaStage) ? body.aidaStage : null;
   try {
     let id = body.id;
     if (id) {
-      await updateSequence(id, { name: body.name, platform: body.platform, triggerKind: body.triggerKind, triggerValue: body.triggerValue ?? null, channelId: body.channelId ?? null, active: body.active });
+      await updateSequence(id, { name: body.name, platform: body.platform, triggerKind: body.triggerKind, triggerValue: body.triggerValue ?? null, channelId: body.channelId ?? null, active: body.active, team, aidaStage });
     } else {
-      const seq = await createSequence({ name: body.name, platform: body.platform, triggerKind: body.triggerKind, triggerValue: body.triggerValue ?? null, channelId: body.channelId ?? null });
+      const seq = await createSequence({ name: body.name, platform: body.platform, triggerKind: body.triggerKind, triggerValue: body.triggerValue ?? null, channelId: body.channelId ?? null, team, aidaStage });
       id = seq.id;
     }
     if (Array.isArray(body.steps)) await setSequenceSteps(id!, body.steps);

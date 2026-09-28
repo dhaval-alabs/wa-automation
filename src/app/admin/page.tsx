@@ -8,6 +8,7 @@ import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Tr
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
 import { KNOWN_SCORES } from "@/lib/scoredrips";
+import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/lib/lanes";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
@@ -10071,9 +10072,9 @@ function BusinessProfileEditor({ channelId, name, onClose }: { channelId: string
 
 // ── Sequences (drip) ──────────────────────────────────────────────────────────
 type StepDraft = { delayMinutes: number; action: { type: "text" | "template" | "media"; text?: string; templateName?: string; languageCode?: string; mediaKind?: "image" | "video" | "document" | "audio"; url?: string; caption?: string } };
-type SeqRow = { id: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string | null; channelId: string | null; active: boolean; steps: { delayMinutes: number; action: StepDraft["action"] }[] };
-type SeqDraft = { id?: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string; channelId: string | null; active: boolean; steps: StepDraft[] };
-const EMPTY_SEQ: SeqDraft = { name: "", platform: "whatsapp", triggerKind: "manual", triggerValue: "", channelId: null, active: true, steps: [{ delayMinutes: 0, action: { type: "text", text: "" } }] };
+type SeqRow = { id: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string | null; channelId: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; steps: { delayMinutes: number; action: StepDraft["action"] }[] };
+type SeqDraft = { id?: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string; channelId: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; steps: StepDraft[] };
+const EMPTY_SEQ: SeqDraft = { name: "", platform: "whatsapp", triggerKind: "manual", triggerValue: "", channelId: null, active: true, team: null, aidaStage: null, steps: [{ delayMinutes: 0, action: { type: "text", text: "" } }] };
 
 // Format a step delay (minutes) as a human label for the preview timeline.
 function fmtDelay(min: number): string {
@@ -10265,6 +10266,57 @@ function StageDripsPanel({ seqs }: { seqs: SeqRow[] }) {
         {msg && <span className="text-[11px] text-ink-500">{msg}</span>}
       </div>
       <p className="text-[11px] text-ink-400">Cold leads are usually outside Meta&apos;s 24h window — make each mapped sequence&apos;s <b>step 1 an approved template</b> or it will be skipped.</p>
+    </div>
+  );
+}
+
+// Which rungs of the funnel actually have a journey.
+//
+// This is the whole audit finding, made permanent. Both teams are supposed to
+// run a full Attention → Interest → Desire → Action, and the gap nobody could
+// see was that Desire — the proof, the outcomes, the alumni, the scarcity —
+// had no journey in either lane. A list of sequences cannot show an absence;
+// a grid can.
+function FunnelCoverage({ seqs }: { seqs: SeqRow[] }) {
+  const live = seqs.filter(s => s.active);
+  return (
+    <div className="bg-white rounded-card border border-line p-4 space-y-2.5">
+      <div>
+        <p className="text-sm font-bold text-ink-900">Funnel coverage</p>
+        <p className="text-[11px] text-ink-400">Each team runs its own full funnel. An empty cell is a stage with nothing sending.</p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="text-[11px] w-full min-w-[520px]">
+          <thead>
+            <tr className="text-ink-400">
+              <th className="text-left font-medium py-1 pr-3 w-24"></th>
+              {AIDA_STAGES.map(st => <th key={st} className="text-left font-medium py-1 px-1.5" title={AIDA_LABELS[st].job}>{AIDA_LABELS[st].label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {LANES.map(lane => (
+              <tr key={lane} className="border-t border-line">
+                <td className="py-1.5 pr-3 font-semibold text-ink-700 capitalize">{lane}</td>
+                {AIDA_STAGES.map(st => {
+                  const hits = live.filter(x => x.team === lane && x.aidaStage === st);
+                  return (
+                    <td key={st} className="py-1.5 px-1.5">
+                      {hits.length
+                        ? <span className="inline-block rounded-full bg-brand-50 text-brand-700 font-semibold px-2 py-0.5" title={hits.map(h => h.name).join(", ")}>{hits.length}</span>
+                        : <span className="inline-block rounded-full bg-canvas text-ink-400 px-2 py-0.5">—</span>}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {seqs.some(s => !s.team) && (
+        <p className="text-[11px] text-amber-700">
+          {seqs.filter(s => !s.team).length} journey(s) are not filed under a team, so they do not appear above and will reach leads in either lane.
+        </p>
+      )}
     </div>
   );
 }
@@ -10513,7 +10565,7 @@ function SequencesTab() {
   useEffect(() => { load(); }, [load]);
 
   function editRow(s: SeqRow) {
-    setForm({ id: s.id, name: s.name, platform: s.platform, triggerKind: s.triggerKind, triggerValue: s.triggerValue ?? "", channelId: s.channelId, active: s.active, steps: s.steps.length ? s.steps.map(st => ({ delayMinutes: st.delayMinutes, action: st.action })) : EMPTY_SEQ.steps });
+    setForm({ id: s.id, name: s.name, platform: s.platform, triggerKind: s.triggerKind, triggerValue: s.triggerValue ?? "", channelId: s.channelId, active: s.active, team: s.team ?? null, aidaStage: s.aidaStage ?? null, steps: s.steps.length ? s.steps.map(st => ({ delayMinutes: st.delayMinutes, action: st.action })) : EMPTY_SEQ.steps });
     setMsg(null);
   }
 
@@ -10562,7 +10614,7 @@ function SequencesTab() {
           <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Workflow className="w-4 h-4" /></div>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink-900 truncate">{s.name} {!s.active && <span className="text-[10px] font-bold text-red-500">· OFF</span>}</p>
-            <p className="text-[11px] text-ink-400">{s.platform} · starts when: {triggerLabel(s.triggerKind)}{s.triggerValue ? ` “${s.triggerValue}”` : ""} · {s.steps.length} step{s.steps.length === 1 ? "" : "s"}</p>
+            <p className="text-[11px] text-ink-400">{s.team ? <span className="font-semibold text-ink-600">{s.team === "sales" ? "Sales" : "Marketing"}{s.aidaStage ? ` · ${AIDA_LABELS[s.aidaStage].label}` : ""} · </span> : <span className="text-amber-600 font-semibold">Unassigned · </span>}{s.platform} · starts when: {triggerLabel(s.triggerKind)}{s.triggerValue ? ` “${s.triggerValue}”` : ""} · {s.steps.length} step{s.steps.length === 1 ? "" : "s"}</p>
           </div>
           <button onClick={() => editRow(s)} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
           <button onClick={() => remove(s.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
@@ -10570,6 +10622,7 @@ function SequencesTab() {
       ))}
       {!seqs.length && !form && <p className="text-xs text-ink-400">No sequences yet.</p>}
 
+      <FunnelCoverage seqs={seqs} />
       <SeqMonitorPanel seqs={seqs} />
       <LeadWelcomePanel />
       <StageDripsPanel seqs={seqs} />
@@ -10593,6 +10646,23 @@ function SequencesTab() {
                   setForm({ ...form, platform, channelId: null, triggerKind: keep ? form.triggerKind : "manual", triggerValue: keep ? form.triggerValue : "" });
                 }}>
                 <option value="whatsapp">WhatsApp</option><option value="instagram">Instagram</option>
+              </select>
+            </SeqField>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <SeqField label="Which team runs this" hint="Marketing speaks to leads nobody owns yet. Sales speaks to leads a counsellor already has. A journey never reaches the other team's leads.">
+              <select className={`${inp} w-full`} value={form.team ?? ""}
+                onChange={e => setForm({ ...form, team: (e.target.value || null) as Lane | null })}>
+                <option value="">Unassigned — reaches anyone (old behaviour)</option>
+                {LANES.map(l => <option key={l} value={l}>{l === "marketing" ? "Marketing — leads nobody owns yet" : "Sales — leads a counsellor owns"}</option>)}
+              </select>
+            </SeqField>
+            <SeqField label="What job it does" hint={form.aidaStage ? AIDA_LABELS[form.aidaStage].job : "Used to show which part of the funnel has no journey yet. It does not change how anything sends."}>
+              <select className={`${inp} w-full`} value={form.aidaStage ?? ""}
+                onChange={e => setForm({ ...form, aidaStage: (e.target.value || null) as AidaStage | null })}>
+                <option value="">Not set</option>
+                {AIDA_STAGES.map(st => <option key={st} value={st}>{AIDA_LABELS[st].label}</option>)}
               </select>
             </SeqField>
           </div>
