@@ -61,12 +61,27 @@ export async function getSequence(id: string): Promise<Sequence | null> {
   return data ? mapSeq(data as Record<string, unknown>) : null;
 }
 
+// A deploy can land before its migration does — 0092 onwards are still
+// pending as this ships. Writing a column that does not exist yet fails the
+// whole statement, so saving ANY sequence would break until somebody ran 0100.
+// Same ladder as team.ts uses for reads, for the same reason: drop the newest
+// columns and try again, because the absent ones are always the newest.
+const missingColumn = (e: { code?: string } | null | undefined): boolean =>
+  e?.code === "42703" || e?.code === "PGRST204";
+
 export async function createSequence(p: { name: string; channelId?: string | null; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; team?: Lane | null; aidaStage?: AidaStage | null }): Promise<Sequence> {
-  const { data, error } = await db().from("wa_sequences").insert({
+  const base = {
     name: p.name.trim(), channel_id: p.channelId ?? null, platform: p.platform ?? "whatsapp",
     trigger_kind: p.triggerKind ?? "manual", trigger_value: p.triggerValue ?? null,
-    team: p.team ?? null, aida_stage: p.aidaStage ?? null,
-  }).select().single();
+  };
+  const withLanes = { ...base, team: p.team ?? null, aida_stage: p.aidaStage ?? null };
+
+  let { data, error } = await db().from("wa_sequences").insert(withLanes).select().single();
+  if (missingColumn(error)) {
+    // 0100 not applied. The journey is created unfiled, which is exactly how
+    // every sequence behaved before the lanes existed.
+    ({ data, error } = await db().from("wa_sequences").insert(base).select().single());
+  }
   if (error) throw error;
   return mapSeq(data as Record<string, unknown>);
 }
@@ -81,7 +96,15 @@ export async function updateSequence(id: string, p: Partial<{ name: string; chan
   if (p.active !== undefined) row.active = p.active;
   if (p.team !== undefined) row.team = p.team;
   if (p.aidaStage !== undefined) row.aida_stage = p.aidaStage;
-  if (Object.keys(row).length) { const { error } = await db().from("wa_sequences").update(row).eq("id", id); if (error) throw error; }
+  if (!Object.keys(row).length) return;
+  let { error } = await db().from("wa_sequences").update(row).eq("id", id);
+  if (missingColumn(error)) {
+    // 0100 not applied: save everything else rather than losing the edit.
+    const { team: _t, aida_stage: _a, ...rest } = row;
+    if (!Object.keys(rest).length) return;
+    ({ error } = await db().from("wa_sequences").update(rest).eq("id", id));
+  }
+  if (error) throw error;
 }
 
 export async function deleteSequence(id: string): Promise<void> {
