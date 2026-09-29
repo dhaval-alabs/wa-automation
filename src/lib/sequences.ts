@@ -11,6 +11,7 @@ import { db } from "./supabase";
 import { getChannel } from "./channels";
 import { sendText, sendTemplateSingle, sendMedia } from "./whatsapp";
 import { sendIgMessage, within24hWindow } from "./instagram";
+import { withinSendWindow, nextWindowOpening, shouldStopForReply, hasWindow } from "./seqwindow";
 import { getConversationByPhone } from "./store";
 import { pushWaActivity } from "./leadsquared";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
@@ -35,6 +36,14 @@ export interface Sequence {
   // automation.
   team: Lane | null;
   aidaStage: AidaStage | null;
+  // 0101. Stop the journey the moment the lead replies, taps a button, or a
+  // human takes the conversation. Defaults true — a nurture that talks over a
+  // live conversation is the worst thing this engine can do.
+  stopOnReply: boolean;
+  // 0101. Half-open local-hour window [start, end). Null/null = send at any
+  // hour, which is how every sequence behaved before 0101.
+  sendStartHour: number | null;
+  sendEndHour: number | null;
 }
 
 function mapSeq(r: Record<string, unknown>): Sequence {
@@ -47,6 +56,13 @@ function mapSeq(r: Record<string, unknown>): Sequence {
     // with 0073, and neither runs a funnel, so they read here as unfiled.
     team: isLane(r.team) ? r.team : null,
     aidaStage: isAidaStage(r.aida_stage) ? r.aida_stage : null,
+    // Absent column (0101 not applied yet) reads as the pre-0101 behaviour:
+    // inactivity-only stopping, and no send window. `!== false` rather than a
+    // truthiness check so an explicit false survives and a missing column does
+    // not silently disable the rule everything now depends on.
+    stopOnReply: (r.stop_on_reply as boolean | undefined) !== false,
+    sendStartHour: typeof r.send_start_hour === "number" ? r.send_start_hour : null,
+    sendEndHour: typeof r.send_end_hour === "number" ? r.send_end_hour : null,
   };
 }
 
@@ -69,24 +85,36 @@ export async function getSequence(id: string): Promise<Sequence | null> {
 const missingColumn = (e: { code?: string } | null | undefined): boolean =>
   e?.code === "42703" || e?.code === "PGRST204";
 
-export async function createSequence(p: { name: string; channelId?: string | null; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; team?: Lane | null; aidaStage?: AidaStage | null }): Promise<Sequence> {
+export async function createSequence(p: { name: string; channelId?: string | null; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; team?: Lane | null; aidaStage?: AidaStage | null; stopOnReply?: boolean; sendStartHour?: number | null; sendEndHour?: number | null }): Promise<Sequence> {
   const base = {
     name: p.name.trim(), channel_id: p.channelId ?? null, platform: p.platform ?? "whatsapp",
     trigger_kind: p.triggerKind ?? "manual", trigger_value: p.triggerValue ?? null,
   };
   const withLanes = { ...base, team: p.team ?? null, aida_stage: p.aidaStage ?? null };
+  const withRules = {
+    ...withLanes,
+    stop_on_reply: p.stopOnReply ?? true,
+    send_start_hour: p.sendStartHour ?? null,
+    send_end_hour: p.sendEndHour ?? null,
+  };
 
-  let { data, error } = await db().from("wa_sequences").insert(withLanes).select().single();
+  // Newest columns first, then shed them one migration at a time. 0101 can
+  // land before 0100 is applied, so the rungs are independent rather than
+  // nested assumptions about which migration ran.
+  let { data, error } = await db().from("wa_sequences").insert(withRules).select().single();
   if (missingColumn(error)) {
-    // 0100 not applied. The journey is created unfiled, which is exactly how
-    // every sequence behaved before the lanes existed.
+    ({ data, error } = await db().from("wa_sequences").insert(withLanes).select().single());
+  }
+  if (missingColumn(error)) {
+    // 0100 not applied either. The journey is created unfiled, which is exactly
+    // how every sequence behaved before the lanes existed.
     ({ data, error } = await db().from("wa_sequences").insert(base).select().single());
   }
   if (error) throw error;
   return mapSeq(data as Record<string, unknown>);
 }
 
-export async function updateSequence(id: string, p: Partial<{ name: string; channelId: string | null; platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind; triggerValue: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null }>): Promise<void> {
+export async function updateSequence(id: string, p: Partial<{ name: string; channelId: string | null; platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind; triggerValue: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; stopOnReply: boolean; sendStartHour: number | null; sendEndHour: number | null }>): Promise<void> {
   const row: Record<string, unknown> = {};
   if (p.name !== undefined) row.name = p.name.trim();
   if (p.channelId !== undefined) row.channel_id = p.channelId;
@@ -96,13 +124,31 @@ export async function updateSequence(id: string, p: Partial<{ name: string; chan
   if (p.active !== undefined) row.active = p.active;
   if (p.team !== undefined) row.team = p.team;
   if (p.aidaStage !== undefined) row.aida_stage = p.aidaStage;
+  if (p.stopOnReply !== undefined) row.stop_on_reply = p.stopOnReply;
+  if (p.sendStartHour !== undefined) row.send_start_hour = p.sendStartHour;
+  if (p.sendEndHour !== undefined) row.send_end_hour = p.sendEndHour;
   if (!Object.keys(row).length) return;
   let { error } = await db().from("wa_sequences").update(row).eq("id", id);
   if (missingColumn(error)) {
-    // 0100 not applied: save everything else rather than losing the edit.
-    const { team: _t, aida_stage: _a, ...rest } = row;
-    if (!Object.keys(rest).length) return;
-    ({ error } = await db().from("wa_sequences").update(rest).eq("id", id));
+    // Shed one migration's columns at a time, newest first.
+    //
+    // A rung is only worth attempting when shedding actually REMOVED
+    // something. Retrying an identical payload fails identically, and an edit
+    // that carried only a lane would otherwise pay for the same rejected write
+    // twice before reaching the rung that helps.
+    const { stop_on_reply: _s, send_start_hour: _ss, send_end_hour: _se, ...r1 } = row;
+    if (!Object.keys(r1).length) return;                  // nothing left to save
+    if (Object.keys(r1).length < Object.keys(row).length) {
+      ({ error } = await db().from("wa_sequences").update(r1).eq("id", id));
+    }
+    if (missingColumn(error)) {
+      // 0100 not applied either.
+      const { team: _t, aida_stage: _a, ...rest } = r1;
+      if (!Object.keys(rest).length) return;
+      if (Object.keys(rest).length < Object.keys(r1).length) {
+        ({ error } = await db().from("wa_sequences").update(rest).eq("id", id));
+      }
+    }
   }
   if (error) throw error;
 }
@@ -311,18 +357,41 @@ export async function drainSequences(max = 100): Promise<number> {
     try {
       const seq = await getSequence(enr.sequence_id as string);
       if (!seq || !seq.active) { await db().from("wa_sequence_enrollments").update({ status: "stopped" }).eq("id", enr.id as string); continue; }
-      // Inactivity re-engagement nudges must STOP the moment the lead replies or a
-      // human takes over — never keep nudging someone who came back or is being
-      // handled by a person. (Other sequence kinds run to completion as designed.)
-      if (seq.triggerKind === "inactivity") {
+      // ── Stop the moment the lead comes back ──────────────────────────────
+      //
+      // This used to run for `inactivity` journeys only, on the reasoning that
+      // other kinds "run to completion as designed". That reasoning does not
+      // survive a nurture: a lead taps "Yes, call me now" on day 2, a
+      // counsellor rings them, and the drip carries on delivering "Not sure
+      // yet? See how we teach first" on day 5 into a live conversation.
+      //
+      // 0101 made it a property of the journey instead of a property of its
+      // trigger, defaulting true. An inactivity sequence is unaffected — it
+      // now takes the same path by setting rather than by special case.
+      if (seq.stopOnReply) {
         const conv = await getConversationByPhone(enr.phone as string).catch(() => null);
-        const exUpdated = enr.updated_at as string | null;
-        const repliedSince = !!conv?.lastInboundAt && !!exUpdated && new Date(conv.lastInboundAt) > new Date(exUpdated);
-        const humanTookOver = !!conv && (conv.botEnabled === false || conv.status !== "active");
-        if (repliedSince || humanTookOver) {
+        if (shouldStopForReply(conv, enr.updated_at as string | null)) {
           await db().from("wa_sequence_enrollments").update({ status: "stopped", updated_at: new Date().toISOString() }).eq("id", enr.id as string);
           continue;
         }
+      }
+
+      // ── Hold until the sending window opens ──────────────────────────────
+      //
+      // Steps fire on elapsed delay alone, so a lead marked Not Reachable at
+      // 23:10 was greeted at 23:10 the next night. DEFERRED rather than
+      // skipped: the step keeps its turn and takes it at the next opening,
+      // because a nurture message nobody sent is a lead nobody contacted and
+      // nothing in the UI would ever show it.
+      //
+      // Checked before the claim, so a deferral costs one cheap write and
+      // never burns the step's lease.
+      const win = { startHour: seq.sendStartHour, endHour: seq.sendEndHour };
+      if (hasWindow(win) && !withinSendWindow(win, new Date())) {
+        await db().from("wa_sequence_enrollments")
+          .update({ next_run_at: nextWindowOpening(win, new Date()).toISOString() })
+          .eq("id", enr.id as string).eq("status", "active");
+        continue;
       }
       const steps = await getSequenceSteps(seq.id);
       const idx = (enr.current_step as number) ?? 0;
