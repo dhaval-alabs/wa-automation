@@ -18,6 +18,7 @@ import { tenantIdGaps, stage3Check } from "./tenantstage";
 import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
+import { missingLegalIdentity } from "./legalidentity";
 import { listChannels } from "./channels";
 import { crmSyncStats, lsqHealthCheck, lsqConfigured, lsqPaused } from "./leadsquared";
 import { sendText, getBusinessProfile } from "./whatsapp";
@@ -427,6 +428,29 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
         detail: deadLink,
       });
     }
+  }
+
+  // The legal pages render whether or not anyone filled in who we are.
+  //
+  // operator() falls back to the phrase "the operator of this service" for
+  // every identity field, so with the environment unset the privacy policy
+  // and terms publish successfully, look finished, and say — live, in
+  // production, for anyone who reads them — "Contact the operator of this
+  // service." That is exactly what was on the site.
+  //
+  // Nothing fails, which is the problem: there is no error, no 500 and no log
+  // line, so the only way this gets noticed is somebody reading their own
+  // policy page. Red rather than amber because a privacy notice that does not
+  // name its data fiduciary is not a cosmetic gap — India's DPDP Act requires
+  // the identity and a named Grievance Officer, and Meta App Review reads the
+  // same page.
+  const missingLegal = missingLegalIdentity();
+  if (missingLegal.length) {
+    checks.push({
+      key: "legal-identity", label: "Legal pages", tenantId: COMPANY_TENANT_ID,
+      ok: false, warn: false,
+      detail: `The published privacy policy and terms do not say who operates this service. Set ${missingLegal.join(", ")} in the environment — until then the pages read "the operator of this service" and name no Grievance Officer, which the DPDP Act requires.`,
+    });
   }
 
   // Renewals that have gone by on a tenant still marked active.

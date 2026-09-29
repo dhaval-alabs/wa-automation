@@ -9,22 +9,22 @@
 // a bundle to display its text is a policy page that can fail to display.
 
 import Link from "next/link";
+import { operatorIdentity } from "@/lib/legalidentity";
 
 /** Whoever operates this deployment. Configured, never hardcoded: the same
  *  code runs for Mindbird and for the internal build, and a policy naming the
  *  wrong company is worse than no policy. */
-export function operator() {
-  return {
-    name: process.env.NEXT_PUBLIC_LEGAL_ENTITY?.trim() || "the operator of this service",
-    email: process.env.PUBLIC_CONTACT_EMAIL?.trim() || "",
-    address: process.env.NEXT_PUBLIC_LEGAL_ADDRESS?.trim() || "",
-    product: process.env.NEXT_PUBLIC_PRODUCT_NAME?.trim() || "Mindbird",
-  };
-}
+export { LEGAL_IDENTITY_VARS, missingLegalIdentity } from "@/lib/legalidentity";
+
+/** Whoever operates this deployment. Configured, never hardcoded: the same
+ *  code runs for Mindbird and for the internal build, and a policy naming the
+ *  wrong company is worse than no policy. Lives in @/lib/legalidentity so
+ *  health.ts can read the same answer without importing a page component. */
+export const operator = operatorIdentity;
 
 /** Last substantive revision. Hand-set: a date that moved on every deploy
  *  would tell a reader nothing about whether the terms changed. */
-export const UPDATED = "22 September 2026";
+export const UPDATED = "29 September 2026";
 
 export function LegalPage({ title, children }: { title: string; children: React.ReactNode }) {
   const op = operator();
@@ -39,9 +39,11 @@ export function LegalPage({ title, children }: { title: string; children: React.
 
         <main className="legal space-y-5 text-sm leading-relaxed text-ink-800">{children}</main>
 
-        <footer className="mt-12 pt-6 border-t border-line text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+        <footer aria-label="Legal pages" className="mt-12 pt-6 border-t border-line text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
           <Link href="/legal/privacy" className="hover:text-ink-900">Privacy</Link>
           <Link href="/legal/terms" className="hover:text-ink-900">Terms</Link>
+          <Link href="/legal/cookies" className="hover:text-ink-900">Cookies</Link>
+          <Link href="/legal/refunds" className="hover:text-ink-900">Refunds</Link>
           <Link href="/legal/data-deletion" className="hover:text-ink-900">Delete my data</Link>
           {op.email && <span className="ml-auto">{op.email}</span>}
         </footer>

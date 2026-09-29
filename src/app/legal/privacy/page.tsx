@@ -88,6 +88,9 @@ export default function Privacy() {
         <li><b>Correct it</b> — a wrong name or number can be fixed.</li>
         <li><b>Have it deleted</b> — see <a className="text-brand-700 underline" href="/legal/data-deletion">Delete my data</a>.</li>
         <li><b>Take a copy</b> — a business can export everything in its workspace as a single file.</li>
+        <li><b>Nominate someone</b> — under India&apos;s DPDP Act you may nominate another person to
+            exercise these rights on your behalf if you die or become unable to act. Tell us in
+            writing and we will record it.</li>
       </ul>
 
       <H>Children</H>
@@ -108,6 +111,38 @@ export default function Privacy() {
         If this policy changes in a way that affects how data is used, the businesses using the
         service will be told before it takes effect. The date at the top always reflects the last
         substantive change.
+      </p>
+
+      <H>If you are in India</H>
+      <p>
+        India&apos;s Digital Personal Data Protection Act, 2023 applies to this service. Under it,
+        the business you were talking to is the <b>Data Fiduciary</b> for your data and {op.name} is
+        its <b>Data Processor</b>. For the accounts of the staff who sign in to {op.product},
+        {" "}{op.name} is the Data Fiduciary.
+      </p>
+      <p>
+        Personal data is processed on the basis of your consent, or for a legitimate use the Act
+        permits. Consent can be withdrawn at any time and withdrawing it is as easy as giving
+        it — replying STOP to a WhatsApp message withdraws it instantly, on every channel.
+        Withdrawing consent does not undo processing that already happened lawfully.
+      </p>
+
+      <H>Grievance Officer</H>
+      <p>
+        If you are unhappy with how your data has been handled, raise it with our Grievance
+        Officer. They are required to respond, and going to them first is the route the Act
+        expects you to take.
+      </p>
+      <Table rows={[
+        ["Grievance Officer", op.grievance || "Not yet published — contact the operator of this service."],
+        ["Email", op.grievanceEmail || "Not yet published."],
+        ["Postal address", op.address ? `${op.name}, ${op.address}` : "Not yet published."],
+        ["Response time", "We aim to acknowledge within 72 hours and resolve within 30 days."],
+      ]} />
+      <p>
+        If we do not answer, or you are not satisfied with the answer, you can complain to the{" "}
+        <b>Data Protection Board of India</b>. You are expected to have raised it with the
+        Grievance Officer first.
       </p>
 
       <H>Contact</H>

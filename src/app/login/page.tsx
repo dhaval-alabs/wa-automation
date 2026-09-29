@@ -152,7 +152,7 @@ export default function LoginPage() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-ink-900">Mindbird</h1>
-            <p className="text-sm text-ink-400">
+            <p className="text-sm text-ink-600">
               {stage === "password" && "Sign in to your WhatsApp platform"}
               {stage === "verify" && "Enter the code from your authenticator app"}
               {stage === "enrol" && "Set up two-factor authentication"}
@@ -172,14 +172,14 @@ export default function LoginPage() {
               <KeyRound className="w-4 h-4" /> Sign in with a passkey
             </button>
             {noPasskey && (
-              <p className="text-xs text-ink-400 bg-canvas rounded-control px-3 py-2">
+              <p className="text-xs text-ink-600 bg-canvas rounded-control px-3 py-2">
                 No passkey on this device yet. Sign in with your password below, then add one from
                 <span className="text-ink-900 font-semibold"> Settings → Sign-in security</span> — after that this button works.
               </p>
             )}
             <div className="flex items-center gap-3">
               <span className="h-px flex-1 bg-line" />
-              <span className="text-[11px] uppercase font-bold text-ink-400">or</span>
+              <span className="text-[11px] uppercase font-bold text-ink-600">or</span>
               <span className="h-px flex-1 bg-line" />
             </div>
           </div>
@@ -187,20 +187,20 @@ export default function LoginPage() {
 
         {stage === "password" && (
           <form onSubmit={submitPassword} className="space-y-5">
-            <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400" placeholder="Username" value={user} onChange={e => setUser(e.target.value)} autoFocus />
-            <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400" placeholder="Password" value={password} onChange={e => setPassword(e.target.value)} />
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-500" placeholder="Username" aria-label="Username" autoComplete="username" value={user} onChange={e => setUser(e.target.value)} autoFocus />
+            <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-500" placeholder="Password" aria-label="Password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} />
+            {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Sign in
             </button>
             <button type="button" onClick={() => { setStage("forgot"); setError(null); setNotice(null); setForgotId(user); }}
-              className="w-full text-xs text-ink-400 hover:text-ink-900">Forgot your password?</button>
+              className="w-full text-xs text-ink-600 hover:text-ink-900">Forgot your password?</button>
             {/* Offered only when signup is actually open. Asked of the server
                 rather than read from a NEXT_PUBLIC_ variable, so the link and
                 the endpoint cannot disagree and send somebody to a form that
                 will refuse them. */}
             {signupOpen && (
-              <p className="text-center text-xs text-ink-400">
+              <p className="text-center text-xs text-ink-600">
                 New here? <a href="/signup" className="text-brand-700 font-semibold">Create a workspace</a>
               </p>
             )}
@@ -209,43 +209,43 @@ export default function LoginPage() {
 
         {stage === "forgot" && (
           <form onSubmit={requestReset} className="space-y-5">
-            <p className="text-sm text-ink-400">We will send a one-time code to the WhatsApp number on your account.</p>
-            <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400"
-              placeholder="Your email or WhatsApp number" value={forgotId} onChange={e => setForgotId(e.target.value)} autoFocus />
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            <p className="text-sm text-ink-600">We will send a one-time code to the WhatsApp number on your account.</p>
+            <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-500"
+              placeholder="Your email or WhatsApp number" aria-label="Your email or WhatsApp number" value={forgotId} onChange={e => setForgotId(e.target.value)} autoFocus />
+            {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Send me a code
             </button>
             <button type="button" onClick={() => { setStage("password"); setError(null); setNotice(null); }}
-              className="w-full text-xs text-ink-400 hover:text-ink-900">Back to sign in</button>
+              className="w-full text-xs text-ink-600 hover:text-ink-900">Back to sign in</button>
           </form>
         )}
 
         {stage === "reset" && (
           <form onSubmit={submitReset} className="space-y-5">
-            <input className="w-full border border-line rounded-control px-3 py-2.5 text-center text-lg tracking-[0.3em] bg-white text-ink-900 placeholder:text-ink-400 placeholder:tracking-normal placeholder:text-sm"
-              placeholder="Code" value={code} onChange={e => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus />
-            <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-400"
-              placeholder="New password (10+ characters)" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
-            <p className="text-xs text-ink-400 -mt-2">You will still be asked for your authenticator code or passkey when you sign in.</p>
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            <input className="w-full border border-line rounded-control px-3 py-2.5 text-center text-lg tracking-[0.3em] bg-white text-ink-900 placeholder:text-ink-500 placeholder:tracking-normal placeholder:text-sm"
+              placeholder="Code" aria-label="Code" value={code} onChange={e => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus />
+            <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-500"
+              placeholder="New password (10+ characters)" aria-label="New password (10+ characters)" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+            <p className="text-xs text-ink-600 -mt-2">You will still be asked for your authenticator code or passkey when you sign in.</p>
+            {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Change my password
             </button>
             <button type="button" onClick={() => { setStage("password"); setError(null); setNotice(null); }}
-              className="w-full text-xs text-ink-400 hover:text-ink-900">Back to sign in</button>
+              className="w-full text-xs text-ink-600 hover:text-ink-900">Back to sign in</button>
           </form>
         )}
 
         {stage === "enrol" && (
           <div className="space-y-4">
-            <p className="text-sm text-ink-400">
+            <p className="text-sm text-ink-600">
               Scan this with Google Authenticator, Authy or 1Password, then enter the 6-digit code it shows.
             </p>
             {qr && <img src={qr} alt="Two-factor setup QR code" className="mx-auto rounded-control border border-line" width={200} height={200} />}
             <details className="text-sm">
-              <summary className="cursor-pointer text-ink-400">Can&apos;t scan it?</summary>
-              <p className="mt-2 text-ink-400">Enter this key by hand:</p>
+              <summary className="cursor-pointer text-ink-600">Can&apos;t scan it?</summary>
+              <p className="mt-2 text-ink-600">Enter this key by hand:</p>
               <code className="mt-1 block break-all rounded-control bg-canvas border border-line px-3 py-2 text-xs text-ink-900">{secret}</code>
             </details>
           </div>
@@ -254,12 +254,12 @@ export default function LoginPage() {
         {(stage === "verify" || stage === "enrol") && (
           <form onSubmit={submitCode} className="space-y-5">
             <input
-              className="w-full border border-line rounded-control px-3 py-2.5 text-center text-lg tracking-[0.3em] bg-white text-ink-900 placeholder:text-ink-400 placeholder:tracking-normal placeholder:text-sm"
-              placeholder="000000" value={code} onChange={e => setCode(e.target.value)}
+              className="w-full border border-line rounded-control px-3 py-2.5 text-center text-lg tracking-[0.3em] bg-white text-ink-900 placeholder:text-ink-500 placeholder:tracking-normal placeholder:text-sm"
+              placeholder="000000" aria-label="000000" value={code} onChange={e => setCode(e.target.value)}
               inputMode="numeric" autoComplete="one-time-code" maxLength={9} autoFocus
             />
-            {stage === "verify" && <p className="text-xs text-ink-400 -mt-2">Lost your phone? Enter one of your backup codes instead.</p>}
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            {stage === "verify" && <p className="text-xs text-ink-600 -mt-2">Lost your phone? Enter one of your backup codes instead.</p>}
+            {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} {stage === "enrol" ? "Turn on 2FA" : "Verify"}
             </button>
@@ -268,7 +268,7 @@ export default function LoginPage() {
 
         {stage === "codes" && (
           <div className="space-y-4">
-            <p className="text-sm text-ink-400">
+            <p className="text-sm text-ink-600">
               Each of these works <strong className="text-ink-900">once</strong>, if you ever lose your phone.
               This is the only time they are shown — store them somewhere safe now.
             </p>
@@ -287,7 +287,7 @@ export default function LoginPage() {
         {/* Reachable without signing in, on purpose: Meta's App Review checks
             the privacy policy URL, and somebody who wants their data deleted
             has no account to log into. */}
-        <footer className="mt-8 flex justify-center gap-4 text-[11px] text-ink-400">
+        <footer className="mt-8 flex justify-center gap-4 text-[11px] text-ink-600">
           <a href="/legal/privacy" className="hover:text-ink-900">Privacy</a>
           <a href="/legal/terms" className="hover:text-ink-900">Terms</a>
           <a href="/legal/data-deletion" className="hover:text-ink-900">Delete my data</a>
