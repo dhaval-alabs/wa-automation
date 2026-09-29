@@ -2,6 +2,7 @@ import { db, serviceDb } from "./supabase";
 import { pageAll } from "./pagedselect";
 import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
+import { pgILikeContains } from "./pgfilter";
 import { DEFAULT_RANGE, bucketKey, bucketKeys, granularityFor, rangeLabel, rangeShort, rangeStart, type Granularity, type RangeKey } from "./analytics-range";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -188,7 +189,12 @@ export async function listContacts(opts: {
   let q = db().from("contacts").select("*", { count: "exact" }).order("created_at", { ascending: false });
   if (opts.tag) q = q.contains("tags", [opts.tag]);
   if (opts.source) q = q.eq("source", opts.source);
-  if (opts.search) q = q.or(`name.ilike.%${opts.search}%,phone.ilike.%${opts.search}%`);
+  // Quoted, not interpolated: a comma in the search box would otherwise end
+  // this disjunct and start one of the caller's choosing. See pgfilter.ts.
+  if (opts.search) {
+    const pat = pgILikeContains(opts.search);
+    q = q.or(`name.ilike.${pat},phone.ilike.${pat}`);
+  }
   if (opts.createdFrom) q = q.gte("created_at", opts.createdFrom);
   if (opts.createdTo) q = q.lte("created_at", opts.createdTo);
   for (const a of opts.attrs ?? []) {
