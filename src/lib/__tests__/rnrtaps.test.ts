@@ -1,0 +1,174 @@
+// What a tapped button means.
+//
+// Every message in the RNR journey ends in buttons, and the label is the only
+// routing key Meta gives us for a template quick-reply. That makes this file
+// the thing standing between "lead tapped Yes, call me now" and a counsellor's
+// phone — and makes a renamed label a silent outage.
+import { describe, it, expect } from "vitest";
+import {
+  RNR_TAPS, matchTap, normaliseTap, planForTap, CALLBACK_MINUTES,
+} from "@/lib/rnrtaps";
+
+describe("the button catalogue", () => {
+  it("has no duplicate labels — a duplicate means one routing is unreachable", () => {
+    const seen = RNR_TAPS.map(t => normaliseTap(t.label));
+    expect(new Set(seen).size).toBe(seen.length);
+  });
+
+  it("every label fits WhatsApp's 20-character button limit", () => {
+    // Meta truncates past 20, and a truncated label no longer matches what
+    // comes back — routing would break on approval, not on edit.
+    const tooLong = RNR_TAPS.filter(t => t.label.length > 20).map(t => `${t.label} (${t.label.length})`);
+    expect(tooLong).toEqual([]);
+  });
+
+  it("every spec carries an intent the planner handles", () => {
+    const known = new Set(["call_now", "call_slot", "chat", "explore", "register", "snooze", "close"]);
+    for (const t of RNR_TAPS) expect(known.has(t.intent)).toBe(true);
+  });
+
+  it("every call_slot names the slot, so the task says when", () => {
+    for (const t of RNR_TAPS.filter(t => t.intent === "call_slot")) {
+      expect(t.slot, `${t.label} has no slot`).toBeTruthy();
+    }
+  });
+
+  it("every snooze says for how long", () => {
+    for (const t of RNR_TAPS.filter(t => t.intent === "snooze")) {
+      expect(t.snoozeDays, `${t.label} has no snoozeDays`).toBeGreaterThan(0);
+    }
+  });
+
+  // The labels themselves are pinned. Changing one is a deliberate act that
+  // also means re-approving the template with Meta — this test is the place
+  // that makes that visible rather than discovering it four weeks in.
+  it("pins the labels the templates will be approved with", () => {
+    expect(RNR_TAPS.map(t => t.label)).toEqual([
+      "Yes, call me now", "Yes, call me later", "Just exploring",
+      "Call me this evening", "Call me tomorrow", "Chat on WhatsApp",
+      "Call me this weekend",
+      "Send course details", "Talk to a counsellor",
+      "Register me", "Not this time",
+      "How the refund works", "Call me",
+      "Book a centre visit", "Call me first",
+      "Share fees and EMI",
+      "Yes, call me", "Remind me in 2 weeks", "Close my enquiry",
+    ]);
+  });
+});
+
+describe("matchTap", () => {
+  it("matches the exact label", () => {
+    expect(matchTap("Yes, call me now")?.intent).toBe("call_now");
+  });
+
+  it("matches a lead who TYPED it instead of tapping", () => {
+    expect(matchTap("yes, call me now")?.intent).toBe("call_now");
+    expect(matchTap("  Close my enquiry  ")?.intent).toBe("close");
+  });
+
+  it("tolerates a trailing full stop and collapsed spacing", () => {
+    expect(matchTap("Chat on  WhatsApp.")?.intent).toBe("chat");
+  });
+
+  it("tolerates a curly apostrophe", () => {
+    expect(normaliseTap("Don’t")).toBe("don't");
+  });
+
+  it("does NOT substring-match — the opposite meaning must not route", () => {
+    // "Do not call me now" contains "call me now" and means the reverse.
+    expect(matchTap("Do not call me now")).toBeNull();
+    expect(matchTap("please dont close my enquiry")).toBeNull();
+  });
+
+  it("returns null for an ordinary question", () => {
+    expect(matchTap("what are the fees?")).toBeNull();
+  });
+
+  it("returns null for empty input", () => {
+    expect(matchTap("")).toBeNull();
+  });
+});
+
+describe("planForTap — every path stops the journey", () => {
+  it("a tap stops it", () => {
+    expect(planForTap("Yes, call me now").stopSequence).toBe(true);
+  });
+
+  it("a free-text reply stops it too", () => {
+    // The most engaged lead in the list is the one who typed a question.
+    // Routing only taps would be exactly the wrong way round.
+    const p = planForTap("what are the fees?");
+    expect(p.stopSequence).toBe(true);
+    expect(p.intent).toBe("reply");
+    expect(p.task?.dueInMinutes).toBe(CALLBACK_MINUTES);
+  });
+
+  it("every spec in the catalogue produces a plan with an activity line", () => {
+    for (const t of RNR_TAPS) {
+      const p = planForTap(t.label);
+      expect(p.activity, `${t.label} has no activity`).toBeTruthy();
+      expect(p.stopSequence).toBe(true);
+    }
+  });
+});
+
+describe("planForTap — opting out", () => {
+  it("'Close my enquiry' opts the lead out", () => {
+    const p = planForTap("Close my enquiry");
+    expect(p.optOut).toBe(true);
+    expect(p.task).toBeNull();   // nothing for a human to chase
+  });
+
+  it("it is the ONLY intent that opts out", () => {
+    const outs = RNR_TAPS.filter(t => planForTap(t.label).optOut).map(t => t.label);
+    expect(outs).toEqual(["Close my enquiry"]);
+  });
+
+  it("a snooze does NOT opt out — it is 'later', not 'never'", () => {
+    expect(planForTap("Remind me in 2 weeks").optOut).toBe(false);
+    expect(planForTap("Not this time").optOut).toBe(false);
+  });
+});
+
+describe("planForTap — urgency matches what the button promised", () => {
+  it("'call me now' is a 30-minute promise", () => {
+    expect(planForTap("Yes, call me now").task?.dueInMinutes).toBe(30);
+    expect(planForTap("Talk to a counsellor").task?.dueInMinutes).toBe(30);
+  });
+
+  it("a chosen slot is raised promptly, and the task says which slot", () => {
+    const p = planForTap("Call me this evening");
+    expect(p.task?.name).toContain("this evening");
+    expect(p.activity).toContain("this evening");
+  });
+
+  it("'just exploring' is a same-day task, not a 30-minute promise", () => {
+    // The brief never promised a call for this button, so the task must not
+    // imply one — an unkeepable promise is worse than a slower one.
+    expect(planForTap("Just exploring").task?.dueInMinutes).toBe(240);
+  });
+
+  it("a snooze is due in two weeks, not today", () => {
+    expect(planForTap("Remind me in 2 weeks").task?.dueInMinutes).toBe(14 * 24 * 60);
+  });
+
+  it("'chat on WhatsApp' asks for a reply in chat, not a call", () => {
+    const p = planForTap("Chat on WhatsApp");
+    expect(p.task?.name).toMatch(/WhatsApp/);
+    expect(p.task?.notes).toMatch(/not by phone/);
+  });
+});
+
+describe("planForTap — the lead's own words reach the counsellor", () => {
+  it("a free-text reply is quoted in the task", () => {
+    expect(planForTap("do you have EMI?").task?.notes).toContain("do you have EMI?");
+  });
+
+  it("a very long reply is truncated rather than dropped", () => {
+    const long = "x".repeat(500);
+    const p = planForTap(long);
+    expect(p.task!.notes.length).toBeLessThan(300);
+    expect(p.activity.length).toBeLessThan(300);
+  });
+});

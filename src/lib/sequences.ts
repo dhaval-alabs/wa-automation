@@ -264,6 +264,29 @@ export async function stopEnrollment(sequenceId: string, phone: string): Promise
     .eq("sequence_id", sequenceId).eq("phone", phone);
 }
 
+/**
+ * Stop every ACTIVE journey this person is on, whichever sequence it belongs
+ * to, and say how many there were.
+ *
+ * The drain loop's own reply check (stopOnReply) already stops a journey when
+ * it next comes due — but "next due" can be five days away, and in the
+ * meantime the portal believes the lead is still being nurtured. This is the
+ * immediate version, called the moment an inbound arrives, so a counsellor
+ * opening the lead sees a stopped journey rather than one that will stop
+ * eventually.
+ *
+ * Scoped to `active` so a replayed webhook cannot resurrect and re-stop a
+ * completed journey, and the returned count stays truthful on a retry: the
+ * second delivery reports 0, which is exactly what happened.
+ */
+export async function stopAllEnrollments(phone: string): Promise<number> {
+  const { data } = await db().from("wa_sequence_enrollments")
+    .update({ status: "stopped", updated_at: new Date().toISOString() })
+    .eq("phone", phone).eq("status", "active")
+    .select("id");
+  return data?.length ?? 0;
+}
+
 // Is this contact currently being driven by a drip? Used to suppress the welcome
 // + AI auto-reply while a sequence owns the conversation, so they don't collide
 // (the drip drives until it completes/stops, then the AI resumes).

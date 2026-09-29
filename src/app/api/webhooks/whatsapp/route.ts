@@ -4,6 +4,7 @@
 // backstop; this keeps the live reply landing in the first place.)
 export const maxDuration = 180;
 import { NextResponse, after } from "next/server";
+import { handleLeadResponse } from "@/lib/rnrhandoff";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import {
   updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
@@ -241,6 +242,30 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   }
   // Already opted out — ignore inbound entirely.
   if ((await optoutSet()).has(last10(from))) return;
+
+  // ── A lead who was being nurtured has answered ───────────────────────────
+  //
+  // Stops every active journey for this number, records what they said on the
+  // CRM timeline, and raises the task that actually reaches a counsellor —
+  // "Yes, call me now" becomes a 30-minute task, "Close my enquiry" becomes an
+  // opt-out, an ordinary typed question becomes a callback task like any tap.
+  //
+  // Placed AFTER the opt-out gates so a STOP is still handled as a STOP, and
+  // BEFORE the bot, flows and keyword routing, because a person who replied to
+  // a nurture is a person a human should have, not one the bot should answer
+  // over the top of.
+  //
+  // Awaited rather than fired and forgotten: Meta gives this handler a short
+  // budget, but the stop is the whole point and a floating promise in a
+  // serverless function is a promise that may never run.
+  //
+  // It never throws — every branch inside is caught — so a CRM outage cannot
+  // turn a delivered webhook into a redelivered one.
+  const handoff = await handleLeadResponse(from, text);
+  if (handoff.optedOut) {
+    await sendText(from, "Your enquiry is closed and you won't receive further messages. Reply START if you change your mind.", channel);
+    return;
+  }
 
   // Handle Hub attribution — a tracked link/QR embeds "[ref:CODE]" in the prefilled
   // first message. Capture which source (QR / ad / bio) started the chat, then strip
