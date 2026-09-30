@@ -130,6 +130,7 @@ export async function sendVerification(email: string, name: string): Promise<boo
   }
   const who = (name ?? "").trim().split(/\s+/)[0] || "there";
   const res = await sendMail({
+    kind: "verify",
     to: email,
     subject: "Confirm your email address",
     text: [

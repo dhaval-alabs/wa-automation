@@ -35,6 +35,11 @@ export interface Mail {
   /** Plain text is required; HTML is optional and never the only content. */
   text: string;
   html?: string;
+  /** What this message is for. Drives the owner console's filter; "other"
+   *  when unset, so an unlabelled send is still recorded rather than lost. */
+  kind?: "login_code" | "verify" | "onboarding" | "alert" | "campaign" | "other";
+  /** Which business it concerns, for attribution only. */
+  tenantId?: string | null;
 }
 
 export interface SendResult {
@@ -171,12 +176,29 @@ export function mailProblem(): string | null {
  * comes back as a value and the caller decides what the person sees.
  */
 export async function sendMail(mail: Mail): Promise<SendResult> {
+  // Recorded through a dynamic import so mail.ts keeps no static dependency
+  // on the database: it is reached from paths (and tests) that have none, and
+  // a logging table must never be the reason a verification email cannot be
+  // composed.
+  const log = async (p: { providerId?: string | null; error?: string | null; transport: string }) => {
+    try {
+      const { recordSend } = await import("./emaillog");
+      await recordSend({
+        to: (mail.to ?? "").trim(), subject: mail.subject,
+        kind: mail.kind ?? "other", tenantId: mail.tenantId ?? null,
+        transport: p.transport, providerId: p.providerId ?? null, error: p.error ?? null,
+      });
+    } catch { /* logging never fails a send */ }
+  };
+
   const t = transport();
   const to = (mail.to ?? "").trim();
   if (!to) return { ok: false, transport: t, error: "No recipient" };
 
   if (t === "none") {
-    return { ok: false, transport: t, error: mailProblem() ?? "Email is not configured." };
+    const error = mailProblem() ?? "Email is not configured.";
+    await log({ transport: t, error });
+    return { ok: false, transport: t, error };
   }
 
   // Refused here as well as in mailConfigured(), so "this deployment cannot
@@ -186,13 +208,16 @@ export async function sendMail(mail: Mail): Promise<SendResult> {
   // the one person who can never be the customer.
   if (sandboxSender()) {
     console.error(`[mail] refusing to send as ${fromAddress()} — the provider's testing sender reaches nobody but the account owner. Set MAIL_FROM to a verified domain.`);
-    return { ok: false, transport: t, error: mailProblem() ?? "The from-address cannot reach anyone but the account owner." };
+    const error = mailProblem() ?? "The from-address cannot reach anyone but the account owner.";
+    await log({ transport: t, error });
+    return { ok: false, transport: t, error };
   }
 
   if (t === "log") {
     // Deliberately the whole body: in development the console IS the inbox,
     // and a truncated verification link cannot be clicked.
     console.info(`[mail:log] to=${to}\nsubject=${mail.subject}\n${mail.text}`);
+    await log({ transport: t });
     return { ok: true, transport: t };
   }
 
@@ -216,12 +241,19 @@ export async function sendMail(mail: Mail): Promise<SendResult> {
       const body = await res.text().catch(() => "");
       // The recipient address is in the log line; the API key never is.
       console.error(`[mail] send to ${to} failed (${res.status}): ${body.slice(0, 300)}`);
-      return { ok: false, transport: t, error: `Provider returned ${res.status}` };
+      const error = `Provider returned ${res.status}`;
+      await log({ transport: t, error });
+      return { ok: false, transport: t, error };
     }
+    // The provider id is what every later webhook event joins on, so a send
+    // recorded without it can never be updated to Delivered.
+    const providerId = await res.json().then((d: { id?: string }) => d?.id ?? null).catch(() => null);
+    await log({ transport: t, providerId });
     return { ok: true, transport: t };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     console.error(`[mail] send to ${to} threw: ${error}`);
+    await log({ transport: t, error });
     return { ok: false, transport: t, error };
   }
 }

@@ -27,6 +27,11 @@ const CLAIMLESS_DIRS = ["webhooks", "widget", "cron"];
 const EXEMPT: Record<string, string> = {
   "widget/[siteKey]/loader.js/route.ts":
     "serves the widget JavaScript; reads the channel to embed the site key and writes nothing",
+  "webhooks/resend/route.ts":
+    "updates wa_email_log, a PLATFORM table with RLS on and no policy (like wa_login_attempts). " +
+    "There is no tenant to resolve: the event carries only a provider message id, and much of the " +
+    "mail it describes — login codes, verification — belongs to no tenant at all. A tenant-confined " +
+    "client would see zero rows here and silently apply nothing.",
 };
 
 function routesUnder(dir: string): string[] {
