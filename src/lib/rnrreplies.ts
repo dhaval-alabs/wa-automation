@@ -32,7 +32,7 @@
 // masterclass date — drop the missing clause rather than print a blank.
 
 import { matchTap, normaliseTap } from "./rnrtaps";
-import { DEFAULT_CALL_HOURS, type CallHours } from "./callbackslot";
+import { DEFAULT_CALL_HOURS, callNowAt, CALL_NOW_MINUTES, type CallHours } from "./callbackslot";
 
 /** Meta's limit for an interactive reply button. NOT the template limit. */
 export const INTERACTIVE_BUTTON_CHARS = 20;
@@ -72,8 +72,28 @@ const whoLower = (t: ReplyTokens): string => val(t.counsellor_name) || "a counse
 /** "Thanks, Rahul." or just "Thanks." — never "Thanks, ." */
 const thanks = (t: ReplyTokens): string => (val(t.first_name) ? `Thanks, ${val(t.first_name)}.` : "Thanks.");
 
-const inHours = (now: Date, hours: CallHours): boolean =>
-  now.getHours() >= hours.startHour && now.getHours() < hours.endHour;
+/**
+ * Will the call actually happen within the thirty minutes we are about to
+ * promise?
+ *
+ * This used to ask whether NOW was inside calling hours, which is a
+ * different question and gets the edges wrong in both directions. At 16:56
+ * the clock says "open", but now + 30 minutes is 17:26 — past close — so
+ * callbackslot defers the task to 11:00 tomorrow while the lead is told
+ * somebody is ringing within the half hour. At 09:00 the clock says
+ * "closed", yet the honest answer is "when we open at eleven", not "as soon
+ * as we open" tacked onto a promise of thirty minutes.
+ *
+ * So the reply is derived from the SAME moment the task is due. The two can
+ * then never disagree, which is the only property that matters here: an
+ * unkeepable promise is worse than a slower one.
+ */
+const callsWithinPromise = (now: Date, hours: CallHours): boolean => {
+  const due = callNowAt(now, hours);
+  // A minute of slack absorbs the clamp's second-rounding without letting a
+  // genuine deferral through.
+  return due.getTime() - now.getTime() <= (CALL_NOW_MINUTES + 1) * 60_000;
+};
 
 const hoursPhrase = (h: CallHours): string => `${hour12(h.startHour)} and ${hour12(h.endHour)}`;
 
@@ -104,8 +124,8 @@ export function replyForTap(
   switch (label) {
     case "yes, call me now":
       return {
-        text: inHours(now, hours)
-          ? `${thanks(tokens)} ${who(tokens)} will call you within 30 minutes.`
+        text: callsWithinPromise(now, hours)
+          ? `${thanks(tokens)} ${who(tokens)} will call you within ${CALL_NOW_MINUTES} minutes.`
           : `${thanks(tokens)} Our counsellors call between ${hoursPhrase(hours)}. ${who(tokens)} will call you as soon as we open.`,
         buttons: [],
       };
@@ -155,8 +175,13 @@ export function replyForTap(
 
     case "request a callback":
     case "yes, keep it open":
+      // Same thirty-minute promise as "call me now", so the same guard: at
+      // 16:56 the callback lands tomorrow morning and saying "within 30
+      // minutes" is a promise the task itself contradicts.
       return {
-        text: `${thanks(tokens)} A counsellor will call you within 30 minutes between ${hoursPhrase(hours)}.`,
+        text: callsWithinPromise(now, hours)
+          ? `${thanks(tokens)} A counsellor will call you within ${CALL_NOW_MINUTES} minutes.`
+          : `${thanks(tokens)} Our counsellors call between ${hoursPhrase(hours)}. A counsellor will call you as soon as we open.`,
         buttons: [],
       };
 

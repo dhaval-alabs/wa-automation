@@ -10,7 +10,7 @@ import {
   replyForTap, replyButtonProblems,
   INTERACTIVE_BUTTON_CHARS, MAX_INTERACTIVE_BUTTONS, HIDE_LATER_TODAY_AFTER,
 } from "@/lib/rnrreplies";
-import { RNR_TAPS } from "@/lib/rnrtaps";
+import { RNR_TAPS, planForTap } from "@/lib/rnrtaps";
 
 const T = { first_name: "Rahul", counsellor_name: "Neha", course: "Data Analytics" };
 // 1 October 2026, a Thursday. Noon is inside the 11–5 calling window.
@@ -71,10 +71,16 @@ describe("Meta's two button limits are different, and both are respected", () =>
   });
 });
 
-describe("'Yes, call me now' knows what time it is", () => {
+describe("'Yes, call me now' promises only what the task will deliver", () => {
+  // The reply and the CRM task are derived from the same moment. Asking
+  // "is it office hours right now" instead gets both edges wrong.
+  const dueAt = (now: Date) => new Date(planForTap("Yes, call me now", now).task!.dueAt);
+  const within30 = (now: Date) => dueAt(now).getTime() - now.getTime() <= 31 * 60_000;
+
   it("inside calling hours, promises thirty minutes", () => {
     expect(replyForTap("Yes, call me now", T, NOON).text)
       .toBe("Thanks, Rahul. Neha will call you within 30 minutes.");
+    expect(within30(NOON)).toBe(true);
   });
 
   it("outside them, promises the morning instead of a call at ten at night", () => {
@@ -86,6 +92,34 @@ describe("'Yes, call me now' knows what time it is", () => {
 
   it("before opening counts as outside", () => {
     expect(replyForTap("Yes, call me now", T, new Date(2026, 9, 1, 9, 0)).text).toContain("as soon as we open");
+  });
+
+  it("LATE in the window does too — the half hour would fall past closing", () => {
+    // 16:56 is inside 11–5, so the old check said "open" and promised
+    // thirty minutes, while callbackslot deferred the task to 11:00
+    // tomorrow. The lead was told one thing and the counsellor another.
+    const late = new Date(2026, 9, 1, 16, 56);
+    expect(within30(late)).toBe(false);
+    const r = replyForTap("Yes, call me now", T, late).text;
+    expect(r).toContain("as soon as we open");
+    expect(r).not.toContain("within 30 minutes");
+  });
+
+  it("the promise and the task agree at every hour of the day", () => {
+    for (let hh = 0; hh < 24; hh++) {
+      for (const mm of [0, 29, 45, 59]) {
+        const now = new Date(2026, 9, 1, hh, mm);
+        const promised = replyForTap("Yes, call me now", T, now).text.includes("within 30 minutes");
+        expect(promised, `${hh}:${String(mm).padStart(2, "0")}`).toBe(within30(now));
+      }
+    }
+  });
+
+  it("'Request a callback' makes the same promise, so it gets the same guard", () => {
+    const late = new Date(2026, 9, 1, 16, 56);
+    expect(replyForTap("Request a callback", T, NOON).text).toContain("within 30 minutes");
+    expect(replyForTap("Request a callback", T, late).text).toContain("as soon as we open");
+    expect(replyForTap("Yes, keep it open", T, late).text).toContain("as soon as we open");
   });
 });
 
