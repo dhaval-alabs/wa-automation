@@ -9,7 +9,7 @@
 //   R+15  centre visit    only Bangalore/NCR, never the online-only courses
 import { describe, it, expect } from "vitest";
 import {
-  matchesAudience, parseAudience, isEveryone, describeAudience,
+  matchesAudience, parseAudience, isEveryone, describeAudience, resolveStepAudiences,
   type AudienceRule,
 } from "@/lib/seqaudience";
 
@@ -169,5 +169,44 @@ describe("describeAudience — readable by the person who has to explain it", ()
     const d = describeAudience({ attrIn: { course: ["Data Science"] }, lacksTag: ["registered"] });
     expect(d).toContain("course is Data Science");
     expect(d).toContain("not tagged registered");
+  });
+});
+
+describe("resolveStepAudiences — a save must not widen a restricted step", () => {
+  const R = { lacksTag: ["masterclass-registered"] };
+  const C = { attrIn: { city: ["Noida"] } };
+
+  it("keeps the stored rule when the client did not mention audience", () => {
+    // A browser tab opened before 0103 shipped sends steps with no audience
+    // key at all. Dropping the rules would send R+5, R+10 and R+15 to every
+    // enrolled lead, silently, from the next drain onwards.
+    const out = resolveStepAudiences([{ delayMinutes: 0 }, { delayMinutes: 1 }], [R, C]);
+    expect(out).toEqual([R, C]);
+  });
+
+  it("an explicit null CLEARS the rule — that is a different answer", () => {
+    const out = resolveStepAudiences([{ delayMinutes: 0, audience: null }], [R]);
+    expect(out).toEqual([null]);
+  });
+
+  it("an explicit rule replaces the stored one", () => {
+    const out = resolveStepAudiences([{ delayMinutes: 0, audience: C }], [R]);
+    expect(out[0]?.attrIn?.city).toEqual(["Noida"]);
+  });
+
+  it("a step beyond what was stored gets no rule rather than throwing", () => {
+    expect(resolveStepAudiences([{}, {}, {}], [R])).toEqual([R, null, null]);
+  });
+
+  it("nothing stored and nothing sent is nothing", () => {
+    expect(resolveStepAudiences([{}, {}], [])).toEqual([null, null]);
+  });
+
+  it("undefined stored reads as no rule, not as a hole", () => {
+    expect(resolveStepAudiences([{}, {}], [undefined, R])).toEqual([null, R]);
+  });
+
+  it("garbage sent for audience becomes 'everyone', never an unmatchable rule", () => {
+    expect(resolveStepAudiences([{ audience: "nonsense" }], [R])).toEqual([null]);
   });
 });

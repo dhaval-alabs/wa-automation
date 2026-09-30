@@ -10141,10 +10141,149 @@ function BusinessProfileEditor({ channelId, name, onClose }: { channelId: string
 }
 
 // ── Sequences (drip) ──────────────────────────────────────────────────────────
-type StepDraft = { delayMinutes: number; action: { type: "text" | "template" | "media"; text?: string; templateName?: string; languageCode?: string; mediaKind?: "image" | "video" | "document" | "audio"; url?: string; caption?: string } };
-type SeqRow = { id: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string | null; channelId: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; steps: { delayMinutes: number; action: StepDraft["action"] }[] };
+type SeqAudience = { attrIn?: Record<string, string[]>; attrNotIn?: Record<string, string[]>; hasTag?: string[]; lacksTag?: string[] } | null;
+// `audience` is carried through the editor untouched. It is set by the RNR
+// seeder, there is no editor for it yet, and a save that dropped it would
+// widen a restricted step to the whole enrolment without saying so.
+type StepDraft = { delayMinutes: number; audience?: SeqAudience; action: { type: "text" | "template" | "media"; text?: string; templateName?: string; languageCode?: string; params?: string[]; mediaKind?: "image" | "video" | "document" | "audio"; url?: string; caption?: string } };
+type SeqRow = { id: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string | null; channelId: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; steps: { delayMinutes: number; audience?: SeqAudience; action: StepDraft["action"] }[] };
 type SeqDraft = { id?: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string; channelId: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; steps: StepDraft[] };
 const EMPTY_SEQ: SeqDraft = { name: "", platform: "whatsapp", triggerKind: "manual", triggerValue: "", channelId: null, active: true, team: null, aidaStage: null, steps: [{ delayMinutes: 0, action: { type: "text", text: "" } }] };
+
+/** One readable line for a step's audience rule. Mirrors seqaudience.ts. */
+function describeSeqAudience(rule: SeqAudience): string {
+  if (!rule) return "Everyone in this journey";
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(rule.attrIn ?? {})) parts.push(`${k} is ${v.join(" or ")}`);
+  for (const [k, v] of Object.entries(rule.attrNotIn ?? {})) parts.push(`${k} is not ${v.join(" or ")}`);
+  if (rule.hasTag?.length) parts.push(`tagged ${rule.hasTag.join(" and ")}`);
+  if (rule.lacksTag?.length) parts.push(`not tagged ${rule.lacksTag.join(" or ")}`);
+  return parts.join("; ") || "Everyone in this journey";
+}
+
+// Picking the template a sequence step sends.
+//
+// This was two free-text boxes. A template name is not something anybody
+// remembers correctly — it is lowercase, underscored, and has to match a
+// name on Meta exactly — and a typo fails at SEND time, four weeks into a
+// campaign, as one line in last_error that nobody is watching.
+//
+// Scoped to the number the sequence sends from, because templates are
+// WABA-scoped: the same name approved on a different account does not exist
+// here. Picking one fills the language too, so the two can never disagree.
+//
+// Free text is still reachable. A template approved minutes ago may not be
+// in Meta's list yet, and an editor that cannot express a real name is
+// worse than one that lets you get it wrong.
+type SeqTpl = { name: string; status: string; language: string; components?: { type: string; format?: string; text?: string }[] };
+const tplKey = (n: string, l: string) => `${n}\u0000${l}`;
+/** Highest {{n}} in the body — how many params the step must supply. */
+function tplVarCount(t: SeqTpl): number {
+  const body = t.components?.find(c => c.type === "BODY")?.text ?? "";
+  return Math.max(0, ...(body.match(/\{\{(\d+)\}\}/g) ?? []).map(m => parseInt(m.replace(/\D/g, ""), 10)));
+}
+
+function SeqTemplatePicker({ channelId, action, onChange }: {
+  channelId: string | null;
+  action: StepDraft["action"];
+  onChange: (patch: Partial<StepDraft["action"]>) => void;
+}) {
+  const [tpls, setTpls] = useState<SeqTpl[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [manual, setManual] = useState(false);
+
+  useEffect(() => {
+    // Reset first: while the new number's list is in flight the OLD list is
+    // still in state, so a name from the previous account would look valid
+    // for a moment — exactly when the warning matters most.
+    setLoaded(false);
+    fetch(`/api/admin/templates${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`)
+      .then(r => r.json()).then(d => { setTpls(d.templates ?? []); setLoaded(true); })
+      .catch(() => { setTpls([]); setLoaded(true); });
+  }, [channelId]);
+
+  const name = action.templateName ?? "";
+  const lang = action.languageCode ?? "";
+  const approved = tpls.filter(t => t.status === "APPROVED");
+  const chosen = approved.find(t => tplKey(t.name, t.language) === tplKey(name, lang));
+  const unknown = !!name && loaded && !chosen;
+  const varCount = chosen ? tplVarCount(chosen) : 0;
+  const params = action.params ?? [];
+
+  if (manual) {
+    return (
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 gap-2">
+          <input className={inp} placeholder="Template name" value={name} onChange={e => onChange({ templateName: e.target.value })} />
+          <input className={inp} placeholder="Language (e.g. en_US)" value={lang} onChange={e => onChange({ languageCode: e.target.value })} />
+        </div>
+        <button type="button" onClick={() => setManual(false)} className="text-[11px] font-bold text-brand-700 hover:text-brand-600">Choose from the approved list instead</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <select
+        className={`${inp} w-full`} aria-label="Template"
+        value={chosen ? tplKey(chosen.name, chosen.language) : ""}
+        onChange={e => {
+          const t = approved.find(x => tplKey(x.name, x.language) === e.target.value);
+          // Changing template throws the old params away — they belonged to
+          // a different body and would be filled into the wrong {{n}}.
+          onChange({ templateName: t?.name ?? "", languageCode: t?.language ?? "", params: [] });
+        }}
+      >
+        <option value="">{loaded ? "Choose a template…" : "Loading templates…"}</option>
+        {approved.map(t => (
+          <option key={tplKey(t.name, t.language)} value={tplKey(t.name, t.language)}>
+            {t.name} · {t.language}{tplVarCount(t) ? ` · ${tplVarCount(t)} variable${tplVarCount(t) === 1 ? "" : "s"}` : ""}
+          </option>
+        ))}
+      </select>
+
+      {!channelId && (
+        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-2.5 py-1.5">
+          Pick the number this sends from first — templates only exist on the account they were approved for.
+        </p>
+      )}
+      {channelId && loaded && !approved.length && (
+        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-2.5 py-1.5">
+          No approved templates on this number yet{tpls.length ? ` (${tpls.length} still pending or rejected)` : ""}.
+        </p>
+      )}
+      {unknown && (
+        <p className="text-[11px] text-red-800 bg-red-50 border border-red-200 rounded-control px-2.5 py-1.5">
+          <b>“{name}” is not approved on this number.</b> This step will fail at send time. Templates are tied to the account they were approved on.
+        </p>
+      )}
+
+      {/* Variables. A template with {{1}} sent without a param is rejected by
+          Meta with #132000 — and nothing in this editor used to ask for them. */}
+      {varCount > 0 && (
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-bold text-ink-500">What fills each blank</p>
+          {Array.from({ length: varCount }, (_, v) => (
+            <input
+              key={v} className={`${inp} w-full !py-1`} placeholder={`{{${v + 1}}}`}
+              aria-label={`Value for variable ${v + 1}`}
+              value={params[v] ?? ""}
+              onChange={e => {
+                const next = Array.from({ length: varCount }, (_, k) => params[k] ?? "");
+                next[v] = e.target.value;
+                onChange({ params: next });
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      <button type="button" onClick={() => setManual(true)} className="text-[11px] font-bold text-brand-700 hover:text-brand-600">
+        Type a name instead
+      </button>
+    </div>
+  );
+}
 
 // Format a step delay (minutes) as a human label for the preview timeline.
 function fmtDelay(min: number): string {
@@ -10635,7 +10774,7 @@ function SequencesTab() {
   useEffect(() => { load(); }, [load]);
 
   function editRow(s: SeqRow) {
-    setForm({ id: s.id, name: s.name, platform: s.platform, triggerKind: s.triggerKind, triggerValue: s.triggerValue ?? "", channelId: s.channelId, active: s.active, team: s.team ?? null, aidaStage: s.aidaStage ?? null, steps: s.steps.length ? s.steps.map(st => ({ delayMinutes: st.delayMinutes, action: st.action })) : EMPTY_SEQ.steps });
+    setForm({ id: s.id, name: s.name, platform: s.platform, triggerKind: s.triggerKind, triggerValue: s.triggerValue ?? "", channelId: s.channelId, active: s.active, team: s.team ?? null, aidaStage: s.aidaStage ?? null, steps: s.steps.length ? s.steps.map(st => ({ delayMinutes: st.delayMinutes, audience: st.audience ?? null, action: st.action })) : EMPTY_SEQ.steps });
     setMsg(null);
   }
 
@@ -10810,7 +10949,15 @@ function SequencesTab() {
                 {form.steps.length > 1 && <button onClick={() => setForm({ ...form, steps: form.steps.filter((_, j) => j !== i) })} className="p-1 text-ink-400 hover:text-red-600"><X className="w-3.5 h-3.5" /></button>}
               </div>
               {st.action.type === "text" && <textarea className={`${inp} w-full`} rows={2} placeholder="Message text (sends inside the 24h window)" value={st.action.text ?? ""} onChange={e => setStepAction(i, { text: e.target.value })} />}
-              {st.action.type === "template" && <div className="grid grid-cols-2 gap-2"><input className={inp} placeholder="Template name" value={st.action.templateName ?? ""} onChange={e => setStepAction(i, { templateName: e.target.value })} /><input className={inp} placeholder="Language (e.g. en_US)" value={st.action.languageCode ?? ""} onChange={e => setStepAction(i, { languageCode: e.target.value })} /></div>}
+              {st.action.type === "template" && <SeqTemplatePicker channelId={form.channelId} action={st.action} onChange={patch => setStepAction(i, patch)} />}
+              {/* Set by the RNR seeder; there is no editor for it yet. Shown
+                  so nobody wonders why a step reached fewer people than the
+                  enrolment count, and carried through the save untouched. */}
+              {st.audience && (
+                <p className="text-[11px] text-ink-600 bg-canvas border border-line rounded-control px-2.5 py-1.5">
+                  <b>Only some leads get this step.</b> {describeSeqAudience(st.audience)}
+                </p>
+              )}
               {st.action.type === "media" && <div className="grid grid-cols-2 gap-2"><select className={inp} value={st.action.mediaKind ?? "image"} onChange={e => setStepAction(i, { mediaKind: e.target.value as NonNullable<StepDraft["action"]["mediaKind"]> })}><option value="image">Image</option><option value="video">Video</option><option value="document">Document</option></select><input className={inp} placeholder="Media URL" value={st.action.url ?? ""} onChange={e => setStepAction(i, { url: e.target.value })} /></div>}
               {willBeSkipped && (
                 <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-2.5 py-1.5 leading-snug">

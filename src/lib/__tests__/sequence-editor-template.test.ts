@@ -1,0 +1,95 @@
+// Two things the sequence editor must keep doing, neither of which has a
+// runtime test because the portal is one large client component.
+//
+//   1. Offer templates as a LIST, scoped to the sending number. A typed
+//      template name fails at send time, weeks later, as one line in
+//      last_error that nobody is watching.
+//
+//   2. Carry each step's audience through a save. There is no editor for it
+//      yet, so a save that dropped it would widen the three restricted RNR
+//      steps to every enrolled lead — silently, and with an unverified
+//      salary claim in one of them.
+//
+// Read as text, the way the palette and tenant-coverage guards do, because
+// what is being protected is the wiring rather than a rendered result.
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "fs";
+import { join } from "path";
+
+const page = readFileSync(join(process.cwd(), "src/app/admin/page.tsx"), "utf8");
+const route = readFileSync(join(process.cwd(), "src/app/api/admin/sequences/route.ts"), "utf8");
+
+/**
+ * Just the picker's own source.
+ *
+ * Found by mutation testing: an assertion against the whole file passed
+ * while the picker was broken, because the identical line exists three
+ * times — the Broadcast and Canned tabs filter templates the same way. A
+ * guard that any other tab can satisfy guards nothing.
+ */
+const picker = (() => {
+  const start = page.indexOf("function SeqTemplatePicker");
+  expect(start, "SeqTemplatePicker is gone").toBeGreaterThan(-1);
+  const end = page.indexOf("\nfunction ", start + 1);
+  return page.slice(start, end === -1 ? undefined : end);
+})();
+
+describe("the template field is a picker, not a free-text box", () => {
+  it("the step editor renders the picker for a template step", () => {
+    expect(page).toContain("<SeqTemplatePicker");
+  });
+
+  it("the picker asks for templates on the sequence's own number", () => {
+    // Templates are WABA-scoped: the same name approved on another account
+    // does not exist here, and the send fails with a name-not-found error
+    // that says nothing about which account it looked in.
+    expect(picker).toMatch(/api\/admin\/templates\$\{channelId \? `\?channelId=\$\{encodeURIComponent\(channelId\)\}`/);
+  });
+
+  it("offers only APPROVED templates", () => {
+    expect(picker).toContain('tpls.filter(t => t.status === "APPROVED")');
+  });
+
+  it("the guard is scoped to the picker, not satisfied by another tab", () => {
+    // The file has three identical APPROVED filters. This pins that the
+    // slice above really is the picker and really is small.
+    expect(picker).toContain("SeqTemplatePicker");
+    expect(picker).not.toContain("function SequencesTab");
+    expect(picker.length).toBeLessThan(page.length / 10);
+  });
+
+  it("warns when the saved name is not approved on the selected number", () => {
+    expect(picker).toContain("is not approved on this number");
+  });
+
+  it("clears the params when the template changes", () => {
+    // The old values filled a different body's {{n}}. Carrying them over
+    // puts a course name where a date belongs.
+    expect(picker).toMatch(/onChange\(\{ templateName: t\?\.name \?\? "", languageCode: t\?\.language \?\? "", params: \[\] \}\)/);
+  });
+
+  it("still allows typing a name, for a template Meta has not listed yet", () => {
+    expect(picker).toContain("Type a name instead");
+  });
+});
+
+describe("a step's audience survives a save", () => {
+  it("the editor reads it off the row", () => {
+    expect(page).toMatch(/audience: st\.audience \?\? null/);
+  });
+
+  it("the save route resolves audiences rather than taking the body as given", () => {
+    expect(route).toContain("resolveStepAudiences");
+  });
+
+  it("the route reads the stored steps to preserve from", () => {
+    expect(route).toMatch(/getSequenceSteps\(body\.id\)/);
+  });
+
+  it("setSequenceSteps is never called with the raw body steps", () => {
+    // The regression this guards: `setSequenceSteps(id!, body.steps)` is a
+    // one-line change that compiles, passes every other test, and wipes
+    // every audience rule in the sequence.
+    expect(route).not.toMatch(/setSequenceSteps\(id!, body\.steps\)/);
+  });
+});

@@ -190,3 +190,32 @@ export function describeAudience(rule: AudienceRule | null | undefined): string 
   if (r.lacksTag?.length) parts.push(`not tagged ${r.lacksTag.join(" or ")}`);
   return parts.join("; ");
 }
+
+/**
+ * Work out each step's audience on a save, preserving what is already stored
+ * when the client did not mention it.
+ *
+ * setSequenceSteps deletes and re-inserts, so a step that arrives without an
+ * audience is a step that goes to EVERYONE from the next drain onwards. Any
+ * client that predates 0103 sends exactly that — a browser tab left open
+ * across the deploy is enough — and the three restricted RNR steps would
+ * quietly begin sending an unverified salary claim to the whole enrolment.
+ *
+ * An OMITTED key and an explicit null are therefore different answers:
+ * omitted means "I know nothing about this", null means "clear it". Only
+ * `in` can tell them apart, which is why this takes the raw step objects
+ * rather than a list of rules.
+ *
+ * Matched by index, because that is the only identity a step has — they are
+ * deleted and rewritten on every save. A reordered step keeps the audience
+ * of the position it now occupies, which is wrong but visible; losing the
+ * rule entirely would not be.
+ */
+export function resolveStepAudiences(
+  incoming: readonly Record<string, unknown>[],
+  prior: readonly (AudienceRule | null | undefined)[],
+): (AudienceRule | null)[] {
+  return incoming.map((step, i) =>
+    "audience" in step ? parseAudience(step.audience) : (prior[i] ?? null),
+  );
+}
