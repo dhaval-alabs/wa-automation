@@ -147,3 +147,45 @@ describe("a media step can be uploaded, not just linked", () => {
     expect(media).toMatch(/aria-label="Caption"/);
   });
 });
+
+describe("the preview shows the message, not the filename", () => {
+  const preview = sourceOf("SequencePreview");
+
+  it("loads the approved copy for the sequence's own number", () => {
+    // Templates are WABA-scoped, so without the channel this shows another
+    // account's copy — or none. Mentioning channelId in the URL is not
+    // enough: the effect has to RE-RUN when the number changes, or picking
+    // a different number leaves the previous account's templates on screen.
+    expect(preview).toContain("api/admin/templates");
+    expect(preview).toMatch(/\}, \[channelId\]\);/);
+  });
+
+  it("renders the body through previewParts rather than the template name", () => {
+    // Anchored on the exact branch: `&& parts &&` reached via a disabled
+    // condition would leave every one of these strings in the file while
+    // rendering the filename fallback for every step.
+    expect(preview).toContain("previewParts(tpl");
+    expect(preview).toContain('{a.type === "template" && parts && <>');
+    expect(preview).toContain('{a.type === "template" && !parts && <>');
+    expect(preview).toContain("parts.body");
+  });
+
+  it("renders the quick-reply buttons", () => {
+    // The buttons ARE the routing. An operator checking a drip step needs
+    // to see them, not a filename the lead never sees.
+    expect(preview).toContain("parts.buttons.map");
+  });
+
+  it("puts the timestamp above the button strip, as WhatsApp does", () => {
+    const body = preview.indexOf("parts.body");
+    const stampInBubble = preview.indexOf('10:30', body);
+    const buttons = preview.indexOf("parts.buttons.map");
+    expect(stampInBubble).toBeGreaterThan(-1);
+    expect(stampInBubble).toBeLessThan(buttons);
+  });
+
+  it("still says something useful when there is nothing to preview", () => {
+    expect(preview).toContain("no template chosen yet");
+    expect(preview).toContain("not approved on this number");
+  });
+});

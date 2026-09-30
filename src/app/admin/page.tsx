@@ -14,6 +14,7 @@ import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, type Team, type Role } from "@/lib/teams";
 import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
+import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
@@ -10290,7 +10291,7 @@ function SeqMediaPicker({ action, onChange }: {
 // Free text is still reachable. A template approved minutes ago may not be
 // in Meta's list yet, and an editor that cannot express a real name is
 // worse than one that lets you get it wrong.
-type SeqTpl = { name: string; status: string; language: string; components?: { type: string; format?: string; text?: string }[] };
+type SeqTpl = { name: string; status: string; language: string; components?: TemplateComponent[] };
 const tplKey = (n: string, l: string) => `${n}\u0000${l}`;
 /** Highest {{n}} in the body — how many params the step must supply. */
 function tplVarCount(t: SeqTpl): number {
@@ -10451,8 +10452,21 @@ function DelayPicker({ minutes, onChange }: { minutes: number; onChange: (m: num
 
 // Chat-style preview of a sequence — each step shown as the message the contact
 // receives, in WhatsApp or Instagram styling, with the wait before each step.
-function SequencePreview({ platform, steps }: { platform: "whatsapp" | "instagram"; steps: StepDraft[] }) {
+function SequencePreview({ platform, steps, channelId }: { platform: "whatsapp" | "instagram"; steps: StepDraft[]; channelId: string | null }) {
   const ig = platform === "instagram";
+  // One fetch for the whole panel. A template step shows the approved body
+  // and buttons rather than a filename — what the operator is checking is
+  // the message, and the filename is the one part the lead never sees.
+  const [tpls, setTpls] = useState<SeqTpl[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    setLoaded(false);
+    fetch(`/api/admin/templates${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`)
+      .then(r => r.json()).then(d => { setTpls(d.templates ?? []); setLoaded(true); })
+      .catch(() => { setTpls([]); setLoaded(true); });
+  }, [channelId]);
+  const find = (name?: string, lang?: string) =>
+    tpls.find(t => tplKey(t.name, t.language) === tplKey(name ?? "", lang ?? ""));
   const bubble = ig ? "bg-slate-100 text-slate-800 rounded-2xl rounded-bl-md" : "bg-white text-slate-800 rounded-lg rounded-tl-sm";
   return (
     <div className="xl:w-72 shrink-0">
@@ -10460,20 +10474,50 @@ function SequencePreview({ platform, steps }: { platform: "whatsapp" | "instagra
       <div className={`rounded-control p-3 space-y-3 ${ig ? "bg-white border border-line" : "bg-[#e5ddd5]"}`}>
         {steps.map((st, i) => {
           const a = st.action;
+          // Hoisted so the timestamp can sit ABOVE the button strip, which is
+          // where WhatsApp puts it — buttons are a footer attached to the
+          // bubble, not part of the message.
+          const tpl = a.type === "template" ? find(a.templateName, a.languageCode) : undefined;
+          const parts = tpl ? previewParts(tpl, a.params ?? []) : null;
           return (
             <div key={i} className="space-y-1.5">
               <p className="text-center"><span className="text-[10px] text-slate-500 bg-black/[0.06] rounded-full px-2 py-0.5">⏱ {fmtDelay(st.delayMinutes)}</span></p>
               <div className="flex">
                 <div className={`max-w-[85%] px-3 py-2 text-[13px] shadow-sm ${bubble}`}>
                   {a.type === "text" && <p className="whitespace-pre-wrap break-words">{a.text?.trim() || "Empty message…"}</p>}
-                  {a.type === "template" && <><p className="font-semibold break-words">📄 {a.templateName?.trim() || "template"}</p><p className="text-[11px] text-slate-400 mt-0.5">approved template message</p></>}
+                  {a.type === "template" && !parts && <>
+                    <p className="font-semibold break-words">📄 {a.templateName?.trim() || "template"}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {!a.templateName?.trim() ? "no template chosen yet"
+                        : !loaded ? "loading the approved copy…"
+                        : "not approved on this number — nothing to preview"}
+                    </p>
+                  </>}
+                  {a.type === "template" && parts && <>
+                    {parts.headerMedia && (
+                      <div className="w-full h-20 bg-slate-200 rounded-md flex items-center justify-center text-slate-400 mb-1">
+                        {parts.headerMedia === "VIDEO" ? <Video className="w-5 h-5" /> : parts.headerMedia === "DOCUMENT" ? <FileText className="w-5 h-5" /> : <ImageIcon className="w-5 h-5" />}
+                      </div>
+                    )}
+                    {parts.headerText && <p className="font-bold break-words mb-1">{parts.headerText}</p>}
+                    <p className="whitespace-pre-wrap break-words">{parts.body}</p>
+                    {parts.footer && <p className="text-[11px] text-slate-400 mt-1 break-words">{parts.footer}</p>}
+                    {parts.buttons.length > 0 && <>
+                      <p className="text-[9px] text-slate-400 text-right mt-0.5">10:30</p>
+                      <div className="-mx-3 -mb-2 border-t border-slate-200 divide-y divide-slate-200">
+                        {parts.buttons.map((b, bi) => (
+                          <p key={bi} className="text-center text-[12px] font-medium text-[#00a5f4] py-1.5 px-2 break-words">{b}</p>
+                        ))}
+                      </div>
+                    </>}
+                  </>}
                   {a.type === "media" && <>
                     {a.mediaKind === "image" && a.url
                       ? <ImgFallback url={a.url} imgClass="w-40 h-24 object-cover rounded-md" boxClass="w-40 h-24 bg-slate-200 rounded-md flex items-center justify-center text-slate-400" icon={<ImageIcon className="w-6 h-6" />} />
                       : <div className="w-40 h-24 bg-slate-200 rounded-md flex items-center justify-center text-slate-400">{a.mediaKind === "video" ? <Video className="w-6 h-6" /> : a.mediaKind === "document" ? <FileText className="w-6 h-6" /> : <ImageIcon className="w-6 h-6" />}</div>}
                     {a.caption?.trim() && <p className="break-words mt-1">{a.caption}</p>}
                   </>}
-                  <p className="text-[9px] text-slate-400 text-right mt-0.5">10:30</p>
+                  {!parts?.buttons.length && <p className="text-[9px] text-slate-400 text-right mt-0.5">10:30</p>}
                 </div>
               </div>
             </div>
@@ -11091,7 +11135,7 @@ function SequencesTab() {
             {msg && <span className="text-xs text-red-500">{msg}</span>}
           </div>
           </div>
-          <SequencePreview platform={form.platform} steps={form.steps} />
+          <SequencePreview platform={form.platform} steps={form.steps} channelId={form.channelId} />
         </div>
       )}
 
