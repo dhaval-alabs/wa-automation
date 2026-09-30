@@ -55,6 +55,37 @@ export function nextWindowOpening(w: SendWindow, at: Date): Date {
   return out;
 }
 
+/**
+ * Tomorrow's opening, whether or not we are inside the window right now.
+ *
+ * nextWindowOpening answers "when may this step go out", which is today's
+ * opening if it has not happened yet. The daily cap needs a different
+ * question — "when is this lead allowed to hear from us again" — and the
+ * answer to that is never today, however early it is. With no window
+ * configured the day still turns over, so it falls back to midnight.
+ */
+export function nextDayOpening(w: SendWindow, at: Date): Date {
+  const out = new Date(at);
+  out.setDate(out.getDate() + 1);
+  out.setHours(hasWindow(w) ? (w.startHour as number) : 0, 0, 0, 0);
+  return out;
+}
+
+/**
+ * The local calendar day containing `at`, as a half-open [from, to) range.
+ *
+ * Local rather than UTC because every other time rule here is local: a send
+ * window of 10–20 is 10 AM where the business is, and a cap of "one a day"
+ * that reset at 05:30 IST would let two messages land in one working morning.
+ */
+export function localDayBounds(at: Date): { from: Date; to: Date } {
+  const from = new Date(at);
+  from.setHours(0, 0, 0, 0);
+  const to = new Date(from);
+  to.setDate(to.getDate() + 1);
+  return { from, to };
+}
+
 /** What drainSequences knows about the conversation when it checks the rule. */
 export interface ReplyState {
   lastInboundAt: string | null;

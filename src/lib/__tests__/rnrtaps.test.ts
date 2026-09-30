@@ -6,8 +6,13 @@
 // phone — and makes a renamed label a silent outage.
 import { describe, it, expect } from "vitest";
 import {
-  RNR_TAPS, matchTap, normaliseTap, planForTap, CALLBACK_MINUTES,
+  RNR_TAPS, matchTap, normaliseTap, planForTap, CALLBACK_MINUTES, CALL_NOW_MINUTES,
 } from "@/lib/rnrtaps";
+
+/** Minutes between now and the task's due moment — what the old API returned. */
+const mins = (p: { task: { dueAt: string } | null }, now: Date): number =>
+  Math.round((new Date(p.task!.dueAt).getTime() - now.getTime()) / 60_000);
+
 
 describe("the button catalogue", () => {
   it("has no duplicate labels — a duplicate means one routing is unreachable", () => {
@@ -98,10 +103,12 @@ describe("planForTap — every path stops the journey", () => {
   it("a free-text reply stops it too", () => {
     // The most engaged lead in the list is the one who typed a question.
     // Routing only taps would be exactly the wrong way round.
-    const p = planForTap("what are the fees?");
+    // Fixed to a moment inside calling hours, so the clamp cannot move it.
+    const now = new Date(2026, 9, 1, 14, 0, 0);
+    const p = planForTap("what are the fees?", now);
     expect(p.stopSequence).toBe(true);
     expect(p.intent).toBe("reply");
-    expect(p.task?.dueInMinutes).toBe(CALLBACK_MINUTES);
+    expect(mins(p, now)).toBe(CALLBACK_MINUTES);
   });
 
   it("every spec in the catalogue produces a plan with an activity line", () => {
@@ -132,25 +139,32 @@ describe("planForTap — opting out", () => {
 });
 
 describe("planForTap — urgency matches what the button promised", () => {
-  it("'call me now' is a 30-minute promise", () => {
-    expect(planForTap("Yes, call me now").task?.dueInMinutes).toBe(30);
-    expect(planForTap("Talk to a counsellor").task?.dueInMinutes).toBe(30);
+  // 1 October 2026 is a Thursday. 11:00 is inside calling hours, so nothing
+  // below is moved by the clamp unless the slot itself asks for it.
+  const NOON = new Date(2026, 9, 1, 11, 0, 0);
+
+  it("'call me now' is the 15-minute promise the brief makes", () => {
+    expect(mins(planForTap("Yes, call me now", NOON), NOON)).toBe(CALL_NOW_MINUTES);
+    expect(mins(planForTap("Talk to a counsellor", NOON), NOON)).toBe(CALL_NOW_MINUTES);
   });
 
   it("a chosen slot is raised promptly, and the task says which slot", () => {
-    const p = planForTap("Call me this evening");
+    const p = planForTap("Call me this evening", NOON);
     expect(p.task?.name).toContain("this evening");
     expect(p.activity).toContain("this evening");
   });
 
-  it("'just exploring' is a same-day task, not a 30-minute promise", () => {
+  it("'just exploring' is a same-day task, not a 15-minute promise", () => {
     // The brief never promised a call for this button, so the task must not
     // imply one — an unkeepable promise is worse than a slower one.
-    expect(planForTap("Just exploring").task?.dueInMinutes).toBe(240);
+    expect(mins(planForTap("Just exploring", NOON), NOON)).toBe(240);
   });
 
   it("a snooze is due in two weeks, not today", () => {
-    expect(planForTap("Remind me in 2 weeks").task?.dueInMinutes).toBe(14 * 24 * 60);
+    const p = planForTap("Remind me in 2 weeks", NOON);
+    const due = new Date(p.task!.dueAt);
+    expect(due.getDate()).toBe(15);        // 1 Oct + 14 days
+    expect(due.getMonth()).toBe(9);
   });
 
   it("'chat on WhatsApp' asks for a reply in chat, not a call", () => {

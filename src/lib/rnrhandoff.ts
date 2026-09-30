@@ -23,9 +23,6 @@ import { stopAllEnrollments } from "./sequences";
 import { addOptout } from "./store";
 import { ensureLead, createLeadTask, pushWaActivity, setLeadField } from "./leadsquared";
 
-const isoIn = (minutes: number): string =>
-  new Date(Date.now() + minutes * 60_000).toISOString();
-
 export interface HandoffResult {
   plan: TapPlan;
   stopped: number;
@@ -111,7 +108,7 @@ export async function handleLeadResponse(phone: string, text: string): Promise<H
           taskCreated = await createLeadTask(leadId, {
             name: plan.task.name,
             notes: plan.task.notes,
-            dueDate: isoIn(plan.task.dueInMinutes),
+            dueDate: plan.task.dueAt,
           });
         }
       }

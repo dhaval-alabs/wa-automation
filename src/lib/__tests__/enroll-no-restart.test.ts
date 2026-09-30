@@ -22,15 +22,23 @@ let upserted = 0;
 const STEPS = [{ id: "st1", step_index: 0, delay_minutes: 0, action: { type: "text", text: "hi" } }];
 
 function chain(table: string) {
+  // `.neq` is only used by the "is this lead on another journey" guard, so it
+  // doubles as the discriminator between the two enrolment reads — the rows
+  // for one are not the rows for the other.
+  let otherJourneys = false;
   const rows = () => {
     if (table === "wa_sequence_steps") return STEPS;
-    if (table === "wa_sequence_enrollments") return priorStatus ? [{ status: priorStatus }] : [];
+    if (table === "wa_sequence_enrollments") {
+      if (otherJourneys) return [];                      // not on anything else
+      return priorStatus ? [{ status: priorStatus }] : [];
+    }
     return [];
   };
   const result = () => ({ data: rows(), error: null, count: rows().length });
   const o: Record<string, unknown> = {
     select: () => o,
     eq: () => o,
+    neq: () => { otherJourneys = true; return o; },
     order: () => o,
     limit: () => o,
     upsert: async () => { upserted++; return { data: null, error: null }; },

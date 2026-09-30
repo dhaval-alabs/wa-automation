@@ -9,10 +9,17 @@
 
 import { db } from "./supabase";
 import { getChannel } from "./channels";
-import { sendText, sendTemplateSingle, sendMedia } from "./whatsapp";
+import { sendText, sendTemplateSingle, sendMedia, WA_NOT_ON_WHATSAPP } from "./whatsapp";
 import { sendIgMessage, within24hWindow } from "./instagram";
-import { withinSendWindow, nextWindowOpening, shouldStopForReply, hasWindow } from "./seqwindow";
-import { getConversationByPhone } from "./store";
+import {
+  withinSendWindow, nextWindowOpening, shouldStopForReply, hasWindow,
+  nextDayOpening, localDayBounds,
+} from "./seqwindow";
+import {
+  getConversationByPhone, getOrCreateConversation, getContactByPhoneLoose,
+  countAutomatedSends, markNumberNotOnWhatsApp, appendConvMessage,
+} from "./store";
+import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
 import { pushWaActivity } from "./leadsquared";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
 
@@ -26,7 +33,13 @@ export interface SequenceStepAction {
   templateName?: string; languageCode?: string; params?: string[];
   mediaKind?: "image" | "video" | "document" | "audio"; url?: string; caption?: string;
 }
-export interface SequenceStep { id: string; stepIndex: number; delayMinutes: number; action: SequenceStepAction }
+export interface SequenceStep {
+  id: string; stepIndex: number; delayMinutes: number; action: SequenceStepAction;
+  // 0103. Who this step is for. Null = everyone, which is every step that
+  // existed before. A lead who does not match is SKIPPED and the journey
+  // advances — see seqaudience.ts for why a miss is not a stop.
+  audience: AudienceRule | null;
+}
 export interface Sequence {
   id: string; name: string; channelId: string | null;
   platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind;
@@ -44,6 +57,12 @@ export interface Sequence {
   // hour, which is how every sequence behaved before 0101.
   sendStartHour: number | null;
   sendEndHour: number | null;
+  // 0103. Refuse to enrol a lead who wrote to us in the last N days — the
+  // brief's "tapped A or B but still RNR → skip". Null = off.
+  skipIfRecentReplyDays: number | null;
+  // 0103. Most automated messages this lead may get in one local day, counted
+  // across every journey. Over the cap is DEFERRED, never dropped. Null = off.
+  maxPerDay: number | null;
 }
 
 function mapSeq(r: Record<string, unknown>): Sequence {
@@ -63,6 +82,10 @@ function mapSeq(r: Record<string, unknown>): Sequence {
     stopOnReply: (r.stop_on_reply as boolean | undefined) !== false,
     sendStartHour: typeof r.send_start_hour === "number" ? r.send_start_hour : null,
     sendEndHour: typeof r.send_end_hour === "number" ? r.send_end_hour : null,
+    // Absent columns (0103 not applied) read as off, so nothing starts
+    // refusing enrolments or deferring steps because a deploy arrived first.
+    skipIfRecentReplyDays: typeof r.skip_if_recent_reply_days === "number" ? r.skip_if_recent_reply_days : null,
+    maxPerDay: typeof r.max_per_day === "number" ? r.max_per_day : null,
   };
 }
 
@@ -85,7 +108,7 @@ export async function getSequence(id: string): Promise<Sequence | null> {
 const missingColumn = (e: { code?: string } | null | undefined): boolean =>
   e?.code === "42703" || e?.code === "PGRST204";
 
-export async function createSequence(p: { name: string; channelId?: string | null; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; team?: Lane | null; aidaStage?: AidaStage | null; stopOnReply?: boolean; sendStartHour?: number | null; sendEndHour?: number | null }): Promise<Sequence> {
+export async function createSequence(p: { name: string; channelId?: string | null; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; team?: Lane | null; aidaStage?: AidaStage | null; stopOnReply?: boolean; sendStartHour?: number | null; sendEndHour?: number | null; skipIfRecentReplyDays?: number | null; maxPerDay?: number | null }): Promise<Sequence> {
   const base = {
     name: p.name.trim(), channel_id: p.channelId ?? null, platform: p.platform ?? "whatsapp",
     trigger_kind: p.triggerKind ?? "manual", trigger_value: p.triggerValue ?? null,
@@ -98,10 +121,19 @@ export async function createSequence(p: { name: string; channelId?: string | nul
     send_end_hour: p.sendEndHour ?? null,
   };
 
+  const withLimits = {
+    ...withRules,
+    skip_if_recent_reply_days: p.skipIfRecentReplyDays ?? null,
+    max_per_day: p.maxPerDay ?? null,
+  };
+
   // Newest columns first, then shed them one migration at a time. 0101 can
   // land before 0100 is applied, so the rungs are independent rather than
   // nested assumptions about which migration ran.
-  let { data, error } = await db().from("wa_sequences").insert(withRules).select().single();
+  let { data, error } = await db().from("wa_sequences").insert(withLimits).select().single();
+  if (missingColumn(error)) {
+    ({ data, error } = await db().from("wa_sequences").insert(withRules).select().single());
+  }
   if (missingColumn(error)) {
     ({ data, error } = await db().from("wa_sequences").insert(withLanes).select().single());
   }
@@ -114,7 +146,7 @@ export async function createSequence(p: { name: string; channelId?: string | nul
   return mapSeq(data as Record<string, unknown>);
 }
 
-export async function updateSequence(id: string, p: Partial<{ name: string; channelId: string | null; platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind; triggerValue: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; stopOnReply: boolean; sendStartHour: number | null; sendEndHour: number | null }>): Promise<void> {
+export async function updateSequence(id: string, p: Partial<{ name: string; channelId: string | null; platform: "whatsapp" | "instagram"; triggerKind: SequenceTriggerKind; triggerValue: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; stopOnReply: boolean; sendStartHour: number | null; sendEndHour: number | null; skipIfRecentReplyDays: number | null; maxPerDay: number | null }>): Promise<void> {
   const row: Record<string, unknown> = {};
   if (p.name !== undefined) row.name = p.name.trim();
   if (p.channelId !== undefined) row.channel_id = p.channelId;
@@ -127,6 +159,8 @@ export async function updateSequence(id: string, p: Partial<{ name: string; chan
   if (p.stopOnReply !== undefined) row.stop_on_reply = p.stopOnReply;
   if (p.sendStartHour !== undefined) row.send_start_hour = p.sendStartHour;
   if (p.sendEndHour !== undefined) row.send_end_hour = p.sendEndHour;
+  if (p.skipIfRecentReplyDays !== undefined) row.skip_if_recent_reply_days = p.skipIfRecentReplyDays;
+  if (p.maxPerDay !== undefined) row.max_per_day = p.maxPerDay;
   if (!Object.keys(row).length) return;
   let { error } = await db().from("wa_sequences").update(row).eq("id", id);
   if (missingColumn(error)) {
@@ -136,9 +170,15 @@ export async function updateSequence(id: string, p: Partial<{ name: string; chan
     // something. Retrying an identical payload fails identically, and an edit
     // that carried only a lane would otherwise pay for the same rejected write
     // twice before reaching the rung that helps.
-    const { stop_on_reply: _s, send_start_hour: _ss, send_end_hour: _se, ...r1 } = row;
+    const { skip_if_recent_reply_days: _k, max_per_day: _m, ...r0 } = row;
+    if (!Object.keys(r0).length) return;                  // nothing left to save
+    if (Object.keys(r0).length < Object.keys(row).length) {
+      ({ error } = await db().from("wa_sequences").update(r0).eq("id", id));
+    }
+    if (missingColumn(error)) {
+    const { stop_on_reply: _s, send_start_hour: _ss, send_end_hour: _se, ...r1 } = r0;
     if (!Object.keys(r1).length) return;                  // nothing left to save
-    if (Object.keys(r1).length < Object.keys(row).length) {
+    if (Object.keys(r1).length < Object.keys(r0).length) {
       ({ error } = await db().from("wa_sequences").update(r1).eq("id", id));
     }
     if (missingColumn(error)) {
@@ -149,6 +189,7 @@ export async function updateSequence(id: string, p: Partial<{ name: string; chan
         ({ error } = await db().from("wa_sequences").update(rest).eq("id", id));
       }
     }
+    }
   }
   if (error) throw error;
 }
@@ -157,11 +198,24 @@ export async function deleteSequence(id: string): Promise<void> {
   await db().from("wa_sequences").delete().eq("id", id);   // steps + enrollments cascade
 }
 
-export async function setSequenceSteps(sequenceId: string, steps: { delayMinutes: number; action: SequenceStepAction }[]): Promise<void> {
+export async function setSequenceSteps(sequenceId: string, steps: { delayMinutes: number; action: SequenceStepAction; audience?: AudienceRule | null }[]): Promise<void> {
   await db().from("wa_sequence_steps").delete().eq("sequence_id", sequenceId);
   if (!steps.length) return;
-  const rows = steps.map((s, i) => ({ sequence_id: sequenceId, step_index: i, delay_minutes: Math.max(0, Math.round(s.delayMinutes)), action: s.action }));
-  const { error } = await db().from("wa_sequence_steps").insert(rows);
+  const base = steps.map((s, i) => ({ sequence_id: sequenceId, step_index: i, delay_minutes: Math.max(0, Math.round(s.delayMinutes)), action: s.action }));
+  const rows = base.map((r, i) => ({ ...r, audience: steps[i].audience ?? null }));
+  let { error } = await db().from("wa_sequence_steps").insert(rows);
+  // 0103 not applied yet. Losing the audience rule would send a step to
+  // EVERYONE, so the steps are still saved (an editor that cannot save is
+  // worse) but the caller is told, loudly, rather than silently widened.
+  if (missingColumn(error)) {
+    ({ error } = await db().from("wa_sequence_steps").insert(base));
+    if (!error && steps.some(s => s.audience)) {
+      console.error(JSON.stringify({
+        tag: "sequence_audience_dropped", sequenceId,
+        detail: "0103 is not applied — per-step audience rules were NOT saved and these steps will go to everyone.",
+      }));
+    }
+  }
   if (error) throw error;
 }
 
@@ -170,6 +224,7 @@ export async function getSequenceSteps(sequenceId: string): Promise<SequenceStep
   return (data ?? []).map(r => ({
     id: r.id as string, stepIndex: r.step_index as number, delayMinutes: (r.delay_minutes as number) ?? 0,
     action: (r.action as SequenceStepAction) ?? { type: "text" },
+    audience: parseAudience(r.audience),
   }));
 }
 
@@ -216,7 +271,15 @@ export interface EnrolResult { enrolled: boolean; reason?: string }
  */
 export async function enroll(
   sequenceId: string,
-  p: { phone: string; platform?: "whatsapp" | "instagram"; conversationId?: string | null; restart?: boolean },
+  p: {
+    phone: string; platform?: "whatsapp" | "instagram"; conversationId?: string | null;
+    restart?: boolean;
+    /**
+     * Allow this journey to run alongside another. Off by default — see the
+     * guard below.
+     */
+    allowConcurrent?: boolean;
+  },
 ): Promise<EnrolResult> {
   const steps = await getSequenceSteps(sequenceId);
   if (!steps.length) return { enrolled: false, reason: "the sequence has no steps" };
@@ -251,10 +314,61 @@ export async function enroll(
   }
 
   const seq = await getSequence(sequenceId);
+
+  // ── One journey at a time ───────────────────────────────────────────────
+  //
+  // "One active sequence per lead" is in the RNR checklist, but it is not an
+  // RNR rule: two automated journeys talking to the same person at once is
+  // never what anybody meant, and the lead cannot tell that the conflicting
+  // messages came from different campaigns.
+  //
+  // Enforced HERE rather than at each of the eleven call sites, for the same
+  // reason the lane guard is — a rule applied per caller is a rule the
+  // twelfth caller does not have. drainInactiveLeads already checked this
+  // itself; that check is now redundant rather than wrong, and harmless.
+  //
+  // `allowConcurrent` exists for a genuinely parallel series (an order-status
+  // journey running under a nurture), but nothing sets it today.
+  if (!p.allowConcurrent) {
+    const { data: others } = await db().from("wa_sequence_enrollments")
+      .select("sequence_id").eq("phone", p.phone).eq("status", "active")
+      .neq("sequence_id", sequenceId).limit(1);
+    const other = (others ?? [])[0] as { sequence_id?: string } | undefined;
+    if (other) {
+      const name = (await getSequence(other.sequence_id ?? ""))?.name ?? "another journey";
+      return { enrolled: false, reason: `this lead is already on "${name}" — one journey at a time` };
+    }
+  }
+
   if (seq?.team) {
     const lane = await leadLane(p.phone);
     if (!laneAllows(seq.team, lane)) {
       return { enrolled: false, reason: `"${seq.name}" is a ${seq.team} journey and this lead is in the ${lane} lane` };
+    }
+  }
+
+  // ── Do not start a nurture with somebody mid-conversation ───────────────
+  //
+  // The brief: "Tapped A or B but still RNR → skip the sequence. Counsellor
+  // chats instead." A lead who answered the counsellor's own message on day 1
+  // or 2 is not silent — they are not answering the PHONE, which is a
+  // different problem and not one four weeks of nurture solves.
+  //
+  // stop_on_reply cannot catch this: it compares an inbound against the
+  // enrolment's own updated_at, so a reply that happened BEFORE the journey
+  // began is invisible to it. This is the same rule, looking backwards.
+  //
+  // Days rather than a boolean because "has this lead ever written to us" is
+  // the wrong question — an enquiry four months ago is not a conversation.
+  if (seq?.skipIfRecentReplyDays) {
+    const conv = await getConversationByPhone(p.phone).catch(() => null);
+    const li = conv?.lastInboundAt ? Date.parse(conv.lastInboundAt) : NaN;
+    const cutoff = Date.now() - seq.skipIfRecentReplyDays * 24 * 60 * 60_000;
+    if (Number.isFinite(li) && li >= cutoff) {
+      return {
+        enrolled: false,
+        reason: `this lead wrote to us within the last ${seq.skipIfRecentReplyDays} day${seq.skipIfRecentReplyDays === 1 ? "" : "s"} — a counsellor should reply, not a drip`,
+      };
     }
   }
 
@@ -368,6 +482,40 @@ export async function listRecentEnrollments(limit = 100): Promise<EnrollmentRow[
 }
 
 // ── Execution ─────────────────────────────────────────────────────────────────
+/**
+ * Put the drip message in Live Chat, where the counsellor will look.
+ *
+ * Until now a sequence pushed its sends to the LeadSquared timeline and
+ * nowhere else, so a counsellor opening the conversation saw the lead's reply
+ * with nothing above it — no sign of what they were replying TO. Four weeks
+ * of nurture were invisible in the only screen a counsellor actually uses.
+ *
+ * Best-effort: a logging failure must never turn a delivered message into a
+ * retried one.
+ */
+async function logDripSend(
+  enr: Record<string, unknown>, seq: Sequence, body: string, metaId: string | undefined,
+): Promise<void> {
+  try {
+    const convId = (enr.conversation_id as string | null)
+      ?? (await getOrCreateConversation(enr.phone as string, undefined, seq.channelId ?? null)).id;
+    if (!convId) return;
+    await appendConvMessage({
+      conversationId: convId, role: "assistant", body, metaId: metaId ?? null,
+      source: "bot", channelId: seq.channelId ?? null,
+    });
+  } catch (e) {
+    console.error(JSON.stringify({ tag: "sequence_log_failed", seq: seq.id, error: String(e) }));
+  }
+}
+
+/** One line describing a step, for the chat log and the CRM timeline. */
+function describeStep(a: SequenceStepAction | undefined): string {
+  if (a?.type === "template" && a.templateName) return `template "${a.templateName}"`;
+  if (a?.type === "media") return `media ${a.caption ?? a.url ?? ""}`.trim();
+  return (a?.text ?? "").slice(0, 300) || "step";
+}
+
 async function executeStep(seq: Sequence, enr: Record<string, unknown>, step: SequenceStep): Promise<{ ok: boolean; error?: string }> {
   const channel = seq.channelId ? (await getChannel(seq.channelId)) ?? undefined : undefined;
   const phone = enr.phone as string;
@@ -387,15 +535,41 @@ async function executeStep(seq: Sequence, enr: Record<string, unknown>, step: Se
   // time-delayed and routinely fire after it closes (the inactivity 24h nudge
   // especially), so we gate exactly like flowengine/assistant or we risk a
   // closed-window send (a top Meta ban trigger).
-  if (a.type === "template" && a.templateName) { const r = await sendTemplateSingle(phone, a.templateName, a.languageCode ?? "en_US", a.params ?? [], channel); return { ok: !r.error, error: r.error }; }
+  if (a.type === "template" && a.templateName) {
+    const r = await sendTemplateSingle(phone, a.templateName, a.languageCode ?? "en_US", a.params ?? [], channel);
+    if (r.error) {
+      // "Not on WhatsApp" is the one send failure that says something about
+      // the LEAD rather than about us, and the brief asks for it to be
+      // visible. Everything else is ours to fix and stays on last_error.
+      if (r.code === WA_NOT_ON_WHATSAPP) {
+        await markNumberNotOnWhatsApp(phone, `Meta ${r.code}: ${r.error}`).catch(() => false);
+      }
+      return { ok: false, error: r.error };
+    }
+    await logDripSend(enr, seq, describeStep(a), r.id);
+    return { ok: true };
+  }
   if (a.type === "text" || a.type === "media") {
     const conv = await getConversationByPhone(phone);
     if (!within24hWindow(conv?.lastInboundAt ?? null)) {
       // Skip (don't fail) so the sequence keeps advancing; record why for the UI.
       return { ok: false, error: "Skipped: outside 24h window — use an approved template for this step" };
     }
-    if (a.type === "text" && a.text) { const r = await sendText(phone, a.text, channel); return { ok: !r.error, error: r.error }; }
-    if (a.type === "media" && a.url) { const r = await sendMedia(phone, a.mediaKind ?? "image", a.url, a.caption, channel); return { ok: !r.error, error: r.error }; }
+    if (a.type === "text" && a.text) {
+      const r = await sendText(phone, a.text, channel);
+      if (r.error) {
+        if (r.code === WA_NOT_ON_WHATSAPP) await markNumberNotOnWhatsApp(phone, `Meta ${r.code}: ${r.error}`).catch(() => false);
+        return { ok: false, error: r.error };
+      }
+      await logDripSend(enr, seq, a.text, r.id);
+      return { ok: true };
+    }
+    if (a.type === "media" && a.url) {
+      const r = await sendMedia(phone, a.mediaKind ?? "image", a.url, a.caption, channel);
+      if (r.error) return { ok: false, error: r.error };
+      await logDripSend(enr, seq, describeStep(a), r.id);
+      return { ok: true };
+    }
   }
   return { ok: true };   // empty/unknown step → no-op, just advance
 }
@@ -448,6 +622,36 @@ export async function drainSequences(max = 100): Promise<number> {
           .eq("id", enr.id as string).eq("status", "active");
         continue;
       }
+      // ── Hold if this lead has already heard from us today ───────────────
+      //
+      // "One message per day at most." Steps are spaced by delay alone, so
+      // nothing stopped two landing in the same afternoon once a deferral had
+      // moved one — and deferral is routine now that 0101's window pushes
+      // every out-of-hours step to the next opening, where it meets whatever
+      // was already due there.
+      //
+      // Counted across EVERY journey and against what was actually logged as
+      // sent, not against this enrolment's own history: the lead does not
+      // know which campaign a message came from.
+      //
+      // Deferred to tomorrow's opening, never dropped, for the same reason
+      // the window defers.
+      if (seq.maxPerDay && (enr.platform as string) !== "instagram") {
+        const convId = (enr.conversation_id as string | null)
+          ?? (await getConversationByPhone(enr.phone as string).catch(() => null))?.id
+          ?? null;
+        if (convId) {
+          const { from, to } = localDayBounds(new Date());
+          const sentToday = await countAutomatedSends(convId, from.toISOString(), to.toISOString()).catch(() => 0);
+          if (sentToday >= seq.maxPerDay) {
+            await db().from("wa_sequence_enrollments")
+              .update({ next_run_at: nextDayOpening(win, new Date()).toISOString() })
+              .eq("id", enr.id as string).eq("status", "active");
+            continue;
+          }
+        }
+      }
+
       const steps = await getSequenceSteps(seq.id);
       const idx = (enr.current_step as number) ?? 0;
       const step = steps[idx];
@@ -465,17 +669,47 @@ export async function drainSequences(max = 100): Promise<number> {
         .select("id");
       if (!claimed.data?.length) continue;   // another tick already claimed this step
 
-      const res = await executeStep(seq, enr, step);
+      // ── Is this step for this lead? ─────────────────────────────────────
+      //
+      // Three of the seven RNR messages are not for everybody: the masterclass
+      // invitation skips leads who already registered, the results message
+      // carries claims that only some programmes can make, and the centre
+      // visit is meaningless to an online-only course or a lead in another
+      // city.
+      //
+      // A miss SKIPS this step and advances — it does not end the journey.
+      // A lead who cannot visit a centre should still get R+21 and R+28.
+      //
+      // Checked after the claim because skipping still consumes the step, and
+      // an unclaimed advance could be made twice by two overlapping ticks.
+      let res: { ok: boolean; error?: string };
+      let skippedFor = "";
+      if (step.audience) {
+        const contact = await getContactByPhoneLoose(enr.phone as string).catch(() => null);
+        if (!matchesAudience(step.audience, contact)) {
+          skippedFor = describeAudience(step.audience);
+          res = { ok: true };
+        } else {
+          res = await executeStep(seq, enr, step);
+        }
+      } else {
+        res = await executeStep(seq, enr, step);
+      }
 
       // Successful WhatsApp drip steps land on the LSQ timeline (queue-backed)
       // so counselors see nurture touches in the CRM. IG enrollments are
       // handle-keyed — no phone to attach to — and stay chat-log-only.
-      if (res.ok && (enr.platform as string) !== "instagram") {
-        const a = step.action;
-        const summary = a?.type === "template" && a.templateName ? `template "${a.templateName}"`
-          : a?.type === "media" ? `media ${a.caption ?? a.url ?? ""}`.trim()
-          : (a?.text ?? "").slice(0, 300) || "step";
-        void pushWaActivity({ phone: enr.phone as string, direction: "outbound", body: `Sequence "${seq.name}" — ${summary}`, via: "bot" });
+      //
+      // A skipped step is deliberately NOT pushed: the lead was never sent
+      // anything, and a timeline entry saying otherwise is worse than silence.
+      if (res.ok && !skippedFor && (enr.platform as string) !== "instagram") {
+        void pushWaActivity({ phone: enr.phone as string, direction: "outbound", body: `Sequence "${seq.name}" — ${describeStep(step.action)}`, via: "bot" });
+      }
+      if (skippedFor) {
+        console.log(JSON.stringify({
+          tag: "sequence_step_skipped", seq: seq.name, step: idx,
+          audience: skippedFor, phone: (enr.phone as string).slice(-4),
+        }));
       }
 
       const nextStep = steps[idx + 1];

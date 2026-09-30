@@ -1,0 +1,244 @@
+// The three rules the RNR brief needs the engine to enforce, and the one it
+// needed before anybody could see what the engine had done.
+//
+//   • a step that is not for this lead is SKIPPED, and the journey advances
+//   • a lead who has had today's message is DEFERRED, not dropped
+//   • what we sent appears in Live Chat, not only on the CRM timeline
+//   • "not on WhatsApp" flags the contact instead of vanishing into last_error
+//
+// Mocked at the module boundary rather than by rebuilding PostgREST: what is
+// under test is the engine's decisions, and a hand-written query-chain double
+// mostly tests itself.
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const h = vi.hoisted(() => ({
+  due: [] as Record<string, unknown>[],
+  seq: {} as Record<string, unknown>,
+  steps: [] as Record<string, unknown>[],
+  updates: [] as Record<string, unknown>[],
+  sent: [] as { template: string }[],
+  sendResult: { id: "wamid.1" } as { id?: string; error?: string; code?: number },
+  contact: null as { attributes: Record<string, string>; tags: string[] } | null,
+  sentToday: 0,
+  logged: [] as { body: string; source: string }[],
+  flagged: [] as string[],
+  activity: [] as string[],
+}));
+
+vi.mock("../supabase", () => {
+  const chain = (table: string) => {
+    const st = { op: "select", claimed: false };
+    const o: Record<string, unknown> = {
+      select: () => { if (st.op === "update") st.claimed = true; return o; },
+      eq: () => o, neq: () => o, lte: () => o, gte: () => o, lt: () => o,
+      in: () => o, not: () => o, order: () => o, limit: () => o,
+      update: (p: Record<string, unknown>) => { st.op = "update"; h.updates.push({ table, ...p }); return o; },
+      insert: () => o,
+      upsert: async () => ({ data: null, error: null }),
+      maybeSingle: async () => ({ data: table === "wa_sequences" ? h.seq : null, error: null }),
+      single: async () => ({ data: table === "wa_sequences" ? h.seq : null, error: null }),
+      then: (res: (v: unknown) => unknown) => {
+        // An update that then selects is the atomic claim; it must come back
+        // with a row or the engine treats the step as taken by another tick.
+        if (st.op === "update") return Promise.resolve({ data: st.claimed ? [{ id: "e1" }] : null, error: null }).then(res);
+        const data = table === "wa_sequence_enrollments" ? h.due
+          : table === "wa_sequence_steps" ? h.steps : [];
+        return Promise.resolve({ data, error: null, count: data.length }).then(res);
+      },
+    };
+    return o;
+  };
+  return { db: () => ({ from: (t: string) => chain(t) }) };
+});
+
+vi.mock("../whatsapp", () => ({
+  WA_NOT_ON_WHATSAPP: 131026,
+  sendTemplateSingle: async (_p: string, name: string) => { h.sent.push({ template: name }); return h.sendResult; },
+  sendText: async () => h.sendResult,
+  sendMedia: async () => h.sendResult,
+}));
+
+vi.mock("../store", () => ({
+  getConversationByPhone: async () => ({ id: "c1", lastInboundAt: null, botEnabled: true, status: "active" }),
+  getOrCreateConversation: async () => ({ id: "c1" }),
+  getContactByPhoneLoose: async () => h.contact,
+  countAutomatedSends: async () => h.sentToday,
+  markNumberNotOnWhatsApp: async (phone: string) => { h.flagged.push(phone); return true; },
+  appendConvMessage: async (p: { body: string; source: string }) => { h.logged.push(p); return { id: "m1", createdAt: "" }; },
+}));
+
+vi.mock("../channels", () => ({ getChannel: async () => ({ id: "ch1", token: "t", phoneNumberId: "p" }) }));
+vi.mock("../leadsquared", () => ({ pushWaActivity: (p: { body: string }) => { h.activity.push(p.body); } }));
+vi.mock("../lanes", () => ({
+  leadLane: async () => "sales", laneAllows: () => true,
+  isLane: () => false, isAidaStage: () => false,
+}));
+vi.mock("../instagram", () => ({ sendIgMessage: async () => ({ ok: true }), within24hWindow: () => true }));
+
+import { drainSequences } from "../sequences";
+
+const SEQ = {
+  id: "s1", name: "RNR nurture", channel_id: "ch1", platform: "whatsapp",
+  trigger_kind: "manual", active: true, stop_on_reply: false,
+  send_start_hour: null, send_end_hour: null, max_per_day: null,
+  skip_if_recent_reply_days: null,
+};
+
+const step = (i: number, audience: unknown = null) => ({
+  id: `st${i}`, step_index: i, delay_minutes: 0,
+  action: { type: "template", templateName: `rnr_r${i}`, languageCode: "en" },
+  audience,
+});
+
+beforeEach(() => {
+  h.seq = { ...SEQ };
+  h.steps = [step(0), step(1)];
+  h.due = [{ id: "e1", sequence_id: "s1", phone: "919000000001", platform: "whatsapp", current_step: 0, status: "active", next_run_at: "2026-09-30T05:00:00Z", updated_at: "2026-09-30T04:00:00Z", conversation_id: "c1" }];
+  h.updates = []; h.sent = []; h.logged = []; h.flagged = []; h.activity = [];
+  h.sendResult = { id: "wamid.1" };
+  h.contact = { attributes: {}, tags: [] };
+  h.sentToday = 0;
+});
+
+/** The final write of the loop — the one carrying current_step / status. */
+const advanceWrite = () => h.updates.find(u => "current_step" in u || u.status === "completed");
+
+describe("a step that is not for this lead", () => {
+  it("is skipped, and the journey ADVANCES to the next step", async () => {
+    // Not stopped: a lead who cannot visit a centre should still get R+21.
+    h.steps = [step(0, { attrIn: { city: ["Noida"] } }), step(1)];
+    h.contact = { attributes: { city: "Pune" }, tags: [] };
+
+    await drainSequences();
+
+    expect(h.sent).toHaveLength(0);              // nothing went out
+    expect(advanceWrite()?.current_step).toBe(1); // but the journey moved on
+  });
+
+  it("sends when the lead DOES match", async () => {
+    h.steps = [step(0, { attrIn: { city: ["Noida"] } }), step(1)];
+    h.contact = { attributes: { city: "Noida" }, tags: [] };
+
+    await drainSequences();
+
+    expect(h.sent.map(s => s.template)).toEqual(["rnr_r0"]);
+  });
+
+  it("does NOT tell the CRM we sent something we skipped", async () => {
+    // A timeline entry for a message the lead never received is worse than
+    // silence — it is what a counsellor reads before phoning to follow up.
+    h.steps = [step(0, { attrIn: { city: ["Noida"] } }), step(1)];
+    h.contact = { attributes: { city: "Pune" }, tags: [] };
+
+    await drainSequences();
+
+    expect(h.activity).toHaveLength(0);
+    expect(h.logged).toHaveLength(0);
+  });
+
+  it("a lead we know nothing about is skipped by an attrIn rule, not sent to", async () => {
+    h.steps = [step(0, { attrIn: { course: ["Data Science"] } })];
+    h.contact = null;                            // no contact record at all
+
+    await drainSequences();
+
+    expect(h.sent).toHaveLength(0);
+  });
+
+  it("a step with no audience still goes to everyone", async () => {
+    h.contact = null;
+    await drainSequences();
+    expect(h.sent.map(s => s.template)).toEqual(["rnr_r0"]);
+  });
+});
+
+describe("one message a day", () => {
+  it("defers the step when the lead has already had today's", async () => {
+    h.seq = { ...SEQ, max_per_day: 1 };
+    h.sentToday = 1;
+
+    await drainSequences();
+
+    expect(h.sent).toHaveLength(0);
+    // Deferred, not dropped: the step keeps its turn and next_run_at moves.
+    const deferral = h.updates.find(u => "next_run_at" in u && !("current_step" in u));
+    expect(deferral).toBeTruthy();
+    expect(advanceWrite()).toBeUndefined();      // the step was NOT consumed
+  });
+
+  it("defers to TOMORROW, never to later today", async () => {
+    h.seq = { ...SEQ, max_per_day: 1 };
+    h.sentToday = 1;
+
+    await drainSequences();
+
+    const deferral = h.updates.find(u => "next_run_at" in u && !("current_step" in u));
+    const when = new Date(deferral?.next_run_at as string);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today); tomorrow.setDate(tomorrow.getDate() + 1);
+    expect(when.getTime()).toBeGreaterThanOrEqual(tomorrow.getTime());
+  });
+
+  it("sends when the lead is under the cap", async () => {
+    h.seq = { ...SEQ, max_per_day: 2 };
+    h.sentToday = 1;
+
+    await drainSequences();
+
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("no cap set → no counting, no deferral", async () => {
+    h.sentToday = 99;
+    await drainSequences();
+    expect(h.sent).toHaveLength(1);
+  });
+});
+
+describe("what we sent is visible where the counsellor looks", () => {
+  it("a drip message is written to the conversation, not only to the CRM", async () => {
+    await drainSequences();
+
+    expect(h.logged).toHaveLength(1);
+    expect(h.logged[0].source).toBe("bot");
+    expect(h.logged[0].body).toContain("rnr_r0");
+    expect(h.activity[0]).toContain("RNR nurture");
+  });
+
+  it("nothing is logged when the send failed", async () => {
+    h.sendResult = { error: "rate limited", code: 131056 };
+
+    await drainSequences();
+
+    expect(h.logged).toHaveLength(0);
+    expect(advanceWrite()?.last_error).toBe("rate limited");
+  });
+});
+
+describe("a number that is not on WhatsApp", () => {
+  it("flags the contact so the same dead number is not retried forever", async () => {
+    h.sendResult = { error: "Message Undeliverable", code: 131026 };
+
+    await drainSequences();
+
+    expect(h.flagged).toEqual(["919000000001"]);
+  });
+
+  it("does NOT flag an ordinary send failure", async () => {
+    // A rate limit or an expired token says nothing about the lead's number,
+    // and flagging one as a wrong number would send sales chasing ghosts.
+    h.sendResult = { error: "(#131047) Re-engagement message", code: 131047 };
+
+    await drainSequences();
+
+    expect(h.flagged).toEqual([]);
+  });
+
+  it("does not flag when Meta returned no code at all", async () => {
+    h.sendResult = { error: "HTTP 500" };
+
+    await drainSequences();
+
+    expect(h.flagged).toEqual([]);
+  });
+});

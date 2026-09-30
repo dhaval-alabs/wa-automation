@@ -28,6 +28,11 @@
 // never a substring.
 
 import type { Lane } from "./lanes";
+import {
+  callbackAt, callNowAt, snoozeUntil, clampToCallHours,
+  DEFAULT_CALLBACK_MINUTES, CALL_NOW_MINUTES,
+  type CallHours,
+} from "./callbackslot";
 
 /** What the lead actually asked for. */
 export type TapIntent =
@@ -122,17 +127,32 @@ export interface TapPlan {
   stopSequence: true;
   /** Never message this person again. */
   optOut: boolean;
-  /** Hand to a human, and how urgently. */
-  task: { name: string; notes: string; dueInMinutes: number } | null;
+  /**
+   * Hand to a human, and WHEN.
+   *
+   * An absolute moment rather than a delay, because the whole point of a slot
+   * button is that "tomorrow" is a time of day and not a number of minutes.
+   * Minutes could not express it without the caller knowing the calling
+   * hours, which is exactly the knowledge this plan exists to carry.
+   */
+  task: { name: string; notes: string; dueAt: string } | null;
   /** One line for the CRM timeline, always written. */
   activity: string;
   /** Which lane should own the follow-up. */
   lane: Lane;
 }
 
-/** Minutes a counsellor has to call back. Sabrish: 30 minutes, 11am–5pm. */
-export const CALLBACK_MINUTES = 30;
-const DAY = 24 * 60;
+/**
+ * Minutes a counsellor has to call back when the lead did not name a time.
+ *
+ * Kept as a named export because the RNR brief quotes it in copy; the actual
+ * scheduling goes through callbackslot.ts, which also refuses to put a task
+ * outside calling hours.
+ */
+export const CALLBACK_MINUTES = DEFAULT_CALLBACK_MINUTES;
+
+/** Same, for the "call me now" promise the brief makes to the lead. */
+export { CALL_NOW_MINUTES };
 
 /**
  * Turn an inbound message into the plan.
@@ -141,10 +161,17 @@ const DAY = 24 * 60;
  * journey and raises a task just as a tap does. Somebody who types "what are
  * the fees?" is the most engaged lead in the list, and routing them only
  * because they happened to use a button would be the wrong way round.
+ *
+ * `now` is injectable so every slot below can be tested at a fixed moment;
+ * `hours` so the callback window stays a setting rather than a deploy once
+ * sales settle whether it is 10–8 or 11–5.
  */
-export function planForTap(text: string): TapPlan {
+export function planForTap(text: string, now: Date = new Date(), hours?: CallHours): TapPlan {
   const spec = matchTap(text);
   const base = { stopSequence: true as const, lane: "sales" as Lane };
+  const iso = (d: Date) => d.toISOString();
+  /** A task with no named time still must not land at two in the morning. */
+  const soon = () => iso(clampToCallHours(new Date(now.getTime() + DEFAULT_CALLBACK_MINUTES * 60_000), hours));
 
   if (!spec) {
     return {
@@ -152,7 +179,7 @@ export function planForTap(text: string): TapPlan {
       task: {
         name: "WhatsApp reply — call back",
         notes: `Lead replied on WhatsApp: "${(text ?? "").slice(0, 200)}"`,
-        dueInMinutes: CALLBACK_MINUTES,
+        dueAt: soon(),
       },
       activity: `Replied on WhatsApp: ${(text ?? "").slice(0, 200)}`,
     };
@@ -167,35 +194,39 @@ export function planForTap(text: string): TapPlan {
         activity: "Asked to close the enquiry (WhatsApp). Opted out of further messages.",
       };
 
-    case "snooze":
+    case "snooze": {
+      const days = spec.snoozeDays ?? 14;
       return {
         ...base, intent: "snooze", optOut: false,
         task: {
           name: "Check back — lead asked for later",
           notes: `Lead tapped "${spec.label}". No WhatsApp messages until a human restarts it.`,
-          dueInMinutes: (spec.snoozeDays ?? 14) * DAY,
+          dueAt: iso(snoozeUntil(days, now, hours)),
         },
         activity: `Asked to be contacted later (${spec.label}).`,
       };
+    }
 
     case "call_now":
       return {
         ...base, intent: "call_now", optOut: false,
         task: {
           name: "Call now — lead asked on WhatsApp",
-          notes: `Lead tapped "${spec.label}". Promised a call within ${CALLBACK_MINUTES} minutes.`,
-          dueInMinutes: CALLBACK_MINUTES,
+          notes: `Lead tapped "${spec.label}". Promised a call within ${CALL_NOW_MINUTES} minutes.`,
+          dueAt: iso(callNowAt(now, hours)),
         },
         activity: `Asked for a call now (${spec.label}).`,
       };
 
     case "call_slot":
+      // The one intent where the lead named a time. Honouring it is the whole
+      // reason the button exists — see callbackslot.ts.
       return {
         ...base, intent: "call_slot", optOut: false,
         task: {
           name: `Call back — ${spec.slot ?? "time requested"}`,
           notes: `Lead tapped "${spec.label}". Call at the time they chose.`,
-          dueInMinutes: CALLBACK_MINUTES,
+          dueAt: iso(callbackAt(spec.slot, now, hours)),
         },
         activity: `Chose a callback time: ${spec.slot ?? spec.label}.`,
       };
@@ -206,7 +237,7 @@ export function planForTap(text: string): TapPlan {
         task: {
           name: "Reply on WhatsApp — lead prefers chat",
           notes: `Lead tapped "${spec.label}". They want to continue in chat, not by phone.`,
-          dueInMinutes: CALLBACK_MINUTES,
+          dueAt: soon(),
         },
         activity: "Chose to continue on WhatsApp rather than by phone.",
       };
@@ -217,21 +248,21 @@ export function planForTap(text: string): TapPlan {
         task: {
           name: "Masterclass registration from WhatsApp",
           notes: `Lead tapped "${spec.label}".`,
-          dueInMinutes: CALLBACK_MINUTES,
+          dueAt: soon(),
         },
         activity: "Registered for the masterclass from WhatsApp.",
       };
 
     case "explore":
       // Interested but not ready for a call. Still a human's job, just not an
-      // urgent one — a same-day task rather than a 30-minute promise the
+      // urgent one — a same-day task rather than a 15-minute promise the
       // brief never made for this button.
       return {
         ...base, intent: "explore", optOut: false,
         task: {
           name: "Send what the lead asked for",
           notes: `Lead tapped "${spec.label}".`,
-          dueInMinutes: 4 * 60,
+          dueAt: iso(clampToCallHours(new Date(now.getTime() + 4 * 60 * 60_000), hours)),
         },
         activity: `Asked for information (${spec.label}).`,
       };

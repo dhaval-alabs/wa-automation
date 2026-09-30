@@ -297,6 +297,79 @@ export async function countContacts(): Promise<number> {
   return count ?? 0;
 }
 
+// ── "This number is not on WhatsApp" (0103) ──────────────────────────────────
+//
+// Meta answers a send to a number with no WhatsApp account with error 131026.
+// Before this that was written to one enrolment's last_error and nowhere
+// else, so every later campaign retried the same dead number and nobody could
+// list them to be re-checked by phone. The brief calls it "flag as possible
+// wrong number", and possible is the right word: 131026 also shows up for a
+// number that is simply mistyped, which is the useful thing to tell sales.
+//
+// Best-effort and column-tolerant: this runs in the send path, and a portal
+// that has not applied 0103 yet must keep sending rather than start throwing.
+export async function markNumberNotOnWhatsApp(phone: string, reason: string): Promise<boolean> {
+  try {
+    const { error } = await db().from("contacts")
+      .update({ wa_unreachable_at: new Date().toISOString(), wa_unreachable_reason: reason.slice(0, 300) })
+      .eq("phone", digits(phone));
+    if (error && (error.code === "42703" || error.code === "PGRST204")) return false;   // 0103 not applied
+    return !error;
+  } catch { return false; }
+}
+
+/** Clear the flag — the number gained an account, or it was a false positive. */
+export async function clearNumberNotOnWhatsApp(phone: string): Promise<void> {
+  try {
+    await db().from("contacts")
+      .update({ wa_unreachable_at: null, wa_unreachable_reason: null })
+      .eq("phone", digits(phone));
+  } catch { /* 0103 not applied — nothing to clear */ }
+}
+
+// ── Whose 24-hour window is open (0103) ─────────────────────────────────────
+//
+// Meta's customer-service window is per NUMBER. wa_conv_messages has recorded
+// the arriving number since 0057, so the evidence is one query — see
+// wawindow.ts for what is done with it, and why an inbound we could not
+// attribute has to count as permission rather than as a refusal.
+export async function inboundWindowEvidence(
+  conversationId: string, sinceIso: string,
+): Promise<{ openChannelIds: string[]; untaggedInWindow: number }> {
+  const { data } = await db().from("wa_conv_messages")
+    .select("channel_id")
+    .eq("conversation_id", conversationId)
+    .eq("source", "inbound")
+    .gte("created_at", sinceIso)
+    .limit(200);
+  const rows = (data ?? []) as { channel_id: string | null }[];
+  const open = new Set<string>();
+  let untagged = 0;
+  for (const r of rows) {
+    if (r.channel_id) open.add(r.channel_id);
+    else untagged++;
+  }
+  return { openChannelIds: [...open], untaggedInWindow: untagged };
+}
+
+// ── How many automated messages this lead has had today (0103) ───────────────
+//
+// The brief's "one message per day at most" needs a count, and the only
+// honest source is what we actually logged as sent. `source = 'bot'` is the
+// right filter: it means nobody decided to send this, a machine did. A
+// counsellor typing a reply is an 'agent' message and must never push the
+// nurture over its cap — a human choosing to write to somebody is not the
+// thing the cap protects them from.
+export async function countAutomatedSends(conversationId: string, fromIso: string, toIso: string): Promise<number> {
+  const { count } = await db().from("wa_conv_messages")
+    .select("*", { count: "exact", head: true })
+    .eq("conversation_id", conversationId)
+    .eq("source", "bot")
+    .gte("created_at", fromIso)
+    .lt("created_at", toIso);
+  return count ?? 0;
+}
+
 // ── Opt-outs ──────────────────────────────────────────────────────────────────
 export async function addOptout(phone: string, reason?: string): Promise<void> {
   await db().from("wa_optouts").upsert({ phone: last10(phone), reason: reason ?? null }, { onConflict: "tenant_id,phone" });

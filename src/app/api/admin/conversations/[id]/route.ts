@@ -4,8 +4,9 @@ import {
   getConversation, getConvHistory, appendConvMessage, touchOutbound,
   setConversationStatus, setBotEnabled, setConvLabels, assignConversation,
   setConversationAgent, markConversationRead, getContactByPhone,
-  getOwnerHistory, reassignConversationChannel, type ConvStatus,
+  getOwnerHistory, reassignConversationChannel, inboundWindowEvidence, type ConvStatus,
 } from "@/lib/store";
+import { windowVerdict, withinWindow, WINDOW_MS } from "@/lib/wawindow";
 import { generateReply } from "@/lib/llm";
 import { sendText, sendButtons, sendTemplateSingle, sendMedia, sendReaction } from "@/lib/whatsapp";
 import { sendIgMessage, sendIgQuickReplies, sendIgMedia } from "@/lib/instagram";
@@ -23,6 +24,36 @@ import { contactIdForPhone, batchesForContact, addBatchMembers, removeBatchMembe
 import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * May we send free-form from this chat's own number right now?
+ *
+ * Meta's window is per NUMBER; this conversation's `last_inbound_at` is one
+ * column for the whole thread, and the reply goes out from `channel_id`. The
+ * RNR plan makes those two disagree on every drip reply — the lead writes to
+ * the central number, the chat is owned by a counsellor's line — so the
+ * question is asked per number. See wawindow.ts.
+ *
+ * Returns null when the send may proceed, or the response to return instead.
+ */
+async function windowBlock(
+  conv: { id: string; channelId?: string | null; lastInboundAt?: string | null },
+  what: string,
+): Promise<NextResponse | null> {
+  const since = new Date(Date.now() - WINDOW_MS).toISOString();
+  const ev = await inboundWindowEvidence(conv.id, since).catch(() => ({ openChannelIds: [], untaggedInWindow: 0 }));
+  const v = windowVerdict(conv.channelId ?? null, { ...ev, conversationOpen: withinWindow(conv.lastInboundAt ?? null) });
+  if (v.allowed) return null;
+
+  // The generic wording still reads best when nothing is open anywhere; when
+  // the lead HAS just written, saying so — and saying where — is the whole
+  // point, because "outside the 24-hour window" under a four-minute-old
+  // reply reads as a bug rather than as a routing problem.
+  const msg = v.openElsewhere.length
+    ? v.reason
+    : `Outside WhatsApp's 24-hour window — the customer must message again before you can ${what}, or send an approved template.`;
+  return NextResponse.json({ error: msg, openElsewhere: v.openElsewhere }, { status: 409 });
+}
 
 // GET — one conversation + its full message thread.
 export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
@@ -126,9 +157,8 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         // WhatsApp free-form is only allowed inside Meta's 24-hour window. The
         // AI always replies instantly (in-window); an agent replying later can
         // fall outside it, so give a clear reason instead of a cryptic Meta error.
-        if (conv.lastInboundAt && Date.now() - new Date(conv.lastInboundAt).getTime() > 24 * 60 * 60 * 1000) {
-          return NextResponse.json({ error: "Outside WhatsApp's 24-hour window — the customer must message again before you can reply, or send an approved template." }, { status: 409 });
-        }
+        const blocked409 = await windowBlock(conv, "reply");
+        if (blocked409) return blocked409;
         const channel = await credsFor(conv.channelId);    // reply from the chat's own number
         const sent = buttons.length > 0
           ? await sendButtons(conv.phone, text, buttons.map((title, i) => ({ id: `btn_${i + 1}`, title })), channel)
@@ -158,9 +188,8 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       if (conv.platform === "instagram" || conv.platform === "messenger" || conv.platform === "webchat") {
         return NextResponse.json({ error: "Reactions aren't supported on this channel yet" }, { status: 400 });
       }
-      if (conv.lastInboundAt && Date.now() - new Date(conv.lastInboundAt).getTime() > 24 * 60 * 60 * 1000) {
-        return NextResponse.json({ error: "Outside WhatsApp's 24-hour window — the customer must message again before you can react." }, { status: 409 });
-      }
+      const reactBlocked = await windowBlock(conv, "react");
+      if (reactBlocked) return reactBlocked;
       const channel = await credsFor(conv.channelId);
       const sent = await sendReaction(conv.phone, targetMessageId, emoji, channel);
       if (sent.error) return NextResponse.json({ error: sent.error }, { status: 502 });
@@ -204,9 +233,8 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       } else if (conv.platform === "webchat") {
         return NextResponse.json({ error: "The web-chat widget shows text only — paste a link instead of sending a file." }, { status: 400 });
       } else {
-        if (conv.lastInboundAt && Date.now() - new Date(conv.lastInboundAt).getTime() > 24 * 60 * 60 * 1000) {
-          return NextResponse.json({ error: "Outside WhatsApp's 24-hour window — the customer must message again before you can send media." }, { status: 409 });
-        }
+        const mediaBlocked = await windowBlock(conv, "send media");
+        if (mediaBlocked) return mediaBlocked;
         const channel = await credsFor(conv.channelId);
         const sent = await sendMedia(conv.phone, kind, url, caption || undefined, channel);
         if (sent.error) return NextResponse.json({ error: sent.error }, { status: 502 });

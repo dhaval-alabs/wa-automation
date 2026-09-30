@@ -303,7 +303,23 @@ export async function sendTemplateTest(params: {
 
 // Sends a free-form text message. Only valid within the 24h customer-service
 // window (i.e. in reply to a recent inbound message). Returns the Meta message id.
-export async function sendText(phone: string, body: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string }> {
+/**
+ * Meta's code for "this number has no WhatsApp account".
+ *
+ * The message text for it varies ("Message Undeliverable", and longer
+ * variants), so the CODE is the only stable way to tell a wrong number apart
+ * from a rate limit or an expired token — all of which arrive as an ordinary
+ * send failure otherwise.
+ */
+export const WA_NOT_ON_WHATSAPP = 131026;
+
+/** The numeric error code Meta returned, if it returned one. */
+export function metaErrorCode(data: unknown): number | undefined {
+  const c = (data as { error?: { code?: unknown } } | null)?.error?.code;
+  return typeof c === "number" ? c : undefined;
+}
+
+export async function sendText(phone: string, body: string, channel?: ChannelCreds): Promise<{ id?: string; error?: string; code?: number }> {
   // Subscription gate. Returns as a normal send error so every existing
   // caller surfaces it the way it already surfaces a Meta failure.
   const blocked = await sendBlockedReason();
@@ -324,7 +340,7 @@ export async function sendText(phone: string, body: string, channel?: ChannelCre
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
-    return { error: data?.error?.message || `HTTP ${res.status}` };
+    return { error: data?.error?.message || `HTTP ${res.status}`, code: metaErrorCode(data) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -414,7 +430,7 @@ async function sendInteractive(phone: string, interactive: Record<string, unknow
 // outside the 24h customer-service window. bodyParams fill the template's
 // placeholders in order, positional ({{1}}..{{n}}) or NAMED
 // ({{customer_name}}); headerImageUrl supplies the media for an IMAGE header.
-export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = [], channel?: ChannelCreds, headerImageUrl?: string): Promise<{ id?: string; error?: string }> {
+export async function sendTemplateSingle(phone: string, templateName: string, languageCode: string, bodyParams: string[] = [], channel?: ChannelCreds, headerImageUrl?: string): Promise<{ id?: string; error?: string; code?: number }> {
   // Subscription gate. Returns as a normal send error so every existing
   // caller surfaces it the way it already surfaces a Meta failure.
   const blocked = await sendBlockedReason();
@@ -444,7 +460,7 @@ export async function sendTemplateSingle(phone: string, templateName: string, la
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.messages?.[0]?.id) return { id: data.messages[0].id as string };
-    return { error: data?.error?.message || `HTTP ${res.status}` };
+    return { error: data?.error?.message || `HTTP ${res.status}`, code: metaErrorCode(data) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
