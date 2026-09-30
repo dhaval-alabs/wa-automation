@@ -27,6 +27,48 @@ export function getCreds(channel?: ChannelCreds) {
   };
 }
 
+/**
+ * Credentials for a WABA-scoped operation. Templates live on the WABA, not
+ * on the phone number.
+ *
+ * getCreds is the wrong tool for these, twice over. It requires a phoneId
+ * that a template call does not use, and when the channel is missing ANY
+ * required field it falls back to the environment account WHOLESALE — so a
+ * channel with a perfectly good token and WABA quietly lists and creates
+ * templates on somebody else's business account.
+ *
+ * That is not theoretical. Nine RNR templates were approved on the env
+ * account this way, because the caller built a channel object with
+ * `phoneNumberId` where the type says `phoneId`. Nothing threw. The
+ * templates simply appeared on the wrong WABA, and the sequence that needed
+ * them reported them as unapproved — which was true, on the number it
+ * actually had to send from.
+ *
+ * So: a channel that was explicitly given is USED, and missing fields are an
+ * error the caller is told about. The environment is the fallback only when
+ * no channel was named at all.
+ */
+export function wabaCreds(
+  // Partial on purpose: a template call needs the token and the WABA, and
+  // saying so in the signature is what stops a caller reaching for getCreds
+  // and its phoneId. A Channel row can also carry a null phone_number_id
+  // despite the type, which is the same shape arriving from the database.
+  channel?: Partial<ChannelCreds> | null,
+): { token?: string; wabaId?: string; appId?: string } {
+  if (channel) {
+    return {
+      token: channel.token || undefined,
+      wabaId: channel.wabaId || undefined,
+      appId: channel.appId ?? process.env.META_WA_APP_ID,
+    };
+  }
+  return {
+    token: process.env.META_WA_ACCESS_TOKEN,
+    wabaId: process.env.META_WA_WABA_ID,
+    appId: process.env.META_WA_APP_ID,
+  };
+}
+
 // Download an inbound media file (e.g. a voice note) by its media id. Meta gives
 // a media id on the webhook; we resolve it to a short-lived URL, then fetch the
 // bytes (both calls need the access token). Returns null on any failure so voice
@@ -859,7 +901,7 @@ function buildTemplateComponents(input: CreateTemplateInput): { components?: Rec
 
 // Submits a new template to Meta for approval. Status starts as PENDING.
 export async function createTemplate(input: CreateTemplateInput, channel?: ChannelCreds): Promise<{ id?: string; status?: string; error?: string }> {
-  const { token, wabaId } = getCreds(channel);
+  const { token, wabaId } = wabaCreds(channel);
   if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   if (!/^[a-z0-9_]{1,512}$/.test(input.name)) return { error: "Template name must be lowercase letters, digits, underscores" };
   const built = buildTemplateComponents(input);
@@ -881,7 +923,7 @@ export async function createTemplate(input: CreateTemplateInput, channel?: Chann
 
 // Deletes a template by name (removes all language versions of that name).
 export async function deleteTemplate(name: string, channel?: ChannelCreds): Promise<{ success: boolean; error?: string }> {
-  const { token, wabaId } = getCreds(channel);
+  const { token, wabaId } = wabaCreds(channel);
   if (!token || !wabaId) return { success: false, error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   try {
     const res = await extFetch(`${GRAPH}/${wabaId}/message_templates?name=${encodeURIComponent(name)}`, {
@@ -900,7 +942,7 @@ export async function deleteTemplate(name: string, channel?: ChannelCreds): Prom
 // copy itself ("{{1}} is your verification code" + security note) — only the
 // code-delivery button and expiry are specified. Usually auto-approved fast.
 export async function createAuthTemplate(name: string, language: string, channel?: ChannelCreds): Promise<{ id?: string; status?: string; error?: string }> {
-  const { token, wabaId } = getCreds(channel);
+  const { token, wabaId } = wabaCreds(channel);
   if (!token || !wabaId) return { error: "Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" };
   if (!/^[a-z0-9_]{1,512}$/.test(name)) return { error: "Template name must be lowercase letters, digits, underscores" };
   try {
@@ -970,7 +1012,7 @@ export interface WaTemplate {
 }
 
 export async function fetchTemplates(channel?: ChannelCreds): Promise<WaTemplate[]> {
-  const { token, wabaId } = getCreds(channel);
+  const { token, wabaId } = wabaCreds(channel);
   if (!token || !wabaId) throw new Error("Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID");
   const res = await extFetch(`${GRAPH}/${wabaId}/message_templates?fields=id,name,status,language,category,components,rejected_reason&limit=200`, {
     headers: { Authorization: `Bearer ${token}` },
