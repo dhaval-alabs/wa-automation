@@ -10161,6 +10161,121 @@ function describeSeqAudience(rule: SeqAudience): string {
   return parts.join("; ") || "Everyone in this journey";
 }
 
+// Attaching the media a sequence step sends.
+//
+// This was a bare "Media URL" box. WhatsApp fetches media by URL, so a URL
+// is genuinely what the step needs — but nobody has one to hand, and the
+// portal already has a public bucket and an upload route that every other
+// media field uses. Asking for a URL here meant uploading the file
+// somewhere else first, or pasting a link to a Drive page that Meta cannot
+// fetch and that fails as an opaque send error.
+//
+// The URL box stays, because a hosted asset is a real answer. The upload is
+// the path for everybody else.
+//
+// `accept` is narrowed to what uploadguard.ts will actually store for the
+// chosen kind. A refusal after the file has uploaded is a worse experience
+// than a file picker that never offered it — and the refusal text that does
+// get through is written for the person, so it is shown verbatim.
+const MEDIA_ACCEPT: Record<string, string> = {
+  image: "image/jpeg,image/png,image/webp,image/gif",
+  video: "video/mp4,video/3gpp,video/quicktime",
+  document: "application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain,text/csv",
+};
+
+function SeqMediaPicker({ action, onChange }: {
+  action: StepDraft["action"];
+  onChange: (patch: Partial<StepDraft["action"]>) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const kind = action.mediaKind ?? "image";
+  const url = action.url ?? "";
+
+  async function upload(file: File) {
+    setBusy(true); setErr(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await fetch("/api/upload", { method: "POST", body: fd });
+      const d = await r.json().catch(() => ({}));
+      // The refusal messages are prose written for whoever is standing here
+      // ("SVG images can carry scripts — export it as a PNG"). Swallowing
+      // them, as the older upload buttons do, leaves the field empty with no
+      // reason given and the person re-picking the same file.
+      if (!r.ok || !d.url) setErr(d.error || "Upload failed. Try again.");
+      else onChange({ url: d.url });
+    } catch {
+      setErr("Upload failed. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        <select
+          className={`${inp} !py-1.5`} aria-label="Media type" value={kind}
+          onChange={e => onChange({ mediaKind: e.target.value as NonNullable<StepDraft["action"]["mediaKind"]> })}
+        >
+          <option value="image">Image</option>
+          <option value="video">Video</option>
+          <option value="document">Document</option>
+        </select>
+
+        <label className={`flex items-center gap-1.5 px-3 py-1.5 rounded-control border border-dashed border-line text-xs font-bold cursor-pointer hover:border-brand-500 ${busy ? "opacity-60 pointer-events-none" : ""}`}>
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+          {busy ? "Uploading…" : "Upload"}
+          <input
+            type="file" className="hidden" accept={MEDIA_ACCEPT[kind] ?? ""}
+            onChange={e => {
+              const f = e.target.files?.[0];
+              // Cleared before the await: the input is reused, and leaving
+              // the old value means re-picking the SAME file fires nothing.
+              e.currentTarget.value = "";
+              if (f) void upload(f);
+            }}
+          />
+        </label>
+
+        {url && !busy && (
+          <button type="button" onClick={() => { onChange({ url: "" }); setErr(null); }}
+            className="text-[11px] font-bold text-ink-400 hover:text-red-600">Remove</button>
+        )}
+      </div>
+
+      <input
+        className={`${inp} w-full`} placeholder="Media URL — or upload a file above"
+        aria-label="Media URL" value={url} onChange={e => { onChange({ url: e.target.value }); setErr(null); }}
+      />
+      <input
+        className={`${inp} w-full`} placeholder="Caption (optional)"
+        aria-label="Caption" value={action.caption ?? ""} onChange={e => onChange({ caption: e.target.value })}
+      />
+
+      {err && (
+        <p className="text-[11px] text-red-800 bg-red-50 border border-red-200 rounded-control px-2.5 py-1.5">{err}</p>
+      )}
+
+      {url && !err && (
+        <div className="flex items-center gap-2">
+          {kind === "image"
+            /* eslint-disable-next-line @next/next/no-img-element */
+            ? <img src={url} alt="" className="w-12 h-12 rounded-control object-cover border border-line" />
+            : <Paperclip className="w-4 h-4 text-ink-400" />}
+          <a href={url} target="_blank" rel="noreferrer" className="text-[11px] text-brand-700 hover:underline truncate max-w-[22rem]">{url}</a>
+        </div>
+      )}
+
+      <p className="text-[11px] text-ink-400">
+        WhatsApp fetches this by URL, so it has to be publicly reachable — a Drive or Dropbox share page is not.
+        Uploading puts it in this workspace&apos;s own public bucket.
+      </p>
+    </div>
+  );
+}
+
 // Picking the template a sequence step sends.
 //
 // This was two free-text boxes. A template name is not something anybody
@@ -10958,7 +11073,7 @@ function SequencesTab() {
                   <b>Only some leads get this step.</b> {describeSeqAudience(st.audience)}
                 </p>
               )}
-              {st.action.type === "media" && <div className="grid grid-cols-2 gap-2"><select className={inp} value={st.action.mediaKind ?? "image"} onChange={e => setStepAction(i, { mediaKind: e.target.value as NonNullable<StepDraft["action"]["mediaKind"]> })}><option value="image">Image</option><option value="video">Video</option><option value="document">Document</option></select><input className={inp} placeholder="Media URL" value={st.action.url ?? ""} onChange={e => setStepAction(i, { url: e.target.value })} /></div>}
+              {st.action.type === "media" && <SeqMediaPicker action={st.action} onChange={patch => setStepAction(i, patch)} />}
               {willBeSkipped && (
                 <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-2.5 py-1.5 leading-snug">
                   <b>This step will be skipped.</b> It lands more than 24 hours after the contact

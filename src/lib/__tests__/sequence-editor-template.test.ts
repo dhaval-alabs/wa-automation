@@ -27,12 +27,15 @@ const route = readFileSync(join(process.cwd(), "src/app/api/admin/sequences/rout
  * times — the Broadcast and Canned tabs filter templates the same way. A
  * guard that any other tab can satisfy guards nothing.
  */
-const picker = (() => {
-  const start = page.indexOf("function SeqTemplatePicker");
-  expect(start, "SeqTemplatePicker is gone").toBeGreaterThan(-1);
+function sourceOf(fn: string): string {
+  const start = page.indexOf(`function ${fn}`);
+  expect(start, `${fn} is gone`).toBeGreaterThan(-1);
   const end = page.indexOf("\nfunction ", start + 1);
   return page.slice(start, end === -1 ? undefined : end);
-})();
+}
+
+const picker = sourceOf("SeqTemplatePicker");
+const media = sourceOf("SeqMediaPicker");
 
 describe("the template field is a picker, not a free-text box", () => {
   it("the step editor renders the picker for a template step", () => {
@@ -91,5 +94,56 @@ describe("a step's audience survives a save", () => {
     // one-line change that compiles, passes every other test, and wipes
     // every audience rule in the sequence.
     expect(route).not.toMatch(/setSequenceSteps\(id!, body\.steps\)/);
+  });
+});
+
+describe("a media step can be uploaded, not just linked", () => {
+  it("the step editor renders the media picker", () => {
+    expect(page).toContain("<SeqMediaPicker");
+  });
+
+  it("offers an upload that posts to the shared upload route", () => {
+    expect(media).toContain('fetch("/api/upload"');
+    expect(media).toContain("FormData");
+  });
+
+  it("keeps the URL box — a hosted asset is a real answer", () => {
+    expect(media).toMatch(/aria-label="Media URL"/);
+  });
+
+  it("shows the refusal text instead of failing silently", () => {
+    // uploadguard returns prose written for whoever is standing here
+    // ("SVG images can carry scripts — export it as a PNG"). The older
+    // upload buttons drop it, leaving an empty field and no reason.
+    expect(media).toContain("d.error");
+    expect(media).toMatch(/setErr\(/);
+  });
+
+  it("narrows the file picker to what storage will actually accept", () => {
+    // A refusal after the upload is worse than never offering the file.
+    expect(media).toContain("MEDIA_ACCEPT[kind]");
+  });
+
+  it("the accept list matches uploadguard's allowed types", () => {
+    // If uploadguard's list changes and this does not, the picker either
+    // offers files that will be refused or hides ones that would work.
+    const guard = readFileSync(join(process.cwd(), "src/lib/uploadguard.ts"), "utf8");
+    const accept = page.slice(page.indexOf("const MEDIA_ACCEPT"), page.indexOf("function SeqMediaPicker"));
+    for (const mime of accept.match(/[a-z]+\/[a-z0-9.+-]+/g) ?? []) {
+      expect(guard, `${mime} is offered but uploadguard does not allow it`).toContain(`"${mime}"`);
+    }
+  });
+
+  it("never offers SVG", () => {
+    expect(media).not.toContain("svg");
+    expect(page.slice(page.indexOf("const MEDIA_ACCEPT"), page.indexOf("function SeqMediaPicker"))).not.toContain("svg");
+  });
+
+  it("clears the file input so re-picking the same file still fires", () => {
+    expect(media).toContain('e.currentTarget.value = ""');
+  });
+
+  it("exposes the caption, which the send path already supports", () => {
+    expect(media).toMatch(/aria-label="Caption"/);
   });
 });
