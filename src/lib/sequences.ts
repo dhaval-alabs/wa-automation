@@ -17,7 +17,7 @@ import {
 } from "./seqwindow";
 import {
   getConversationByPhone, getOrCreateConversation, getContactByPhoneLoose,
-  countAutomatedSends, markNumberNotOnWhatsApp, appendConvMessage,
+  countAutomatedSends, markNumberNotOnWhatsApp, appendConvMessage, touchOutbound,
 } from "./store";
 import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
 import { resolveCannedParams } from "./canned";
@@ -506,6 +506,19 @@ async function logDripSend(
       conversationId: convId, role: "assistant", body, metaId: metaId ?? null,
       source: "bot", channelId: seq.channelId ?? null,
     });
+    // The row in the inbox list, not just the thread. Without this the
+    // conversation shows no preview line and no time — a drip lead appears
+    // in Live Chat as a name with nothing under it, which reads like a
+    // conversation that never happened.
+    //
+    // It also sets last_outbound_at, which drainInactiveLeads reads to find
+    // "the bot spoke last and they never replied". That is exactly a lead
+    // part-way through a nurture, so the two must not collide: enroll()
+    // refuses a lead already on another journey, and drainInactiveLeads
+    // checks hasActiveEnrollment before it starts one. A lead who FINISHES
+    // the drip is fair game for a re-engagement nudge, which is the right
+    // answer rather than an oversight.
+    await touchOutbound(convId, body);
   } catch (e) {
     console.error(JSON.stringify({ tag: "sequence_log_failed", seq: seq.id, error: String(e) }));
   }

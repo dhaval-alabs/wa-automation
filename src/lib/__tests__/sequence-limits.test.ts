@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   contact: null as { name?: string; attributes: Record<string, string>; tags: string[] } | null,
   sentToday: 0,
   logged: [] as { body: string; source: string }[],
+  touched: [] as string[],
   flagged: [] as string[],
   activity: [] as string[],
   contactLookups: 0,
@@ -66,6 +67,7 @@ vi.mock("../store", () => ({
   countAutomatedSends: async () => h.sentToday,
   markNumberNotOnWhatsApp: async (phone: string) => { h.flagged.push(phone); return true; },
   appendConvMessage: async (p: { body: string; source: string }) => { h.logged.push(p); return { id: "m1", createdAt: "" }; },
+  touchOutbound: async (_id: string, body: string) => { h.touched.push(body); },
 }));
 
 vi.mock("../channels", () => ({ getChannel: async () => ({ id: "ch1", token: "t", phoneNumberId: "p" }) }));
@@ -95,7 +97,7 @@ beforeEach(() => {
   h.seq = { ...SEQ };
   h.steps = [step(0), step(1)];
   h.due = [{ id: "e1", sequence_id: "s1", phone: "919000000001", platform: "whatsapp", current_step: 0, status: "active", next_run_at: "2026-09-30T05:00:00Z", updated_at: "2026-09-30T04:00:00Z", conversation_id: "c1" }];
-  h.updates = []; h.sent = []; h.logged = []; h.flagged = []; h.activity = []; h.contactLookups = 0;
+  h.updates = []; h.sent = []; h.logged = []; h.flagged = []; h.activity = []; h.contactLookups = 0; h.touched = [];
   h.sendResult = { id: "wamid.1" };
   h.contact = { attributes: {}, tags: [] };
   h.sentToday = 0;
@@ -197,6 +199,20 @@ describe("one message a day", () => {
 });
 
 describe("what we sent is visible where the counsellor looks", () => {
+  it("updates the inbox row too, not just the thread", async () => {
+    // Without this a drip lead appears in Live Chat as a name with no
+    // preview line and no time, which reads like a chat that never happened.
+    await drainSequences();
+    expect(h.touched).toHaveLength(1);
+    expect(h.touched[0]).toContain("rnr_r0");
+  });
+
+  it("does not touch the inbox row when the send failed", async () => {
+    h.sendResult = { error: "rate limited" };
+    await drainSequences();
+    expect(h.touched).toEqual([]);
+  });
+
   it("a drip message is written to the conversation, not only to the CRM", async () => {
     await drainSequences();
 
