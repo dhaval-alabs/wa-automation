@@ -441,7 +441,25 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
 
     // If a drip is already driving this contact, stay quiet — no welcome, no AI —
     // so the sequence owns the thread (until it completes) and nothing collides.
-    const inSequence = await hasActiveEnrollment(from).catch(() => false);
+    // ── Has the drip machinery already answered this message? ───────────
+    //
+    // This used to ask the database "is this lead mid-journey", and that
+    // was right until handleLeadResponse started STOPPING the journey
+    // higher up this same function. By the time we get here the enrolment
+    // is stopped, so the query says false for exactly the person the guard
+    // exists to protect: somebody who just tapped a drip button.
+    //
+    // What they would get is three messages for one tap — the
+    // acknowledgement rnrhandoff already sent, then the welcome greeting,
+    // then an AI answer to "Request a callback". A counsellor has been
+    // alerted; two more bots talking over that is the failure the whole
+    // hand-off was built to prevent.
+    //
+    // So the question is asked about the moment the message ARRIVED:
+    // either a journey was running and we stopped it, or we sent a canned
+    // reply, or they are still enrolled in something.
+    const handledByDrip = handoff.stopped > 0 || !!handoff.replySent
+      || await hasActiveEnrollment(from).catch(() => false);
 
     // Chatbot flows take precedence: an ad-bound flow (CTWA lead from a campaign
     // with a flow attached), then keyword triggers and in-progress sessions.
@@ -463,7 +481,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
       // First-ever message from this contact → one-time greeting. Claim it (marks
       // the conversation welcomed) even when a flow just answered, so it can never
       // resurface mid-chat later; only SEND it when NO flow handled the message.
-      if (welcome.enabled && !conv.welcomed && !inSequence) {
+      if (welcome.enabled && !conv.welcomed && !handledByDrip) {
         const claimed = await claimWelcome(conv.id);
         if (claimed && !flowHandled) {
           const sent = await sendText(from, welcome.text, channel);
@@ -500,7 +518,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
 
     // isAiEnabled: the global AI switch — checked here too (not just inside
     // respondToConversation) so we never flash "typing…" with the AI off.
-    if (!flowHandled && !sequenceTriggered && !inSequence && process.env.LLM_BOT_ENABLED !== "false" && (await isAiEnabled())) {
+    if (!flowHandled && !sequenceTriggered && !handledByDrip && process.env.LLM_BOT_ENABLED !== "false" && (await isAiEnabled())) {
       await sendTypingIndicator(id, channel);   // "typing…" while the AI composes
       try { await respondToConversation(conv.id); }
       catch (e) { console.error("[webhook] respond", conv.id, e); }
