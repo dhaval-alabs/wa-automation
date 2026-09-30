@@ -327,6 +327,45 @@ export async function clearNumberNotOnWhatsApp(phone: string): Promise<void> {
   } catch { /* 0103 not applied — nothing to clear */ }
 }
 
+// ── A drip send needs a delivery record (0103-era) ──────────────────────────
+//
+// Meta's delivery callbacks are handled — but updateLogByMessageId only ever
+// touches wa_send_log, which the BROADCAST path writes. A sequence send
+// created no row there, so a "failed" callback found nothing to update and
+// was dropped on the floor.
+//
+// That is not a reporting nicety. A drip sent four undeliverable messages to
+// a test number, and every one of them recorded success: Meta accepted the
+// send and returned a message id, the failure arrived seconds later in a
+// webhook, and nothing anywhere wrote it down. The enrolment advanced with
+// last_error null.
+//
+// So a drip send logs like a broadcast send does. campaign_id stays null —
+// there is no campaign — which is also how these rows can be told apart.
+//
+// One consequence, and it is the right one: dailySentCount() and the
+// outbound analytics count wa_send_log rows without filtering by campaign.
+// Drip messages now count toward the daily cap and the outbound total. They
+// are sends; Meta's limits apply to them exactly as they do to a broadcast,
+// so leaving them out was the bug rather than the feature.
+export async function recordSequenceSend(
+  p: { phone: string; name?: string | null; metaMessageId?: string | null },
+): Promise<void> {
+  if (!p.metaMessageId) return;          // nothing for a callback to match on
+  try {
+    await db().from("wa_send_log").insert({
+      phone: digits(p.phone),
+      recipient_name: (p.name ?? "").slice(0, 200),
+      status: "sent",
+      meta_message_id: p.metaMessageId,
+    });
+  } catch (e) {
+    // Best-effort: a missing receipt must never turn a delivered message
+    // into a retried one.
+    console.error(JSON.stringify({ tag: "sequence_send_log_failed", error: String(e) }));
+  }
+}
+
 // ── Whose 24-hour window is open (0103) ─────────────────────────────────────
 //
 // Meta's customer-service window is per NUMBER. wa_conv_messages has recorded

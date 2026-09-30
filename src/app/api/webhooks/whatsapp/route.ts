@@ -8,14 +8,14 @@ import { handleLeadResponse } from "@/lib/rnrhandoff";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import {
   updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
-  getOrCreateConversation, autoHandoverToCounselorLine, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting,
+  getOrCreateConversation, autoHandoverToCounselorLine, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting, markNumberNotOnWhatsApp,
   setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound,
 } from "@/lib/store";
 import { parseRef, stripRef, resolveRef, recordTouch, resolveSessionRef, markSessionRefMatched, type SessionRef } from "@/lib/handlehub";
 import { growthToolForOptIn, recordGrowthConversion } from "@/lib/growth";
 import { enroll, matchKeywordSequence, hasActiveEnrollment } from "@/lib/sequences";
 import { getOpenCart, checkoutCart } from "@/lib/commerce";
-import { sendText, sendTypingIndicator, downloadMedia } from "@/lib/whatsapp";
+import { sendText, sendTypingIndicator, downloadMedia, WA_NOT_ON_WHATSAPP } from "@/lib/whatsapp";
 import { transcribeAudio } from "@/lib/voice";
 import { formAnswers, messageText } from "@/lib/wa-message";
 import { uploadAudio, uploadMedia } from "@/lib/supabase";
@@ -537,6 +537,22 @@ export async function POST(req: Request) {
             const reason = [e.title, detail || e.message].filter(Boolean).join(" — ")
               || (e.code ? `Meta error ${e.code}` : "Delivery failed (no reason given)");
             await updateLogByMessageId(id, "failed", at, String(reason));
+
+            // ── "Not on WhatsApp" almost always arrives HERE ──────────────
+            //
+            // 131026 says something about the RECIPIENT rather than about
+            // us, and it is the one delivery failure worth acting on: the
+            // same dead number is otherwise retried by every future
+            // campaign, and nobody can list them to be re-checked by phone.
+            //
+            // The send path checks for it too, but Meta rarely refuses at
+            // send time — it accepts, returns a message id, and reports the
+            // failure seconds later in this webhook. A flag that only fired
+            // on the synchronous case would essentially never fire.
+            if (Number(e.code) === WA_NOT_ON_WHATSAPP) {
+              const to = String(status.recipient_id ?? "");
+              if (to) await markNumberNotOnWhatsApp(to, `Meta ${e.code}: ${reason}`).catch(() => false);
+            }
           }
         }
 

@@ -18,6 +18,7 @@ import {
 import {
   getConversationByPhone, getOrCreateConversation, getContactByPhoneLoose,
   countAutomatedSends, markNumberNotOnWhatsApp, appendConvMessage, touchOutbound,
+  recordSequenceSend,
 } from "./store";
 import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
 import { resolveCannedParams } from "./canned";
@@ -519,6 +520,9 @@ async function logDripSend(
     // the drip is fair game for a re-engagement nudge, which is the right
     // answer rather than an oversight.
     await touchOutbound(convId, body);
+    // A receipt Meta's delivery callback can find. Without one, an accepted
+    // send that Meta then drops is recorded nowhere at all.
+    await recordSequenceSend({ phone: enr.phone as string, name: null, metaMessageId: metaId ?? null });
   } catch (e) {
     console.error(JSON.stringify({ tag: "sequence_log_failed", seq: seq.id, error: String(e) }));
   }
