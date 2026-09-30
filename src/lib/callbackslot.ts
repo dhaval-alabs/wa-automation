@@ -25,25 +25,36 @@
 export interface CallHours { startHour: number; endHour: number }
 
 /**
- * The brief's window, used until the callback hours are settled.
+ * When a counsellor can actually ring somebody: 11 AM to 5 PM.
  *
- * Deliberately the MESSAGING window rather than Sabrish's narrower 11–5: a
- * task due at 10:30 that a counsellor picks up at 11:00 is a half-hour wait,
- * whereas one deferred to 11:00 when the team was at their desks from 10:00
- * is half an hour of a hot lead going cold.
+ * Settled by the 30 September message library, which rewrote every slot to
+ * fit it and dropped "this evening" and "this weekend" for having no
+ * counsellor behind them. An earlier pass here used the brief's messaging
+ * window of 10–8; that is when we may SEND, which is a different question
+ * and stays on the sequence.
  */
-export const DEFAULT_CALL_HOURS: CallHours = { startHour: 10, endHour: 20 };
+export const DEFAULT_CALL_HOURS: CallHours = { startHour: 11, endHour: 17 };
 
-/** "Call me now" — the brief promises a call within fifteen minutes. */
-export const CALL_NOW_MINUTES = 15;
+/** "Call me now" — the library promises a call within thirty minutes. */
+export const CALL_NOW_MINUTES = 30;
 
 /** Where an unqualified callback lands when the lead has not said when. */
 export const DEFAULT_CALLBACK_MINUTES = 30;
 
-/** The hour a day-scale slot ("tomorrow", "this weekend") aims for. */
+/** The hour a morning slot aims for — the first hour anybody is calling. */
 const MID_MORNING = 11;
 
-/** The hour "this evening" means. */
+/** The hour an afternoon slot aims for: the library's "1 PM to 5 PM". */
+const AFTERNOON = 13;
+
+/**
+ * The hour "this evening" would mean.
+ *
+ * No button offers it any more. The parser keeps it because a template
+ * approved before the library was written can still be in Meta's list, and
+ * a slot we cannot read becomes a generic callback — which is worse than
+ * reading it and clamping it into calling hours.
+ */
 const EVENING = 18;
 
 const atHour = (d: Date, hour: number): Date => {
@@ -112,6 +123,23 @@ export function callbackAt(
   hours: CallHours = DEFAULT_CALL_HOURS,
 ): Date {
   const s = (slot ?? "").trim().toLowerCase();
+
+  // Order matters: "tomorrow afternoon" contains "tomorrow", so the specific
+  // half-day has to be recognised before the bare day.
+  if (s.includes("tomorrow morning") || s.includes("11 am to 1 pm")) {
+    return clampToCallHours(atHour(addDays(now, 1), MID_MORNING), hours);
+  }
+  if (s.includes("tomorrow afternoon") || s.includes("1 pm to 5 pm")) {
+    return clampToCallHours(atHour(addDays(now, 1), AFTERNOON), hours);
+  }
+
+  // "Later today" is a promise about TODAY — the library's reply says "before
+  // 5 PM today". Soon, then, rather than at a named hour; the clamp is what
+  // stops it landing after the team has gone home, by moving it to tomorrow
+  // morning rather than by quietly promising a call at six.
+  if (s.includes("later today")) {
+    return clampToCallHours(new Date(now.getTime() + DEFAULT_CALLBACK_MINUTES * 60_000), hours);
+  }
 
   if (s.includes("evening")) {
     const today = atHour(now, EVENING);

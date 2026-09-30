@@ -61,38 +61,51 @@ export interface TapSpec {
  * list, so the two can never disagree.
  */
 export const RNR_TAPS: readonly TapSpec[] = [
-  // Message A — day 1
+  // ── T1 · Message A ───────────────────────────────────────────────────────
   { label: "Yes, call me now", intent: "call_now" },
   { label: "Yes, call me later", intent: "call_slot", slot: "unspecified" },
   { label: "Just exploring", intent: "explore" },
-  // Message B — day 2
-  { label: "Call me this evening", intent: "call_slot", slot: "this evening" },
+
+  // ── T2 · Message B ───────────────────────────────────────────────────────
+  { label: "Call me later today", intent: "call_slot", slot: "later today" },
   { label: "Call me tomorrow", intent: "call_slot", slot: "tomorrow" },
   { label: "Chat on WhatsApp", intent: "chat" },
-  // R+1
-  { label: "Call me this weekend", intent: "call_slot", slot: "this weekend" },
-  // R+2
+
+  // ── The drip, T3–T9 ──────────────────────────────────────────────────────
+  //
+  // "Request a callback" appears on five of the seven. The library made them
+  // all the same on purpose: until Sabrish says who owns a drip tap, every
+  // one of them has to mean the same thing to whoever picks it up.
+  { label: "Request a callback", intent: "call_now" },
   { label: "Send course details", intent: "explore" },
-  { label: "Talk to a counsellor", intent: "call_now" },
-  // R+5
   { label: "Register me", intent: "register" },
   { label: "Not this time", intent: "snooze", snoozeDays: 14 },
-  // R+10
   { label: "How the refund works", intent: "explore" },
-  { label: "Call me", intent: "call_now" },
-  // R+15
   { label: "Book a centre visit", intent: "call_now" },
-  { label: "Call me first", intent: "call_now" },
-  // R+21
   { label: "Share fees and EMI", intent: "explore" },
-  // R+28
-  { label: "Yes, call me", intent: "call_now" },
-  // The brief says "Check back in 2 weeks" — 21 characters, one over Meta's
-  // 20-char quick-reply limit. Meta truncates rather than rejects, so the
-  // template would approve, send, and come back as "Check back in 2 week",
-  // which matches nothing here: the button would silently do nothing forever.
-  { label: "Remind me in 2 weeks", intent: "snooze", snoozeDays: 14 },
+  { label: "Yes, keep it open", intent: "call_now" },      // library: same as Request a callback
+  { label: "Check back in 2 weeks", intent: "snooze", snoozeDays: 14 },
   { label: "Close my enquiry", intent: "close" },
+
+  // ── Second-level buttons we send ourselves ───────────────────────────────
+  //
+  // These are interactive reply buttons on a normal chat message, not
+  // template buttons — the lead's first tap opened the 24-hour window, so no
+  // approval is needed. They still come back as ordinary inbound text, so
+  // they route through exactly the same catalogue.
+  { label: "Later today", intent: "call_slot", slot: "later today" },
+  { label: "Tomorrow morning", intent: "call_slot", slot: "tomorrow morning" },
+  { label: "Tomorrow afternoon", intent: "call_slot", slot: "tomorrow afternoon" },
+  { label: "11 AM to 1 PM", intent: "call_slot", slot: "tomorrow morning" },
+  { label: "1 PM to 5 PM", intent: "call_slot", slot: "tomorrow afternoon" },
+  { label: "Course details", intent: "explore" },
+  { label: "Free masterclass", intent: "register" },
+  // The 20-character form of "Check back in 2 weeks" (21). That length is
+  // fine on a template quick-reply, which may be 25, and one over the limit
+  // for an interactive reply button. Meta truncates rather than refusing, so
+  // the long spelling sent as a button would come back as "Check back in 2
+  // week" and match nothing. Both spellings mean the same thing.
+  { label: "Remind me in 2 weeks", intent: "snooze", snoozeDays: 14 },
 ];
 
 /** Lowercased, collapsed whitespace, no trailing punctuation. */

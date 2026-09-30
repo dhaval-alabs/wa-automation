@@ -20,6 +20,8 @@ import {
   countAutomatedSends, markNumberNotOnWhatsApp, appendConvMessage,
 } from "./store";
 import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
+import { resolveCannedParams } from "./canned";
+import { leadTokens, missingTokens } from "./leadtokens";
 import { pushWaActivity } from "./leadsquared";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
 
@@ -536,7 +538,29 @@ async function executeStep(seq: Sequence, enr: Record<string, unknown>, step: Se
   // especially), so we gate exactly like flowengine/assistant or we risk a
   // closed-window send (a top Meta ban trigger).
   if (a.type === "template" && a.templateName) {
-    const r = await sendTemplateSingle(phone, a.templateName, a.languageCode ?? "en_US", a.params ?? [], channel);
+    // ── Fill the blanks for THIS lead ────────────────────────────────────
+    //
+    // A step's params are one list shared by everybody on the journey, so a
+    // literal value would greet four thousand people by the same name.
+    // Written as `{first_name}` / `{course}` / `{min_ctc}` they resolve per
+    // lead here, through the same substitution the one-click canned
+    // templates in Live Chat already use.
+    //
+    // A token that resolves to nothing is NOT sent as a blank. Meta rejects
+    // an empty parameter with #132000, and the times it does not, the lead
+    // reads "Hi , greetings from AnalytixLabs". Skipped with a reason is the
+    // better failure, and it is visible on the enrolment.
+    let params = a.params ?? [];
+    if (params.some(p => /\{\w+\}/.test(p ?? ""))) {
+      const contact = await getContactByPhoneLoose(phone).catch(() => null);
+      const tokens = leadTokens(contact);
+      const missing = missingTokens(params, tokens);
+      if (missing.length) {
+        return { ok: false, error: `Not sent: no value for ${missing.map(m => `{${m}}`).join(", ")} on this lead` };
+      }
+      params = resolveCannedParams(params, tokens);
+    }
+    const r = await sendTemplateSingle(phone, a.templateName, a.languageCode ?? "en_US", params, channel);
     if (r.error) {
       // "Not on WhatsApp" is the one send failure that says something about
       // the LEAD rather than about us, and the brief asks for it to be

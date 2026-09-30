@@ -261,9 +261,14 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   //
   // It never throws — every branch inside is caught — so a CRM outage cannot
   // turn a delivered webhook into a redelivered one.
-  const handoff = await handleLeadResponse(from, text);
+  const handoff = await handleLeadResponse(from, text, { channel });
   if (handoff.optedOut) {
-    await sendText(from, "Your enquiry is closed and you won't receive further messages. Reply START if you change your mind.", channel);
+    // handleLeadResponse already sent the library's closing line, which ends
+    // with the way back in. Sending a second one here would say the same
+    // thing twice to somebody who just asked us to stop.
+    if (!handoff.replySent) {
+      await sendText(from, "Your enquiry is closed and you won't receive further messages. Reply START if you change your mind.", channel);
+    }
     return;
   }
 

@@ -1,43 +1,75 @@
 // The RNR journey, written down once.
 //
-// Seven messages over four weeks, three of them to a subset of the audience,
-// all of them carrying buttons whose exact text is the routing key. Building
-// that by hand in the portal means typing nine template names, seven delays
-// and three JSON audience rules with no editor for them — and getting one
-// button label wrong silently breaks the routing for that step forever.
+// Nine templates and a four-week schedule, transcribed from the RNR WhatsApp
+// Message Library (30 September 2026). Building that by hand in the portal
+// means typing nine template names, seven delays and three audience rules
+// with no editor for two of them — and getting one button label wrong
+// silently breaks the routing for that step forever.
 //
-// So it is defined here, beside the tap catalogue it has to agree with, and
-// seeded from one call. rnrseed.test.ts checks the agreement.
+// ── Phases ─────────────────────────────────────────────────────────────────
+//
+// T1 and T2 belong to Phase 1, while counsellors are still calling. They are
+// defined here so they can be submitted, but they are NOT part of the drip:
+// the agreed flow has a counsellor sending a personal message from their own
+// line on days 1 and 2, and the drip starting only at Not Reachable.
+//
+// T3–T9 are the drip. Two of them are on hold for want of a data source, and
+// a held step is left OUT of the sequence rather than sent with a blank.
 //
 // ── What this does NOT do ──────────────────────────────────────────────────
 //
-// It does not submit the templates to Meta. Two reasons: approval is an
-// outward, irreversible-ish action that somebody should choose to take, and
-// R+10's copy makes claims — 90%+ placement, ₹6L minimum CTC, a 50% refund —
-// that Tanvi has not verified. templateDrafts() builds the exact payloads so
-// that submitting them is one call when somebody decides to.
-//
-// ── The three things that must be supplied ─────────────────────────────────
-//
-// The CRM attribute names and their values are LeadSquared's vocabulary, not
-// ours, and nobody has confirmed them. They are arguments with documented
-// guesses rather than constants, and the two that gate a claim refuse to
-// guess at all.
+// Submitting to Meta is a separate, deliberate call. templateDrafts() builds
+// the exact payloads; the route decides whether to send them.
 
 import { RNR_TAPS, normaliseTap } from "./rnrtaps";
 import type { AudienceRule } from "./seqaudience";
 import type { CreateTemplateInput } from "./whatsapp";
+import {
+  CTC_COURSE_VALUES, ROLE_COURSE_VALUES, CLASSROOM_COURSES, CENTRE_CITIES,
+} from "./leadtokens";
 
 const DAY = 24 * 60;
 
-/** Courses the brief says are online only, so the centre-visit step skips them. */
-export const ONLINE_ONLY_COURSES = ["Full Stack AI", "GenAI", "Agentic AI"] as const;
-
-/** Where the brief says the classrooms are: Noida, Gurgaon, HSR Layout Bangalore. */
-export const DEFAULT_CENTRE_CITIES = ["Bangalore", "Bengaluru", "Noida", "Gurgaon", "Gurugram", "Delhi", "New Delhi", "Ghaziabad", "Faridabad"] as const;
-
 /** The tag a masterclass registration writes, so R+5 skips those already in. */
 export const MASTERCLASS_TAG = "masterclass-registered";
+
+/**
+ * Meta's quick-reply limit, confirmed against the published docs.
+ *
+ * An earlier pass here used 20 and shortened the brief's "Check back in 2
+ * weeks" on that basis. That was wrong — the limit is 25, the label was
+ * always valid, and createTemplate's own slice has said 25 all along.
+ */
+export const MAX_BUTTON_CHARS = 25;
+
+export type TemplatePhase = "calling" | "drip";
+
+export interface RnrTemplate {
+  id: string;                    // T1…T9, as the library numbers them
+  key: string;
+  phase: TemplatePhase;
+  /** Days after the Not Reachable marking. Null for the Phase 1 messages. */
+  day: number | null;
+  templateName: string;
+  /** Body with {{n}} where Meta wants a variable. */
+  body: string;
+  /** What each {{n}} is, as a token leadtokens.ts can resolve. */
+  params: string[];
+  /** Meta requires a sample for every variable or it rejects the template. */
+  exampleValues: string[];
+  buttons: string[];
+  audience: AudienceRule | null;
+  /** Why this step is not for everybody, in one line. */
+  note?: string;
+  /**
+   * What is missing before this can send. Null means ready.
+   *
+   * A held template can still be SUBMITTED — approval takes time and there
+   * is no reason to wait — but it is left out of the sequence, because the
+   * only alternative is sending it with a blank where the date goes.
+   */
+  hold: string | null;
+}
 
 export interface RnrSeedOptions {
   /** The number these go out from. PPC SM — the templates are approved there. */
@@ -46,161 +78,193 @@ export interface RnrSeedOptions {
   courseAttr?: string;
   /** CRM attribute holding the lead's city. */
   cityAttr?: string;
-  /**
-   * Programmes that actually carry the ₹6L CTC and 50% refund terms.
-   *
-   * No default, deliberately. R+10 states those terms as fact; sending it to
-   * a programme that does not carry them is a claim we cannot stand behind,
-   * and an empty list here omits the step rather than widening it.
-   */
-  eligibleProgrammes?: string[];
-  /** Cities with a classroom centre. */
-  centreCities?: string[];
   /** Local hours the drip may send in. The brief says 10 AM to 8 PM. */
   sendStartHour?: number;
   sendEndHour?: number;
   languageCode?: string;
-}
-
-export interface RnrStepSpec {
-  /** Days after the lead was marked Not Reachable. */
-  day: number;
-  key: string;
-  templateName: string;
-  /** The brief's copy, with {{n}} where Meta wants a variable. */
-  body: string;
-  /** What each {{n}} is, in order — for the operator and for the examples. */
-  params: string[];
-  exampleValues: string[];
-  buttons: string[];
-  audience: AudienceRule | null;
-  /** Why this step is not for everybody, in one line. */
-  note?: string;
+  /** Include a held template in the sequence anyway. For a test, not for leads. */
+  includeHeld?: boolean;
 }
 
 /**
- * The journey, exactly as the brief states it.
+ * Every template in the library, in order.
  *
- * Delays below are ABSOLUTE days from the Not Reachable marking; the engine
- * wants each step's wait from the one before it, which buildSteps converts.
- * Keeping the brief's numbers here means a change to the schedule is a change
- * to the same numbers the brief prints.
+ * Bodies are transcribed exactly, with the library's named placeholders
+ * turned into Meta's positional {{n}} and the name kept alongside in
+ * `params` — positional because bodyParameters() already handles it, and the
+ * named form needs a different payload that has bitten this codebase before.
  */
-export function rnrSteps(o: RnrSeedOptions): RnrStepSpec[] {
+export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
   const courseAttr = o.courseAttr?.trim() || "course";
   const cityAttr = o.cityAttr?.trim() || "city";
-  const eligible = (o.eligibleProgrammes ?? []).filter(s => s.trim());
-  const cities = (o.centreCities ?? [...DEFAULT_CENTRE_CITIES]).filter(s => s.trim());
 
-  const all: (RnrStepSpec | null)[] = [
+  return [
+    // ── Phase 1 · while counsellors are still calling ────────────────────
     {
-      day: 1, key: "about", templateName: "rnr_r1_about",
-      body: "Hi {{1}}, greetings from AnalytixLabs.\n\nSince 2011, we have helped 20,000+ learners build careers in data and AI. You can learn the way that suits you: online, in a classroom at our Bangalore and Delhi NCR centres, or a mix of both.\n\nCan we help you find the right course?",
-      params: ["first_name"], exampleValues: ["Priya"],
-      buttons: ["Call me this evening", "Call me this weekend", "Chat on WhatsApp"],
-      audience: null,
+      id: "T1", key: "missed_call", phase: "calling", day: null,
+      templateName: "rnr_01_missed_call",
+      body: "Hi {{1}}, this is {{2}} from AnalytixLabs. We just tried calling you about your enquiry.\n\nAre you looking to start or grow your career in Data Science, Analytics or AI? Our courses come with dedicated placement support.",
+      params: ["{first_name}", "{counsellor_name}"],
+      exampleValues: ["Rahul", "Neha"],
+      buttons: ["Yes, call me now", "Yes, call me later", "Just exploring"],
+      audience: null, hold: null,
+      note: "Phase 1 — not part of the drip.",
     },
     {
-      day: 2, key: "course", templateName: "rnr_r2_course",
-      body: "{{1}}, our {{2}} course prepares you for roles like {{3}} and {{4}}. You learn through hands-on projects, and our placement team supports you at the end.",
-      params: ["first_name", "course", "role_1", "role_2"],
-      exampleValues: ["Priya", "Data Science", "Data Analyst", "ML Engineer"],
-      buttons: ["Send course details", "Talk to a counsellor"],
-      audience: null,
+      id: "T2", key: "call_retry", phase: "calling", day: null,
+      templateName: "rnr_02_call_retry",
+      body: "Hi {{1}}, {{2}} from AnalytixLabs again. We tried calling you about your {{3}} enquiry.\n\nIf calls are hard right now, pick a time below, or just reply here.",
+      params: ["{first_name}", "{counsellor_name}", "{course}"],
+      exampleValues: ["Rahul", "Neha", "Data Analytics"],
+      buttons: ["Call me later today", "Call me tomorrow", "Chat on WhatsApp"],
+      audience: null, hold: null,
+      note: "Phase 1 — not part of the drip.",
+    },
+
+    // ── Phase 2 · the drip, from Not Reachable ───────────────────────────
+    {
+      id: "T3", key: "about_us", phase: "drip", day: 1,
+      templateName: "rnr_03_about_us",
+      body: "Hi {{1}}, greetings from AnalytixLabs.\n\nSince 2011, we have helped 20,000+ learners build careers in data and AI. Depending on the course, you can learn online, in a classroom at our Bangalore and Delhi NCR centres, or a mix of both.\n\nCan we help you find the right course?",
+      params: ["{first_name}"],
+      exampleValues: ["Rahul"],
+      buttons: ["Request a callback", "Chat on WhatsApp"],
+      audience: null, hold: null,
     },
     {
-      day: 5, key: "masterclass", templateName: "rnr_r5_masterclass",
+      id: "T4", key: "course_roles", phase: "drip", day: 2,
+      templateName: "rnr_04_course_roles",
+      body: "Hi {{1}}, our {{2}} course prepares you for roles like {{3}} and {{4}}. You learn through hands-on projects, and our placement team supports you at the end.",
+      params: ["{first_name}", "{course}", "{role_1}", "{role_2}"],
+      exampleValues: ["Rahul", "Data Analytics", "Data Analyst", "Business Analyst"],
+      buttons: ["Send course details", "Request a callback"],
+      // The library says "Everyone", but its own roles table has no pair for
+      // AI for Managers — it says those managers are not changing role.
+      // There is no honest sentence for them, so they are left out rather
+      // than sent two invented job titles.
+      audience: { attrIn: { [courseAttr]: [...ROLE_COURSE_VALUES] } },
+      note: "Only courses with a confirmed role pair. AI for Managers has none.",
+      hold: null,
+    },
+    {
+      id: "T5", key: "masterclass", phase: "drip", day: 5,
+      templateName: "rnr_05_masterclass",
       body: "Not sure yet? See how we teach first.\n\nJoin our free live masterclass, {{1}}, on {{2}} at {{3}}. No cost, no commitment.",
-      params: ["topic", "day_date", "time"],
-      exampleValues: ["Excel to AI", "Saturday 12 October", "11:00 AM"],
+      params: ["{masterclass_topic}", "{masterclass_date}", "{masterclass_time}"],
+      exampleValues: ["Excel to AI", "Sunday 11 October", "11 AM"],
       buttons: ["Register me", "Not this time"],
       audience: { lacksTag: [MASTERCLASS_TAG] },
-      note: "Skips leads already registered for a masterclass.",
+      note: "Skips leads already registered.",
+      hold: "No masterclass schedule source yet — topic, date and time cannot be filled.",
     },
-    // R+10 is omitted entirely when nobody has said which programmes carry
-    // these terms. Sending an unverified salary claim to an unknown audience
-    // is the one failure here with a legal edge, so the absence of an answer
-    // removes the step rather than widening it.
-    eligible.length
-      ? {
-          day: 10, key: "results", templateName: "rnr_r10_results",
-          body: "Our learners' results, in numbers:\n• 90%+ placement\n• 40% average salary hike\n• ₹6L minimum CTC\n• 50% fee refund if not placed within 6 months",
-          params: [], exampleValues: [],
-          buttons: ["How the refund works", "Call me"],
-          audience: { attrIn: { [courseAttr]: eligible } },
-          note: `Only the ${eligible.length} programme(s) that carry these terms.`,
-        }
-      : null,
     {
-      day: 15, key: "centre", templateName: "rnr_r15_centre",
+      id: "T6", key: "results", phase: "drip", day: 10,
+      templateName: "rnr_06_results",
+      body: "Our learners' results, in numbers:\n• 90%+ placement\n• 40% average salary hike\n• {{1}} minimum CTC on your programme\n• 50% fee refund if not placed within 6 months\n\nConditions apply.",
+      params: ["{min_ctc}"],
+      exampleValues: ["₹6 lakh"],
+      buttons: ["How the refund works", "Request a callback"],
+      audience: { attrIn: { [courseAttr]: [...CTC_COURSE_VALUES] } },
+      note: "Only programmes that carry these terms. Not GenAI, Agentic AI, Business Analytics or AI for Managers.",
+      hold: null,
+    },
+    {
+      id: "T7", key: "centre_visit", phase: "drip", day: 15,
+      templateName: "rnr_07_centre_visit",
       body: "Prefer learning face to face? Our {{1}} centre runs classroom batches for {{2}}. Walk in to meet a counsellor and see the classroom.",
-      params: ["centre", "course"], exampleValues: ["HSR Layout", "Data Science"],
-      buttons: ["Book a centre visit", "Call me first"],
+      params: ["{centre_name}", "{course}"],
+      exampleValues: ["Gurgaon", "Data Analytics"],
+      buttons: ["Book a centre visit", "Request a callback"],
       audience: {
-        attrIn: { [cityAttr]: cities },
-        attrNotIn: { [courseAttr]: [...ONLINE_ONLY_COURSES] },
+        attrIn: { [cityAttr]: [...CENTRE_CITIES], [courseAttr]: [...CLASSROOM_COURSES] },
       },
-      note: "Centre cities only, and never the online-only courses.",
+      note: "Bangalore and NCR only, and only the three classroom courses.",
+      hold: null,
     },
     {
-      day: 21, key: "batch", templateName: "rnr_r21_batch",
-      body: "Our next {{1}} batch starts on {{2}}. EMI options are available.",
-      params: ["course", "batch_date"], exampleValues: ["Data Science", "4 November"],
-      buttons: ["Share fees and EMI", "Call me"],
+      id: "T8", key: "next_batch", phase: "drip", day: 21,
+      templateName: "rnr_08_next_batch",
+      body: "Hi {{1}}, our next {{2}} batch starts on {{3}}. EMI options are available.",
+      params: ["{first_name}", "{course}", "{batch_date}"],
+      exampleValues: ["Rahul", "Data Analytics", "Monday 2 November"],
+      buttons: ["Share fees and EMI", "Request a callback"],
       audience: null,
+      hold: "No batch date source yet — {batch_date} cannot be filled.",
     },
     {
-      day: 28, key: "keep_or_close", templateName: "rnr_r28_keep_or_close",
+      id: "T9", key: "keep_or_close", phase: "drip", day: 28,
+      templateName: "rnr_09_keep_or_close",
       body: "Hi {{1}}, we haven't been able to connect yet. Should we keep your enquiry open?",
-      params: ["first_name"], exampleValues: ["Priya"],
-      buttons: ["Yes, call me", "Remind me in 2 weeks", "Close my enquiry"],
-      audience: null,
+      params: ["{first_name}"],
+      exampleValues: ["Rahul"],
+      buttons: ["Yes, keep it open", "Check back in 2 weeks", "Close my enquiry"],
+      audience: null, hold: null,
     },
   ];
+}
 
-  return all.filter((s): s is RnrStepSpec => s !== null);
+/** The drip steps that can actually send today, in order. */
+export function rnrSteps(o: RnrSeedOptions): RnrTemplate[] {
+  return rnrTemplates(o)
+    .filter(t => t.phase === "drip")
+    .filter(t => o.includeHeld || !t.hold);
+}
+
+/** The drip steps left out, and why — so the omission is reported, not silent. */
+export function heldSteps(o: RnrSeedOptions): RnrTemplate[] {
+  return rnrTemplates(o).filter(t => t.phase === "drip" && t.hold);
 }
 
 /**
- * Every button label must be one the router knows.
+ * Every button label must be one the router knows, and short enough to
+ * arrive intact — plus the three ways Meta rejects a submission.
  *
  * A template quick-reply comes back as its own text, so a label that is not
  * in RNR_TAPS routes to nothing: the drip keeps running, the tap does
- * nothing, and no error is raised anywhere. This turns that into a failure
- * at seed time.
- *
- * It also checks the length, because our own createTemplate truncates a long
- * label before Meta ever sees it — which produces exactly the same silent
- * mismatch from the opposite direction.
+ * nothing, and no error is raised anywhere.
  */
-export const MAX_BUTTON_CHARS = 20;
-
-export function validateButtons(steps: RnrStepSpec[]): string[] {
+export function validateButtons(templates: RnrTemplate[]): string[] {
   const known = new Set(RNR_TAPS.map(t => normaliseTap(t.label)));
   const problems: string[] = [];
-  for (const s of steps) {
+  for (const s of templates) {
     for (const b of s.buttons) {
       if (!known.has(normaliseTap(b))) {
         problems.push(`${s.templateName}: "${b}" is not in RNR_TAPS, so a tap on it would route to nothing`);
       }
       if (b.length > MAX_BUTTON_CHARS) {
-        problems.push(`${s.templateName}: "${b}" is ${b.length} characters — over the ${MAX_BUTTON_CHARS}-character quick-reply limit, and a truncated label matches nothing`);
+        problems.push(`${s.templateName}: "${b}" is ${b.length} characters — over Meta's ${MAX_BUTTON_CHARS}-character quick-reply limit`);
       }
+    }
+    if (new Set(s.buttons.map(normaliseTap)).size !== s.buttons.length) {
+      problems.push(`${s.templateName}: two buttons share the same text, which Meta rejects`);
+    }
+    // Meta rejects a body that opens or closes on a variable.
+    const body = s.body.trim();
+    if (/^\{\{\d+\}\}/.test(body)) problems.push(`${s.templateName}: the body starts with a variable, which Meta rejects`);
+    if (/\{\{\d+\}\}$/.test(body)) problems.push(`${s.templateName}: the body ends with a variable, which Meta rejects`);
+    // Every {{n}} needs a sample, and a token to fill it from.
+    const vars = new Set([...body.matchAll(/\{\{(\d+)\}\}/g)].map(m => m[1]));
+    if (vars.size !== s.exampleValues.length) {
+      problems.push(`${s.templateName}: ${vars.size} variable(s) but ${s.exampleValues.length} sample(s) — Meta needs one each`);
+    }
+    if (vars.size !== s.params.length) {
+      problems.push(`${s.templateName}: ${vars.size} variable(s) but ${s.params.length} param token(s)`);
     }
   }
   return problems;
 }
 
 /** The engine wants each step's wait from the previous one, not from day 0. */
-export function buildSteps(steps: RnrStepSpec[], languageCode = "en_US"): {
+export function buildSteps(steps: RnrTemplate[], languageCode = "en_US"): {
   delayMinutes: number;
   action: { type: "template"; templateName: string; languageCode: string; params: string[] };
   audience: AudienceRule | null;
 }[] {
   let previousDay = 0;
   return steps.map(s => {
-    const delayMinutes = Math.max(0, s.day - previousDay) * DAY;
-    previousDay = s.day;
+    const day = s.day ?? 0;
+    const delayMinutes = Math.max(0, day - previousDay) * DAY;
+    previousDay = day;
     return {
       delayMinutes,
       action: { type: "template" as const, templateName: s.templateName, languageCode, params: s.params },
@@ -210,8 +274,8 @@ export function buildSteps(steps: RnrStepSpec[], languageCode = "en_US"): {
 }
 
 /** The payloads to submit to Meta, built from the same copy the steps use. */
-export function templateDrafts(steps: RnrStepSpec[], languageCode = "en_US"): CreateTemplateInput[] {
-  return steps.map(s => ({
+export function templateDrafts(templates: RnrTemplate[], languageCode = "en_US"): CreateTemplateInput[] {
+  return templates.map(s => ({
     name: s.templateName,
     language: languageCode,
     category: "MARKETING" as const,

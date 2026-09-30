@@ -20,10 +20,11 @@ describe("the button catalogue", () => {
     expect(new Set(seen).size).toBe(seen.length);
   });
 
-  it("every label fits WhatsApp's 20-character button limit", () => {
-    // Meta truncates past 20, and a truncated label no longer matches what
-    // comes back — routing would break on approval, not on edit.
-    const tooLong = RNR_TAPS.filter(t => t.label.length > 20).map(t => `${t.label} (${t.label.length})`);
+  it("every label fits Meta's 25-character quick-reply limit", () => {
+    // Meta truncates past 25, and a truncated label no longer matches what
+    // comes back — routing would break on approval, not on edit. An earlier
+    // pass used 20 and shortened a perfectly valid label on that basis.
+    const tooLong = RNR_TAPS.filter(t => t.label.length > 25).map(t => `${t.label} (${t.label.length})`);
     expect(tooLong).toEqual([]);
   });
 
@@ -49,15 +50,18 @@ describe("the button catalogue", () => {
   // that makes that visible rather than discovering it four weeks in.
   it("pins the labels the templates will be approved with", () => {
     expect(RNR_TAPS.map(t => t.label)).toEqual([
+      // T1
       "Yes, call me now", "Yes, call me later", "Just exploring",
-      "Call me this evening", "Call me tomorrow", "Chat on WhatsApp",
-      "Call me this weekend",
-      "Send course details", "Talk to a counsellor",
-      "Register me", "Not this time",
-      "How the refund works", "Call me",
-      "Book a centre visit", "Call me first",
-      "Share fees and EMI",
-      "Yes, call me", "Remind me in 2 weeks", "Close my enquiry",
+      // T2
+      "Call me later today", "Call me tomorrow", "Chat on WhatsApp",
+      // T3–T9
+      "Request a callback", "Send course details", "Register me", "Not this time",
+      "How the refund works", "Book a centre visit", "Share fees and EMI",
+      "Yes, keep it open", "Check back in 2 weeks", "Close my enquiry",
+      // Second-level buttons we send ourselves, on a normal chat message
+      "Later today", "Tomorrow morning", "Tomorrow afternoon",
+      "11 AM to 1 PM", "1 PM to 5 PM", "Course details", "Free masterclass",
+      "Remind me in 2 weeks",
     ]);
   });
 });
@@ -149,9 +153,14 @@ describe("planForTap — urgency matches what the button promised", () => {
   });
 
   it("a chosen slot is raised promptly, and the task says which slot", () => {
-    const p = planForTap("Call me this evening", NOON);
-    expect(p.task?.name).toContain("this evening");
-    expect(p.activity).toContain("this evening");
+    const p = planForTap("Call me tomorrow", NOON);
+    expect(p.task?.name).toContain("tomorrow");
+    expect(p.activity).toContain("tomorrow");
+  });
+
+  it("the two halves of tomorrow are told apart", () => {
+    expect(planForTap("Tomorrow afternoon", NOON).task?.name).toContain("tomorrow afternoon");
+    expect(planForTap("1 PM to 5 PM", NOON).task?.name).toContain("tomorrow afternoon");
   });
 
   it("'just exploring' is a same-day task, not a 15-minute promise", () => {
@@ -161,7 +170,7 @@ describe("planForTap — urgency matches what the button promised", () => {
   });
 
   it("a snooze is due in two weeks, not today", () => {
-    const p = planForTap("Remind me in 2 weeks", NOON);
+    const p = planForTap("Check back in 2 weeks", NOON);
     const due = new Date(p.task!.dueAt);
     expect(due.getDate()).toBe(15);        // 1 Oct + 14 days
     expect(due.getMonth()).toBe(9);

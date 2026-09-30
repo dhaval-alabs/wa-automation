@@ -1,182 +1,251 @@
-// The RNR journey as the brief states it.
+// The RNR journey as the message library states it.
 //
-// The numbers and labels below are copied from the brief (RNR
-// WhatsApp Follow-Up, 29 September 2026, sections 2 and 4), not read back
-// out of rnrseed.ts, so a change to the schedule that nobody agreed to fails
-// here rather than shipping.
+// Names, days, buttons and audiences below are transcribed from the RNR
+// WhatsApp Message Library (30 September 2026), not read back out of
+// rnrseed.ts, so a change nobody agreed to fails here rather than shipping.
 import { describe, it, expect } from "vitest";
 import {
-  rnrSteps, buildSteps, validateButtons, templateDrafts, rnrSequenceSettings,
-  MASTERCLASS_TAG, ONLINE_ONLY_COURSES, MAX_BUTTON_CHARS,
+  rnrTemplates, rnrSteps, heldSteps, buildSteps, validateButtons,
+  templateDrafts, rnrSequenceSettings, MASTERCLASS_TAG, MAX_BUTTON_CHARS,
 } from "@/lib/rnrseed";
 import { matchTap } from "@/lib/rnrtaps";
 
 const base = { channelId: "ch-ppc-sm" };
+const all = rnrTemplates(base);
+const byId = (id: string) => all.find(t => t.id === id)!;
 
-describe("the schedule matches the brief", () => {
-  it("is seven messages when the eligible programmes are known", () => {
-    const s = rnrSteps({ ...base, eligibleProgrammes: ["Data Science"] });
-    expect(s.map(x => x.day)).toEqual([1, 2, 5, 10, 15, 21, 28]);
+describe("the library, transcribed", () => {
+  it("has nine templates: two while calling, seven in the drip", () => {
+    expect(all).toHaveLength(9);
+    expect(all.filter(t => t.phase === "calling").map(t => t.id)).toEqual(["T1", "T2"]);
+    expect(all.filter(t => t.phase === "drip").map(t => t.id)).toEqual(["T3", "T4", "T5", "T6", "T7", "T8", "T9"]);
   });
 
-  it("omits R+10 entirely when nobody has said which programmes carry the terms", () => {
-    // The step states 90%+ placement, ₹6L minimum CTC and a 50% refund as
-    // fact. With no audience for it, the honest options are "send to nobody"
-    // and "do not create the step" — never "send to everyone".
-    const s = rnrSteps(base);
-    expect(s.map(x => x.day)).toEqual([1, 2, 5, 15, 21, 28]);
-    expect(s.find(x => x.key === "results")).toBeUndefined();
+  it("names them exactly as the library does", () => {
+    expect(all.map(t => t.templateName)).toEqual([
+      "rnr_01_missed_call", "rnr_02_call_retry", "rnr_03_about_us", "rnr_04_course_roles",
+      "rnr_05_masterclass", "rnr_06_results", "rnr_07_centre_visit", "rnr_08_next_batch",
+      "rnr_09_keep_or_close",
+    ]);
   });
 
-  it("converts absolute days into waits between steps", () => {
-    const s = buildSteps(rnrSteps({ ...base, eligibleProgrammes: ["Data Science"] }));
-    const days = s.map(x => x.delayMinutes / (24 * 60));
-    expect(days).toEqual([1, 1, 3, 5, 5, 6, 7]);      // 1,2,5,10,15,21,28
+  it("puts the drip on the library's days", () => {
+    expect(all.filter(t => t.phase === "drip").map(t => t.day)).toEqual([1, 2, 5, 10, 15, 21, 28]);
+  });
+
+  it("keeps T1 and T2 out of the drip — a counsellor sends those personally", () => {
+    expect(all.filter(t => t.phase === "calling").every(t => t.day === null)).toBe(true);
+    expect(rnrSteps({ ...base, includeHeld: true }).some(t => t.phase === "calling")).toBe(false);
+  });
+});
+
+describe("what is held back, and why", () => {
+  it("T5 and T8 are on hold — neither has a data source", () => {
+    expect(heldSteps(base).map(t => t.id)).toEqual(["T5", "T8"]);
+    expect(byId("T5").hold).toMatch(/masterclass schedule/i);
+    expect(byId("T8").hold).toMatch(/batch date/i);
+  });
+
+  it("a held step is LEFT OUT of the sequence, not sent with a blank", () => {
+    // {{masterclass_date}} with nothing behind it is either a Meta rejection
+    // or "on  at ." in front of a lead. Both are worse than not sending.
+    expect(rnrSteps(base).map(t => t.id)).toEqual(["T3", "T4", "T6", "T7", "T9"]);
+  });
+
+  it("the five that remain are the ones the library calls ready", () => {
+    expect(rnrSteps(base).every(t => t.hold === null)).toBe(true);
+  });
+
+  it("includeHeld puts them back, for a test rather than for leads", () => {
+    expect(rnrSteps({ ...base, includeHeld: true })).toHaveLength(7);
+  });
+});
+
+describe("the waits between steps", () => {
+  it("converts the library's absolute days into waits", () => {
+    const days = buildSteps(rnrSteps(base)).map(s => s.delayMinutes / (24 * 60));
+    expect(days).toEqual([1, 1, 8, 5, 13]);           // 1, 2, 10, 15, 28
     expect(days.reduce((a, b) => a + b, 0)).toBe(28);
   });
 
+  it("closes the gaps left by the held steps rather than pausing for them", () => {
+    // With T5 and T8 out, R+6 must not sit idle waiting for a day that has
+    // no message on it — R+10 lands on R+10 either way.
+    const withHeld = buildSteps(rnrSteps({ ...base, includeHeld: true })).map(s => s.delayMinutes / (24 * 60));
+    expect(withHeld).toEqual([1, 1, 3, 5, 5, 6, 7]);  // 1,2,5,10,15,21,28
+    expect(withHeld.reduce((a, b) => a + b, 0)).toBe(28);
+  });
+
   it("the first step waits a day — the drip starts the day AFTER the marking", () => {
-    const s = buildSteps(rnrSteps(base));
-    expect(s[0].delayMinutes).toBe(24 * 60);
+    expect(buildSteps(rnrSteps(base))[0].delayMinutes).toBe(24 * 60);
   });
 });
 
 describe("every button routes somewhere", () => {
-  it("each label in the journey is one the router knows", () => {
-    // A template quick-reply comes back as its own text. A label that is not
-    // in RNR_TAPS does nothing at all: the drip keeps running and no error
-    // is raised anywhere.
-    for (const step of rnrSteps({ ...base, eligibleProgrammes: ["Data Science"] })) {
-      for (const b of step.buttons) {
-        expect(matchTap(b), `${step.templateName}: "${b}" routes to nothing`).not.toBeNull();
+  it("each label in the library is one the router knows", () => {
+    for (const t of all) {
+      for (const b of t.buttons) {
+        expect(matchTap(b), `${t.templateName}: "${b}" routes to nothing`).not.toBeNull();
       }
     }
   });
 
-  it("validateButtons finds nothing wrong with the real journey", () => {
-    expect(validateButtons(rnrSteps({ ...base, eligibleProgrammes: ["Data Science"] }))).toEqual([]);
+  it("the whole library passes validation", () => {
+    expect(validateButtons(all)).toEqual([]);
   });
 
-  it("validateButtons catches a label the router does not know", () => {
-    const s = rnrSteps(base);
-    s[0].buttons = ["Ring me immediately"];
-    expect(validateButtons(s)[0]).toMatch(/route to nothing/);
-  });
-
-  it("validateButtons catches a label too long to survive intact", () => {
-    // The brief's own "Check back in 2 weeks" is 21 characters. Meta
-    // truncates rather than rejects, so the template would approve, send,
-    // and come back as something that matches nothing.
-    const s = rnrSteps(base);
-    s[0].buttons = ["Check back in 2 weeks"];
+  it("'Check back in 2 weeks' is 21 characters and perfectly valid", () => {
+    // An earlier pass here shortened this label believing the limit was 20.
+    // Meta's limit is 25. The library's wording stands.
     expect("Check back in 2 weeks".length).toBe(21);
-    expect(validateButtons(s).some(p => /characters/.test(p))).toBe(true);
+    expect(MAX_BUTTON_CHARS).toBe(25);
+    expect(byId("T9").buttons).toContain("Check back in 2 weeks");
   });
 
-  it("no label in the journey is over the limit", () => {
-    for (const step of rnrSteps({ ...base, eligibleProgrammes: ["x"] })) {
-      for (const b of step.buttons) expect(b.length).toBeLessThanOrEqual(MAX_BUTTON_CHARS);
+  it("catches a label the router does not know", () => {
+    const t = rnrTemplates(base);
+    t[0].buttons = ["Ring me immediately"];
+    expect(validateButtons(t)[0]).toMatch(/route to nothing/);
+  });
+
+  it("catches a label over the limit", () => {
+    const t = rnrTemplates(base);
+    t[0].buttons = ["Please call me back this afternoon"];
+    expect(validateButtons(t).some(p => /characters/.test(p))).toBe(true);
+  });
+
+  it("catches two buttons with the same text, which Meta rejects", () => {
+    const t = rnrTemplates(base);
+    t[0].buttons = ["Request a callback", "Request a callback"];
+    expect(validateButtons(t).some(p => /same text/.test(p))).toBe(true);
+  });
+});
+
+describe("the three ways Meta rejects a body", () => {
+  it("no body starts or ends with a variable", () => {
+    for (const t of all) {
+      expect(t.body.trim(), `${t.templateName} starts with a variable`).not.toMatch(/^\{\{\d+\}\}/);
+      expect(t.body.trim(), `${t.templateName} ends with a variable`).not.toMatch(/\{\{\d+\}\}$/);
     }
   });
-});
 
-describe("who each step is for", () => {
-  it("R+5 skips leads already registered for a masterclass", () => {
-    const r5 = rnrSteps(base).find(s => s.key === "masterclass");
-    expect(r5?.audience).toEqual({ lacksTag: [MASTERCLASS_TAG] });
+  it("catches one that does", () => {
+    const t = rnrTemplates(base);
+    t[0].body = "{{1}}, welcome";
+    expect(validateButtons(t).some(p => /starts with a variable/.test(p))).toBe(true);
   });
 
-  it("R+10 is restricted to the programmes that were named", () => {
-    const r10 = rnrSteps({ ...base, eligibleProgrammes: ["Data Science", "Data Analytics"] })
-      .find(s => s.key === "results");
-    expect(r10?.audience?.attrIn?.course).toEqual(["Data Science", "Data Analytics"]);
-  });
-
-  it("R+15 is centre cities only, and never the online-only courses", () => {
-    const r15 = rnrSteps(base).find(s => s.key === "centre");
-    expect(r15?.audience?.attrNotIn?.course).toEqual([...ONLINE_ONLY_COURSES]);
-    expect(r15?.audience?.attrIn?.city).toContain("Bangalore");
-    expect(r15?.audience?.attrIn?.city).toContain("Noida");
-  });
-
-  it("uses the CRM's own attribute names when they are given", () => {
-    // `course` and `city` are our guesses at LeadSquared's schema names. The
-    // real ones are mx_ prefixed and nobody has confirmed them.
-    const s = rnrSteps({ ...base, courseAttr: "mx_Course", cityAttr: "mx_City", eligibleProgrammes: ["Data Science"] });
-    expect(s.find(x => x.key === "results")?.audience?.attrIn?.mx_Course).toBeTruthy();
-    expect(s.find(x => x.key === "centre")?.audience?.attrIn?.mx_City).toBeTruthy();
-  });
-
-  it("the four steps for everybody carry no rule at all", () => {
-    const everyone = rnrSteps(base).filter(s => ["about", "course", "batch", "keep_or_close"].includes(s.key));
-    expect(everyone).toHaveLength(4);
-    for (const s of everyone) expect(s.audience).toBeNull();
-  });
-});
-
-describe("the template drafts", () => {
-  const drafts = templateDrafts(rnrSteps({ ...base, eligibleProgrammes: ["Data Science"] }));
-
-  it("gives Meta an example for every variable in the body", () => {
-    // Meta rejects a template whose body has {{n}} and no example for it,
-    // and the rejection arrives days later by email.
-    for (const d of drafts) {
-      const vars = new Set((d.bodyText.match(/\{\{(\d+)\}\}/g) ?? []));
-      expect(d.exampleValues?.length ?? 0, `${d.name} has ${vars.size} variables`).toBe(vars.size);
+  it("every variable has a sample and a token to fill it from", () => {
+    for (const t of all) {
+      const vars = new Set([...t.body.matchAll(/\{\{(\d+)\}\}/g)].map(m => m[1]));
+      expect(t.exampleValues, `${t.templateName} samples`).toHaveLength(vars.size);
+      expect(t.params, `${t.templateName} params`).toHaveLength(vars.size);
     }
   });
 
   it("numbers the variables from 1 with no gaps", () => {
-    for (const d of drafts) {
-      const nums = [...d.bodyText.matchAll(/\{\{(\d+)\}\}/g)].map(m => Number(m[1]));
-      expect(nums).toEqual(nums.map((_, i) => i + 1));
+    for (const t of all) {
+      const nums = [...t.body.matchAll(/\{\{(\d+)\}\}/g)].map(m => Number(m[1]));
+      expect(nums, t.templateName).toEqual(nums.map((_, i) => i + 1));
     }
   });
 
-  it("every step is MARKETING — none of this is a utility notification", () => {
+  it("catches a missing sample", () => {
+    const t = rnrTemplates(base);
+    t[2].exampleValues = [];
+    expect(validateButtons(t).some(p => /sample/.test(p))).toBe(true);
+  });
+});
+
+describe("who each step is for", () => {
+  it("R+1 and R+28 go to everyone", () => {
+    expect(byId("T3").audience).toBeNull();
+    expect(byId("T9").audience).toBeNull();
+  });
+
+  it("R+2 skips courses with no confirmed role pair", () => {
+    // The library says "Everyone", but its own roles table has no pair for
+    // AI for Managers — "managers are not changing roles". There is no
+    // honest sentence for them.
+    const courses = byId("T4").audience?.attrIn?.course ?? [];
+    expect(courses).toContain("Data Analytics");
+    expect(courses).not.toContain("AI for Managers");
+  });
+
+  it("R+10 goes only to the four programmes that carry the terms", () => {
+    const courses = byId("T6").audience?.attrIn?.course ?? [];
+    for (const c of ["Data Analytics", "Data Science", "Full Stack AI"]) expect(courses).toContain(c);
+    expect(courses.some(c => /executive/i.test(c))).toBe(true);
+    for (const c of ["GenAI", "Agentic AI", "Business Analytics", "AI for Managers"]) {
+      expect(courses, `${c} does not carry these terms`).not.toContain(c);
+    }
+  });
+
+  it("R+15 is centre cities AND the three classroom courses", () => {
+    const a = byId("T7").audience;
+    expect(a?.attrIn?.city).toContain("Bangalore");
+    expect(a?.attrIn?.city).toContain("Noida");
+    expect(a?.attrIn?.course).toEqual(["Data Analytics", "Data Science", "Business Analytics"]);
+    // Full Stack AI carries the refund terms but is online only, so it gets
+    // R+10 and must not get R+15.
+    expect(a?.attrIn?.course).not.toContain("Full Stack AI");
+  });
+
+  it("R+5 skips leads already registered", () => {
+    expect(byId("T5").audience).toEqual({ lacksTag: [MASTERCLASS_TAG] });
+  });
+
+  it("uses the CRM's own attribute names when they are given", () => {
+    const t = rnrTemplates({ ...base, courseAttr: "mx_Course", cityAttr: "mx_City" });
+    expect(t.find(x => x.id === "T6")?.audience?.attrIn?.mx_Course).toBeTruthy();
+    expect(t.find(x => x.id === "T7")?.audience?.attrIn?.mx_City).toBeTruthy();
+  });
+});
+
+describe("the params are per-lead tokens, not fixed text", () => {
+  it("every param is a {token}, so it resolves per lead at send time", () => {
+    // A literal here would greet four thousand people by the same name.
+    for (const t of all) {
+      for (const p of t.params) expect(p, `${t.templateName}: ${p}`).toMatch(/^\{\w+\}$/);
+    }
+  });
+
+  it("R+10's only variable is the CTC, which differs by programme", () => {
+    expect(byId("T6").params).toEqual(["{min_ctc}"]);
+  });
+
+  it("R+2 needs both roles, which come from the course", () => {
+    expect(byId("T4").params).toEqual(["{first_name}", "{course}", "{role_1}", "{role_2}"]);
+  });
+});
+
+describe("the template drafts", () => {
+  const drafts = templateDrafts(all);
+
+  it("is everything, including the held ones — approval takes time", () => {
+    expect(drafts).toHaveLength(9);
+  });
+
+  it("every step is MARKETING", () => {
     for (const d of drafts) expect(d.category).toBe("MARKETING");
   });
 
   it("carries the buttons through as quick replies", () => {
-    expect(drafts[0].buttons?.every(b => b.type === "QUICK_REPLY")).toBe(true);
-  });
-
-  it("names them predictably, so the approved template and the step agree", () => {
-    expect(drafts.map(d => d.name)).toEqual([
-      "rnr_r1_about", "rnr_r2_course", "rnr_r5_masterclass",
-      "rnr_r10_results", "rnr_r15_centre", "rnr_r21_batch", "rnr_r28_keep_or_close",
-    ]);
+    expect(drafts.every(d => d.buttons?.every(b => b.type === "QUICK_REPLY"))).toBe(true);
   });
 });
 
 describe("the sequence's own settings", () => {
   const s = rnrSequenceSettings(base);
 
-  it("sends between 10 and 8, as the brief says", () => {
+  it("sends between 10 and 8 — the messaging window, not the calling one", () => {
     expect(s.sendStartHour).toBe(10);
     expect(s.sendEndHour).toBe(20);
   });
 
-  it("stops the moment the lead replies", () => {
-    expect(s.stopOnReply).toBe(true);
-  });
-
-  it("sends at most one message a day", () => {
-    expect(s.maxPerDay).toBe(1);
-  });
-
-  it("does not start on a lead who wrote to us in the last three days", () => {
-    // The two days of call attempts, plus the day the stage changes.
-    expect(s.skipIfRecentReplyDays).toBe(3);
-  });
-
-  it("is pinned to the number it was given, not left to the env default", () => {
-    // sequences.ts falls back to the env number when channelId is null, so
-    // an unpinned journey sends from whatever that happens to be.
-    expect(s.channelId).toBe("ch-ppc-sm");
-  });
-
-  it("is a sales journey", () => {
-    expect(s.team).toBe("sales");
-  });
+  it("stops the moment the lead replies", () => expect(s.stopOnReply).toBe(true));
+  it("sends at most one message a day", () => expect(s.maxPerDay).toBe(1));
+  it("skips a lead who wrote to us in the last three days", () => expect(s.skipIfRecentReplyDays).toBe(3));
+  it("is pinned to the number it was given", () => expect(s.channelId).toBe("ch-ppc-sm"));
+  it("is a sales journey", () => expect(s.team).toBe("sales"));
 });

@@ -20,8 +20,12 @@
 
 import { planForTap, type TapPlan } from "./rnrtaps";
 import { stopAllEnrollments } from "./sequences";
-import { addOptout } from "./store";
+import { addOptout, getContactByPhoneLoose, getConversationByPhone } from "./store";
 import { ensureLead, createLeadTask, pushWaActivity, setLeadField } from "./leadsquared";
+import { leadTokens, firstName } from "./leadtokens";
+import { replyForTap } from "./rnrreplies";
+import { sendText, sendButtons } from "./whatsapp";
+import type { ChannelCreds } from "./channels";
 
 export interface HandoffResult {
   plan: TapPlan;
@@ -30,6 +34,8 @@ export interface HandoffResult {
   taskCreated: boolean;
   activityQueued: boolean;
   fieldWritten: boolean;
+  /** What the lead saw back, if anything. Empty for a typed reply. */
+  replySent: string;
 }
 
 /**
@@ -56,8 +62,12 @@ export const RNR_RESPONSE_FIELD = () => (process.env.LSQ_RNR_RESPONSE_FIELD ?? "
  * a partial handoff (drip stopped, CRM unreachable) as the useful thing it is
  * instead of losing the whole record to one failed call.
  */
-export async function handleLeadResponse(phone: string, text: string): Promise<HandoffResult> {
-  const plan = planForTap(text);
+export async function handleLeadResponse(
+  phone: string,
+  text: string,
+  opts: { channel?: ChannelCreds; now?: Date; masterclassLive?: boolean } = {},
+): Promise<HandoffResult> {
+  const plan = planForTap(text, opts.now ?? new Date());
 
   // 1. Stop first. Before the CRM, before the opt-out write, before anything
   //    that talks to another system — because every one of those can fail and
@@ -117,14 +127,50 @@ export async function handleLeadResponse(phone: string, text: string): Promise<H
     }
   }
 
+  // 4. Answer them.
+  //
+  //    Until this existed a lead pressed "Yes, call me now" and their screen
+  //    did nothing. A button that appears to do nothing is a button nobody
+  //    presses twice, and it is the cheapest possible way to lose a lead who
+  //    had just put their hand up.
+  //
+  //    These are ordinary chat messages: the tap itself opened the 24-hour
+  //    window, so no template and no approval are involved. Last, and
+  //    best-effort, because the drip is already stopped and the counsellor
+  //    already alerted — a failed courtesy must not undo either.
+  let replySent = "";
+  try {
+    const [contact, conv] = await Promise.all([
+      getContactByPhoneLoose(phone).catch(() => null),
+      getConversationByPhone(phone).catch(() => null),
+    ]);
+    const tokens = {
+      ...leadTokens(contact),
+      // The counsellor is whoever owns the chat. Missing is normal and
+      // handled: the sentences fall back to "A counsellor" rather than
+      // printing a blank.
+      counsellor_name: firstName(conv?.assignedTo ?? ""),
+    };
+    const reply = replyForTap(text, tokens, opts.now ?? new Date(), { masterclassLive: opts.masterclassLive });
+    if (reply.text) {
+      const r = reply.buttons.length
+        ? await sendButtons(phone, reply.text, reply.buttons.map((title, i) => ({ id: `rnr_${i + 1}`, title })), opts.channel)
+        : await sendText(phone, reply.text, opts.channel);
+      if (!r.error) replySent = reply.text;
+      else console.error(JSON.stringify({ tag: "rnr_reply_failed", phone: phone.slice(-4), error: r.error }));
+    }
+  } catch (e) {
+    console.error(JSON.stringify({ tag: "rnr_reply_failed", phone: phone.slice(-4), error: String(e) }));
+  }
+
   // One structured line per handoff. This is the only record that ties a tap
   // to what the portal did about it, and the first thing anybody will want
   // when a counsellor says "nobody told me".
   console.log(JSON.stringify({
     tag: "rnr_handoff", intent: plan.intent, stopped,
     optedOut, taskCreated, fieldWritten, fieldConfigured: !!field,
-    phone: phone.slice(-4),
+    replied: !!replySent, phone: phone.slice(-4),
   }));
 
-  return { plan, stopped, optedOut, taskCreated, activityQueued, fieldWritten };
+  return { plan, stopped, optedOut, taskCreated, activityQueued, fieldWritten, replySent };
 }

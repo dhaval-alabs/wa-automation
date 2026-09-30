@@ -16,13 +16,14 @@ const h = vi.hoisted(() => ({
   seq: {} as Record<string, unknown>,
   steps: [] as Record<string, unknown>[],
   updates: [] as Record<string, unknown>[],
-  sent: [] as { template: string }[],
+  sent: [] as { template: string; params: string[] }[],
   sendResult: { id: "wamid.1" } as { id?: string; error?: string; code?: number },
-  contact: null as { attributes: Record<string, string>; tags: string[] } | null,
+  contact: null as { name?: string; attributes: Record<string, string>; tags: string[] } | null,
   sentToday: 0,
   logged: [] as { body: string; source: string }[],
   flagged: [] as string[],
   activity: [] as string[],
+  contactLookups: 0,
 }));
 
 vi.mock("../supabase", () => {
@@ -53,7 +54,7 @@ vi.mock("../supabase", () => {
 
 vi.mock("../whatsapp", () => ({
   WA_NOT_ON_WHATSAPP: 131026,
-  sendTemplateSingle: async (_p: string, name: string) => { h.sent.push({ template: name }); return h.sendResult; },
+  sendTemplateSingle: async (_p: string, name: string, _l: string, params: string[]) => { h.sent.push({ template: name, params }); return h.sendResult; },
   sendText: async () => h.sendResult,
   sendMedia: async () => h.sendResult,
 }));
@@ -61,7 +62,7 @@ vi.mock("../whatsapp", () => ({
 vi.mock("../store", () => ({
   getConversationByPhone: async () => ({ id: "c1", lastInboundAt: null, botEnabled: true, status: "active" }),
   getOrCreateConversation: async () => ({ id: "c1" }),
-  getContactByPhoneLoose: async () => h.contact,
+  getContactByPhoneLoose: async () => { h.contactLookups++; return h.contact; },
   countAutomatedSends: async () => h.sentToday,
   markNumberNotOnWhatsApp: async (phone: string) => { h.flagged.push(phone); return true; },
   appendConvMessage: async (p: { body: string; source: string }) => { h.logged.push(p); return { id: "m1", createdAt: "" }; },
@@ -84,9 +85,9 @@ const SEQ = {
   skip_if_recent_reply_days: null,
 };
 
-const step = (i: number, audience: unknown = null) => ({
+const step = (i: number, audience: unknown = null, params: string[] = []) => ({
   id: `st${i}`, step_index: i, delay_minutes: 0,
-  action: { type: "template", templateName: `rnr_r${i}`, languageCode: "en" },
+  action: { type: "template", templateName: `rnr_r${i}`, languageCode: "en", params },
   audience,
 });
 
@@ -94,7 +95,7 @@ beforeEach(() => {
   h.seq = { ...SEQ };
   h.steps = [step(0), step(1)];
   h.due = [{ id: "e1", sequence_id: "s1", phone: "919000000001", platform: "whatsapp", current_step: 0, status: "active", next_run_at: "2026-09-30T05:00:00Z", updated_at: "2026-09-30T04:00:00Z", conversation_id: "c1" }];
-  h.updates = []; h.sent = []; h.logged = []; h.flagged = []; h.activity = [];
+  h.updates = []; h.sent = []; h.logged = []; h.flagged = []; h.activity = []; h.contactLookups = 0;
   h.sendResult = { id: "wamid.1" };
   h.contact = { attributes: {}, tags: [] };
   h.sentToday = 0;
@@ -240,5 +241,74 @@ describe("a number that is not on WhatsApp", () => {
     await drainSequences();
 
     expect(h.flagged).toEqual([]);
+  });
+});
+
+describe("the blanks are filled for THIS lead", () => {
+  it("resolves {token} params from the contact", () => {
+    // A literal here would greet four thousand people by the same name.
+    h.steps = [step(0, null, ["{first_name}", "{course}"])];
+    h.contact = { name: "rahul sharma", attributes: { course: "Data Science" }, tags: [] };
+    return drainSequences().then(() => {
+      expect(h.sent[0].params).toEqual(["Rahul", "Data Science"]);
+    });
+  });
+
+  it("derives the values that are not stored on the lead at all", async () => {
+    // role_1, role_2 and min_ctc come from a table keyed on the course.
+    h.steps = [step(0, null, ["{role_1}", "{min_ctc}"])];
+    h.contact = { name: "Rahul", attributes: { course: "Data Science" }, tags: [] };
+
+    await drainSequences();
+
+    expect(h.sent[0].params).toEqual(["Data Scientist", "₹6 lakh"]);
+  });
+
+  it("does NOT send when a token resolves to nothing", async () => {
+    // Meta rejects an empty parameter with #132000, and the times it does
+    // not, the lead reads "Hi , greetings from AnalytixLabs".
+    h.steps = [step(0, null, ["{first_name}"])];
+    h.contact = { name: "", attributes: {}, tags: [] };
+
+    await drainSequences();
+
+    expect(h.sent).toHaveLength(0);
+  });
+
+  it("says WHICH value was missing, on the enrolment", async () => {
+    h.steps = [step(0, null, ["{min_ctc}"])];
+    h.contact = { name: "Rahul", attributes: { course: "Business Analytics" }, tags: [] };
+
+    await drainSequences();
+
+    expect(String(advanceWrite()?.last_error)).toContain("{min_ctc}");
+  });
+
+  it("a step with literal params is sent unchanged, and costs no contact read", async () => {
+    // The guard is there to keep a literal step from paying for a database
+    // round trip per lead. Asserting the send alone would pass either way.
+    h.steps = [step(0, null, ["Diwali offer"])];
+    h.contact = null;
+
+    await drainSequences();
+
+    expect(h.sent[0].params).toEqual(["Diwali offer"]);
+    expect(h.contactLookups).toBe(0);
+  });
+
+  it("a token step DOES read the contact — once", async () => {
+    h.steps = [step(0, null, ["{first_name}"])];
+    h.contact = { name: "Rahul", attributes: {}, tags: [] };
+
+    await drainSequences();
+
+    expect(h.contactLookups).toBe(1);
+  });
+
+  it("a step with no params at all still sends", async () => {
+    h.steps = [step(0)];
+    h.contact = null;
+    await drainSequences();
+    expect(h.sent).toHaveLength(1);
   });
 });

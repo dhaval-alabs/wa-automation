@@ -104,8 +104,8 @@ describe("tasks reach a counsellor", () => {
   });
 
   it("a slot tap names the slot in the task", async () => {
-    await handleLeadResponse("91900", "Call me this evening");
-    expect(calls.some(c => c.includes("this evening"))).toBe(true);
+    await handleLeadResponse("91900", "Call me tomorrow");
+    expect(calls.some(c => c.includes("tomorrow"))).toBe(true);
   });
 
   it("no task is attempted when the CRM has no lead id", async () => {
@@ -143,7 +143,7 @@ describe("the inbound webhook calls it, in the right order", () => {
   const SRC = RAW.split("\n").filter(l => !/^\s*import\b/.test(l)).join("\n");
 
   it("calls handleLeadResponse", () => {
-    expect(SRC).toContain("handleLeadResponse(from, text)");
+    expect(SRC).toContain("handleLeadResponse(from, text, { channel })");
   });
 
   it("awaits it — a floating promise in a lambda may never run", () => {
@@ -152,7 +152,7 @@ describe("the inbound webhook calls it, in the right order", () => {
 
   it("runs AFTER the opt-out gate, so STOP is still handled as STOP", () => {
     const optout = SRC.indexOf("OPTOUT_RE.test(text)");
-    const handoff = SRC.indexOf("handleLeadResponse(from, text)");
+    const handoff = SRC.indexOf("handleLeadResponse(from, text, { channel })");
     expect(optout).toBeGreaterThan(-1);
     expect(handoff).toBeGreaterThan(optout);
   });
@@ -160,7 +160,7 @@ describe("the inbound webhook calls it, in the right order", () => {
   it("runs BEFORE the lead is handed to the bot or a flow", () => {
     // A person who answered a nurture belongs to a human, not to the bot
     // replying over the top of them.
-    const handoff = SRC.indexOf("handleLeadResponse(from, text)");
+    const handoff = SRC.indexOf("handleLeadResponse(from, text, { channel })");
     for (const later of ["matchKeywordSequence(", "runFlow(", "assistantReply("]) {
       const i = SRC.indexOf(later);
       if (i > -1) expect(handoff, `${later} should come after the handoff`).toBeLessThan(i);
@@ -192,8 +192,8 @@ describe("the drip-response field", () => {
 
   it("carries what the lead actually asked for", async () => {
     process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
-    await handleLeadResponse("91900", "Call me this evening");
-    expect(calls.find(c => c.startsWith("field:"))).toMatch(/this evening/);
+    await handleLeadResponse("91900", "Call me tomorrow");
+    expect(calls.find(c => c.startsWith("field:"))).toMatch(/tomorrow/);
   });
 
   it("is written for a TYPED reply too, not only a tap", async () => {
