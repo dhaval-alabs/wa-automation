@@ -163,32 +163,44 @@ describe("who each step is for", () => {
     expect(byId("T9").audience).toBeNull();
   });
 
+  // The CRM field is "Product Name", not "course" — checked against the live
+  // contacts, where nothing at all carries "course".
+  const PN = "Product Name";
+
+  it("keys the rules on the field LeadSquared actually uses", () => {
+    expect(byId("T4").audience?.attrIn?.[PN]).toBeTruthy();
+    expect(byId("T6").audience?.attrIn?.[PN]).toBeTruthy();
+    expect(byId("T4").audience?.attrIn?.course).toBeUndefined();
+  });
+
   it("R+2 skips courses with no confirmed role pair", () => {
     // The library says "Everyone", but its own roles table has no pair for
     // AI for Managers — "managers are not changing roles". There is no
     // honest sentence for them.
-    const courses = byId("T4").audience?.attrIn?.course ?? [];
-    expect(courses).toContain("Data Analytics");
+    const courses = byId("T4").audience?.attrIn?.[PN] ?? [];
+    expect(courses).toContain("Adv. Cert. in Data Analytics & AI");
     expect(courses).not.toContain("AI for Managers");
   });
 
-  it("R+10 goes only to the four programmes that carry the terms", () => {
-    const courses = byId("T6").audience?.attrIn?.course ?? [];
-    for (const c of ["Data Analytics", "Data Science", "Full Stack AI"]) expect(courses).toContain(c);
+  it("R+10 goes only to the programmes that carry the terms", () => {
+    const courses = byId("T6").audience?.attrIn?.[PN] ?? [];
+    expect(courses).toContain("Adv. Cert. in Data Analytics & AI");
+    expect(courses).toContain("Full Stack AI");
     expect(courses.some(c => /executive/i.test(c))).toBe(true);
-    for (const c of ["GenAI", "Agentic AI", "Business Analytics", "AI for Managers"]) {
+    for (const c of ["GenAI", "Agentic AI", "Certified Business Analytics",
+                     "Adv. Cert. in Data Science & GenAI", "AI for Managers"]) {
       expect(courses, `${c} does not carry these terms`).not.toContain(c);
     }
   });
 
-  it("R+15 is centre cities AND the three classroom courses", () => {
+  it("R+15 is centre cities AND only the classroom courses", () => {
     const a = byId("T7").audience;
-    expect(a?.attrIn?.city).toContain("Bangalore");
-    expect(a?.attrIn?.city).toContain("Noida");
-    expect(a?.attrIn?.course).toEqual(["Data Analytics", "Data Science", "Business Analytics"]);
+    expect(a?.attrIn?.city).toContain("bangalore");
+    expect(a?.attrIn?.city).toContain("noida");
+    expect(a?.attrIn?.[PN]).toContain("Certified Business Analytics");
     // Full Stack AI carries the refund terms but is online only, so it gets
     // R+10 and must not get R+15.
-    expect(a?.attrIn?.course).not.toContain("Full Stack AI");
+    expect(a?.attrIn?.[PN]).not.toContain("Full Stack AI");
   });
 
   it("R+5 skips leads already registered", () => {

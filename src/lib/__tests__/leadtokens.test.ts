@@ -7,32 +7,57 @@
 // and neither failure says why.
 import { describe, it, expect } from "vitest";
 import {
-  leadTokens, missingTokens, firstName, normCourse,
-  COURSE_ROLES, MIN_CTC, CENTRES, CITY_CENTRE,
-  CTC_COURSE_VALUES, ROLE_COURSE_VALUES, CLASSROOM_COURSES, CENTRE_CITIES,
+  leadTokens, missingTokens, firstName, normCourse, programmeFor,
+  PROGRAMMES, CENTRES, CITY_CENTRE,
+  CTC_COURSE_VALUES, ROLE_COURSE_VALUES, CLASSROOM_COURSE_VALUES, CENTRE_CITIES,
 } from "@/lib/leadtokens";
 
 const lead = (attributes: Record<string, string>, name = "Rahul Sharma") => ({ name, attributes });
 
-describe("the audience lists and the lookup tables agree", () => {
-  // The whole point of these two. An audience rule normalises a value by
-  // lowercasing and trimming; normCourse also folds "&" into "and" and
-  // strips punctuation. A value that passes one and misses the other is a
-  // lead who gets the message with an empty variable in it.
+describe("the table is keyed on what LeadSquared actually holds", () => {
+  // Read off the live contacts. A table keyed on the message library's own
+  // wording matched none of these, so the three restricted steps would have
+  // been skipped for every lead while the journey reported itself complete.
+  const LIVE = [
+    "Adv. Cert. in Data Analytics & AI",
+    "Adv. Cert. in Data Science & AI",
+    "Adv. Cert. in Data Science & GenAI",
+    "Executive Certif. in Data Science with AI Spec & GenAI",
+    "Certified Business Analytics",
+  ];
+
+  it("recognises every Product Name in the live data", () => {
+    for (const v of LIVE) expect(programmeFor(v), `${v} is not in the table`).toBeTruthy();
+  });
+
+  it("gives each one a name a sentence can use", () => {
+    // "our Adv. Cert. in Data Analytics & AI course prepares you" is not a
+    // sentence anybody would send.
+    expect(leadTokens({ name: "R", attributes: { "Product Name": LIVE[0] } }).course).toBe("Data Analytics");
+    expect(leadTokens({ name: "R", attributes: { "Product Name": LIVE[3] } }).course).toBe("Executive Data Science & AI");
+  });
+
+  it("reads the library's full wording too, for a different export", () => {
+    expect(programmeFor("Advanced Certification in Data Analytics with AI")?.display).toBe("Data Analytics");
+    expect(programmeFor("Data Science")?.display).toBe("Data Science");
+  });
+});
+
+describe("the audience lists are generated from the table, so they cannot drift", () => {
   it("every course allowed through R+10 has a min_ctc", () => {
     for (const c of CTC_COURSE_VALUES) {
-      expect(MIN_CTC[normCourse(c)], `${c} passes R+10's audience but has no min_ctc`).toBeTruthy();
+      expect(programmeFor(c)?.minCtc, `${c} passes R+10's audience but has no figure`).toBeTruthy();
     }
   });
 
   it("every course allowed through R+2 has a role pair", () => {
     for (const c of ROLE_COURSE_VALUES) {
-      expect(COURSE_ROLES[normCourse(c)], `${c} passes R+2's audience but has no roles`).toBeTruthy();
+      expect(programmeFor(c)?.roles, `${c} passes R+2's audience but has no roles`).toBeTruthy();
     }
   });
 
-  it("every classroom course also has a role pair — R+15 names the course", () => {
-    for (const c of CLASSROOM_COURSES) expect(COURSE_ROLES[normCourse(c)]).toBeTruthy();
+  it("every classroom course has a display name R+15 can print", () => {
+    for (const c of CLASSROOM_COURSE_VALUES) expect(programmeFor(c)?.display).toBeTruthy();
   });
 
   it("every centre city maps to a real centre", () => {
@@ -44,21 +69,40 @@ describe("the audience lists and the lookup tables agree", () => {
   });
 
   it("'Executive Data Science & AI' resolves — the ampersand case", () => {
-    // This is the spelling that breaks if the two normalisers drift: an
-    // audience keeps the "&", the table key does not.
-    expect(MIN_CTC[normCourse("Executive Data Science & AI")]).toBe("₹10 lakh");
-    expect(MIN_CTC[normCourse("Executive Certification in Data Science & AI")]).toBe("₹10 lakh");
+    // The spelling that breaks if the two normalisers drift: an audience
+    // keeps the "&", the table key does not.
+    expect(programmeFor("Executive Data Science & AI")?.minCtc).toBe("₹10 lakh");
+    expect(programmeFor("Executive Certif. in Data Science with AI Spec & GenAI")?.minCtc).toBe("₹10 lakh");
   });
 
   it("AI for Managers has no roles, so it cannot pass R+2", () => {
-    expect(COURSE_ROLES[normCourse("AI for Managers")]).toBeUndefined();
-    expect(ROLE_COURSE_VALUES as readonly string[]).not.toContain("AI for Managers");
+    expect(programmeFor("AI for Managers")?.roles).toBeUndefined();
+    expect(ROLE_COURSE_VALUES).not.toContain("AI for Managers");
   });
 
-  it("courses without the terms have no min_ctc", () => {
-    for (const c of ["GenAI", "Agentic AI", "Business Analytics", "AI for Managers"]) {
-      expect(MIN_CTC[normCourse(c)], `${c} must not carry a CTC figure`).toBeUndefined();
+  it("courses without the terms carry no figure and cannot pass R+10", () => {
+    for (const c of ["GenAI", "Agentic AI", "Business Analytics", "Certified Business Analytics", "AI for Managers"]) {
+      expect(programmeFor(c)?.minCtc, `${c} must not carry a CTC figure`).toBeUndefined();
+      expect(CTC_COURSE_VALUES).not.toContain(c);
     }
+  });
+
+  it("the unconfirmed Data Science & GenAI programme is kept out of R+10", () => {
+    // Nine live leads. It is not in the library's CTC table, and promising
+    // a refund nobody has checked is the one failure here with a legal edge.
+    expect(programmeFor("Adv. Cert. in Data Science & GenAI")?.minCtc).toBeUndefined();
+    expect(programmeFor("Adv. Cert. in Data Science & GenAI")?.roles).toBeTruthy();   // R+2 is still fine
+  });
+
+  it("the Executive programme is kept out of R+2, which needs a role pair", () => {
+    expect(programmeFor("Executive Data Science & AI")?.roles).toBeUndefined();
+    expect(ROLE_COURSE_VALUES).not.toContain("Executive Data Science & AI");
+  });
+
+  it("every open question is recorded rather than guessed at", () => {
+    const open = PROGRAMMES.filter(p => p.open);
+    expect(open.length).toBeGreaterThan(0);
+    for (const p of open) expect(p.open).toMatch(/\S/);
   });
 });
 
@@ -97,14 +141,26 @@ describe("firstName", () => {
 
 describe("leadTokens", () => {
   it("derives the roles from the course", () => {
-    const t = leadTokens(lead({ course: "Data Science" }));
+    const t = leadTokens(lead({ "Product Name": "Data Science" }));
     expect(t.role_1).toBe("Data Scientist");
     expect(t.role_2).toBe("Machine Learning Engineer");
   });
 
   it("derives the CTC from the course", () => {
-    expect(leadTokens(lead({ course: "Full Stack AI" })).min_ctc).toBe("₹6 lakh");
-    expect(leadTokens(lead({ course: "Executive Data Science & AI" })).min_ctc).toBe("₹10 lakh");
+    expect(leadTokens(lead({ "Product Name": "Full Stack AI" })).min_ctc).toBe("₹6 lakh");
+    expect(leadTokens(lead({ "Product Name": "Executive Data Science & AI" })).min_ctc).toBe("₹10 lakh");
+  });
+
+  it("reads the city spellings that are actually in the data", () => {
+    // Live values include trailing spaces on most rows and "Banglore"
+    // (missing the second 'a') on three. Each one that fails to match is a
+    // lead who silently never gets the centre invitation.
+    for (const [city, centre] of [
+      ["Banglore ", "Bangalore"], ["Bengaluru ", "Bangalore"], ["Bengalore", "Bangalore"],
+      ["Delhi ", "Gurgaon"], ["Gurgaon ", "Gurgaon"], ["Noida ", "Noida"], ["delhi", "Gurgaon"],
+    ]) {
+      expect(leadTokens(lead({ city })).centre_name, `city "${city}"`).toBe(centre);
+    }
   });
 
   it("derives the nearest centre from the city", () => {
@@ -115,7 +171,7 @@ describe("leadTokens", () => {
   });
 
   it("reads attributes whatever case the CRM used", () => {
-    expect(leadTokens(lead({ Course: "Data Science" })).role_1).toBe("Data Scientist");
+    expect(leadTokens(lead({ course: "Data Science" })).role_1).toBe("Data Scientist");
     expect(leadTokens(lead({ CITY: "noida" })).centre_name).toBe("Noida");
   });
 
@@ -126,12 +182,12 @@ describe("leadTokens", () => {
   it("a derived value cannot be shadowed by an attribute of the same name", () => {
     // A stale CRM field called min_ctc must not outrank the table — that is
     // how an unverified figure reaches a lead.
-    const t = leadTokens(lead({ course: "Data Science", min_ctc: "₹99 lakh" }));
+    const t = leadTokens(lead({ "Product Name": "Data Science", min_ctc: "₹99 lakh" }));
     expect(t.min_ctc).toBe("₹6 lakh");
   });
 
   it("leaves a derived value empty when the course is unknown", () => {
-    const t = leadTokens(lead({ course: "Underwater Basket Weaving" }));
+    const t = leadTokens(lead({ "Product Name": "Underwater Basket Weaving" }));
     expect(t.role_1).toBe("");
     expect(t.min_ctc).toBe("");
   });
@@ -150,7 +206,7 @@ describe("missingTokens — an empty variable must never be sent", () => {
   });
 
   it("is empty when everything resolves", () => {
-    const t = leadTokens(lead({ course: "Data Science" }));
+    const t = leadTokens(lead({ "Product Name": "Data Science" }));
     expect(missingTokens(["{first_name}", "{course}", "{role_1}"], t)).toEqual([]);
   });
 
@@ -169,7 +225,7 @@ describe("missingTokens — an empty variable must never be sent", () => {
   it("catches the R+10 case: passes the audience, no figure in the table", () => {
     // If the audience list and MIN_CTC ever drift, this is what stops the
     // lead receiving "• minimum CTC on your programme".
-    const t = leadTokens(lead({ course: "Business Analytics" }));
+    const t = leadTokens(lead({ "Product Name": "Business Analytics" }));
     expect(missingTokens(["{min_ctc}"], t)).toEqual(["min_ctc"]);
   });
 });

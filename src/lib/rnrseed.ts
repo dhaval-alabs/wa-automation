@@ -25,7 +25,7 @@ import { RNR_TAPS, normaliseTap } from "./rnrtaps";
 import type { AudienceRule } from "./seqaudience";
 import type { CreateTemplateInput } from "./whatsapp";
 import {
-  CTC_COURSE_VALUES, ROLE_COURSE_VALUES, CLASSROOM_COURSES, CENTRE_CITIES,
+  CTC_COURSE_VALUES, ROLE_COURSE_VALUES, CLASSROOM_COURSE_VALUES, CENTRE_CITIES,
 } from "./leadtokens";
 
 const DAY = 24 * 60;
@@ -95,7 +95,11 @@ export interface RnrSeedOptions {
  * named form needs a different payload that has bitten this codebase before.
  */
 export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
-  const courseAttr = o.courseAttr?.trim() || "course";
+  // What LeadSquared actually calls these fields on this instance. Checked
+  // against the live contacts: 118 carry "Product Name", ~200 carry "city",
+  // and nothing at all carries "course" — a rule keyed on "course" would
+  // have matched nobody and skipped R+2, R+10 and R+15 for every lead.
+  const courseAttr = o.courseAttr?.trim() || "Product Name";
   const cityAttr = o.cityAttr?.trim() || "city";
 
   return [
@@ -176,7 +180,7 @@ export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
       exampleValues: ["Gurgaon", "Data Analytics"],
       buttons: ["Book a centre visit", "Request a callback"],
       audience: {
-        attrIn: { [cityAttr]: [...CENTRE_CITIES], [courseAttr]: [...CLASSROOM_COURSES] },
+        attrIn: { [cityAttr]: [...CENTRE_CITIES], [courseAttr]: [...CLASSROOM_COURSE_VALUES] },
       },
       note: "Bangalore and NCR only, and only the three classroom courses.",
       hold: null,

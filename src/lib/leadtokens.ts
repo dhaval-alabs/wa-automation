@@ -7,16 +7,28 @@
 //
 // So a step's params are written as token strings — `{first_name}`,
 // `{course}`, `{min_ctc}` — and resolved per lead at send time through
-// canned.ts's resolveCannedParams, which is the same mechanism the one-click
-// canned templates in Live Chat already use. This file is the token map.
+// canned.ts's resolveCannedParams, the same mechanism the one-click canned
+// templates in Live Chat already use. This file is the token map.
 //
-// ── Why the lookup tables are here and not in the CRM ──────────────────────
+// ── Why the programme table is keyed on what the CRM ACTUALLY holds ────────
 //
-// role_1, role_2, min_ctc and centre_name are not stored against a lead
-// anywhere. They are derived from the course and the city by tables that
-// live in the message library document. Putting them in code means one place
-// to correct when Tanvi confirms them, and a test that fails if a course
-// gains a template but not a role.
+// The message library names programmes in full ("Advanced Certification in
+// Data Analytics with AI"). LeadSquared holds an abbreviation, in a field
+// called `Product Name`:
+//
+//     Adv. Cert. in Data Analytics & AI                        82 leads
+//     Adv. Cert. in Data Science & AI                          11
+//     Adv. Cert. in Data Science & GenAI                        9
+//     Executive Certif. in Data Science with AI Spec & GenAI    5
+//     Certified Business Analytics                              2
+//
+// Neither spelling matches the other. A table keyed on the library's wording
+// would match nobody, and the three audience-restricted steps would be
+// skipped for every lead while the journey reported itself complete.
+//
+// One table, therefore, listing every spelling that means the same
+// programme, with the audience lists GENERATED from it — so a programme
+// cannot be admitted to a step whose value it has no answer for.
 //
 // ── The empty-value rule ───────────────────────────────────────────────────
 //
@@ -31,76 +43,123 @@ export const normCourse = (v: unknown): string =>
 
 export interface Roles { role1: string; role2: string }
 
-/**
- * Roles for R+2, from the library's table (draft — Tanvi to confirm).
- *
- * "AI for Managers" is deliberately absent. The library says it "needs its
- * own wording" because those managers are not changing role, so there is no
- * honest pair to put in the sentence. A lead on it therefore has no roles,
- * and R+2's audience excludes them rather than inventing two.
- */
-export const COURSE_ROLES: Record<string, Roles> = {
-  "data analytics": { role1: "Data Analyst", role2: "Business Analyst" },
-  "data science": { role1: "Data Scientist", role2: "Machine Learning Engineer" },
-  "business analytics": { role1: "Business Analyst", role2: "Analytics Consultant" },
-  "full stack ai": { role1: "AI Engineer", role2: "Machine Learning Engineer" },
-  "genai": { role1: "GenAI Engineer", role2: "AI Developer" },
-  "agentic ai": { role1: "AI Agent Developer", role2: "AI Engineer" },
-};
+export interface Programme {
+  /** Every spelling that means this programme — CRM abbreviations first. */
+  crmNames: string[];
+  /** How a message should say it. "our Data Analytics course…" */
+  display: string;
+  /**
+   * Roles for R+2. Absent means there is no honest pair, so R+2 skips it.
+   *
+   * AI for Managers has none because the library says those managers are
+   * not changing role. The Executive programme has none either: the roles
+   * table does not list it, and giving an executive intake the same two job
+   * titles as a fresher intake is a guess in a sentence about their career.
+   */
+  roles?: Roles;
+  /**
+   * Minimum CTC for R+10, present ONLY where the programme carries the
+   * ₹6L/₹10L and 50%-refund terms. Absent means R+10 must not be sent.
+   */
+  minCtc?: string;
+  /** Runs classroom batches, so R+15 may invite them to a centre. */
+  classroom?: boolean;
+  /** Why a value is missing, where somebody will need to decide. */
+  open?: string;
+}
 
 /**
- * Minimum CTC for R+10, from the placements page via the library.
+ * Every programme, keyed on what LeadSquared actually stores.
  *
- * Keyed on the short course name the `course` attribute holds, with the full
- * programme names as aliases because a CRM export may carry either. A course
- * that is not here does not carry the terms and must not receive R+10 — the
- * step's audience enforces that, and an absent key here is the second lock.
+ * Add a spelling here and the audiences widen with it; add a programme with
+ * no `minCtc` and R+10 keeps skipping it, which is the safe direction.
  */
-export const MIN_CTC: Record<string, string> = {
-  "data analytics": "₹6 lakh",
-  "advanced certification in data analytics with ai": "₹6 lakh",
-  "data science": "₹6 lakh",
-  "advanced certification in data science": "₹6 lakh",
-  "full stack ai": "₹6 lakh",
-  "executive data science and ai": "₹10 lakh",
-  "executive certification in data science and ai": "₹10 lakh",
-};
+export const PROGRAMMES: Programme[] = [
+  {
+    crmNames: ["Adv. Cert. in Data Analytics & AI", "Advanced Certification in Data Analytics with AI", "Data Analytics"],
+    display: "Data Analytics",
+    roles: { role1: "Data Analyst", role2: "Business Analyst" },
+    minCtc: "₹6 lakh",
+    classroom: true,
+  },
+  {
+    crmNames: ["Adv. Cert. in Data Science & AI", "Advanced Certification in Data Science", "Data Science"],
+    display: "Data Science",
+    roles: { role1: "Data Scientist", role2: "Machine Learning Engineer" },
+    minCtc: "₹6 lakh",
+    classroom: true,
+  },
+  {
+    // Nine leads are on this. It is a Data Science programme, so the roles
+    // are safe — but the library's CTC table does not list it, and GenAI
+    // does not carry the terms. Whether this one does is a question for
+    // Tanvi, and until it is answered R+10 skips it rather than promising a
+    // refund nobody has checked.
+    crmNames: ["Adv. Cert. in Data Science & GenAI"],
+    display: "Data Science & GenAI",
+    roles: { role1: "Data Scientist", role2: "Machine Learning Engineer" },
+    open: "Does it carry the ₹6L CTC and 50% refund terms? Not in the library's table, so R+10 skips it until confirmed.",
+  },
+  {
+    crmNames: [
+      "Executive Certif. in Data Science with AI Spec & GenAI",
+      "Executive Certification in Data Science & AI",
+      "Executive Data Science & AI",
+    ],
+    display: "Executive Data Science & AI",
+    minCtc: "₹10 lakh",
+    open: "No role pair confirmed — the library's table does not list it, and an executive intake is not obviously changing role. R+2 skips it.",
+  },
+  {
+    crmNames: ["Certified Business Analytics", "Business Analytics"],
+    display: "Business Analytics",
+    roles: { role1: "Business Analyst", role2: "Analytics Consultant" },
+    classroom: true,
+    // No minCtc: the library says Business Analytics does not carry the terms.
+  },
+  {
+    crmNames: ["Full Stack AI"],
+    display: "Full Stack AI",
+    roles: { role1: "AI Engineer", role2: "Machine Learning Engineer" },
+    minCtc: "₹6 lakh",
+    // Online only — carries the refund terms but gets no centre invitation.
+  },
+  {
+    crmNames: ["GenAI"],
+    display: "GenAI",
+    roles: { role1: "GenAI Engineer", role2: "AI Developer" },
+  },
+  {
+    crmNames: ["Agentic AI"],
+    display: "Agentic AI",
+    roles: { role1: "AI Agent Developer", role2: "AI Engineer" },
+  },
+  {
+    crmNames: ["AI for Managers"],
+    display: "AI for Managers",
+    open: "Needs its own wording — these managers are not changing role, so R+2 skips it.",
+  },
+];
 
-// ── Audience lists ──────────────────────────────────────────────────────────
-//
-// An audience rule matches a CRM value by lowercasing and trimming it, which
-// is a DIFFERENT normalisation from normCourse above — normCourse also folds
-// "&" into "and" and strips punctuation. So an audience cannot simply reuse
-// the table keys: "Executive Data Science & AI" normalises one way for the
-// rule and another way for the lookup, and the step would be sent to a lead
-// whose min_ctc then resolves to nothing.
-//
-// The spellings are therefore written out, and leadtokens.test.ts asserts
-// every one of them resolves through the table it gates. That is what keeps
-// the two normalisers honest about each other.
+const BY_NAME = new Map<string, Programme>();
+for (const p of PROGRAMMES) for (const n of p.crmNames) BY_NAME.set(normCourse(n), p);
 
-/** Courses that carry the ₹6L/₹10L CTC and refund terms — R+10's audience. */
-export const CTC_COURSE_VALUES = [
-  "Data Analytics", "Advanced Certification in Data Analytics with AI",
-  "Data Science", "Advanced Certification in Data Science",
-  "Full Stack AI",
-  "Executive Data Science & AI", "Executive Data Science and AI",
-  "Executive Certification in Data Science & AI", "Executive Certification in Data Science and AI",
-] as const;
+/** The programme a CRM value refers to, or null if we do not recognise it. */
+export const programmeFor = (v: unknown): Programme | null => BY_NAME.get(normCourse(v)) ?? null;
 
-/** Courses with a confirmed role pair — R+2's audience. */
-export const ROLE_COURSE_VALUES = [
-  "Data Analytics", "Data Science", "Business Analytics",
-  "Full Stack AI", "GenAI", "Agentic AI",
-] as const;
+/** Every CRM spelling of a programme that satisfies `pick`. */
+const namesWhere = (pick: (p: Programme) => boolean): string[] =>
+  PROGRAMMES.filter(pick).flatMap(p => p.crmNames);
 
-/**
- * Classroom runs only for these, and only in Bangalore and NCR — R+15.
- *
- * The library's rule, and narrower than the CTC list: Full Stack AI carries
- * the refund terms but is online only, so it gets R+10 and not R+15.
- */
-export const CLASSROOM_COURSES = ["Data Analytics", "Data Science", "Business Analytics"] as const;
+/** R+10's audience — generated, so it can never admit a programme with no figure. */
+export const CTC_COURSE_VALUES: readonly string[] = namesWhere(p => !!p.minCtc);
+/** R+2's audience — only programmes with a confirmed role pair. */
+export const ROLE_COURSE_VALUES: readonly string[] = namesWhere(p => !!p.roles);
+/** R+15's course side — only programmes that run classroom batches. */
+export const CLASSROOM_COURSE_VALUES: readonly string[] = namesWhere(p => !!p.classroom);
+
+/** Questions this table cannot answer, for whoever owns the programme data. */
+export const PROGRAMME_QUESTIONS = PROGRAMMES.filter(p => p.open).map(p => `${p.display}: ${p.open}`);
 
 export interface Centre { name: string; address: string }
 
@@ -114,23 +173,24 @@ export const CENTRES: Record<string, Centre> = {
 /**
  * City → nearest centre.
  *
+ * The misspellings are real: "Banglore" is in the live data, as are trailing
+ * spaces on most values (normCourse handles those). A lead whose city we
+ * cannot read gets no centre invitation, which is the right failure but a
+ * silent one, so the common variants are listed.
+ *
  * Delhi maps to Gurgaon, which is a GUESS: both centres serve NCR and
- * nothing in the library says which side of the city a Delhi lead belongs
- * to. It is wrong for east Delhi and nobody has the data to do better, so it
- * is one line to change rather than a rule to unpick.
+ * nothing says which side of the city a Delhi lead is on. It is wrong for
+ * east Delhi and nobody has the data to do better.
  */
 export const CITY_CENTRE: Record<string, string> = {
-  "bangalore": "bangalore", "bengaluru": "bangalore",
+  "bangalore": "bangalore", "bengaluru": "bangalore", "banglore": "bangalore", "bengalore": "bangalore",
   "noida": "noida", "greater noida": "noida", "ghaziabad": "noida",
   "gurgaon": "gurgaon", "gurugram": "gurgaon",
   "delhi": "gurgaon", "new delhi": "gurgaon", "faridabad": "gurgaon",
 };
 
-/** Cities the centre-visit step may go to — the keys above, title case. */
-export const CENTRE_CITIES = [
-  "Bangalore", "Bengaluru", "Noida", "Greater Noida", "Ghaziabad",
-  "Gurgaon", "Gurugram", "Delhi", "New Delhi", "Faridabad",
-] as const;
+/** R+15's city side — every spelling that maps to a centre. */
+export const CENTRE_CITIES: readonly string[] = Object.keys(CITY_CENTRE);
 
 /**
  * The first word of a name, which is what every template greets people by.
@@ -150,9 +210,13 @@ export function firstName(full: string | null | undefined): string {
 }
 
 /** Read an attribute case-insensitively — CRM exports disagree about case. */
-function attr(attrs: Record<string, string> | null | undefined, key: string): string {
+function attr(attrs: Record<string, string> | null | undefined, ...keys: string[]): string {
+  const want = new Set(keys.map(k => k.trim().toLowerCase()));
   for (const [k, v] of Object.entries(attrs ?? {})) {
-    if (k.trim().toLowerCase() === key) return String(v ?? "").trim();
+    if (want.has(k.trim().toLowerCase())) {
+      const s = String(v ?? "").trim();
+      if (s) return s;
+    }
   }
   return "";
 }
@@ -174,19 +238,23 @@ export function leadTokens(
   extra: Record<string, string> = {},
 ): Record<string, string> {
   const attrs = subject?.attributes ?? {};
-  const course = attr(attrs, "course");
-  const city = attr(attrs, "city");
-  const roles = COURSE_ROLES[normCourse(course)];
+  // `Product Name` is what LeadSquared actually calls it here; the others
+  // are what a different export, or a hand-typed contact, might use.
+  const rawCourse = attr(attrs, "Product Name", "course", "mx_Course", "programme", "program");
+  const prog = programmeFor(rawCourse);
+  const city = attr(attrs, "city", "mx_City");
   const centre = CENTRES[CITY_CENTRE[normCourse(city)] ?? ""];
 
   return {
     ...Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k.trim().toLowerCase(), String(v ?? "")])),
     name: subject?.name ?? "",
     first_name: firstName(subject?.name),
-    course,
-    role_1: roles?.role1 ?? "",
-    role_2: roles?.role2 ?? "",
-    min_ctc: MIN_CTC[normCourse(course)] ?? "",
+    // The DISPLAY name, not the CRM abbreviation: "our Adv. Cert. in Data
+    // Analytics & AI course prepares you" is not a sentence.
+    course: prog?.display ?? "",
+    role_1: prog?.roles?.role1 ?? "",
+    role_2: prog?.roles?.role2 ?? "",
+    min_ctc: prog?.minCtc ?? "",
     centre_name: centre?.name ?? "",
     centre_address: centre?.address ?? "",
     ...extra,
