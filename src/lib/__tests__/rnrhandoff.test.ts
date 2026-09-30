@@ -19,10 +19,36 @@ vi.mock("@/lib/sequences", () => ({
     return stopped;
   },
 }));
+let sendFails = false;
+let contact: { name: string; attributes: Record<string, string> } | null = null;
+let conversation: { id: string; assignedTo: string | null } | null = null;
+const sent: { text: string; buttons: string[] }[] = [];
+const loggedMsgs: { body: string; source: string }[] = [];
+
+// The store mock used to provide addOptout ALONE. Everything else the reply
+// path calls was undefined, so the whole "answer them" block threw on its
+// first line and the catch swallowed it — the tests passed while the reply
+// was never exercised once. That is how a missing chat-log write reached
+// production and was found by a human tapping a button.
 vi.mock("@/lib/store", () => ({
   addOptout: async (phone: string) => {
     calls.push(`optout:${phone}`);
     if (optoutThrows) throw new Error("db down");
+  },
+  getContactByPhoneLoose: async () => contact,
+  getConversationByPhone: async () => conversation,
+  appendConvMessage: async (p: { body: string; source: string }) => { loggedMsgs.push(p); return { id: "m1", createdAt: "" }; },
+  touchOutbound: async () => { calls.push("touchOutbound"); },
+  recordSequenceSend: async (p: { metaMessageId?: string | null }) => { calls.push(`receipt:${p.metaMessageId ?? "none"}`); },
+}));
+vi.mock("@/lib/whatsapp", () => ({
+  sendText: async (_p: string, text: string) => {
+    sent.push({ text, buttons: [] });
+    return sendFails ? { error: "send failed" } : { id: "wamid.REPLY" };
+  },
+  sendButtons: async (_p: string, text: string, btns: { title: string }[]) => {
+    sent.push({ text, buttons: btns.map(b => b.title) });
+    return sendFails ? { error: "send failed" } : { id: "wamid.REPLY" };
   },
 }));
 let fieldOk = true;
@@ -42,6 +68,9 @@ import { handleLeadResponse } from "@/lib/rnrhandoff";
 beforeEach(() => {
   calls.length = 0;
   stopped = 2; stopThrows = false; optoutThrows = false; leadId = "L1"; taskOk = true; fieldOk = true;
+  sendFails = false; sent.length = 0; loggedMsgs.length = 0;
+  contact = { name: "Priyesh Mishra", attributes: {} };
+  conversation = { id: "c1", assignedTo: null };
   delete process.env.LSQ_RNR_RESPONSE_FIELD;
 });
 
@@ -225,5 +254,72 @@ describe("the drip-response field", () => {
     const r = await handleLeadResponse("91900", "Yes, call me now");
     expect(r.fieldWritten).toBe(false);
     expect(r.taskCreated).toBe(true);
+  });
+});
+
+describe("the lead actually hears back", () => {
+  // Untested until a live tap produced silence in Live Chat. The reply may
+  // have been delivered; there was no record either way, which is
+  // indistinguishable from the send having failed.
+  const NOON = new Date(2026, 9, 1, 12, 0, 0);
+
+  it("sends an acknowledgement for a tap", async () => {
+    const r = await handleLeadResponse("918368872108", "Request a callback", { now: NOON });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toContain("within 30 minutes");
+    expect(r.replySent).toBe(sent[0].text);
+  });
+
+  it("writes that acknowledgement into the chat log", async () => {
+    // A counsellor opening the chat has to see what the lead was already
+    // told, or they open by repeating it.
+    await handleLeadResponse("918368872108", "Request a callback", { now: NOON });
+    expect(loggedMsgs).toHaveLength(1);
+    expect(loggedMsgs[0].source).toBe("bot");
+    expect(loggedMsgs[0].body).toContain("within 30 minutes");
+  });
+
+  it("records a receipt, so Meta's delivery callback has something to match", async () => {
+    await handleLeadResponse("918368872108", "Request a callback", { now: NOON });
+    expect(calls).toContain("receipt:wamid.REPLY");
+    expect(calls).toContain("touchOutbound");
+  });
+
+  it("logs the buttons alongside the text when it offers them", async () => {
+    await handleLeadResponse("918368872108", "Yes, call me later", { now: NOON });
+    expect(sent[0].buttons).toContain("Tomorrow morning");
+    expect(loggedMsgs[0].body).toContain("[buttons:");
+  });
+
+  it("says nothing to a typed question — a counsellor is already alerted", async () => {
+    const r = await handleLeadResponse("918368872108", "what are the fees?", { now: NOON });
+    expect(sent).toHaveLength(0);
+    expect(r.replySent).toBe("");
+  });
+
+  it("logs nothing when the send failed", async () => {
+    // A chat log entry for a message that never arrived is worse than none:
+    // the counsellor would open by referring to something the lead never saw.
+    sendFails = true;
+    const r = await handleLeadResponse("918368872108", "Request a callback", { now: NOON });
+    expect(r.replySent).toBe("");
+    expect(loggedMsgs).toHaveLength(0);
+  });
+
+  it("still stops the drip when the reply cannot be sent", async () => {
+    sendFails = true;
+    const r = await handleLeadResponse("918368872108", "Request a callback", { now: NOON });
+    expect(r.stopped).toBe(2);
+  });
+
+  it("greets by the lead's first name, from their contact record", async () => {
+    await handleLeadResponse("918368872108", "Request a callback", { now: NOON });
+    expect(sent[0].text).toContain("Priyesh");
+  });
+
+  it("falls back to 'A counsellor' when nobody owns the chat", async () => {
+    await handleLeadResponse("918368872108", "Yes, call me now", { now: NOON });
+    expect(sent[0].text).toContain("A counsellor will call you");
+    expect(sent[0].text).not.toMatch(/undefined|null/);
   });
 });

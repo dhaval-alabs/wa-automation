@@ -20,7 +20,10 @@
 
 import { planForTap, type TapPlan } from "./rnrtaps";
 import { stopAllEnrollments } from "./sequences";
-import { addOptout, getContactByPhoneLoose, getConversationByPhone } from "./store";
+import {
+  addOptout, getContactByPhoneLoose, getConversationByPhone,
+  appendConvMessage, touchOutbound, recordSequenceSend,
+} from "./store";
 import { ensureLead, createLeadTask, pushWaActivity, setLeadField } from "./leadsquared";
 import { leadTokens, firstName } from "./leadtokens";
 import { replyForTap } from "./rnrreplies";
@@ -65,7 +68,10 @@ export const RNR_RESPONSE_FIELD = () => (process.env.LSQ_RNR_RESPONSE_FIELD ?? "
 export async function handleLeadResponse(
   phone: string,
   text: string,
-  opts: { channel?: ChannelCreds; now?: Date; masterclassLive?: boolean } = {},
+  // `channel` carries an optional id because the webhook hands us the full
+  // Channel row: the id is what stamps the chat log with the number this
+  // conversation actually happened on.
+  opts: { channel?: ChannelCreds & { id?: string }; now?: Date; masterclassLive?: boolean } = {},
 ): Promise<HandoffResult> {
   const plan = planForTap(text, opts.now ?? new Date());
 
@@ -156,8 +162,31 @@ export async function handleLeadResponse(
       const r = reply.buttons.length
         ? await sendButtons(phone, reply.text, reply.buttons.map((title, i) => ({ id: `rnr_${i + 1}`, title })), opts.channel)
         : await sendText(phone, reply.text, opts.channel);
-      if (!r.error) replySent = reply.text;
-      else console.error(JSON.stringify({ tag: "rnr_reply_failed", phone: phone.slice(-4), error: r.error }));
+      if (r.error) {
+        console.error(JSON.stringify({ tag: "rnr_reply_failed", phone: phone.slice(-4), error: r.error }));
+      } else {
+        replySent = reply.text;
+        // ── Write it down, or nobody can tell it happened ────────────────
+        //
+        // The first live tap produced silence in Live Chat: the lead's
+        // "Request a callback" was there, and nothing after it. The reply
+        // may well have been delivered — there was simply no record either
+        // way, which is indistinguishable from the send having failed.
+        //
+        // A counsellor opening this chat has to see what the lead was
+        // already told, or they open by repeating it. And the send log
+        // gives Meta's delivery callback something to match, exactly as a
+        // drip send now does.
+        const logged = reply.buttons.length ? `${reply.text}\n[buttons: ${reply.buttons.join(" | ")}]` : reply.text;
+        if (conv?.id) {
+          await appendConvMessage({
+            conversationId: conv.id, role: "assistant", body: logged,
+            metaId: r.id ?? null, source: "bot", channelId: opts.channel?.id ?? null,
+          }).catch(() => undefined);
+          await touchOutbound(conv.id, logged).catch(() => undefined);
+        }
+        await recordSequenceSend({ phone, name: contact?.name ?? null, metaMessageId: r.id ?? null });
+      }
     }
   } catch (e) {
     console.error(JSON.stringify({ tag: "rnr_reply_failed", phone: phone.slice(-4), error: String(e) }));
