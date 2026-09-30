@@ -25,8 +25,12 @@ vi.mock("@/lib/store", () => ({
     if (optoutThrows) throw new Error("db down");
   },
 }));
+let fieldOk = true;
 vi.mock("@/lib/leadsquared", () => ({
   ensureLead: async () => { calls.push("ensureLead"); return leadId; },
+  setLeadField: async (_id: string, attr: string, value: string) => {
+    calls.push(`field:${attr}=${value.slice(0, 40)}`); return fieldOk;
+  },
   createLeadTask: async (_id: string, p: { name: string; dueDate?: string }) => {
     calls.push(`task:${p.name}`); return taskOk;
   },
@@ -37,7 +41,8 @@ import { handleLeadResponse } from "@/lib/rnrhandoff";
 
 beforeEach(() => {
   calls.length = 0;
-  stopped = 2; stopThrows = false; optoutThrows = false; leadId = "L1"; taskOk = true;
+  stopped = 2; stopThrows = false; optoutThrows = false; leadId = "L1"; taskOk = true; fieldOk = true;
+  delete process.env.LSQ_RNR_RESPONSE_FIELD;
 });
 
 describe("stopping comes first", () => {
@@ -160,5 +165,65 @@ describe("the inbound webhook calls it, in the right order", () => {
       const i = SRC.indexOf(later);
       if (i > -1) expect(handoff, `${later} should come after the handoff`).toBeLessThan(i);
     }
+  });
+});
+
+
+// ── The dedicated LeadSquared response field ────────────────────────────────
+//
+// Agreed 29 September: drip responses go in their own field, kept apart from
+// the ordinary WhatsApp chat log, so a workflow can fire on it alone. The
+// schema name comes from their instance, so it is configured rather than
+// hardcoded — and a wrong attribute returns HTTP 200 with nothing changed,
+// which is why an unset field skips the write instead of guessing one.
+describe("the drip-response field", () => {
+  it("is not written when no field is configured", async () => {
+    const r = await handleLeadResponse("91900", "Yes, call me now");
+    expect(r.fieldWritten).toBe(false);
+    expect(calls.some(c => c.startsWith("field:"))).toBe(false);
+  });
+
+  it("is written when configured", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    const r = await handleLeadResponse("91900", "Yes, call me now");
+    expect(r.fieldWritten).toBe(true);
+    expect(calls.some(c => c.startsWith("field:mx_RNR_Response="))).toBe(true);
+  });
+
+  it("carries what the lead actually asked for", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    await handleLeadResponse("91900", "Call me this evening");
+    expect(calls.find(c => c.startsWith("field:"))).toMatch(/this evening/);
+  });
+
+  it("is written for a TYPED reply too, not only a tap", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    await handleLeadResponse("91900", "what are the fees?");
+    expect(calls.find(c => c.startsWith("field:"))).toMatch(/fees/);
+  });
+
+  it("is written BEFORE the task — the workflow keys off the field", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    await handleLeadResponse("91900", "Yes, call me now");
+    const f = calls.findIndex(c => c.startsWith("field:"));
+    const t = calls.findIndex(c => c.startsWith("task:"));
+    expect(f).toBeGreaterThan(-1);
+    expect(t).toBeGreaterThan(-1);
+    expect(f).toBeLessThan(t);
+  });
+
+  it("is still written for Close my enquiry, which raises no task", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    const r = await handleLeadResponse("91900", "Close my enquiry");
+    expect(r.fieldWritten).toBe(true);
+    expect(calls.some(c => c.startsWith("task:"))).toBe(false);
+  });
+
+  it("a failed field write does not stop the task being raised", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    fieldOk = false;
+    const r = await handleLeadResponse("91900", "Yes, call me now");
+    expect(r.fieldWritten).toBe(false);
+    expect(r.taskCreated).toBe(true);
   });
 });

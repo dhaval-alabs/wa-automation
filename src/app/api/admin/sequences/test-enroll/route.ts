@@ -41,7 +41,7 @@ export const POST = scoped(async (req: Request) => {
         return NextResponse.json({ error: "Enter a valid WhatsApp number in digits, with country code (e.g. 9198…)." }, { status: 400 });
       }
     }
-    await enroll(sequenceId, { phone, platform: seq.platform });
+    await enroll(sequenceId, { phone, platform: seq.platform, restart: true });
     // Fire any step that's already due (delay 0). Later steps wait for the cron.
     const processed = await drainSequences(50);
 

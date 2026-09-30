@@ -43,7 +43,7 @@ export const POST = scoped(async (req: Request) => {
       // enroll() refuses a lead in the other lane. Counting a refusal as an
       // enrolment would report a campaign that reached nobody as a success,
       // which is the one number an operator acts on.
-      const res = await enroll(seq.id, { phone: lead.phone, platform: seq.platform });
+      const res = await enroll(seq.id, { phone: lead.phone, platform: seq.platform, restart: true });
       if (res.enrolled) enrolled++;
       else { skippedLane++; laneReason ??= res.reason; }
     } catch { /* skip individual failures */ }

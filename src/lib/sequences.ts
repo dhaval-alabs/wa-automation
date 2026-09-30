@@ -214,9 +214,41 @@ export interface EnrolResult { enrolled: boolean; reason?: string }
  * Unfiled sequences (no team) enrol anybody, so shipping the lanes could not
  * switch off an automation that was working the day before.
  */
-export async function enroll(sequenceId: string, p: { phone: string; platform?: "whatsapp" | "instagram"; conversationId?: string | null }): Promise<EnrolResult> {
+export async function enroll(
+  sequenceId: string,
+  p: { phone: string; platform?: "whatsapp" | "instagram"; conversationId?: string | null; restart?: boolean },
+): Promise<EnrolResult> {
   const steps = await getSequenceSteps(sequenceId);
   if (!steps.length) return { enrolled: false, reason: "the sequence has no steps" };
+
+  // ── Never silently restart a journey somebody already finished ──────────
+  //
+  // The write below is an upsert on (sequence_id, phone), so without this a
+  // second enrolment resets current_step to 0 and status to active. That is
+  // right for a genuinely repeatable trigger — a cart abandoned twice is two
+  // abandonments — and badly wrong for a stage-driven nurture.
+  //
+  // LeadSquared fires a webhook on EVERY stage change and remembers no
+  // earlier state. So a lead who reaches Not Reachable, gets the four-week
+  // drip, is finally contacted, goes quiet again and is moved back to Not
+  // Reachable would be sent the entire sequence a second time, opening with
+  // "greetings from AnalytixLabs" to somebody who has had it already.
+  //
+  // Worse: `stopped` is the status a REPLY sets. Resurrecting that row means
+  // a lead who answered, was handed to a counsellor and stopped receiving
+  // messages starts receiving them again the next time their stage moves —
+  // which is the exact failure the reply-stop exists to prevent.
+  //
+  // So a finished or stopped enrolment stays finished unless the caller says
+  // otherwise. `restart: true` is for triggers that genuinely recur.
+  if (!p.restart) {
+    const { data: prior } = await db().from("wa_sequence_enrollments")
+      .select("status").eq("sequence_id", sequenceId).eq("phone", p.phone).limit(1);
+    const existing = (prior ?? [])[0] as { status?: string } | undefined;
+    if (existing && existing.status !== "active") {
+      return { enrolled: false, reason: `this lead has already been through "${(await getSequence(sequenceId))?.name ?? "this journey"}" (${existing.status})` };
+    }
+  }
 
   const seq = await getSequence(sequenceId);
   if (seq?.team) {

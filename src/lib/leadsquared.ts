@@ -340,6 +340,36 @@ export async function updateLeadStage(leadId: string, stage: string): Promise<bo
   }
 }
 
+/**
+ * Write one arbitrary field on a lead.
+ *
+ * Lead.Update takes a list of {Attribute, Value}, so setting a custom field
+ * is the same call as setting ProspectStage — the only difference is the
+ * attribute name, which is why updateLeadStage is now a thin caller of this
+ * rather than a second copy of the request.
+ *
+ * The attribute is the SCHEMA NAME (mx_Something), not the label shown in the
+ * LeadSquared UI. Getting that wrong returns HTTP 200 with the field
+ * unchanged, which is the quietest possible failure — so a blank attribute
+ * is refused here rather than sent and forgotten.
+ */
+export async function setLeadField(leadId: string, attribute: string, value: string): Promise<boolean> {
+  const attr = (attribute ?? "").trim();
+  if (!await lsqConfigured() || !leadId || !attr) return false;
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([{ Attribute: attr, Value: value ?? "" }]),
+    });
+    if (!res.ok) console.error(`[leadsquared] field ${attr} update returned ${res.status}`);
+    return res.ok;
+  } catch (err) {
+    console.error(`[leadsquared] field ${attr} update failed:`, errorMessage(err));
+    return false;
+  }
+}
+
 // Creates a follow-up task on a lead, due tomorrow by default. Returns true on success.
 export async function createLeadTask(leadId: string, p: { name: string; notes?: string; dueDate?: string }): Promise<boolean> {
   if (!await lsqConfigured() || !leadId || !p.name?.trim()) return false;

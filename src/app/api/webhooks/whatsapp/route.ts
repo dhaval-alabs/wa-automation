@@ -489,7 +489,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     if (!flowHandled) {
       try {
         const seq = await matchKeywordSequence("whatsapp", text);
-        if (seq) { await enroll(seq.id, { phone: from, platform: "whatsapp", conversationId: conv.id }); sequenceTriggered = true; }
+        if (seq) { await enroll(seq.id, { phone: from, platform: "whatsapp", conversationId: conv.id, restart: true }); sequenceTriggered = true; }
       } catch (e) { console.error("[webhook] keyword sequence", conv.id, e); }
     }
 

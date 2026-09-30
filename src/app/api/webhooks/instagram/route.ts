@@ -205,7 +205,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
 
   // Keyword-triggered sequence opts the sender into a timed drip; suppress AI.
   const kwSeq = await matchKeywordSequence("instagram", text).catch(() => null);
-  if (kwSeq) { await enroll(kwSeq.id, { phone: senderId, platform: "instagram", conversationId: conv.id }); return; }
+  if (kwSeq) { await enroll(kwSeq.id, { phone: senderId, platform: "instagram", conversationId: conv.id, restart: true }); return; }
 
   await aiRespond(channel, conv, text);
 }
