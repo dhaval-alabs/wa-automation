@@ -25,6 +25,7 @@ import { recordDripEvent, sendLine, humaniseTemplate } from "./driplog";
 import { resolveCannedParams } from "./canned";
 import { leadTokens, missingTokens } from "./leadtokens";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
+import { toWaNumber } from "./leadwelcome";
 
 export type SequenceTriggerKind =
   | "manual" | "keyword" | "tag_added" | "opt_in" | "story_reply"
@@ -287,6 +288,24 @@ export async function enroll(
   const steps = await getSequenceSteps(sequenceId);
   if (!steps.length) return { enrolled: false, reason: "the sequence has no steps" };
 
+  // ── The number is normalised HERE, for the same reason the lane guard is ──
+  //
+  // A bare ten-digit Indian number enrolled on 1 October and the journey
+  // half-worked in the worst way: WhatsApp accepted the sends, so messages
+  // arrived, but every lookup keyed on the phone missed. The drip log wrote
+  // nowhere, nothing appeared in Live Chat, and the contact's own record
+  // showed no trace of five messages that had just gone out.
+  //
+  // Nothing failed. setContactAttributes returns silently when it cannot find
+  // the contact, which is right for a best-effort log and means a mistyped
+  // number loses the history with no error anywhere.
+  //
+  // Doing it in the eleven callers is doing it in ten of them, so it happens
+  // once, here. Instagram is left alone — an IGSID is a numeric id, not a
+  // phone, and prefixing it with a country code would break it.
+  const phone = p.platform === "instagram" ? (p.phone ?? "").trim() : toWaNumber(p.phone);
+  if (!phone) return { enrolled: false, reason: "no usable number to enrol" };
+
   // ── Never silently restart a journey somebody already finished ──────────
   //
   // The write below is an upsert on (sequence_id, phone), so without this a
@@ -309,7 +328,7 @@ export async function enroll(
   // otherwise. `restart: true` is for triggers that genuinely recur.
   if (!p.restart) {
     const { data: prior } = await db().from("wa_sequence_enrollments")
-      .select("status").eq("sequence_id", sequenceId).eq("phone", p.phone).limit(1);
+      .select("status").eq("sequence_id", sequenceId).eq("phone", phone).limit(1);
     const existing = (prior ?? [])[0] as { status?: string } | undefined;
     if (existing && existing.status !== "active") {
       return { enrolled: false, reason: `this lead has already been through "${(await getSequence(sequenceId))?.name ?? "this journey"}" (${existing.status})` };
@@ -334,7 +353,7 @@ export async function enroll(
   // journey running under a nurture), but nothing sets it today.
   if (!p.allowConcurrent) {
     const { data: others } = await db().from("wa_sequence_enrollments")
-      .select("sequence_id").eq("phone", p.phone).eq("status", "active")
+      .select("sequence_id").eq("phone", phone).eq("status", "active")
       .neq("sequence_id", sequenceId).limit(1);
     const other = (others ?? [])[0] as { sequence_id?: string } | undefined;
     if (other) {
@@ -344,7 +363,7 @@ export async function enroll(
   }
 
   if (seq?.team) {
-    const lane = await leadLane(p.phone);
+    const lane = await leadLane(phone);
     if (!laneAllows(seq.team, lane)) {
       return { enrolled: false, reason: `"${seq.name}" is a ${seq.team} journey and this lead is in the ${lane} lane` };
     }
@@ -364,7 +383,7 @@ export async function enroll(
   // Days rather than a boolean because "has this lead ever written to us" is
   // the wrong question — an enquiry four months ago is not a conversation.
   if (seq?.skipIfRecentReplyDays) {
-    const conv = await getConversationByPhone(p.phone).catch(() => null);
+    const conv = await getConversationByPhone(phone).catch(() => null);
     const li = conv?.lastInboundAt ? Date.parse(conv.lastInboundAt) : NaN;
     const cutoff = Date.now() - seq.skipIfRecentReplyDays * 24 * 60 * 60_000;
     if (Number.isFinite(li) && li >= cutoff) {
@@ -378,7 +397,7 @@ export async function enroll(
   const firstDelayMs = Math.max(0, steps[0].delayMinutes) * 60_000;
   const nextRun = new Date(Date.now() + firstDelayMs).toISOString();
   await db().from("wa_sequence_enrollments").upsert({
-    sequence_id: sequenceId, phone: p.phone, platform: p.platform ?? "whatsapp",
+    sequence_id: sequenceId, phone, platform: p.platform ?? "whatsapp",
     conversation_id: p.conversationId ?? null, current_step: 0, status: "active",
     next_run_at: nextRun, updated_at: new Date().toISOString(),
   }, { onConflict: "sequence_id,phone" });

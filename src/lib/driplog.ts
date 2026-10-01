@@ -155,7 +155,14 @@ export async function recordDripEvent(phone: string, line: string): Promise<bool
   try {
     const contact = await getContactByPhoneLoose(phone).catch(() => null);
     const next = appendDripLine(contact?.attributes?.[DRIP_LOG_ATTR] ?? "", line);
-    await setContactAttributes(phone, { [DRIP_LOG_ATTR]: next }).catch(() => undefined);
+
+    // Write back to the phone the contact is actually STORED under, not the
+    // one we were handed. The read above is suffix-aware and the write is
+    // not: given "8368872108" the read finds "918368872108" and the write
+    // then looks for an exact match, finds nothing, and returns silently.
+    // That combination lost a whole run's log on 1 October — five messages
+    // sent, no history anywhere, and no error to notice.
+    await setContactAttributes(contact?.phone ?? phone, { [DRIP_LOG_ATTR]: next }).catch(() => undefined);
 
     const field = DRIP_LOG_FIELD();
     if (!field) return false;              // not configured yet; our copy still kept
