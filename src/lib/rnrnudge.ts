@@ -31,6 +31,8 @@
 // already sent today" are different facts and lead to different actions.
 
 /** Contact attribute holding when Message A went out. ISO, or absent. */
+import { sameDayIn } from "./businessclock";
+
 export const NUDGE_A_ATTR = "rnr_nudge_a_at";
 /** Contact attribute holding when Message B went out. ISO, or absent. */
 export const NUDGE_B_ATTR = "rnr_nudge_b_at";
@@ -73,10 +75,10 @@ const latest = (a: number, b: number): number => {
   return Math.max(a, b);
 };
 
-const sameLocalDay = (a: number, b: Date): boolean => {
-  const d = new Date(a);
-  return d.getFullYear() === b.getFullYear() && d.getMonth() === b.getMonth() && d.getDate() === b.getDate();
-};
+// The business's day, not the server's. UTC midnight is 05:30 IST, so a
+// server-local comparison would let the "one a day" cap reset in the middle
+// of a working morning.
+const sameLocalDay = (a: number, b: Date): boolean => sameDayIn(new Date(a), b);
 
 /**
  * What should happen when the counsellor presses the button.

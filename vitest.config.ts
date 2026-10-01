@@ -9,5 +9,19 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
+    // Pin the clock the SUITE runs on.
+    //
+    // The time-rule tests (seqwindow, callbackslot, rnrnudge, driplog…) build
+    // their fixtures with `new Date(y, m, d, h)` and assert with getHours() —
+    // both machine-local. They were written on an IST laptop and read as
+    // business-local time throughout, which is what they mean. Left unpinned
+    // they quietly assert something different on every machine, and on a UTC
+    // one they fail against code that is behaving correctly.
+    //
+    // Production correctness does NOT rest on this. businessclock.ts resolves
+    // Asia/Kolkata through Intl and never consults TZ, and
+    // businessclock.test.ts proves the UTC-server behaviour using explicit
+    // instants. This line only stops the fixtures from drifting.
+    env: { TZ: "Asia/Kolkata" },
   },
 });

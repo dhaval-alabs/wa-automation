@@ -31,6 +31,7 @@
 // Sentences that need a value we do not have at all — a course link, a
 // masterclass date — drop the missing clause rather than print a blank.
 
+import { hourIn } from "./businessclock";
 import { matchTap, normaliseTap } from "./rnrtaps";
 import { DEFAULT_CALL_HOURS, callNowAt, CALL_NOW_MINUTES, type CallHours } from "./callbackslot";
 
@@ -136,7 +137,7 @@ export function replyForTap(
         // "Later today" is dropped after 4 PM: offering a slot that can no
         // longer be honoured is the same broken promise as ignoring the tap.
         buttons: [
-          ...(now.getHours() < HIDE_LATER_TODAY_AFTER ? ["Later today"] : []),
+          ...(hourIn(now) < HIDE_LATER_TODAY_AFTER ? ["Later today"] : []),
           "Tomorrow morning", "Tomorrow afternoon",
         ],
       };

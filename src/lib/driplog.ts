@@ -28,6 +28,8 @@
 // counsellor reading this wants to know what the lead just did, and the
 // beginning of a nurture nobody answered is the least useful part of it.
 
+import { partsIn } from "./businessclock";
+
 /** Contact attribute holding our copy of the log. */
 export const DRIP_LOG_ATTR = "rnr_drip_log";
 
@@ -47,10 +49,14 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 
 /** "02Oct 11:30" — short enough to repeat on every line. */
 export function stamp(at: Date): string {
-  const d = String(at.getDate()).padStart(2, "0");
-  const hh = String(at.getHours()).padStart(2, "0");
-  const mm = String(at.getMinutes()).padStart(2, "0");
-  return `${d}${MONTHS[at.getMonth()]} ${hh}:${mm}`;
+  // In the business's timezone: a counsellor reading "02Oct 05:30" for a
+  // message that went out at 11:00 their time would reasonably conclude the
+  // log was broken.
+  const p = partsIn(at);
+  const d = String(p.day).padStart(2, "0");
+  const hh = String(p.hour).padStart(2, "0");
+  const mm = String(p.minute).padStart(2, "0");
+  return `${d}${MONTHS[p.month - 1]} ${hh}:${mm}`;
 }
 
 /**

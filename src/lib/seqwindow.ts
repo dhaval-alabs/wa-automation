@@ -5,8 +5,15 @@
 // boundary (midnight, an exactly-equal timestamp, a reply that arrived one
 // second before the step was claimed) and impossible to test once it is
 // wrapped in a database loop.
+//
+// "Local" below means local TO THE BUSINESS, not to the server. Those were
+// the same thing on the machine this was written on and are not the same
+// thing on Vercel, which runs UTC — see businessclock.ts for the measurement
+// and what it was doing to the send times.
 
-/** A half-open send window in local hours: [start, end). Null = no restriction. */
+import { hourIn, atHourIn, addDaysIn, startOfDayIn } from "./businessclock";
+
+/** A half-open send window in business-local hours: [start, end). Null = no restriction. */
 export interface SendWindow {
   startHour: number | null;
   endHour: number | null;
@@ -23,7 +30,7 @@ export const hasWindow = (w: SendWindow): boolean =>
  */
 export function withinSendWindow(w: SendWindow, at: Date): boolean {
   if (!hasWindow(w)) return true;
-  const h = at.getHours();
+  const h = hourIn(at);
   return h >= (w.startHour as number) && h < (w.endHour as number);
 }
 
@@ -42,17 +49,9 @@ export function withinSendWindow(w: SendWindow, at: Date): boolean {
 export function nextWindowOpening(w: SendWindow, at: Date): Date {
   if (!hasWindow(w)) return at;
   const start = w.startHour as number;
-  const out = new Date(at);
-  out.setMinutes(0, 0, 0);
-  if (at.getHours() < start) {
-    out.setHours(start);
-  } else {
-    // At or past the close (or inside it — callers only ask when outside):
-    // the next opening is tomorrow. setDate handles month and year rollover.
-    out.setDate(out.getDate() + 1);
-    out.setHours(start);
-  }
-  return out;
+  // At or past the close (or inside it — callers only ask when outside): the
+  // next opening is tomorrow. addDaysIn handles month and year rollover.
+  return hourIn(at) < start ? atHourIn(at, start) : atHourIn(addDaysIn(at, 1), start);
 }
 
 /**
@@ -65,25 +64,19 @@ export function nextWindowOpening(w: SendWindow, at: Date): Date {
  * configured the day still turns over, so it falls back to midnight.
  */
 export function nextDayOpening(w: SendWindow, at: Date): Date {
-  const out = new Date(at);
-  out.setDate(out.getDate() + 1);
-  out.setHours(hasWindow(w) ? (w.startHour as number) : 0, 0, 0, 0);
-  return out;
+  return atHourIn(addDaysIn(at, 1), hasWindow(w) ? (w.startHour as number) : 0);
 }
 
 /**
- * The local calendar day containing `at`, as a half-open [from, to) range.
+ * The business's calendar day containing `at`, as a half-open [from, to) range.
  *
- * Local rather than UTC because every other time rule here is local: a send
- * window of 10–20 is 10 AM where the business is, and a cap of "one a day"
- * that reset at 05:30 IST would let two messages land in one working morning.
+ * The business's day and not the server's, because every other time rule here
+ * is: a send window of 10–20 is 10 AM where the business is, and a cap of
+ * "one a day" that reset at 05:30 IST — which is exactly what UTC midnight is
+ * — would let two messages land in one working morning.
  */
 export function localDayBounds(at: Date): { from: Date; to: Date } {
-  const from = new Date(at);
-  from.setHours(0, 0, 0, 0);
-  const to = new Date(from);
-  to.setDate(to.getDate() + 1);
-  return { from, to };
+  return { from: startOfDayIn(at), to: atHourIn(addDaysIn(at, 1), 0) };
 }
 
 /** What drainSequences knows about the conversation when it checks the rule. */

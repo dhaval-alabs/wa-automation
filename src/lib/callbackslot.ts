@@ -21,7 +21,9 @@
 // meeting did not settle the second. Passing them in means the answer is a
 // setting when it arrives, not a deploy.
 
-/** Half-open local-hour window [start, end) in which a counsellor can call. */
+import { hourIn, weekdayIn, atHourIn, addDaysIn } from "./businessclock";
+
+/** Half-open business-local-hour window [start, end) in which a counsellor can call. */
 export interface CallHours { startHour: number; endHour: number }
 
 /**
@@ -57,17 +59,11 @@ const AFTERNOON = 13;
  */
 const EVENING = 18;
 
-const atHour = (d: Date, hour: number): Date => {
-  const out = new Date(d);
-  out.setHours(hour, 0, 0, 0);
-  return out;
-};
-
-const addDays = (d: Date, n: number): Date => {
-  const out = new Date(d);
-  out.setDate(out.getDate() + n);
-  return out;
-};
+// Both read the clock where the BUSINESS is, not where the server is. On
+// Vercel those differ by five and a half hours, which turned 11 AM calling
+// hours into 16:30 ones — see businessclock.ts.
+const atHour = (d: Date, hour: number): Date => atHourIn(d, hour);
+const addDays = (d: Date, n: number): Date => addDaysIn(d, n);
 
 /**
  * Move a moment into calling hours.
@@ -77,14 +73,14 @@ const addDays = (d: Date, n: number): Date => {
  * asked for 18:00 should get 18:00 and not a rounded 18:00-ish.
  */
 export function clampToCallHours(at: Date, hours: CallHours = DEFAULT_CALL_HOURS): Date {
-  const h = at.getHours();
+  const h = hourIn(at);
   if (h < hours.startHour) return atHour(at, hours.startHour);
   if (h >= hours.endHour) return atHour(addDays(at, 1), hours.startHour);
   return new Date(at);
 }
 
 /** Saturday and Sunday. */
-const isWeekend = (d: Date): boolean => d.getDay() === 0 || d.getDay() === 6;
+const isWeekend = (d: Date): boolean => weekdayIn(d) === 0 || weekdayIn(d) === 6;
 
 /**
  * The next weekend moment at or after `from`.
@@ -98,13 +94,13 @@ function nextWeekend(from: Date, hours: CallHours): Date {
     const today = atHour(from, MID_MORNING);
     // Still worth ringing today? Only if 11:00 has not passed, or it has but
     // the day is not over — in which case the clamp below keeps it today.
-    if (from.getHours() < hours.endHour) {
+    if (hourIn(from) < hours.endHour) {
       return today.getTime() >= from.getTime() ? today : new Date(from);
     }
   }
   // Days until the coming Saturday. Today-if-Saturday was handled above, so
   // a Saturday reaching here is one whose calling hours are finished.
-  const day = from.getDay();                 // 0 Sun … 6 Sat
+  const day = weekdayIn(from);               // 0 Sun … 6 Sat
   const delta = ((6 - day) + 7) % 7 || 7;
   return atHour(addDays(from, delta), MID_MORNING);
 }
