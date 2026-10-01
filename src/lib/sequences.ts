@@ -21,9 +21,9 @@ import {
   recordSequenceSend,
 } from "./store";
 import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
+import { recordDripEvent, sendLine, humaniseTemplate } from "./driplog";
 import { resolveCannedParams } from "./canned";
 import { leadTokens, missingTokens } from "./leadtokens";
-import { pushWaActivity } from "./leadsquared";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
 
 export type SequenceTriggerKind =
@@ -737,14 +737,21 @@ export async function drainSequences(max = 100): Promise<number> {
         res = await executeStep(seq, enr, step);
       }
 
-      // Successful WhatsApp drip steps land on the LSQ timeline (queue-backed)
-      // so counselors see nurture touches in the CRM. IG enrollments are
-      // handle-keyed — no phone to attach to — and stay chat-log-only.
+      // ── Where a drip send is recorded in the CRM ────────────────────────
       //
-      // A skipped step is deliberately NOT pushed: the lead was never sent
-      // anything, and a timeline entry saying otherwise is worse than silence.
+      // The drip conversation goes to its OWN LeadSquared field, not to the
+      // main WhatsApp activity timeline (decided 1 October). The timeline is
+      // for conversations a human had; four weeks of automated nurture
+      // buried in it makes the real ones hard to find.
+      //
+      // A skipped step is deliberately not recorded: the lead was never sent
+      // anything, and a log entry saying otherwise is worse than silence.
       if (res.ok && !skippedFor && (enr.platform as string) !== "instagram") {
-        void pushWaActivity({ phone: enr.phone as string, direction: "outbound", body: `Sequence "${seq.name}" — ${describeStep(step.action)}`, via: "bot" });
+        const a = step.action;
+        const label = a?.type === "template" && a.templateName
+          ? humaniseTemplate(a.templateName)
+          : describeStep(a);
+        void recordDripEvent(enr.phone as string, sendLine(new Date(), label));
       }
       if (skippedFor) {
         console.log(JSON.stringify({

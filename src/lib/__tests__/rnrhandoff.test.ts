@@ -53,6 +53,13 @@ vi.mock("@/lib/whatsapp", () => ({
 }));
 let fieldOk = true;
 let lastFieldValue = "";
+// The drip conversation goes to its own CRM field, not the WhatsApp
+// timeline. Mocked so the assertions read the line that would be written.
+let dripLines: string[] = [];
+vi.mock("@/lib/driplog", async (orig) => ({
+  ...(await orig<typeof import("@/lib/driplog")>()),
+  recordDripEvent: async (_phone: string, line: string) => { dripLines.push(line); calls.push("driplog"); return true; },
+}));
 vi.mock("@/lib/leadsquared", () => ({
   ensureLead: async () => { calls.push("ensureLead"); return leadId; },
   setLeadField: async (_id: string, attr: string, value: string) => {
@@ -70,7 +77,7 @@ import { handleLeadResponse } from "@/lib/rnrhandoff";
 beforeEach(() => {
   calls.length = 0;
   stopped = 2; stopThrows = false; optoutThrows = false; leadId = "L1"; taskOk = true; fieldOk = true;
-  sendFails = false; sent.length = 0; loggedMsgs.length = 0; lastFieldValue = "";
+  sendFails = false; sent.length = 0; loggedMsgs.length = 0; lastFieldValue = ""; dripLines = [];
   contact = { name: "Priyesh Mishra", attributes: {} };
   conversation = { id: "c1", assignedTo: null };
   delete process.env.LSQ_RNR_RESPONSE_FIELD;
@@ -146,15 +153,25 @@ describe("tasks reach a counsellor", () => {
   });
 });
 
-describe("the timeline is always written", () => {
-  it("for a tap", async () => {
+describe("the drip conversation is recorded, and NOT on the WhatsApp timeline", () => {
+  // Decided 1 October: the drip log lives in its own LeadSquared field so
+  // the main activity timeline stays the record of what a human did.
+  it("writes the lead's own words to the drip log", async () => {
     await handleLeadResponse("91900", "Just exploring");
-    expect(calls).toContain("activity");
+    expect(calls).toContain("driplog");
+    expect(dripLines[0]).toContain("← Just exploring");
   });
 
-  it("for an opt-out, where there is no task", async () => {
+  it("records an opt-out too, where there is no task to raise", async () => {
     await handleLeadResponse("91900", "Close my enquiry");
-    expect(calls).toContain("activity");
+    expect(calls).toContain("driplog");
+    expect(dripLines[0]).toContain("← Close my enquiry");
+  });
+
+  it("marks it as INBOUND — the arrow is the whole grammar", async () => {
+    await handleLeadResponse("91900", "Request a callback");
+    expect(dripLines[0]).toMatch(/←/);
+    expect(dripLines[0]).not.toMatch(/→/);
   });
 });
 

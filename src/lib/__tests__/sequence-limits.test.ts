@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   sentToday: 0,
   logged: [] as { body: string; source: string }[],
   touched: [] as string[],
+  receipts: [] as string[],
   flagged: [] as string[],
   activity: [] as string[],
   contactLookups: 0,
@@ -68,10 +69,18 @@ vi.mock("../store", () => ({
   markNumberNotOnWhatsApp: async (phone: string) => { h.flagged.push(phone); return true; },
   appendConvMessage: async (p: { body: string; source: string }) => { h.logged.push(p); return { id: "m1", createdAt: "" }; },
   touchOutbound: async (_id: string, body: string) => { h.touched.push(body); },
+  recordSequenceSend: async (p: { metaMessageId?: string | null }) => { h.receipts.push(p.metaMessageId ?? "none"); },
 }));
 
 vi.mock("../channels", () => ({ getChannel: async () => ({ id: "ch1", token: "t", phoneNumberId: "p" }) }));
-vi.mock("../leadsquared", () => ({ pushWaActivity: (p: { body: string }) => { h.activity.push(p.body); } }));
+// A drip send is recorded in its own CRM field now, not on the WhatsApp
+// activity timeline. The pure helpers stay real so the line format is the
+// one production writes.
+vi.mock("../driplog", async (orig) => ({
+  ...(await orig<typeof import("../driplog")>()),
+  recordDripEvent: async (_phone: string, line: string) => { h.activity.push(line); return true; },
+}));
+vi.mock("../leadsquared", () => ({ pushWaActivity: () => { throw new Error("drip traffic must not reach the WhatsApp timeline"); } }));
 vi.mock("../lanes", () => ({
   leadLane: async () => "sales", laneAllows: () => true,
   isLane: () => false, isAidaStage: () => false,
@@ -97,7 +106,7 @@ beforeEach(() => {
   h.seq = { ...SEQ };
   h.steps = [step(0), step(1)];
   h.due = [{ id: "e1", sequence_id: "s1", phone: "919000000001", platform: "whatsapp", current_step: 0, status: "active", next_run_at: "2026-09-30T05:00:00Z", updated_at: "2026-09-30T04:00:00Z", conversation_id: "c1" }];
-  h.updates = []; h.sent = []; h.logged = []; h.flagged = []; h.activity = []; h.contactLookups = 0; h.touched = [];
+  h.updates = []; h.sent = []; h.logged = []; h.flagged = []; h.activity = []; h.contactLookups = 0; h.touched = []; h.receipts = [];
   h.sendResult = { id: "wamid.1" };
   h.contact = { attributes: {}, tags: [] };
   h.sentToday = 0;
@@ -219,7 +228,13 @@ describe("what we sent is visible where the counsellor looks", () => {
     expect(h.logged).toHaveLength(1);
     expect(h.logged[0].source).toBe("bot");
     expect(h.logged[0].body).toContain("rnr_r0");
-    expect(h.activity[0]).toContain("RNR nurture");
+    // The fixture's name is "rnr_r0"; humaniseTemplate strips the real
+    // "rnr_NN_" prefix, which this one does not have. Its behaviour on the
+    // actual template names is pinned in driplog.test.ts.
+    expect(h.activity[0]).toMatch(/→ rnr r0$/);
+    // And the receipt Meta's delivery callback matches on — previously
+    // never exercised here, because the mock had no such export.
+    expect(h.receipts).toEqual(["wamid.1"]);
   });
 
   it("nothing is logged when the send failed", async () => {

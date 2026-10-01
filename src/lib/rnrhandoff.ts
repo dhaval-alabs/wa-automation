@@ -24,7 +24,8 @@ import {
   addOptout, getContactByPhoneLoose, getConversationByPhone,
   appendConvMessage, touchOutbound, recordSequenceSend,
 } from "./store";
-import { ensureLead, createLeadTask, pushWaActivity, setLeadField } from "./leadsquared";
+import { ensureLead, createLeadTask, setLeadField } from "./leadsquared";
+import { recordDripEvent, replyLine } from "./driplog";
 import { leadTokens, firstName } from "./leadtokens";
 import { replyForTap } from "./rnrreplies";
 import { sendText, sendButtons } from "./whatsapp";
@@ -112,12 +113,14 @@ export async function handleLeadResponse(
     }
   }
 
-  // 3. The CRM half. The timeline line is queue-backed and always written; the
-  //    task is what actually reaches a counsellor, and needs a lead id.
+  // 3. The CRM half.
+  //
+  //    The lead's response goes into the drip log field, NOT onto the main
+  //    WhatsApp activity timeline (decided 1 October): the drip conversation
+  //    is kept apart so the timeline stays the record of what a human did.
+  //    The task is what actually reaches a counsellor, and needs a lead id.
   let taskCreated = false;
-  try {
-    void pushWaActivity({ phone, direction: "inbound", body: plan.activity, via: "bot" });
-  } catch { /* queue write is already best-effort */ }
+  void recordDripEvent(phone, replyLine(opts.now ?? new Date(), text));
   const activityQueued = true;
 
   // The dedicated response field. Written BEFORE the task, because the
