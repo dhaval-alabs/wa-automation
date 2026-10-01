@@ -56,6 +56,21 @@ export interface HandoffResult {
 export const RNR_RESPONSE_FIELD = () => (process.env.LSQ_RNR_RESPONSE_FIELD ?? "").trim();
 
 /**
+ * How much of the response the CRM field can hold.
+ *
+ * mx_RNR_DRIP_LOGS is a LeadSquared Text field with MaxLength 256, which is
+ * the default for the type. The longest thing we write is a typed reply —
+ * "Replied on WhatsApp: " plus 200 characters of their message, so 221 — and
+ * it fits today. It would not survive somebody lengthening that prefix, and
+ * LeadSquared's answer to an over-long value is HTTP 200 with nothing
+ * changed, which is the failure nobody notices.
+ *
+ * Truncated here rather than in setLeadField: 256 is this field's limit, not
+ * every field's, and a generic cap would quietly shorten a longer one.
+ */
+export const RNR_RESPONSE_MAX = 256;
+
+/**
  * A lead replied or tapped. Stop talking to them and hand them to a human.
  *
  * `phone` is the lead's number; `text` is the inbound body, which for a
@@ -118,7 +133,7 @@ export async function handleLeadResponse(
         if (field) {
           // The lead's own words where a tap has none, so the field is
           // useful for a typed reply as well as a button.
-          fieldWritten = await setLeadField(leadId, field, plan.activity);
+          fieldWritten = await setLeadField(leadId, field, plan.activity.slice(0, RNR_RESPONSE_MAX));
         }
         if (plan.task) {
           taskCreated = await createLeadTask(leadId, {

@@ -52,9 +52,11 @@ vi.mock("@/lib/whatsapp", () => ({
   },
 }));
 let fieldOk = true;
+let lastFieldValue = "";
 vi.mock("@/lib/leadsquared", () => ({
   ensureLead: async () => { calls.push("ensureLead"); return leadId; },
   setLeadField: async (_id: string, attr: string, value: string) => {
+    lastFieldValue = value;
     calls.push(`field:${attr}=${value.slice(0, 40)}`); return fieldOk;
   },
   createLeadTask: async (_id: string, p: { name: string; dueDate?: string }) => {
@@ -68,7 +70,7 @@ import { handleLeadResponse } from "@/lib/rnrhandoff";
 beforeEach(() => {
   calls.length = 0;
   stopped = 2; stopThrows = false; optoutThrows = false; leadId = "L1"; taskOk = true; fieldOk = true;
-  sendFails = false; sent.length = 0; loggedMsgs.length = 0;
+  sendFails = false; sent.length = 0; loggedMsgs.length = 0; lastFieldValue = "";
   contact = { name: "Priyesh Mishra", attributes: {} };
   conversation = { id: "c1", assignedTo: null };
   delete process.env.LSQ_RNR_RESPONSE_FIELD;
@@ -321,5 +323,25 @@ describe("the lead actually hears back", () => {
     await handleLeadResponse("918368872108", "Yes, call me now", { now: NOON });
     expect(sent[0].text).toContain("A counsellor will call you");
     expect(sent[0].text).not.toMatch(/undefined|null/);
+  });
+});
+
+describe("the CRM field has a length limit", () => {
+  // mx_RNR_DRIP_LOGS is a LeadSquared Text field, MaxLength 256. Over-long
+  // values come back HTTP 200 with nothing written — the quietest failure
+  // LeadSquared offers, and the reason this is capped rather than trusted.
+  it("never writes more than the field can hold", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_DRIP_LOGS";
+    await handleLeadResponse("91900", "x".repeat(4000));
+    const written = calls.find(c => c.startsWith("field:"));
+    expect(written).toBeTruthy();
+    // calls records only the first 40 chars; assert on the real value.
+    expect(lastFieldValue.length).toBeLessThanOrEqual(256);
+  });
+
+  it("a normal tap is nowhere near the limit, and is not truncated", async () => {
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_DRIP_LOGS";
+    await handleLeadResponse("91900", "Request a callback");
+    expect(lastFieldValue).toBe("Asked for a call now (Request a callback).");
   });
 });
