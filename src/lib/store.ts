@@ -437,6 +437,22 @@ export async function optoutSet(): Promise<Set<string>> {
   return new Set(rows.map(r => last10(r.phone)));
 }
 
+/**
+ * Has this one person opted out?
+ *
+ * optoutSet() reads the whole table, which is right for a broadcast about to
+ * filter thousands of recipients and wrong for a single button press by a
+ * counsellor. Matched on the last ten digits, like every other phone
+ * comparison here, so a country-coded number and a bare one are the same
+ * person.
+ */
+export async function isOptedOut(phone: string): Promise<boolean> {
+  const p = last10(phone);
+  if (!p) return false;
+  const { data } = await db().from("wa_optouts").select("phone").like("phone", `%${p}`).limit(1);
+  return (data ?? []).length > 0;
+}
+
 // ── Campaigns ─────────────────────────────────────────────────────────────────
 export async function createCampaign(p: Partial<Campaign> & { templateName: string }): Promise<Campaign> {
   const { data, error } = await db().from("wa_campaigns").insert({

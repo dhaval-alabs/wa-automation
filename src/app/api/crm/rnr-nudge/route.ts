@@ -1,0 +1,188 @@
+// The "Send WhatsApp" button on the LeadSquared lead page.
+//
+// A counsellor rings a lead, nobody answers, they press one button. This
+// decides whether that means Message A, Message B, or nothing at all, and
+// then does it.
+//
+// ── Why the decision is here and not in LeadSquared ────────────────────────
+//
+// Every condition in the brief's table depends on something LeadSquared
+// cannot see: whether a message already went today, whether the lead wrote
+// back, whether the number is even on WhatsApp. A custom action that made
+// the counsellor pick a template would get it wrong on the second press of
+// the day, every day. So the button carries no choice — it carries the lead.
+//
+// ── Wiring (LeadSquared → Custom Lead Actions Connector) ───────────────────
+//
+//   Invocation  CallAPI, POST, application/json
+//   URL         https://<host>/api/crm/rnr-nudge
+//   Header      x-crm-token: <CRM_API_KEY>
+//   Body        { "phone":      "@{Lead:Phone,}",
+//                 "leadId":     "@{Lead:ProspectID,}",
+//                 "counsellor": "@{Lead:OwnerIdName,}",
+//                 "name":       "@{Lead:FirstName,}" }
+//
+// `counsellor` matters more than it looks: Messages A and B both name the
+// counsellor, and our contact records do not hold one. LeadSquared does, and
+// mail-merge hands it over at the moment of the click.
+//
+// Replies are written for whoever pressed the button. A counsellor who sees
+// nothing happen is owed a sentence, and "they replied an hour ago" and "you
+// have already sent today" lead to different next actions.
+
+import { NextResponse, after } from "next/server";
+import {
+  upsertContacts, getContactByPhoneLoose, getConversationByPhone,
+  setContactAttributes, isOptedOut, getOrCreateConversation,
+  appendConvMessage, touchOutbound, recordSequenceSend,
+} from "@/lib/store";
+import { sendTemplateSingle } from "@/lib/whatsapp";
+import { credsFor } from "@/lib/channels";
+import { listSequences } from "@/lib/sequences";
+import { pushWaActivity } from "@/lib/leadsquared";
+import { leadTokens, missingTokens, firstName } from "@/lib/leadtokens";
+import { rnrTemplates } from "@/lib/rnrseed";
+import { decideNudge, attrFor } from "@/lib/rnrnudge";
+import { resolveCannedParams } from "@/lib/canned";
+import { keyScoped } from "@/lib/routescope";
+import { errorMessage } from "@/lib/errors";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
+/** The journey whose number these go out from — one source of truth. */
+const RNR_SEQUENCE = "RNR follow-up";
+
+const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+
+export const POST = keyScoped("crm", async (req: Request) => {
+  let body: { phone?: string; leadId?: string; counsellor?: string; name?: string; channelId?: string; dryRun?: boolean };
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+
+  const phone = digits(body.phone);
+  // LeadSquared stores Indian mobiles as ten digits as often as not, and a
+  // bare ten-digit number reaches nobody — the same mistake that made every
+  // tracked link dead. Add the country code rather than fail.
+  const to = phone.length === 10 ? `91${phone}` : phone;
+  if (to.length < 10) {
+    return NextResponse.json({ error: "A phone number is required. Check the lead has one." }, { status: 400 });
+  }
+
+  try {
+    // Make sure there is a contact to hang the state on, and to read the
+    // course from. Never overwrites a name that is already there.
+    const existing = await getContactByPhoneLoose(to);
+    if (!existing) {
+      await upsertContacts([{ phone: to, name: (body.name ?? "").trim() }], "leadsquared-nudge");
+    }
+    const contact = await getContactByPhoneLoose(to);
+    const conv = await getConversationByPhone(to).catch(() => null);
+    const optedOut = await isOptedOut(to).catch(() => false);
+
+    const decision = decideNudge({
+      now: new Date(),
+      optedOut: optedOut || contact?.status === "optedout",
+      notOnWhatsApp: !!(contact?.attributes as Record<string, string> | undefined)?.wa_unreachable_at
+        || !!(contact as unknown as { waUnreachableAt?: string | null })?.waUnreachableAt,
+      sentA: contact?.attributes?.[attrFor("A")] ?? null,
+      sentB: contact?.attributes?.[attrFor("B")] ?? null,
+      lastInboundAt: conv?.lastInboundAt ?? null,
+    });
+
+    if (!decision.send) {
+      return NextResponse.json({ sent: false, reason: decision.why });
+    }
+
+    // The copy, from the same definition the sequence and the approved
+    // template were built from, so the three cannot disagree.
+    const spec = rnrTemplates({ channelId: "" }).find(t => t.templateName === decision.template);
+    if (!spec) return NextResponse.json({ error: `Template ${decision.template} is not defined.` }, { status: 500 });
+
+    // The counsellor's name comes from the click; everything else from the
+    // lead. Without a counsellor the sentence reads "this is  from
+    // AnalytixLabs", so it is a refusal, not a blank.
+    const tokens = {
+      ...leadTokens(contact),
+      counsellor_name: firstName(body.counsellor ?? "") || firstName(conv?.assignedTo ?? ""),
+    };
+    const missing = missingTokens(spec.params, tokens);
+    if (missing.length) {
+      return NextResponse.json({
+        sent: false,
+        reason: `Cannot send yet — no value for ${missing.map(m => m.replace(/_/g, " ")).join(", ")} on this lead.`,
+        missing,
+      });
+    }
+    const params = resolveCannedParams(spec.params, tokens);
+
+    // The number the RNR journey sends from. Taken from the sequence rather
+    // than a second setting, so moving the campaign to another number moves
+    // this button with it.
+    const channelId = body.channelId
+      || (await listSequences().catch(() => [])).find(s => s.name === RNR_SEQUENCE)?.channelId
+      || null;
+    const channel = (await credsFor(channelId)) ?? undefined;
+
+    if (body.dryRun) {
+      return NextResponse.json({
+        sent: false, dryRun: true, wouldSend: decision.template,
+        params, reason: decision.why, channelId,
+      });
+    }
+
+    const r = await sendTemplateSingle(to, spec.templateName, "en_US", params, channel);
+    if (r.error) return NextResponse.json({ sent: false, error: r.error }, { status: 502 });
+
+    // Only now is it true. Recording before the send would silently skip
+    // tomorrow's message because of one that never left.
+    await setContactAttributes(to, { [attrFor(decision.send)]: new Date().toISOString() });
+
+    // Visible where a counsellor looks, and matchable by Meta's delivery
+    // callback — the same treatment a drip send gets.
+    const label = `template "${spec.templateName}"`;
+    try {
+      const c = conv ?? (await getOrCreateConversation(to, body.name, channelId));
+      if (c?.id) {
+        await appendConvMessage({
+          conversationId: c.id, role: "assistant", body: label,
+          metaId: r.id ?? null, source: "bot", channelId,
+        });
+        await touchOutbound(c.id, label);
+      }
+    } catch { /* logging must not undo a delivered message */ }
+    await recordSequenceSend({ phone: to, name: contact?.name ?? null, metaMessageId: r.id ?? null });
+    after(() => pushWaActivity({ phone: to, direction: "outbound", body: `RNR ${decision.send}: ${label}`, via: "agent" }));
+
+    return NextResponse.json({
+      sent: true, message: decision.send, template: spec.templateName,
+      reason: decision.why, messageId: r.id,
+    });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+  }
+});
+
+// GET — the same decision without sending, for wiring up the button and for
+// anybody asking "what would happen if I pressed this".
+export const GET = keyScoped("crm", async (req: Request) => {
+  const url = new URL(req.url);
+  const phone = digits(url.searchParams.get("phone"));
+  const to = phone.length === 10 ? `91${phone}` : phone;
+  if (to.length < 10) return NextResponse.json({ error: "phone required" }, { status: 400 });
+  try {
+    const contact = await getContactByPhoneLoose(to);
+    const conv = await getConversationByPhone(to).catch(() => null);
+    const optedOut = await isOptedOut(to).catch(() => false);
+    const decision = decideNudge({
+      now: new Date(),
+      optedOut: optedOut || contact?.status === "optedout",
+      notOnWhatsApp: !!(contact?.attributes as Record<string, string> | undefined)?.wa_unreachable_at,
+      sentA: contact?.attributes?.[attrFor("A")] ?? null,
+      sentB: contact?.attributes?.[attrFor("B")] ?? null,
+      lastInboundAt: conv?.lastInboundAt ?? null,
+    });
+    return NextResponse.json({ phone: to, ...decision });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+  }
+});
