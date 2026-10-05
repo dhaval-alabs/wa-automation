@@ -23,7 +23,7 @@ import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
-import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone } from "@/lib/leadsquared";
+import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -396,7 +396,12 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // Lead SOURCE for a new CRM lead: a tracked-link [ref:CODE] source wins (most
   // specific — one campaign link), else the receiving NUMBER's own source (so
   // leads are attributable to the 9007 vs 908x line), else the generic default.
-  const leadSource = adSource || channel?.crmSource || undefined;
+  // Paid WhatsApp leads share ONE Source with the page label in mx_Type_Filter;
+  // everything else keeps the behaviour it had. The rules, and why, live in
+  // waLeadAttribution.
+  const { source: leadSource, typeFilter: paidLabel } = waLeadAttribution({
+    label: adSource, hasSession: !!sessionRef, channelSource: channel?.crmSource,
+  });
   // The visitor's click identifiers, on their way to Google Ads bidding.
   //
   // Schema names verified against live LSQ metadata (LeadsMetaData.Get, 8 Sep):
@@ -413,7 +418,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   ]);
   // profileName seeds a brand-new lead's name so it isn't created as "No Name"
   // (existing leads keep theirs; a flow-captured name backfills later).
-  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource, name: profileName || undefined, ...(lsqFields.length ? { fields: lsqFields } : {}) }));
+  after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource, name: profileName || undefined, ...(paidLabel ? { typeFilter: paidLabel } : {}), ...(lsqFields.length ? { fields: lsqFields } : {}) }));
 
   // Growth opt-in: if this message matches a growth tool's prefilled keyword,
   // apply its action (tag + sequence enrollment) and count the conversion.

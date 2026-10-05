@@ -183,6 +183,90 @@ export async function createOrUpdateLead(p: { phone: string; name?: string; sour
   finally { if (leadUpsertQueue.get(key) === run) leadUpsertQueue.delete(key); }
 }
 
+/** The campaign labels Handle Hub issues for paid WhatsApp pages. */
+export const PPC_WA_LABEL = /^ppc-wa-[a-z0-9]+(?:-[a-z0-9]+)*$/i;
+
+/** The one Source every paid WhatsApp lead is filed under. */
+export const PAID_WA_SOURCE = "ppc-whatsapp";
+
+/**
+ * What Source a new WhatsApp lead gets, and what campaign label goes with it.
+ *
+ * Every paid WhatsApp lead is filed under one Source so reports can group on
+ * it; the page that produced it moves to mx_Type_Filter. Eleven separate
+ * ppc-wa-* Source values split every paid figure eleven ways, which is the
+ * reporting problem this solves.
+ *
+ * Only ppc-wa-* is treated as paid. `label` is any Handle Hub label, and the
+ * rest are not paid search — GMB_Whatsapp_* is the free Maps listing,
+ * Masterclass / Callback / Classroom are our own channels. Filing those under
+ * "ppc-whatsapp" would invent paid traffic nobody bought, so they keep their
+ * own label as Source exactly as before.
+ *
+ * `hasSession` is the fallback the spec asks for: a visitor who came through
+ * the paid /chat bridge carries a session even when the source code behind it
+ * no longer resolves. That is paid traffic whose page we cannot name — fixed
+ * Source, and NO label rather than a guessed one.
+ */
+export function waLeadAttribution(p: {
+  label?: string | null;
+  hasSession?: boolean;
+  channelSource?: string | null;
+}): { source: string | undefined; typeFilter: string | undefined } {
+  const label = (p.label ?? "").trim();
+  const paidLabel = label && PPC_WA_LABEL.test(label) ? label : undefined;
+  const paid = !!paidLabel || (!!p.hasSession && !label);
+  return {
+    source: paid ? PAID_WA_SOURCE : (label || p.channelSource || undefined),
+    typeFilter: paidLabel,
+  };
+}
+
+/**
+ * Write the per-page campaign label onto a lead we have just created.
+ *
+ * Its own request, by lead id, carrying one attribute and nothing else. That
+ * isolation is the whole point: mx_Type_Filter is a Dropdown, and LeadSquared
+ * responds to an unlisted option with a success-shaped body while discarding
+ * the entire payload. Batched with the click identifiers, one unrecognised
+ * label would take mx_gclid and mx_sclx_id down with it and nothing would say
+ * so.
+ *
+ * Shape-checked before sending, so a malformed label never reaches the CRM.
+ * That still cannot prove the option EXISTS — only LeadSquared knows its own
+ * dropdown — which is why a new ppc-wa-* page must be added to the field
+ * before it goes live, and why this failing costs only the label.
+ *
+ * Never throws: a missing label must not fail the lead or the activity push.
+ */
+export async function setLeadTypeFilter(leadId: string, label: string): Promise<boolean> {
+  const value = (label ?? "").trim();
+  if (!leadId || !value) return false;
+  if (!PPC_WA_LABEL.test(value)) {
+    console.warn(`[leadsquared] refusing to write mx_Type_Filter="${value.replace(/[^\x20-\x7e]/g, "?").slice(0, 60)}" — not a ppc-wa-* label`);
+    return false;
+  }
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([{ Attribute: "mx_Type_Filter", Value: value }]),
+      signal: AbortSignal.timeout(8000),
+    });
+    const body = (await res.text().catch(() => "")).slice(0, 300);
+    // HTTP 200 is not proof here — see lsqRejectedInput. Reported, not retried:
+    // the lead, its Source and its click ids are already safely in place.
+    if (!res.ok || lsqRejectedInput(body)) {
+      console.error(`[leadsquared] mx_Type_Filter="${value}" rejected for lead ${leadId} (HTTP ${res.status}) — is it an option on the dropdown? ${body}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error("[leadsquared] mx_Type_Filter write failed:", errorMessage(err));
+    return false;
+  }
+}
+
 async function upsertLead(p: { phone: string; name?: string; source?: string; fields?: { Attribute: string; Value: string }[] }, digits: string, key: string): Promise<string | null> {
   try {
     const { accessKey, secretKey, host } = await cfg();
@@ -705,6 +789,16 @@ export interface WaActivityInput {
   // source (e.g. "ppc-whatsapp") instead of the generic "WhatsApp". Organic
   // chats leave this unset. Existing leads keep their original source untouched.
   source?: string;
+  /**
+   * Per-page campaign label for mx_Type_Filter, on a NEWLY CREATED lead only.
+   *
+   * Reports group on Source, so every paid WhatsApp lead now shares one Source
+   * ("ppc-whatsapp") and the page detail moves here. Deliberately NOT part of
+   * `fields`: those are written on existing leads too, and an existing lead's
+   * mx_Type_Filter carries values reports depend on (e.g. "Organic") that this
+   * must never overwrite.
+   */
+  typeFilter?: string;
   // Name for an auto-created lead (first inbound only) — the WhatsApp profile
   // name, so a brand-new lead isn't created as "No Name". Existing leads keep
   // their name; a later flow-captured name backfills via syncLeadProfile.
@@ -843,6 +937,15 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
       // two days of WhatsApp leads (18–20 Jul). Park it; the queue replay
       // re-runs this whole attempt including the create.
       if (!leadId) return { ok: false, retriable: true, error: "lead auto-create returned null (Lead.Capture rejected / LSQ keys?)" };
+      // Campaign label, in its OWN request and only now that the lead exists.
+      //
+      // mx_Type_Filter is a DROPDOWN. LeadSquared answers an unlisted option
+      // with a success-shaped response and discards the WHOLE payload, so
+      // sending it alongside the click ids would silently cost us mx_gclid and
+      // mx_sclx_id — the exact failure the note on lsqFields describes, and one
+      // that has already cost this integration a fortnight of attribution. A
+      // separate call means a rejected label costs only the label.
+      if (p.typeFilter) await setLeadTypeFilter(leadId, p.typeFilter);
     }
     else if (leadId && p.fields?.length) {
       // The lead ALREADY exists — the common case for a paid visitor, because
