@@ -129,7 +129,26 @@ export async function handleLeadResponse(
   let fieldWritten = false;
   const field = RNR_RESPONSE_FIELD();
 
-  if (plan.task || field) {
+  // ── Only for somebody who was actually being nurtured ────────────────────
+  //
+  // This runs on EVERY inbound message, and planForTap returns a callback task
+  // for any text it does not recognise — which is every "hi" from every new
+  // visitor. So ensureLead was creating the CRM lead for first-time strangers,
+  // with no name and no source, and doing it at the top of the webhook before
+  // the tracked-link attribution had even been read.
+  //
+  // The lead was therefore born as Source "WhatsApp" with no name, and Source
+  // and Owner are deliberately never rewritten on a lead that already exists —
+  // so the real ppc-wa-* label could never land afterwards. Paid attribution
+  // stopped dead on 29 September at 16:17 IST, the minute this shipped.
+  //
+  // The handoff is for "a lead who was being nurtured has answered". A reply
+  // from somebody no journey was ever talking to is an ordinary inbound, and
+  // belongs to the inbox. So: act when we actually stopped a journey, or when
+  // the text matched a real RNR button — never on an unrecognised first hello.
+  const wasNurtured = stopped > 0 || plan.intent !== "reply";
+
+  if (wasNurtured && (plan.task || field)) {
     try {
       const leadId = await ensureLead(phone);
       if (leadId) {

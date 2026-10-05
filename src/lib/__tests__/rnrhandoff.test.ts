@@ -362,3 +362,51 @@ describe("the CRM field has a length limit", () => {
     expect(lastFieldValue).toBe("Asked for a call now (Request a callback).");
   });
 });
+
+// ── The regression that stopped paid attribution on 29 September ───────────
+//
+// This runs on EVERY inbound, and planForTap returns a callback task for any
+// text it does not recognise — every "hi" from every new visitor. So
+// ensureLead was creating the CRM lead for first-time strangers, nameless and
+// with no source, at the top of the webhook before the tracked-link
+// attribution had been read. The lead was born as Source "WhatsApp", and
+// Source is never rewritten on a lead that already exists, so the real
+// ppc-wa-* label could never land afterwards.
+//
+// Every test above runs with stopped = 2, so none of them saw this.
+describe("a stranger's first message is not a nurture reply", () => {
+  it("creates no CRM lead when nothing was running and the text is not a button", async () => {
+    stopped = 0;
+    const r = await handleLeadResponse("919000000001", "Hi, I found AnalytixLabs on Google");
+    expect(calls).not.toContain("ensureLead");
+    expect(r.taskCreated).toBe(false);
+  });
+
+  it("still stops whatever was running — the gate is only about the CRM", async () => {
+    stopped = 0;
+    await handleLeadResponse("919000000001", "Hi there");
+    expect(calls).toContain("stop:919000000001");
+  });
+
+  it("acts on a real button even when no journey was running", async () => {
+    // A tap can only come from a message we sent, so it is a nurture reply
+    // whether or not an enrolment is still open.
+    stopped = 0;
+    await handleLeadResponse("919000000001", "Yes, call me now");
+    expect(calls).toContain("ensureLead");
+  });
+
+  it("acts on an unrecognised reply when a journey WAS running", async () => {
+    // The brief's rule, unchanged: someone who typed a question mid-nurture is
+    // the most engaged lead there is.
+    stopped = 1;
+    await handleLeadResponse("919000000001", "what are the fees?");
+    expect(calls).toContain("ensureLead");
+  });
+
+  it("still opts out on the closing button with nothing running", async () => {
+    stopped = 0;
+    const r = await handleLeadResponse("919000000001", "Close my enquiry");
+    expect(r.optedOut).toBe(true);
+  });
+});
