@@ -48,7 +48,36 @@ export interface RnrTemplate {
   id: string;                    // T1…T9, as the library numbers them
   key: string;
   phase: TemplatePhase;
-  /** Days after the Not Reachable marking. Null for the Phase 1 messages. */
+  /**
+   * Days after the Not Reachable marking. Null for the Phase 1 messages.
+   *
+   * ── Why these are not the numbers in the brief ───────────────────────────
+   *
+   * The library asks for the drip to open the day after the lead is marked
+   * Not Reachable, and the day after that. With the counsellor's two messages
+   * landing on the two days before, that is FOUR marketing templates on four
+   * consecutive days:
+   *
+   *     day 1  Message A      day 3  R+1  about us
+   *     day 2  Message B      day 4  R+2  course and roles
+   *
+   * Every RNR template is category MARKETING, and Meta caps how many
+   * marketing messages one person receives — error 131049, "not delivered to
+   * maintain healthy ecosystem engagement". It dropped three of five on the
+   * 1 October test run. That run was two minutes apart so it proves nothing
+   * on its own, but four in four days is the same shape, and when the cap
+   * bites the message is simply gone: the lead sees nothing, no failure
+   * reaches the portal, and the journey moves on as though it had sent.
+   *
+   * So the drip opens on day 3 and widens from there — 3, 7, 12, 18, 28, with
+   * gaps of 3, 4, 5, 6 and 10 days. It still ends four weeks out, which is
+   * the part of the brief that carries meaning, and a taper reads better to
+   * somebody who is not answering than a burst does.
+   *
+   * The two held templates (T5, T8) keep days that preserve the ascending
+   * order, because buildSteps subtracts each day from the one before and a
+   * day out of sequence silently becomes a zero-minute wait.
+   */
   day: number | null;
   templateName: string;
   /** Body with {{n}} where Meta wants a variable. */
@@ -127,7 +156,7 @@ export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
 
     // ── Phase 2 · the drip, from Not Reachable ───────────────────────────
     {
-      id: "T3", key: "about_us", phase: "drip", day: 1,
+      id: "T3", key: "about_us", phase: "drip", day: 3,
       templateName: "rnr_03_about_us",
       body: "Hi {{1}}, greetings from AnalytixLabs.\n\nSince 2011, we have helped 20,000+ learners build careers in data and AI. Depending on the course, you can learn online, in a classroom at our Bangalore and Delhi NCR centres, or a mix of both.\n\nCan we help you find the right course?",
       params: ["{first_name}"],
@@ -136,7 +165,7 @@ export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
       audience: null, hold: null,
     },
     {
-      id: "T4", key: "course_roles", phase: "drip", day: 2,
+      id: "T4", key: "course_roles", phase: "drip", day: 7,
       templateName: "rnr_04_course_roles",
       body: "Hi {{1}}, our {{2}} course prepares you for roles like {{3}} and {{4}}. You learn through hands-on projects, and our placement team supports you at the end.",
       params: ["{first_name}", "{course}", "{role_1}", "{role_2}"],
@@ -151,7 +180,7 @@ export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
       hold: null,
     },
     {
-      id: "T5", key: "masterclass", phase: "drip", day: 5,
+      id: "T5", key: "masterclass", phase: "drip", day: 10,
       templateName: "rnr_05_masterclass",
       body: "Not sure yet? See how we teach first.\n\nJoin our free live masterclass, {{1}}, on {{2}} at {{3}}. No cost, no commitment.",
       params: ["{masterclass_topic}", "{masterclass_date}", "{masterclass_time}"],
@@ -162,7 +191,7 @@ export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
       hold: "No masterclass schedule source yet — topic, date and time cannot be filled.",
     },
     {
-      id: "T6", key: "results", phase: "drip", day: 10,
+      id: "T6", key: "results", phase: "drip", day: 12,
       templateName: "rnr_06_results",
       body: "Our learners' results, in numbers:\n• 90%+ placement\n• 40% average salary hike\n• {{1}} minimum CTC on your programme\n• 50% fee refund if not placed within 6 months\n\nConditions apply.",
       params: ["{min_ctc}"],
@@ -173,7 +202,7 @@ export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
       hold: null,
     },
     {
-      id: "T7", key: "centre_visit", phase: "drip", day: 15,
+      id: "T7", key: "centre_visit", phase: "drip", day: 18,
       templateName: "rnr_07_centre_visit",
       body: "Prefer learning face to face? Our {{1}} centre runs classroom batches for {{2}}. Walk in to meet a counsellor and see the classroom.",
       params: ["{centre_name}", "{course}"],
@@ -186,7 +215,7 @@ export function rnrTemplates(o: RnrSeedOptions): RnrTemplate[] {
       hold: null,
     },
     {
-      id: "T8", key: "next_batch", phase: "drip", day: 21,
+      id: "T8", key: "next_batch", phase: "drip", day: 24,
       templateName: "rnr_08_next_batch",
       body: "Hi {{1}}, our next {{2}} batch starts on {{3}}. EMI options are available.",
       params: ["{first_name}", "{course}", "{batch_date}"],

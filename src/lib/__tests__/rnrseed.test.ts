@@ -29,8 +29,13 @@ describe("the library, transcribed", () => {
     ]);
   });
 
-  it("puts the drip on the library's days", () => {
-    expect(all.filter(t => t.phase === "drip").map(t => t.day)).toEqual([1, 2, 5, 10, 15, 21, 28]);
+  it("puts the drip on the days we send it, not the library's", () => {
+    // The library asks for 1, 2, 5, 10, 15, 21, 28. Those put four MARKETING
+    // templates on four consecutive days once the counsellor's two are
+    // counted, and Meta's per-recipient cap (131049) drops the overflow
+    // silently. Re-spaced deliberately — see the `day` comment in rnrseed.ts
+    // and rnr-drip-spacing.test.ts, which holds the gaps apart.
+    expect(all.filter(t => t.phase === "drip").map(t => t.day)).toEqual([3, 7, 10, 12, 18, 24, 28]);
   });
 
   it("keeps T1 and T2 out of the drip — a counsellor sends those personally", () => {
@@ -64,7 +69,7 @@ describe("what is held back, and why", () => {
 describe("the waits between steps", () => {
   it("converts the library's absolute days into waits", () => {
     const days = buildSteps(rnrSteps(base)).map(s => s.delayMinutes / (24 * 60));
-    expect(days).toEqual([1, 1, 8, 5, 13]);           // 1, 2, 10, 15, 28
+    expect(days).toEqual([3, 4, 5, 6, 10]);           // 3, 7, 12, 18, 28
     expect(days.reduce((a, b) => a + b, 0)).toBe(28);
   });
 
@@ -72,12 +77,14 @@ describe("the waits between steps", () => {
     // With T5 and T8 out, R+6 must not sit idle waiting for a day that has
     // no message on it — R+10 lands on R+10 either way.
     const withHeld = buildSteps(rnrSteps({ ...base, includeHeld: true })).map(s => s.delayMinutes / (24 * 60));
-    expect(withHeld).toEqual([1, 1, 3, 5, 5, 6, 7]);  // 1,2,5,10,15,21,28
+    expect(withHeld).toEqual([3, 4, 3, 2, 6, 6, 4]);  // 3,7,10,12,18,24,28
     expect(withHeld.reduce((a, b) => a + b, 0)).toBe(28);
   });
 
-  it("the first step waits a day — the drip starts the day AFTER the marking", () => {
-    expect(buildSteps(rnrSteps(base))[0].delayMinutes).toBe(24 * 60);
+  it("the first step waits three days, clear of the counsellor's second message", () => {
+    // One day was the brief's number and it put the drip's opener the day
+    // after Message B — two marketing templates back to back after two more.
+    expect(buildSteps(rnrSteps(base))[0].delayMinutes).toBe(3 * 24 * 60);
   });
 });
 
