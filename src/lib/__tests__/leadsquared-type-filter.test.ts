@@ -7,7 +7,7 @@
 //
 // mx_Type_Filter is a Select. The spec assumed an unlisted option would make
 // LeadSquared discard the whole payload, taking mx_gclid and mx_sclx_id with
-// it. Tested against the live CRM on 6 Oct 2026, that is NOT what this field
+// it. Tested against the live CRM on 5 Oct 2026, that is NOT what this field
 // does: an arbitrary string is accepted and stored. The label is still written
 // in its own request — see setLeadTypeFilter for why that stays — so the click
 // identifiers cannot be collateral either way.
@@ -96,11 +96,12 @@ describe("setLeadTypeFilter", () => {
   });
 
   it("sends the label ALONE, whatever LeadSquared does with it", async () => {
-    // Measured on the live CRM, 6 Oct 2026: mx_Type_Filter is a Select, but an
+    // Measured on the live CRM, 5 Oct 2026: mx_Type_Filter is a Select, but an
     // unlisted value is ACCEPTED and stored, not discarded — the spec assumed
-    // otherwise and so did the first version of this test. Reads lag writes by
-    // 10-20s there, and a read taken too early returns the old value and looks
-    // exactly like a rejection. That is how the wrong conclusion was reached.
+    // otherwise and so did the first version of this test. Reads there lag
+    // writes by 7-37s, and a read taken too early returns the old value and
+    // looks exactly like a rejection. That is how the wrong conclusion was
+    // reached. Allow 40s before believing a read-back of this field.
     //
     // So this is no longer load-bearing for this field. It stays because the
     // whole-payload rejection documented on the inbound path is real on Select
@@ -231,7 +232,7 @@ describe("the exact Source string", () => {
     // Not cosmetic. Both spellings exist in the CRM and reports treat them as
     // two different values, so the wrong case splits the paid figure in two
     // instead of joining it up — the opposite of what this change is for.
-    // Confirmed by Sabrish, 6 Oct 2026, to match the leads already there.
+    // Confirmed by Sabrish, 5 Oct 2026, to match the leads already there.
     expect(PAID_WA_SOURCE).toBe("PPC-whatsapp");
     expect(waLeadAttribution({ label: "ppc-wa-ds-delhi" }).source).toBe("PPC-whatsapp");
   });

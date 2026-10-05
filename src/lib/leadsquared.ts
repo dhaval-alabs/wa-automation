@@ -189,7 +189,7 @@ export const PPC_WA_LABEL = /^ppc-wa-[a-z0-9]+(?:-[a-z0-9]+)*$/i;
 /**
  * The one Source every paid WhatsApp lead is filed under.
  *
- * Capital PPC, confirmed by Sabrish on 6 Oct: it matches the leads already in
+ * Capital PPC, confirmed by Sabrish on 5 Oct: it matches the leads already in
  * the CRM. Both "PPC-whatsapp" and "ppc-whatsapp" exist there and reports treat
  * them as two different values, so the case here is not cosmetic — getting it
  * wrong splits the paid figure in two rather than joining it up, which is the
@@ -246,13 +246,14 @@ export function waLeadAttribution(p: {
  *
  * mx_Type_Filter is a Select in the lead metadata, and the spec assumed an
  * unlisted option would make LeadSquared discard the whole payload. Tested
- * against the live CRM on 6 Oct 2026, on a test lead: it does NOT. An
+ * against the live CRM on 5 Oct 2026, on a test lead: it does NOT. An
  * arbitrary string is accepted and stored like any other value.
  *
- * Measuring it took care, because reads here lag writes by 10 to 20 SECONDS.
- * A read a couple of seconds after a write returns the previous value and
- * looks exactly like a rejection — which is how the first run of this test
- * concluded the opposite of the truth.
+ * Measuring it took care, because reads here lag writes BADLY — a new value
+ * took between 7 and 17 seconds to appear in one run and between 17 and 37 in
+ * another. A read a couple of seconds after a write returns the previous value
+ * and looks exactly like a rejection, which is how the first run of this test
+ * concluded the opposite of the truth. Allow 40s before believing a read-back.
  *
  * `true` therefore means LeadSquared accepted the request. A rejection it
  * states outright is still caught below; one it never states cannot be, and
