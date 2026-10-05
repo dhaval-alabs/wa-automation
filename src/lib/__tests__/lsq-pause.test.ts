@@ -108,7 +108,7 @@ describe("paused", () => {
     h.paused = true;
     h.sessionRows = [{ id: "1", lead_id: "L1", phone: "9", lines: ["a"], attempts: 0, last_message_at: "2026-09-14T00:00:00Z" }];
     const { flushCrmSessions } = await import("../leadsquared");
-    expect(await flushCrmSessions()).toEqual({ flushed: 0, deferred: 0 });
+    expect(await flushCrmSessions()).toEqual({ flushed: 0, deferred: 0, discarded: 0 });
     expect(h.fetches.filter(u => u.includes("leadsquared"))).toEqual([]);
   });
 

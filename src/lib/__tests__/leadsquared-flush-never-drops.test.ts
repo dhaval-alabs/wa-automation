@@ -58,7 +58,7 @@ function makeFakeDb() {
       insert(o: Row) {
         if (rows.some(r => r.kind === o.kind && r.phone === o.phone && r.channel === o.channel))
           return Promise.resolve({ data: null, error: { message: "duplicate key" } });
-        rows.push({ id: `row_${seq++}`, attempts: 0, last_message_at: new Date().toISOString(), ...o });
+        rows.push({ id: `row_${seq++}`, attempts: 0, status: "pending", last_message_at: new Date().toISOString(), ...o });
         return Promise.resolve({ data: [o], error: null });
       },
       upsert(_o: Row, _opts?: unknown) { return Promise.resolve({ data: null, error: null }); },

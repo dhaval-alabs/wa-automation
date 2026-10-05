@@ -51,7 +51,7 @@ function makeFakeDb() {
       insert(obj: Row) {
         const dup = rows.some(r => r.kind === obj.kind && r.phone === obj.phone && r.channel === obj.channel);
         if (dup) return Promise.resolve({ data: null, error: { message: "duplicate key value violates unique constraint" } });
-        rows.push({ id: `row_${seq++}`, attempts: 0, last_message_at: new Date().toISOString(), ...obj });
+        rows.push({ id: `row_${seq++}`, attempts: 0, status: "pending", last_message_at: new Date().toISOString(), ...obj });
         return Promise.resolve({ data: [obj], error: null });
       },
       update(patch: Row) {

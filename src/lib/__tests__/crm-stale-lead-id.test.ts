@@ -33,6 +33,7 @@ vi.mock("../supabase", () => ({
       }
       const chain: Record<string, unknown> = {
         select: () => chain,
+        eq: () => chain,
         lte: () => chain,
         order: () => chain,
         limit: () => Promise.resolve({ data: h.session ? [h.session] : [], error: null }),

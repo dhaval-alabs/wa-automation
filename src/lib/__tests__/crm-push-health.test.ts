@@ -29,10 +29,12 @@ vi.mock("../supabase", () => ({
       const b: Record<string, unknown> = {
         select: (_c?: string, opts?: { head?: boolean }) => {
           if (opts?.head) {
-            b.eq = (_k: string, v: string) => Promise.resolve({
-              count: table === "wa_crm_sync" ? (v === "pending" ? h.syncPending : h.syncDead) : 0,
-              error: null,
-            });
+            // wa_crm_sync counts by status alone; wa_crm_session counts held
+            // rows as .eq("status","pending").gt("attempts",0) (0104), so its
+            // .eq must stay chainable rather than resolve.
+            b.eq = (_k: string, v: string) => table === "wa_crm_sync"
+              ? Promise.resolve({ count: v === "pending" ? h.syncPending : h.syncDead, error: null })
+              : b;
             b.gt = () => Promise.resolve({ count: h.heldSessions, error: null });
           }
           return b;
@@ -44,6 +46,7 @@ vi.mock("../supabase", () => ({
         update: (patch: Record<string, unknown>) => {
           h.lastUpdate = patch;
           const u: Record<string, unknown> = {
+            eq: () => u,   // .eq("status","pending") — released rows are pending only (0104)
             gt: (col: string, v: number) => { h.lastFilter = `${col}>${v}`; return u; },
             select: () => Promise.resolve(
               h.updateShouldFail

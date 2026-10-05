@@ -745,6 +745,38 @@ function lsqRejectedInput(body: string): boolean {
   return /IsMXException|MXInvalidActivityException|Invalid event code|invalid or empty|"Status"\s*:\s*"(Failed|Error)"/i.test(body);
 }
 
+// Narrower than lsqRejectedInput: LeadSquared is rejecting the LEAD we pointed
+// at, not the request. Deleting a lead in the CRM leaves every buffered session
+// for it failing with this for ever, and unlike a bad event code there is
+// nothing a person can fix — the destination is gone.
+//
+// Kept separate from lsqRejectedInput on purpose. A deactivated activity type
+// rejects pushes for leads that genuinely exist (the 24 Aug outage), so the two
+// must never be conflated: one is recoverable and waits, the other is terminal.
+function lsqLeadMissing(body: string): boolean {
+  return /MXInvalidEntityReference|Lead\s*not\s*found/i.test(body);
+}
+
+/**
+ * Does LeadSquared hold a lead for this phone — and did we actually find out?
+ *
+ * getLeadIdByPhone answers null for BOTH "no such lead" and "the lookup was
+ * refused", because it swallows findLeadId's throw. That conflation is
+ * harmless when the answer only gates a retry, and dangerous the moment it
+ * gates a discard: a mis-escaped key or a rate-limit spike would read as "this
+ * person isn't in the CRM" and bin real chat history.
+ *
+ * So this keeps the distinction findLeadId already makes. `known` is false when
+ * every candidate form was rejected, and the caller must then assume nothing.
+ */
+async function lookupLeadDefinitively(phone: string): Promise<{ known: boolean; leadId: string | null }> {
+  try {
+    return { known: true, leadId: await findLeadId(phone) };
+  } catch {
+    return { known: false, leadId: null };     // 401 / 429 / unreachable — not an answer
+  }
+}
+
 async function postActivity(leadId: string, note: string): Promise<PushResult> {
   const { accessKey, secretKey, host, activityCode } = await cfg();
   try {
@@ -1005,14 +1037,21 @@ export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ 
 // lease), so a message that arrives mid-flush is never silently lost — worst
 // case it re-posts the already-flushed lines alongside it on the NEXT flush
 // (a rare, explainable duplicate, never silent data loss).
-export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promise<{ flushed: number; deferred: number }> {
-  let flushed = 0, deferred = 0, lastError = "";
-  if (!await lsqConfigured()) return { flushed, deferred };
-  if (await lsqPaused()) return { flushed, deferred };          // sessions keep buffering
+export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promise<{ flushed: number; deferred: number; discarded: number }> {
+  let flushed = 0, deferred = 0, discarded = 0, lastError = "";
+  if (!await lsqConfigured()) return { flushed, deferred, discarded };
+  if (await lsqPaused()) return { flushed, deferred, discarded };          // sessions keep buffering
   try {
     const cutoff = new Date(Date.now() - SESSION_GAP_MS).toISOString();
-    const { data, error } = await db().from("wa_crm_session")
-      .select("*").lte("last_message_at", cutoff).order("last_message_at").limit(limit);
+    // Only rows still owed to the CRM. A discarded row (0104) is terminal —
+    // its lead was deleted — and re-reading it every tick is what kept the
+    // health bar red.
+    let { data, error } = await db().from("wa_crm_session")
+      .select("*").eq("status", "pending").lte("last_message_at", cutoff).order("last_message_at").limit(limit);
+    if (error && (error.code === "42703" || error.code === "PGRST204")) {
+      ({ data, error } = await db().from("wa_crm_session")   // pre-0104
+        .select("*").lte("last_message_at", cutoff).order("last_message_at").limit(limit));
+    }
     if (error) throw error;
 
     for (const row of (data ?? []) as { id: string; lead_id: string; phone: string; lines: string[]; attempts: number; last_message_at: string }[]) {
@@ -1039,8 +1078,12 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
       // ProspectID that no longer matched what LeadSquared returned for the
       // same phone. Re-resolve and retry ONCE. Only on the non-retriable path,
       // so the happy case still costs no extra LeadSquared call.
+      //
+      // A merge leaves a different LIVE id behind and the retry lands. A
+      // DELETE leaves nothing at all, and that is the terminal case below.
+      let destinationGone = false;
       if (!r.ok && !r.retriable) {
-        const fresh = await getLeadIdByPhone(row.phone);
+        const { known, leadId: fresh } = await lookupLeadDefinitively(row.phone);
         if (fresh && fresh !== row.lead_id) {
           console.warn(`[leadsquared] stale lead id for ${row.phone.slice(-4)} — LSQ now resolves it to a different lead; retrying`);
           const retry = await postActivity(fresh, note);
@@ -1051,6 +1094,11 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
             r = retry;
           }
         }
+        // Both facts, independently, before anything is given up on: LSQ
+        // rejected the LEAD REFERENCE, and a lookup that genuinely answered
+        // found nobody. Either one alone is not enough — see lsqLeadMissing
+        // and lookupLeadDefinitively.
+        destinationGone = known && !fresh && lsqLeadMissing(r.ok ? "" : r.error);
       }
 
       if (r.ok) {
@@ -1059,6 +1107,35 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
         flushed++;
         continue;
       }
+      // ── Terminal: the lead this session belongs to no longer exists ──────
+      //
+      // Holding assumes somebody can eventually fix the CRM and the backlog
+      // will drain. That assumption fails completely for a DELETED lead:
+      // there is no config to repair and no id to retry against, so the row
+      // would sit in the live queue for ever holding the health bar red. Worse,
+      // "Retry now" clears `attempts`, so every click restarted the ramp and
+      // the same error came straight back — the loop this fixes.
+      //
+      // Marked, never deleted: the lines stay on the row for inspection (and
+      // the 14-day prune below eventually clears them), so this is a terminal
+      // STATE, not the data loss of 24 Aug.
+      if (destinationGone) {
+        const gone = await db().from("wa_crm_session").update({
+          status: "discarded",
+          last_error: (r.error ?? "lead no longer exists in LeadSquared").slice(0, 500),
+          last_attempt_at: new Date().toISOString(),
+        }).eq("id", row.id).eq("last_message_at", lease);
+        if (gone.error && (gone.error.code === "42703" || gone.error.code === "PGRST204")) {
+          // 0104 not applied — fall through to the ordinary hold rather than
+          // leave the row leased and unreachable.
+          console.error("[leadsquared] cannot discard a deleted-lead session — apply 0104_crm_session_status.sql");
+        } else {
+          console.warn(`[leadsquared] session for ${row.phone.slice(-4)} discarded — LeadSquared has no lead for this number and the one it was buffered against is gone`);
+          discarded++;
+          continue;
+        }
+      }
+
       // HOLD, never delete. Deleting on failure is what turned a deactivated
       // LeadSquared activity type into silent data loss: every push failed, the
       // cap was reached, and a day of real conversations was dropped while the
@@ -1093,12 +1170,18 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
       lastError = r.error ?? "unknown error";
       deferred++;
     }
+
+    // Housekeeping, as wa_crm_sync does for its dead rows: a discarded session
+    // is kept for a fortnight so the decision can be inspected, then pruned.
+    await db().from("wa_crm_session").delete().eq("status", "discarded")
+      .lt("last_attempt_at", new Date(Date.now() - 14 * 86_400_000).toISOString())
+      .then(() => {}, () => {});
   } catch (err) {
     lastError = errorMessage(err);
     console.error("[leadsquared] flushCrmSessions failed:", lastError);
   }
   await recordSessionFlushHealth(flushed, deferred, lastError);
-  return { flushed, deferred };
+  return { flushed, deferred, discarded };
 }
 
 // Write-path health. lsqHealthCheck only proves we can READ from LeadSquared,
@@ -1197,10 +1280,21 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
 export async function retryHeldCrmSessions(): Promise<{ released: number }> {
   try {
     const dueNow = new Date(Date.now() - SESSION_GAP_MS - 60_000).toISOString();
-    const { data, error } = await db().from("wa_crm_session")
+    // Pending only. A discarded row (0104) has no lead left to post to, so
+    // releasing it would resurrect a terminal row, spend a LeadSquared call
+    // rediscarding it, and do that again on every click.
+    const scoped = await db().from("wa_crm_session")
       .update({ attempts: 0, last_message_at: dueNow })
+      .eq("status", "pending")
       .gt("attempts", 0)          // only rows that have actually failed
       .select("id");
+    let data = scoped.data, error = scoped.error;
+    if (error && (error.code === "42703" || error.code === "PGRST204")) {
+      ({ data, error } = await db().from("wa_crm_session")   // pre-0104
+        .update({ attempts: 0, last_message_at: dueNow })
+        .gt("attempts", 0)
+        .select("id"));
+    }
     if (error) throw error;
     const released = (data ?? []).length;
     console.warn(JSON.stringify({ tag: "crm_sessions_released", released }));
@@ -1287,9 +1381,18 @@ export async function crmSessionStats(): Promise<{ held: number; lastError: stri
   // below instead of losing the error entirely.
   let rowError = "", heldSince: string | null = null;
   try {
-    const { data } = await db().from("wa_crm_session")
-      .select("last_error, created_at").gt("attempts", 0)
+    // `status` excludes rows discarded because their lead was deleted (0104).
+    // Those are terminal and need nobody, so counting them here is what kept
+    // the bar red with an error that could never clear.
+    const scoped = await db().from("wa_crm_session")
+      .select("last_error, created_at").eq("status", "pending").gt("attempts", 0)
       .order("created_at", { ascending: true }).limit(1);
+    let data = scoped.data;
+    if (scoped.error && (scoped.error.code === "42703" || scoped.error.code === "PGRST204")) {
+      ({ data } = await db().from("wa_crm_session")   // pre-0104
+        .select("last_error, created_at").gt("attempts", 0)
+        .order("created_at", { ascending: true }).limit(1));
+    }
     const oldest = (data ?? [])[0] as { last_error?: string | null; created_at?: string } | undefined;
     rowError = oldest?.last_error ?? "";
     heldSince = oldest?.created_at ?? null;
@@ -1301,11 +1404,13 @@ export async function crmSessionStats(): Promise<{ held: number; lastError: stri
   // read as healthy. The row copy above outranks it.
   let tickError = "";
   try {
-    const [{ count }, { data }] = await Promise.all([
-      db().from("wa_crm_session").select("id", { count: "exact", head: true }).gt("attempts", 0),
+    const [pendingHeld, { data }] = await Promise.all([
+      db().from("wa_crm_session").select("id", { count: "exact", head: true }).eq("status", "pending").gt("attempts", 0),
       db().from("wa_settings").select("value").eq("key", "crm_session_flush_health").maybeSingle(),
     ]);
-    held = count ?? 0;
+    held = pendingHeld.error && (pendingHeld.error.code === "42703" || pendingHeld.error.code === "PGRST204")
+      ? ((await db().from("wa_crm_session").select("id", { count: "exact", head: true }).gt("attempts", 0)).count ?? 0)   // pre-0104
+      : (pendingHeld.count ?? 0);
     tickError = ((data?.value ?? {}) as { lastError?: string }).lastError ?? "";
   } catch { return { held, lastError: rowError, heldSince }; }
 
