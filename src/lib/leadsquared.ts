@@ -18,7 +18,7 @@ import { errorMessage } from "./errors";
 import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
-import { getSetting } from "./store";
+import { getSetting, getContactByPhoneLoose, setContactAttributes } from "./store";
 import { tenantSecret } from "./tenantsecrets";
 import { tenantCache } from "./tenantcache";
 import { extFetch } from "./extfetch";
@@ -307,6 +307,66 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
     }
   } catch (err) {
     console.error("[leadsquared] profile sync failed:", errorMessage(err));
+  }
+}
+
+/** Contact attribute remembering the profile we last pushed to the CRM lead. */
+export const PROFILE_SYNC_ATTR = "lsq_profile_sig";
+
+/**
+ * Keep the CRM lead's own fields in step with everything we know about them.
+ *
+ * ── The gap this closes ───────────────────────────────────────────────────
+ *
+ * A paid lead's record in LeadSquared exists BEFORE their first WhatsApp
+ * message does — measured 5 October across every PPC lead checked, the lead
+ * was created three to five seconds before our inbound row, which is the gap
+ * between tapping the ad and sending the prefilled message. It arrives with a
+ * phone and nothing else.
+ *
+ * Our name only ever reached the CRM on the branch that CREATES the lead, and
+ * that branch never runs for these: the lead is already there. The backfill
+ * that would have fixed it was wired to fire only when a form supplied an
+ * email or a city — so finishing the form was the only route by which a lead
+ * got a name. Of 35 sampled leads who did not finish it, 21 sat in the CRM as
+ * "[No Name]" while we held their WhatsApp profile name all along.
+ *
+ * ── Why a signature and not a flag ────────────────────────────────────────
+ *
+ * A once-only flag would push the name on the first message and then ignore
+ * the email and city that arrive when the form is finished ten minutes later.
+ * Storing WHAT was pushed means every new detail syncs exactly once: the name
+ * on first contact, the rest when the form lands, and nothing at all on the
+ * hundreds of messages in between. Costs no CRM call when nothing changed.
+ */
+export async function syncLeadProfileOnce(phone: string, opts: { name?: string | null } = {}): Promise<void> {
+  if (!await lsqConfigured()) return;
+  if (await lsqPaused()) return;
+  try {
+    const contact = await getContactByPhoneLoose(phone).catch(() => null);
+    const attrs: Record<string, string> = contact?.attributes ?? {};
+    const pick = (re: RegExp): string => {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === PROFILE_SYNC_ATTR || !re.test(k)) continue;
+        const t = String(v ?? "").trim();
+        if (t) return t;
+      }
+      return "";
+    };
+    // A name the lead TYPED into a form beats the WhatsApp profile name, which
+    // is whatever they set their account to ("amino house", "All time free").
+    const name = pick(/^full_?name$/i) || (opts.name ?? "").trim() || String(contact?.name ?? "").trim();
+    const email = String(contact?.email ?? "").trim() || pick(/email/i);
+    const city = pick(/city/i);
+    if (!name && !email && !city) return;
+
+    const sig = [name, email, city].join("|").toLowerCase();
+    if (attrs[PROFILE_SYNC_ATTR] === sig) return;      // already pushed exactly this
+
+    await syncLeadProfile({ phone, name, email, city });
+    await setContactAttributes(contact?.phone ?? phone, { [PROFILE_SYNC_ATTR]: sig }).catch(() => undefined);
+  } catch (err) {
+    console.error("[leadsquared] profile once-sync failed:", errorMessage(err));
   }
 }
 

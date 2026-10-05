@@ -23,7 +23,7 @@ import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
-import { lsqAttributes, pushWaActivity, syncLeadProfile, extractPhone } from "@/lib/leadsquared";
+import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -333,12 +333,21 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   const answers = formAnswers(m);
   if (answers && Object.keys(answers).length) {
     await setContactAttributes(from, answers).catch(() => undefined);
-    // Mirror a form-captured email/city onto the LSQ lead (same gap the ask-node
-    // path had — without this the form's email never reached the CRM).
-    const pick = (re: RegExp) => { for (const [k, v] of Object.entries(answers)) if (re.test(k) && String(v).trim()) return String(v).trim(); return undefined; };
-    const fEmail = pick(/email/i), fCity = pick(/city/i);
-    if (fEmail || fCity) void syncLeadProfile({ phone: from, email: fEmail, city: fCity, name: profileName });
   }
+
+  // Put everything we know about this lead onto their CRM record.
+  //
+  // This used to fire only when a form had just supplied an email or a city,
+  // which made finishing the form the ONLY way a lead ever got a name in
+  // LeadSquared — and most leads do not finish it. Their paid-lead record is
+  // created by the ad click before we ever see a message, so it starts with a
+  // phone and nothing else, and we were leaving it that way.
+  //
+  // Safe to call on every inbound: it compares what we hold against what was
+  // last pushed and makes no CRM call unless something actually changed. The
+  // form answers are written above first, so a submission is picked up on the
+  // same message that carried it.
+  after(() => syncLeadProfileOnce(from, { name: profileName }));
 
   let conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
   // A customer writing to a counsellor's own line hands them the lead. Placed on
