@@ -285,6 +285,8 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // lengths cannot collide) and a hit gives strictly more: the visitor, their
   // click, AND the campaign, because the session row stores the source code too.
   let sessionRef: SessionRef | null = null;
+  // Collected here, written once the contact is known to exist (see below).
+  const refAttrs: Record<string, string> = {};
   const hhRef = parseRef(text);
   if (hhRef) {
     const stripped = stripRef(text);
@@ -301,21 +303,34 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     if (src) {
       adSource = src.label;
       void recordTouch(src.id);
-      void setContactAttributes(from, { handle_source: src.label }).catch(() => undefined);
+      refAttrs.handle_source = src.label;
     }
     // Stamped on the contact as well as pushed to LSQ, so a lead that failed to
     // grade can be told apart from one that never carried a GCLID at all.
-    if (sessionRef?.gclid || sessionRef?.sclxId) {
-      void setContactAttributes(from, {
-        ...(sessionRef.gclid ? { gclid: sessionRef.gclid } : {}),
-        ...(sessionRef.sclxId ? { sclx_id: sessionRef.sclxId } : {}),
-      }).catch(() => undefined);
-    }
+    if (sessionRef?.gclid) refAttrs.gclid = sessionRef.gclid;
+    if (sessionRef?.sclxId) refAttrs.sclx_id = sessionRef.sclxId;
   }
 
   // Ensure the sender is a contact, then attach to a conversation. The receiving
   // channel stamps first-touch attribution (which number produced the lead).
   await upsertContacts([{ phone: from, name: profileName }], "inbound", channel?.id ?? null).catch(() => undefined);
+
+  // ── Attribution is stamped AFTER the contact exists ───────────────────────
+  //
+  // These three used to be written inside the block above, which runs BEFORE
+  // upsertContacts. setContactAttributes looks the contact up and returns
+  // silently when it finds nothing, so on a brand-new number — which is every
+  // first-time paid visitor, the only people this data is collected for — the
+  // write landed nowhere and raised nothing.
+  //
+  // It looked like the tracked links were broken. They were not: 66 sessions
+  // decoded and matched between 20 September and 5 October, and the source
+  // labels' touch counters kept climbing throughout. Only the copy on the
+  // contact was missing, so every report built on it read empty — 4 contacts
+  // carried handle_source out of thousands.
+  if (Object.keys(refAttrs).length) {
+    void setContactAttributes(from, refAttrs).catch(() => undefined);
+  }
 
   // Click-to-WhatsApp ad attribution — when the chat was opened from an ad,
   // Meta attaches a referral object. Stamp the contact so the Ads tab can show
