@@ -5,12 +5,12 @@
 // from a paid landing-page tap gets Source "PPC-whatsapp" and the per-page
 // label (ppc-wa-ds-delhi, …) moves to mx_Type_Filter.
 //
-// The dangerous part is mx_Type_Filter itself: it is a DROPDOWN, and
-// LeadSquared answers an unlisted option with a success-shaped response while
-// discarding the entire payload. Sent in the same Lead.Capture as the click
-// identifiers, one unrecognised label would silently cost mx_gclid and
-// mx_sclx_id — the same class of failure that already cost this integration a
-// fortnight of attribution. Hence: its own request, after the lead exists.
+// mx_Type_Filter is a Select. The spec assumed an unlisted option would make
+// LeadSquared discard the whole payload, taking mx_gclid and mx_sclx_id with
+// it. Tested against the live CRM on 6 Oct 2026, that is NOT what this field
+// does: an arbitrary string is accepted and stored. The label is still written
+// in its own request — see setLeadTypeFilter for why that stays — so the click
+// identifiers cannot be collateral either way.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { setLeadTypeFilter, PPC_WA_LABEL, pushWaActivity, waLeadAttribution, PAID_WA_SOURCE } from "../leadsquared";
 
@@ -95,18 +95,19 @@ describe("setLeadTypeFilter", () => {
     expect(await setLeadTypeFilter("L1", "ppc-wa-ds-delhi")).toBe(false);
   });
 
-  it("cannot see the rejection that actually happens — which is why it is sent alone", async () => {
-    // Measured against the live CRM, 6 Oct 2026: an option that is not on the
-    // dropdown comes back indistinguishable from a real write.
+  it("sends the label ALONE, whatever LeadSquared does with it", async () => {
+    // Measured on the live CRM, 6 Oct 2026: mx_Type_Filter is a Select, but an
+    // unlisted value is ACCEPTED and stored, not discarded — the spec assumed
+    // otherwise and so did the first version of this test. Reads lag writes by
+    // 10-20s there, and a read taken too early returns the old value and looks
+    // exactly like a rejection. That is how the wrong conclusion was reached.
     //
-    //     HTTP 200 {"Status":"Success","Message":{"AffectedRows":1}}
-    //
-    // and the field keeps its old value. Nothing in that response can be
-    // checked, so the ONLY protection is that this request carries the label
-    // and nothing else. Pinned here so nobody later "simplifies" the design by
-    // folding mx_Type_Filter back into Lead.Capture believing a 200 is proof.
+    // So this is no longer load-bearing for this field. It stays because the
+    // whole-payload rejection documented on the inbound path is real on Select
+    // fields generally, and the alternative risks the click identifiers to save
+    // one call on first contact. Pinned so the isolation is not quietly undone.
     stub(calls, { typeFilterReply: { status: 200, body: '{"Status":"Success","Message":{"AffectedRows":1}}' } });
-    expect(await setLeadTypeFilter("L1", "ppc-wa-ds-delhi")).toBe(true);   // believes it, and cannot do otherwise
+    expect(await setLeadTypeFilter("L1", "ppc-wa-ds-delhi")).toBe(true);
     const sent = calls.filter(c => c.url.includes("Lead.Update"));
     expect(sent).toHaveLength(1);
     expect(JSON.parse(sent[0].body!)).toHaveLength(1);                     // the label travels ALONE

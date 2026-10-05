@@ -242,25 +242,29 @@ export function waLeadAttribution(p: {
  *
  * Shape-checked before sending, so a malformed label never reaches the CRM.
  *
- * ── What the return value does NOT mean ──────────────────────────────────────
+ * ── What this field actually does, measured ──────────────────────────────────
  *
- * `true` means LeadSquared accepted the request, NOT that the value stuck.
- * Measured against the live CRM on 6 Oct 2026: writing an option that is not on
- * the dropdown answers
+ * mx_Type_Filter is a Select in the lead metadata, and the spec assumed an
+ * unlisted option would make LeadSquared discard the whole payload. Tested
+ * against the live CRM on 6 Oct 2026, on a test lead: it does NOT. An
+ * arbitrary string is accepted and stored like any other value.
  *
- *     HTTP 200 {"Status":"Success","Message":{"AffectedRows":1}}
+ * Measuring it took care, because reads here lag writes by 10 to 20 SECONDS.
+ * A read a couple of seconds after a write returns the previous value and
+ * looks exactly like a rejection — which is how the first run of this test
+ * concluded the opposite of the truth.
  *
- * and changes nothing. There is no failure anywhere in that response — not the
- * status, not the body, not even AffectedRows — so no amount of inspecting it
- * can tell a discarded write from a real one. Only reading the lead back can,
- * and that is a second round trip on every paid lead for a field nothing
- * downstream blocks on.
+ * `true` therefore means LeadSquared accepted the request. A rejection it
+ * states outright is still caught below; one it never states cannot be, and
+ * confirming properly would mean a second round trip twenty seconds later for
+ * a field nothing downstream blocks on.
  *
- * So this deliberately does not pretend to confirm. The guarantee that matters
- * is structural and holds regardless: the label travels in its OWN request, so
- * a value the CRM has not been taught yet costs the label and never the click
- * identifiers sent alongside it. A new ppc-wa-* page must therefore be added to
- * the dropdown BEFORE its link goes live — nothing in the response will warn us.
+ * The label still travels in its OWN request. That is no longer load-bearing
+ * for THIS field, but it stays: the whole-payload rejection documented on the
+ * inbound path (MXUnknownAttributeException, which cost a fortnight of
+ * attribution) is real on Select fields generally, the cost here is one extra
+ * call on first contact only, and the alternative risks mx_gclid and
+ * mx_sclx_id to save it.
  *
  * Never throws: a missing label must not fail the lead or the activity push.
  */
