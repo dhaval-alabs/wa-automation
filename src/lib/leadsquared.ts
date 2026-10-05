@@ -186,8 +186,16 @@ export async function createOrUpdateLead(p: { phone: string; name?: string; sour
 /** The campaign labels Handle Hub issues for paid WhatsApp pages. */
 export const PPC_WA_LABEL = /^ppc-wa-[a-z0-9]+(?:-[a-z0-9]+)*$/i;
 
-/** The one Source every paid WhatsApp lead is filed under. */
-export const PAID_WA_SOURCE = "ppc-whatsapp";
+/**
+ * The one Source every paid WhatsApp lead is filed under.
+ *
+ * Capital PPC, confirmed by Sabrish on 6 Oct: it matches the leads already in
+ * the CRM. Both "PPC-whatsapp" and "ppc-whatsapp" exist there and reports treat
+ * them as two different values, so the case here is not cosmetic — getting it
+ * wrong splits the paid figure in two rather than joining it up, which is the
+ * whole point of the change.
+ */
+export const PAID_WA_SOURCE = "PPC-whatsapp";
 
 /**
  * What Source a new WhatsApp lead gets, and what campaign label goes with it.
@@ -233,9 +241,26 @@ export function waLeadAttribution(p: {
  * so.
  *
  * Shape-checked before sending, so a malformed label never reaches the CRM.
- * That still cannot prove the option EXISTS — only LeadSquared knows its own
- * dropdown — which is why a new ppc-wa-* page must be added to the field
- * before it goes live, and why this failing costs only the label.
+ *
+ * ── What the return value does NOT mean ──────────────────────────────────────
+ *
+ * `true` means LeadSquared accepted the request, NOT that the value stuck.
+ * Measured against the live CRM on 6 Oct 2026: writing an option that is not on
+ * the dropdown answers
+ *
+ *     HTTP 200 {"Status":"Success","Message":{"AffectedRows":1}}
+ *
+ * and changes nothing. There is no failure anywhere in that response — not the
+ * status, not the body, not even AffectedRows — so no amount of inspecting it
+ * can tell a discarded write from a real one. Only reading the lead back can,
+ * and that is a second round trip on every paid lead for a field nothing
+ * downstream blocks on.
+ *
+ * So this deliberately does not pretend to confirm. The guarantee that matters
+ * is structural and holds regardless: the label travels in its OWN request, so
+ * a value the CRM has not been taught yet costs the label and never the click
+ * identifiers sent alongside it. A new ppc-wa-* page must therefore be added to
+ * the dropdown BEFORE its link goes live — nothing in the response will warn us.
  *
  * Never throws: a missing label must not fail the lead or the activity push.
  */

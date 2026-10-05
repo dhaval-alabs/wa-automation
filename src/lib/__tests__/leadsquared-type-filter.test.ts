@@ -2,7 +2,7 @@
 //
 // Spec, 5 Oct 2026 (Sabrish via Dhaval). Reports group on Source, and eleven
 // separate ppc-wa-* values split every paid figure eleven ways. So a new lead
-// from a paid landing-page tap gets Source "ppc-whatsapp" and the per-page
+// from a paid landing-page tap gets Source "PPC-whatsapp" and the per-page
 // label (ppc-wa-ds-delhi, …) moves to mx_Type_Filter.
 //
 // The dangerous part is mx_Type_Filter itself: it is a DROPDOWN, and
@@ -12,7 +12,7 @@
 // mx_sclx_id — the same class of failure that already cost this integration a
 // fortnight of attribution. Hence: its own request, after the lead exists.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { setLeadTypeFilter, PPC_WA_LABEL, pushWaActivity, waLeadAttribution } from "../leadsquared";
+import { setLeadTypeFilter, PPC_WA_LABEL, pushWaActivity, waLeadAttribution, PAID_WA_SOURCE } from "../leadsquared";
 
 type Call = { url: string; body?: string };
 
@@ -58,7 +58,7 @@ describe("the eleven labels Handle Hub issues", () => {
   });
 
   it("rejects the Handle Hub labels that are NOT paid search", () => {
-    // Relabelling these "ppc-whatsapp" would invent paid traffic nobody bought.
+    // Relabelling these "PPC-whatsapp" would invent paid traffic nobody bought.
     for (const l of ["GMB_Whatsapp_Noida", "organic-whatsapp", "Masterclass", "Callback",
                      "Classroom", "Brochures - Whatsapp", "Email Templates - Whatsapp"]) {
       expect(PPC_WA_LABEL.test(l), l).toBe(false);
@@ -66,7 +66,7 @@ describe("the eleven labels Handle Hub issues", () => {
   });
 
   it("rejects anything that could not be a label at all", () => {
-    for (const bad of ["", "ppc-wa-", "ppc-wa", "ppc-wa-x y", "ppc-wa-x'; drop--", "ppc-whatsapp"]) {
+    for (const bad of ["", "ppc-wa-", "ppc-wa", "ppc-wa-x y", "ppc-wa-x'; drop--", "ppc-whatsapp", "PPC-whatsapp"]) {
       expect(PPC_WA_LABEL.test(bad), JSON.stringify(bad)).toBe(false);
     }
   });
@@ -90,10 +90,26 @@ describe("setLeadTypeFilter", () => {
     expect(calls.filter(c => c.url.includes("Lead.Update"))).toHaveLength(0);
   });
 
-  it("reports an unlisted dropdown option rather than trusting HTTP 200", async () => {
-    // The whole trap: LSQ says 200 and keeps nothing.
+  it("reports a rejection it CAN see rather than trusting HTTP 200", async () => {
     stub(calls, { typeFilterReply: { status: 200, body: '{"Status":"Error","ExceptionType":"MXUnknownAttributeException"}' } });
     expect(await setLeadTypeFilter("L1", "ppc-wa-ds-delhi")).toBe(false);
+  });
+
+  it("cannot see the rejection that actually happens — which is why it is sent alone", async () => {
+    // Measured against the live CRM, 6 Oct 2026: an option that is not on the
+    // dropdown comes back indistinguishable from a real write.
+    //
+    //     HTTP 200 {"Status":"Success","Message":{"AffectedRows":1}}
+    //
+    // and the field keeps its old value. Nothing in that response can be
+    // checked, so the ONLY protection is that this request carries the label
+    // and nothing else. Pinned here so nobody later "simplifies" the design by
+    // folding mx_Type_Filter back into Lead.Capture believing a 200 is proof.
+    stub(calls, { typeFilterReply: { status: 200, body: '{"Status":"Success","Message":{"AffectedRows":1}}' } });
+    expect(await setLeadTypeFilter("L1", "ppc-wa-ds-delhi")).toBe(true);   // believes it, and cannot do otherwise
+    const sent = calls.filter(c => c.url.includes("Lead.Update"));
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0].body!)).toHaveLength(1);                     // the label travels ALONE
   });
 
   it("never throws, whatever LeadSquared does", async () => {
@@ -110,12 +126,12 @@ describe("a new paid lead", () => {
     stub(calls, { existingLead: null });
     await pushWaActivity({
       phone: "+919000000101", direction: "inbound", body: "hi", via: "lead",
-      source: "ppc-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
       fields: [{ Attribute: "mx_gclid", Value: "Cj0KCQjwTEST_TYPEFILTER_0510" }],
     });
 
     const capture = captureBody();
-    expect(capture).toContainEqual({ Attribute: "Source", Value: "ppc-whatsapp" });
+    expect(capture).toContainEqual({ Attribute: "Source", Value: "PPC-whatsapp" });
     expect(capture).toContainEqual({ Attribute: "mx_gclid", Value: "Cj0KCQjwTEST_TYPEFILTER_0510" });
     // The click id must NOT share a payload with the dropdown field.
     expect(JSON.stringify(capture)).not.toContain("mx_Type_Filter");
@@ -130,11 +146,11 @@ describe("a new paid lead", () => {
     stub(calls, { existingLead: null, typeFilterReply: { status: 500, body: '{"Status":"Error","IsMXException":true}' } });
     await pushWaActivity({
       phone: "+919000000102", direction: "inbound", body: "hi", via: "lead",
-      source: "ppc-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
       fields: [{ Attribute: "mx_gclid", Value: "Cj0KCQjwTEST_TYPEFILTER_0510" }],
     });
     const capture = captureBody();
-    expect(capture).toContainEqual({ Attribute: "Source", Value: "ppc-whatsapp" });
+    expect(capture).toContainEqual({ Attribute: "Source", Value: "PPC-whatsapp" });
     expect(capture).toContainEqual({ Attribute: "mx_gclid", Value: "Cj0KCQjwTEST_TYPEFILTER_0510" });
   });
 });
@@ -148,7 +164,7 @@ describe("an EXISTING lead", () => {
     stub(calls, { existingLead: "OLD-LEAD" });
     await pushWaActivity({
       phone: "+919000000103", direction: "inbound", body: "hi", via: "lead",
-      source: "ppc-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
       fields: [{ Attribute: "mx_gclid", Value: "G-123456789012345678901" }],
     });
     expect(calls.find(c => c.url.includes("Lead.Capture"))).toBeFalsy();      // not re-created
@@ -175,8 +191,8 @@ describe("which Source a lead gets", () => {
     waLeadAttribution({ label, hasSession, channelSource });
 
   it("files a paid page under ppc-whatsapp and keeps its label", () => {
-    expect(at("ppc-wa-ds-delhi")).toEqual({ source: "ppc-whatsapp", typeFilter: "ppc-wa-ds-delhi" });
-    expect(at("ppc-wa-placement")).toEqual({ source: "ppc-whatsapp", typeFilter: "ppc-wa-placement" });
+    expect(at("ppc-wa-ds-delhi")).toEqual({ source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi" });
+    expect(at("ppc-wa-placement")).toEqual({ source: "PPC-whatsapp", typeFilter: "ppc-wa-placement" });
   });
 
   it("leaves the non-paid Handle Hub labels exactly as they were", () => {
@@ -192,7 +208,7 @@ describe("which Source a lead gets", () => {
     // Came through the paid bridge (it has a session) but the source code
     // behind it no longer resolves. A guessed label would be an unlisted
     // dropdown value, which is the one thing never to send.
-    expect(at(null, true)).toEqual({ source: "ppc-whatsapp", typeFilter: undefined });
+    expect(at(null, true)).toEqual({ source: "PPC-whatsapp", typeFilter: undefined });
   });
 
   it("falls back to the receiving number's own source for an untracked chat", () => {
@@ -205,6 +221,21 @@ describe("which Source a lead gets", () => {
 
   it("does not treat a label that merely mentions ppc as paid", () => {
     expect(at("ppc-sm").source).toBe("ppc-sm");          // Meta, not WhatsApp search
-    expect(at("ppc-whatsapp").typeFilter).toBeUndefined(); // the Source value itself is not a label
+    expect(at("PPC-whatsapp").typeFilter).toBeUndefined(); // the Source value itself is not a label
   });
+});
+
+describe("the exact Source string", () => {
+  it("is PPC-whatsapp, capital PPC", () => {
+    // Not cosmetic. Both spellings exist in the CRM and reports treat them as
+    // two different values, so the wrong case splits the paid figure in two
+    // instead of joining it up — the opposite of what this change is for.
+    // Confirmed by Sabrish, 6 Oct 2026, to match the leads already there.
+    expect(PAID_WA_SOURCE).toBe("PPC-whatsapp");
+    expect(waLeadAttribution({ label: "ppc-wa-ds-delhi" }).source).toBe("PPC-whatsapp");
+  });
+
+  // That the case SURVIVES the write is proved end to end by the Lead.Capture
+  // assertion above: cleanSource strips zero-width paste artifacts on the way
+  // through, and that test would fail if it folded case too.
 });
