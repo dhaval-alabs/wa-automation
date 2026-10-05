@@ -358,12 +358,24 @@ export async function syncLeadProfileOnce(phone: string, opts: { name?: string |
     const name = pick(/^full_?name$/i) || (opts.name ?? "").trim() || String(contact?.name ?? "").trim();
     const email = String(contact?.email ?? "").trim() || pick(/email/i);
     const city = pick(/city/i);
-    if (!name && !email && !city) return;
 
-    const sig = [name, email, city].join("|").toLowerCase();
+    // A number the lead TYPED is worth having even though we already have the
+    // one they are messaging from — 32 of the contacts carrying one gave a
+    // DIFFERENT number, which is the one a counsellor should ring. It goes to
+    // the Phone field; Mobile stays the WhatsApp number, because that is the
+    // identity key everything else dedupes on.
+    const typed = pick(/^(mobile_?number|mobile|phone|alt_?(phone|number)|contact_?(no|number))$/i).replace(/\D/g, "");
+    const own = String(contact?.phone ?? phone).replace(/\D/g, "");
+    const phoneAlt = typed.length >= 10 && typed.slice(-10) !== own.slice(-10) ? typed : "";
+
+    // Name and number are what matter; everything else rides along if we have
+    // it. Nothing at all to say is the only reason to stop.
+    if (!name && !email && !city && !phoneAlt) return;
+
+    const sig = [name, email, city, phoneAlt].join("|").toLowerCase();
     if (attrs[PROFILE_SYNC_ATTR] === sig) return;      // already pushed exactly this
 
-    await syncLeadProfile({ phone, name, email, city });
+    await syncLeadProfile({ phone, name, email, city, phoneAlt });
     await setContactAttributes(contact?.phone ?? phone, { [PROFILE_SYNC_ATTR]: sig }).catch(() => undefined);
   } catch (err) {
     console.error("[leadsquared] profile once-sync failed:", errorMessage(err));

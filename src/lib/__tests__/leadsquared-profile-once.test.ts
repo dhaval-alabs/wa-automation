@@ -150,3 +150,56 @@ describe("when there is nothing to say", () => {
     expect(JSON.stringify(sentFields())).not.toContain("FirstName");
   });
 });
+
+describe("a number the lead typed into the form", () => {
+  it("goes to the CRM when it differs from the number they message from", async () => {
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(sentFields()).toContainEqual({ Attribute: "Phone", Value: "9876543210" });
+  });
+
+  it("is NOT sent when it is just their WhatsApp number again", async () => {
+    // Writing the same number into Phone adds nothing and invites a duplicate.
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9308521994" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(JSON.stringify(sentFields())).not.toContain('"Phone"');
+  });
+
+  it("never displaces Mobile, which is the identity everything dedupes on", async () => {
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(JSON.stringify(sentFields())).not.toContain('"Mobile"');
+  });
+
+  it("ignores a half-typed number rather than writing rubbish", async () => {
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "98765" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(JSON.stringify(sentFields())).not.toContain('"Phone"');
+  });
+
+  it("a junk number on its own does not even provoke a CRM round-trip", async () => {
+    // The length check here is not redundant with syncLeadProfile's own: without
+    // it, five stray digits count as "something to say", so we read the lead and
+    // write a signature for a push that was never going to send a field.
+    h.contact = { phone: "919308521994", name: "", attributes: { mobile_number: "98765" } };
+    await syncLeadProfileOnce("919308521994", {});
+    expect(calls).toHaveLength(0);
+    expect(h.written).toHaveLength(0);
+  });
+
+  it("is enough on its own — a number with no name still syncs", async () => {
+    h.contact = { phone: "919308521994", name: "", attributes: { mobile_number: "9876543210" } };
+    await syncLeadProfileOnce("919308521994", {});
+    expect(sentFields()).toContainEqual({ Attribute: "Phone", Value: "9876543210" });
+  });
+
+  it("re-syncs when the lead later supplies one", async () => {
+    await syncLeadProfileOnce("919308521994", { name: "theeayushkumar" });
+    const sig = h.written[0].attrs[PROFILE_SYNC_ATTR];
+    h.contact = { phone: "919308521994", name: "theeayushkumar",
+                  attributes: { [PROFILE_SYNC_ATTR]: sig, mobile_number: "9876543210" } };
+    calls.length = 0;
+    await syncLeadProfileOnce("919308521994", { name: "theeayushkumar" });
+    expect(sentFields()).toContainEqual({ Attribute: "Phone", Value: "9876543210" });
+  });
+});
