@@ -19,6 +19,8 @@ import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
+// The scan reads every chunk of every document; the default budget is not enough.
+export const maxDuration = 60;
 
 // GET — the review queue, the library by area, and (optionally) one area's
 // concepts. `?area=fees` loads a single shelf rather than all 1,500 rows.
@@ -27,11 +29,11 @@ export const GET = scoped(async (req: Request) => {
     const url = new URL(req.url);
     const area = url.searchParams.get("area");
 
-    // The mismatch scan reads every chunk of every document — 1.4 MB and ten
-    // round trips on this corpus. Browsing an area needs none of it, and
-    // re-running it on each click would make the browser crawl. Asked for
-    // once on the tab's first load, then never again until a reload.
-    const wantMismatches = !area;
+    // The mismatch scan reads every chunk of every document — 1.4 MB and
+    // eleven round trips on this corpus — so it is asked for explicitly and
+    // fetched on its own. Folding it into the tab's first load made opening
+    // the knowledge base wait on a question nobody had asked yet.
+    const wantMismatches = url.searchParams.get("mismatches") === "1";
 
     const [review, areas, concepts, mismatches] = await Promise.all([
       listReviewItems(),

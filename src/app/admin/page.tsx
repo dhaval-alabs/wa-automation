@@ -1699,7 +1699,12 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       .then(d => { setDocs(d.documents ?? []); setEnabled(d.botEnabled ?? null); setBackendReady(true); })
       .catch(() => setBackendReady(false));
     fetch("/api/admin/kb/concepts").then(r => r.ok ? r.json() : null)
-      .then(d => { if (!d || d.error) return; setReview(d.review ?? []); setAreas(d.areas ?? []); setSpine(d.spine ?? []); setMismatches(d.mismatches ?? []); setLibraryOn(!!d.live); })
+      .then(d => { if (!d || d.error) return; setReview(d.review ?? []); setAreas(d.areas ?? []); setSpine(d.spine ?? []); setLibraryOn(!!d.live); })
+      .catch(() => {});
+    // Separately, and after: the scan reads every chunk of every document, and
+    // the tab should not wait on it to show the documents.
+    fetch("/api/admin/kb/concepts?mismatches=1").then(r => r.ok ? r.json() : null)
+      .then(d => { if (d && !d.error) setMismatches(d.mismatches ?? []); })
       .catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
