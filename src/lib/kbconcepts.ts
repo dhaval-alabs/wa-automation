@@ -21,6 +21,7 @@ import { errorMessage } from "./errors";
 import { decompose, conceptToText, conceptSlug, type OkfConcept } from "./okf";
 import { classifyByKeywords, reconcile, areaBySlug, type LibraryConcept } from "./kblibrary";
 import { getDocument, getChunks } from "./store";
+import { findMismatches, type Mismatch } from "./kbmismatch";
 import { reconstructText } from "./kb";
 
 /**
@@ -132,6 +133,22 @@ export async function listReviewItems(limit = 100): Promise<ReviewItem[]> {
     out.push({ incoming, live: live ? map(live as Record<string, unknown>) : null });
   }
   return out;
+}
+
+/**
+ * Where two sources state different numbers for the same thing.
+ *
+ * Reads EVERY concept, not only the live ones. A superseded concept is where
+ * most disagreements end up now that precedence resolves them automatically —
+ * and the point of this report is exactly the documents that lost, because
+ * those are the ones somebody has to go and correct.
+ */
+export async function conceptMismatches(): Promise<Mismatch[]> {
+  const { data } = await db().from("kb_concepts").select("*").limit(5000);
+  const rows = (data ?? []).map(r => map(r as Record<string, unknown>));
+  return findMismatches(rows.map(r => ({
+    path: r.path, source: r.sources[0] ?? "", tags: r.tags, body: r.body,
+  })));
 }
 
 /** How big each area is, and how much of it is waiting on somebody. */

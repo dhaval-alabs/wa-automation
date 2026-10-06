@@ -8,7 +8,7 @@
 import { NextResponse, after } from "next/server";
 import {
   listReviewItems, listActiveConcepts, conceptAreaSummary,
-  approveConcept, rejectConcept, updateConcept, convertDocumentToLibrary,
+  approveConcept, rejectConcept, updateConcept, convertDocumentToLibrary, conceptMismatches,
 } from "@/lib/kbconcepts";
 import { publishConcepts } from "@/lib/kbpublish";
 import { runEval, verdict } from "@/lib/kbeval";
@@ -26,13 +26,14 @@ export const GET = scoped(async (req: Request) => {
   try {
     const url = new URL(req.url);
     const area = url.searchParams.get("area");
-    const [review, areas, concepts] = await Promise.all([
+    const [review, areas, concepts, mismatches] = await Promise.all([
       listReviewItems(),
       conceptAreaSummary(),
       area ? listActiveConcepts(area) : Promise.resolve([]),
+      conceptMismatches().catch(() => []),
     ]);
     return NextResponse.json({
-      review, areas, concepts,
+      review, areas, concepts, mismatches,
       spine: areaChoices(),
       live: libraryLive(),
     });

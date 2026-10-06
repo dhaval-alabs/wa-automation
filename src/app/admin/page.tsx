@@ -1691,6 +1691,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [review, setReview] = useState<ReviewItem[]>([]);
   const [areas, setAreas] = useState<AreaCount[]>([]);
   const [spine, setSpine] = useState<{ slug: string; title: string }[]>([]);
+  const [mismatches, setMismatches] = useState<Mismatch[]>([]);
   const [libraryOn, setLibraryOn] = useState(false);
 
   const load = useCallback(() => {
@@ -1698,7 +1699,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       .then(d => { setDocs(d.documents ?? []); setEnabled(d.botEnabled ?? null); setBackendReady(true); })
       .catch(() => setBackendReady(false));
     fetch("/api/admin/kb/concepts").then(r => r.ok ? r.json() : null)
-      .then(d => { if (!d || d.error) return; setReview(d.review ?? []); setAreas(d.areas ?? []); setSpine(d.spine ?? []); setLibraryOn(!!d.live); })
+      .then(d => { if (!d || d.error) return; setReview(d.review ?? []); setAreas(d.areas ?? []); setSpine(d.spine ?? []); setMismatches(d.mismatches ?? []); setLibraryOn(!!d.live); })
       .catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -1746,6 +1747,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       {(review.length > 0 || areas.length > 0) && (
         <>
           <KbReviewQueue items={review} onResolved={load} />
+          <KbMismatches items={mismatches} />
           <KbConceptBrowser areas={areas} spine={spine} />
           <KbLibraryActions docs={docs.length} onChanged={load} />
           {!libraryOn && areas.length > 0 && (
@@ -3203,6 +3205,78 @@ function KbLibraryActions({ docs, onChanged }: { docs: number; onChanged: () => 
           </p>
         </div>
       )}
+    </section>
+  );
+}
+
+type Mismatch = {
+  subject: string; field: string; preferred: string;
+  claims: { value: string; source: string; path: string }[];
+  stale: { value: string; source: string; path: string }[];
+};
+
+// Where two documents state different numbers for the same thing.
+//
+// This exists because source precedence HIDES disagreements. A brochure that
+// contradicts the website is refused automatically, which is right for the
+// assistant and wrong for the brochure: nobody learns it is stale, and it
+// stays stale in every PDF that goes out. Precedence decides what gets
+// answered; this decides what somebody has to go and correct.
+function KbMismatches({ items }: { items: Mismatch[] }) {
+  const label = (f: string) =>
+    f.startsWith("price:") ? f.slice(6).replace(/-/g, " ") : f.replace(/_/g, " ");
+
+  if (!items.length) {
+    return (
+      <section className="bg-white rounded-card border border-line p-5">
+        <p className="text-xs font-bold text-slate-400 uppercase">Source mismatches</p>
+        <p className="text-sm text-slate-500 mt-1">
+          No disagreements found. Every figure stated by more than one document matches.
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-bold text-slate-400 uppercase">Source mismatches</p>
+        <span className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-full px-2 py-0.5">
+          {items.length} to fix
+        </span>
+      </div>
+      <p className="text-sm text-slate-500">
+        Two documents give different numbers for the same thing. The assistant already uses the
+        higher-priority one — these are the documents that still need correcting at source.
+      </p>
+
+      <div className="space-y-3">
+        {items.map((m, i) => (
+          <div key={`${m.subject}-${m.field}-${i}`} className="rounded-lg border border-line overflow-hidden">
+            <div className="px-3 py-2 bg-slate-50 border-b border-line flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="text-sm font-semibold text-brand-dark">{m.subject}</span>
+              <code className="text-[11px] text-slate-500">{label(m.field)}</code>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {m.claims.map((c, j) => {
+                const wins = c.value === m.preferred;
+                return (
+                  <div key={j} className="px-3 py-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <span className={`font-mono text-sm font-semibold ${wins ? "text-emerald-700" : "text-red-700"}`}
+                          style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {m.field.startsWith("price:") ? `₹${Number(c.value).toLocaleString("en-IN")}` : c.value}
+                    </span>
+                    <span className="text-[12px] text-slate-600 min-w-0 truncate">{c.source || "unknown source"}</span>
+                    <span className={`ml-auto text-[10px] font-semibold uppercase tracking-wide ${wins ? "text-emerald-700" : "text-red-700"}`}>
+                      {wins ? "in use" : "fix this"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
