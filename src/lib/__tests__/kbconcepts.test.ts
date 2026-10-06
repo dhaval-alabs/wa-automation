@@ -10,11 +10,27 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 type Row = Record<string, unknown>;
+const CHUNKS = [{ content: "## Fees\n\nThe programme fee is \u20b985,000 and EMI instalments are available over six months." }];
 const h = vi.hoisted(() => ({ rows: [] as Row[], seq: 0 }));
 
 vi.mock("../supabase", () => ({
   db: () => ({
     from(table: string) {
+      if (table === "kb_documents") {
+        const b: Row = {
+          select: () => b, eq: () => b,
+          maybeSingle: async () => ({ data: { id: "d1", title: "Brochure", tag: "brochure", source_type: "text", status: "ready" }, error: null }),
+        };
+        return b;
+      }
+      if (table === "kb_chunks") {
+        const b: Row = {
+          select: () => b, eq: () => b, order: () => b,
+          limit: () => Promise.resolve({ data: CHUNKS, error: null }),
+          then: (ok: (x: { data: Row[]; error: null }) => void) => { ok({ data: CHUNKS, error: null }); return Promise.resolve(); },
+        };
+        return b;
+      }
       if (table !== "kb_concepts") {
         return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }), insert: async () => ({ error: null }), update: () => ({ eq: async () => ({ error: null }) }) };
       }
@@ -283,3 +299,25 @@ describe("editing a concept in the portal", () => {
     expect(out?.path).toBe("admissions/tuition-and-emi.md");
   });
 });
+
+describe("converting an already-uploaded document", () => {
+  it("rebuilds its text from stored chunks and files it", async () => {
+    const { convertDocumentToLibrary } = await import("../kbconcepts");
+    const r = await convertDocumentToLibrary("d1");
+    expect(r.published).toBeGreaterThan(0);
+    expect(h.rows.some(x => x.area === "fees")).toBe(true);
+  });
+
+  it("is safe to run twice — the second pass merges, it does not duplicate", async () => {
+    // A convert-all button that doubles the library on a second click is worse
+    // than no button. reconcile() merges an agreeing restatement, and a
+    // document restating itself agrees with itself.
+    const { convertDocumentToLibrary } = await import("../kbconcepts");
+    const first = await convertDocumentToLibrary("d1");
+    const before = h.rows.length;
+    const second = await convertDocumentToLibrary("d1");
+    expect(h.rows.length).toBe(before);
+    expect(second.published).toBe(0);
+    expect(second.merged).toBe(first.published);
+  });
+})

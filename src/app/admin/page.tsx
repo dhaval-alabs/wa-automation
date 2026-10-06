@@ -1747,12 +1747,17 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
         <>
           <KbReviewQueue items={review} onResolved={load} />
           <KbConceptBrowser areas={areas} spine={spine} />
+          <KbLibraryActions docs={docs.length} onChanged={load} />
           {!libraryOn && areas.length > 0 && (
             <p className="text-[11px] text-slate-400 -mt-3">
               The library is being built but is not answering yet — replies still come from the documents below.
             </p>
           )}
         </>
+      )}
+
+      {review.length === 0 && areas.length === 0 && docs.length > 0 && (
+        <KbLibraryActions docs={docs.length} onChanged={load} />
       )}
 
       {/* How to organise what you upload — the OKF library's shape */}
@@ -3132,6 +3137,73 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
       </aside>
       {showProfile && conv?.phone && <ContactProfile phone={conv.leadPhone || conv.phone} onClose={() => setShowProfile(false)} onChanged={() => { load(); onChanged(); }} goTo={goTo} />}
     </>
+  );
+}
+
+// Filling the library, checking it, and getting it back out.
+//
+// Three actions that only make sense in this order: convert what is already
+// uploaded, compare the result against the index currently answering, and —
+// once it is worth keeping — take it with you. The compare is the gate, and
+// it says so, because the temptation is to switch on a library that looks
+// tidy without checking whether it still answers the questions people ask.
+function KbLibraryActions({ docs, onChanged }: { docs: number; onChanged: () => void }) {
+  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const [check, setCheck] = useState<{ ready: boolean; reason: string } | null>(null);
+
+  const post = async (payload: Record<string, unknown>, label: string) => {
+    setBusy(label); setNote(null); setCheck(null);
+    try {
+      const r = await fetch("/api/admin/kb/concepts", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      }).then(x => x.json()).catch(() => ({ error: "request failed" }));
+      if (r.error) { setNote(r.error); return; }
+      if (r.verdict) setCheck(r.verdict);
+      if (r.converting) setNote(`Converting ${r.converting} document${r.converting === 1 ? "" : "s"} in the background. Reload in a minute.`);
+      onChanged();
+    } finally { setBusy(""); }
+  };
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <p className="text-xs font-bold text-slate-400 uppercase">Library tools</p>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button disabled={!!busy || !docs} onClick={() => post({ convert: "all" }, "convert")}
+          className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-line text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+          {busy === "convert" ? "Converting…" : `Convert ${docs} document${docs === 1 ? "" : "s"}`}
+        </button>
+        <button disabled={!!busy} onClick={() => post({ evaluate: true }, "evaluate")}
+          className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-line text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+          {busy === "evaluate" ? "Comparing…" : "Compare against live answers"}
+        </button>
+        <a href="/api/admin/kb/concepts/export"
+          className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-line text-slate-700 hover:bg-slate-50">
+          Download bundle
+        </a>
+      </div>
+
+      <p className="text-[11px] text-slate-400">
+        Converting reads documents already uploaded and files them into the library. It is safe to run twice — a
+        document restating itself merges rather than duplicating.
+      </p>
+
+      {note && <p className="text-[12px] text-slate-600">{note}</p>}
+
+      {check && (
+        <div className={`rounded-lg border px-3 py-2 ${check.ready ? "bg-emerald-50 border-emerald-200" : "bg-amber-50 border-amber-200"}`}>
+          <p className={`text-[12px] font-semibold ${check.ready ? "text-emerald-800" : "text-amber-800"}`}>
+            {check.ready ? "No coverage lost" : "Not ready to switch"}
+          </p>
+          <p className="text-[11px] text-slate-600 mt-0.5">{check.reason}</p>
+          <p className="text-[10px] text-slate-400 mt-1">
+            This compares what each index returns. It cannot say the library is more accurate — there is no answer key —
+            so read the flagged cases before switching.
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -8,9 +8,11 @@
 import { NextResponse, after } from "next/server";
 import {
   listReviewItems, listActiveConcepts, conceptAreaSummary,
-  approveConcept, rejectConcept, updateConcept,
+  approveConcept, rejectConcept, updateConcept, convertDocumentToLibrary,
 } from "@/lib/kbconcepts";
 import { publishConcepts } from "@/lib/kbpublish";
+import { runEval, verdict } from "@/lib/kbeval";
+import { listDocuments } from "@/lib/store";
 import { areaChoices } from "@/lib/kblibrary";
 import { libraryLive } from "@/lib/kb";
 import { errorMessage } from "@/lib/errors";
@@ -56,6 +58,34 @@ export const POST = scoped(async (req: Request) => {
       // retrievable after the new one replaces it.
       after(() => publishConcepts({ conceptId: id }));
       return NextResponse.json({ success: true });
+    }
+
+    // Fill the library from documents already uploaded. Their original files
+    // are long gone, so the text is rebuilt from the stored chunks — the same
+    // thing a reprocess does. Safe to run twice: a document restating itself
+    // agrees with itself, so the second pass merges instead of duplicating.
+    if (body.convert) {
+      const docs = await listDocuments();
+      const targets = body.convert === "all" ? docs : docs.filter(d => d.id === body.convert);
+      if (!targets.length) return NextResponse.json({ error: "Document not found" }, { status: 404 });
+      // Not awaited: converting ten documents is thousands of concepts and far
+      // past a request timeout.
+      after(async () => {
+        for (const d of targets) {
+          const r = await convertDocumentToLibrary(d.id);
+          console.warn(JSON.stringify({ tag: "kb_convert", doc: d.title, ...r, notes: r.notes.slice(0, 3) }));
+        }
+      });
+      return NextResponse.json({ success: true, converting: targets.length });
+    }
+
+    // Compare the library against the document index before trusting it.
+    // Nothing here can prove the library is more ACCURATE — there is no answer
+    // key — so the verdict refuses on lost coverage and otherwise hands back a
+    // short list for a person to read.
+    if (body.evaluate) {
+      const report = await runEval();
+      return NextResponse.json({ report: { ...report, cases: undefined }, verdict: verdict(report) });
     }
 
     if (body.reject) {

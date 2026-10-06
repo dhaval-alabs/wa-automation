@@ -20,6 +20,8 @@ import { db } from "./supabase";
 import { errorMessage } from "./errors";
 import { decompose, conceptToText, conceptSlug, type OkfConcept } from "./okf";
 import { classifyByKeywords, reconcile, areaBySlug, type LibraryConcept } from "./kblibrary";
+import { getDocument, getChunks } from "./store";
+import { reconstructText } from "./kb";
 
 /**
  * Below this there is no answer under the heading, only the heading.
@@ -351,3 +353,27 @@ const toLibrary = (c: StoredConcept): LibraryConcept => ({
   path: c.path, type: c.type, title: c.title ?? "", body: c.body,
   tags: c.tags, status: c.status, source: c.sources[0] ?? "", sources: c.sources,
 });
+
+/**
+ * File a document that was uploaded before the library existed.
+ *
+ * The ten documents already in the system were chunked and embedded months
+ * ago, and their original files are long gone from the request that uploaded
+ * them — so the text is rebuilt from the chunks, which is exactly what a
+ * reprocess already does.
+ *
+ * Safe to run repeatedly. A document restating itself agrees with itself, so
+ * reconcile() merges on a second pass instead of duplicating. A convert-all
+ * button that doubles the library on a second click would be worse than no
+ * button at all.
+ */
+export async function convertDocumentToLibrary(docId: string): Promise<IngestResult> {
+  const doc = await getDocument(docId).catch(() => null);
+  if (!doc) return { published: 0, merged: 0, quarantined: 0, skipped: 0, notes: [`no document ${docId}`] };
+  const chunks = await getChunks(docId).catch(() => [] as string[]);
+  const text = reconstructText(chunks);
+  if (!text.trim()) {
+    return { published: 0, merged: 0, quarantined: 0, skipped: 0, notes: [`${doc.title}: no recoverable text`] };
+  }
+  return ingestToLibrary({ id: doc.id, title: doc.title, tag: doc.tag ?? null }, text);
+}

@@ -360,15 +360,19 @@ const COVERAGE_FLOOR = RELEVANCE_FLOOR;
  */
 export const libraryLive = (): boolean => (process.env.KB_LIBRARY_LIVE ?? "").trim() === "true";
 
-/** Vector search against whichever index is live. */
-const searchVec = (emb: number[], k: number, tag?: string | null) =>
-  libraryLive()
+/** Which index a lookup reads. Omitted means "whichever is live". */
+export type KbIndex = "documents" | "concepts";
+const resolveIndex = (i?: KbIndex): KbIndex => i ?? (libraryLive() ? "concepts" : "documents");
+
+/** Vector search against the chosen index. */
+const searchVec = (emb: number[], k: number, tag?: string | null, index?: KbIndex) =>
+  resolveIndex(index) === "concepts"
     ? matchConceptChunks(emb, k, tag ?? null)
     : (tag ? matchChunksByTag(emb, k, tag) : matchChunks(emb, k));
 
-/** Keyword search against whichever index is live. */
-const searchText = (q: string, k: number, tag?: string | null) =>
-  libraryLive()
+/** Keyword search against the chosen index. */
+const searchText = (q: string, k: number, tag?: string | null, index?: KbIndex) =>
+  resolveIndex(index) === "concepts"
     ? matchConceptChunksText(q, k, tag ?? null)
     : (tag ? matchChunksTextByTag(q, k, tag) : matchChunksText(q, k));
 
@@ -411,15 +415,26 @@ export function fuseHybrid(
     .map(([content]) => ({ content, similarity: sim.get(content) ?? KW_SIM }));
 }
 
-export async function retrieve(query: string, k = 6, primaryTag?: string | null): Promise<{ content: string; similarity: number }[]> {
+export async function retrieve(
+  query: string,
+  k = 6,
+  primaryTag?: string | null,
+  /**
+   * Force an index instead of following the flag. Only the evaluation harness
+   * passes this: comparing the two indexes means querying both in one process,
+   * which an env flag read at call time cannot express.
+   */
+  opts: { index?: KbIndex } = {},
+): Promise<{ content: string; similarity: number }[]> {
+  const index = opts.index;
   const q = (query || "").trim();
   if (!q) return [];
   const emb = await embedQuery(q);
 
   if (!primaryTag) {
     const [vec, kw] = await Promise.all([
-      searchVec(emb, HYBRID_POOL).catch(() => []),
-      searchText(q, HYBRID_POOL),
+      searchVec(emb, HYBRID_POOL, null, index).catch(() => []),
+      searchText(q, HYBRID_POOL, null, index),
     ]);
     return fuseHybrid(vec.filter(c => c.similarity >= VEC_FLOOR), kw, k);
   }
@@ -430,15 +445,15 @@ export async function retrieve(query: string, k = 6, primaryTag?: string | null)
   // anything) do we fall back to the general KB.
   const PRIMARY_FLOOR = 0.5;
   const [vecTag, kwTag] = await Promise.all([
-    searchVec(emb, HYBRID_POOL, primaryTag).catch(() => []),
-    searchText(q, HYBRID_POOL, primaryTag),
+    searchVec(emb, HYBRID_POOL, primaryTag, index).catch(() => []),
+    searchText(q, HYBRID_POOL, primaryTag, index),
   ]);
   const vecLead = vecTag.filter(c => c.similarity >= PRIMARY_FLOOR);
   if (vecLead.length || kwTag.length) return fuseHybrid(vecLead, kwTag, k);
 
   const [vec, kw] = await Promise.all([
-    searchVec(emb, HYBRID_POOL).catch(() => []),
-    searchText(q, HYBRID_POOL),
+    searchVec(emb, HYBRID_POOL, null, index).catch(() => []),
+    searchText(q, HYBRID_POOL, null, index),
   ]);
   return fuseHybrid(vec.filter(c => c.similarity >= VEC_FLOOR), kw, k);
 }
