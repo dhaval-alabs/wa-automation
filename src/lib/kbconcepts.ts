@@ -169,6 +169,9 @@ export async function conceptMismatches(): Promise<Mismatch[]> {
 export async function documentMismatches(): Promise<Mismatch[]> {
   try {
     const docs = await listDocuments();
+    // Sequential on purpose: ten documents at ~1,800 chunks between them is
+    // already a heavy read, and firing them together makes a slow page into a
+    // burst that competes with the webhooks for the same connection pool.
     const inputs = [];
     for (const d of docs) {
       const chunks = await getChunks(d.id).catch(() => [] as string[]);

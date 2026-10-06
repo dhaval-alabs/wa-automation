@@ -26,11 +26,18 @@ export const GET = scoped(async (req: Request) => {
   try {
     const url = new URL(req.url);
     const area = url.searchParams.get("area");
+
+    // The mismatch scan reads every chunk of every document — 1.4 MB and ten
+    // round trips on this corpus. Browsing an area needs none of it, and
+    // re-running it on each click would make the browser crawl. Asked for
+    // once on the tab's first load, then never again until a reload.
+    const wantMismatches = !area;
+
     const [review, areas, concepts, mismatches] = await Promise.all([
       listReviewItems(),
       conceptAreaSummary(),
       area ? listActiveConcepts(area) : Promise.resolve([]),
-      conceptMismatches().catch(() => []),
+      wantMismatches ? conceptMismatches().catch(() => []) : Promise.resolve([]),
     ]);
     return NextResponse.json({
       review, areas, concepts, mismatches,

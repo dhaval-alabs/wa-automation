@@ -1558,9 +1558,23 @@ export async function getDocument(id: string): Promise<KbDocument | null> {
 }
 
 // A document's chunk bodies in order (used to reconstruct text for re-processing).
+/**
+ * Every chunk of a document, in order.
+ *
+ * Paged, because a truncated answer here is not a short read but DATA LOSS.
+ * PostgREST caps each response at 1,000 rows and says nothing about it, and
+ * knowledge-base-export-website.md holds 1,171 — so a plain select handed back
+ * a prefix that looked complete. reingestDocument rebuilds a document's text
+ * from this and then calls replaceChunks, which deletes every chunk before
+ * inserting; pressing "Reprocess" on that document would have destroyed 171 of
+ * them permanently, the original upload being long gone.
+ */
 export async function getChunks(documentId: string): Promise<string[]> {
-  const { data } = await db().from("kb_chunks").select("content").eq("document_id", documentId).order("chunk_index", { ascending: true });
-  return (data ?? []).map(r => (r as { content: string }).content);
+  const rows = await pageAll<{ content: string }>(
+    () => db().from("kb_chunks").select("content").eq("document_id", documentId).order("chunk_index", { ascending: true }),
+    { cap: 50_000, label: "kb_chunks" },
+  );
+  return rows.map(r => r.content);
 }
 
 export async function deleteDocument(id: string): Promise<void> {

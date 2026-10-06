@@ -25,6 +25,16 @@ function tarEntry(path: string, contents: string): Buffer {
   const body = Buffer.from(contents, "utf8");
   const header = Buffer.alloc(BLOCK);
 
+  // An archive is a file somebody else extracts, so the entry name is refused
+  // here rather than trusted. conceptSlug already flattens separators and the
+  // only paths reaching this today are built from it — but this is the
+  // boundary that produces the artifact, and a traversal entry written now
+  // would be executed on a machine nobody here controls. Checked at the layer
+  // that can still say no.
+  if (path.startsWith("/") || path.split("/").includes("..") || path.includes("\0")) {
+    throw new Error(`unsafe path for tar: ${path}`);
+  }
+
   // ustar splits a long path across name[100] and prefix[155]. Concept paths
   // are "area/slug.md" and nowhere near that, but a silent truncation would
   // produce an archive that extracts to the wrong filename, so it is refused.

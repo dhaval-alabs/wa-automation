@@ -95,3 +95,29 @@ describe("the archive is a real tar", () => {
     expect(got.map(f => f.path)).toEqual(["empty.md", "b.md"]);
   });
 });
+
+describe("the archive cannot write outside where it is extracted", () => {
+  // An export is a file somebody else unpacks, possibly on a machine nobody
+  // here controls. conceptSlug flattens separators so nothing reaching this
+  // today is dangerous — but the writer is the boundary that produces the
+  // artifact, and it is the last layer that can still refuse.
+  it("refuses a parent-directory escape", () => {
+    expect(() => tarGz([{ path: "../../etc/passwd", contents: "x" }])).toThrow(/unsafe path/i);
+  });
+
+  it("refuses an absolute path", () => {
+    expect(() => tarGz([{ path: "/etc/passwd", contents: "x" }])).toThrow(/unsafe path/i);
+  });
+
+  it("refuses a null byte, which truncates the name in some readers", () => {
+    expect(() => tarGz([{ path: "ok.md\u0000../../x", contents: "x" }])).toThrow(/unsafe path/i);
+  });
+
+  it("still accepts an ordinary nested concept path", () => {
+    expect(() => tarGz([{ path: "fees/tuition-and-emi.md", contents: "x" }])).not.toThrow();
+  });
+
+  it("allows a dot inside a name, which is not a traversal", () => {
+    expect(() => tarGz([{ path: "fees/adv.cert.md", contents: "x" }])).not.toThrow();
+  });
+});

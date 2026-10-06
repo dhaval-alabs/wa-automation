@@ -26,6 +26,9 @@ vi.mock("../supabase", () => ({
       if (table === "kb_chunks") {
         const b: Row = {
           select: () => b, eq: () => b, order: () => b,
+          // getChunks pages now (a plain select silently capped at 1,000 and
+          // lost 15% of the largest document), so the fake must page too.
+          range: (from: number, to: number) => Promise.resolve({ data: CHUNKS.slice(from, to + 1), error: null }),
           limit: () => Promise.resolve({ data: CHUNKS, error: null }),
           then: (ok: (x: { data: Row[]; error: null }) => void) => { ok({ data: CHUNKS, error: null }); return Promise.resolve(); },
         };

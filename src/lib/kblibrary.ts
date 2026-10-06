@@ -132,6 +132,28 @@ export function areaChoices(): { slug: string; title: string; description: strin
 // ── Filing ───────────────────────────────────────────────────────────────────
 
 /**
+ * A keyword, matched as a word rather than as a run of letters.
+ *
+ * Plain substring matching filed "We serve free coffee" under Fees because
+ * "fee" sits inside "coffee", and "Our academic standards are high" under Fees
+ * because "emi" sits inside "academic" — both with full confidence, which is
+ * the worst combination: wrong and certain.
+ *
+ * Short words are matched exactly. Four characters and over may carry a
+ * suffix, so "eligib" still catches "eligibility" and "accredit" catches
+ * "accreditation" without needing every inflection listed.
+ */
+const RE_CACHE = new Map<string, RegExp>();
+function keywordRe(kw: string): RegExp {
+  const hit = RE_CACHE.get(kw);
+  if (hit) return hit;
+  const esc = kw.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`\\b${esc}${kw.length >= 4 ? "[a-z]*" : ""}\\b`, "g");
+  RE_CACHE.set(kw, re);
+  return re;
+}
+
+/**
  * Which area a piece of text belongs to, by keyword evidence.
  *
  * Deterministic and offline — no model call, so it runs identically in a test,
@@ -150,7 +172,7 @@ export function classifyByKeywords(text: string): { area: string | null; confide
     for (const kw of a.keywords) {
       // Count occurrences, so a passage about fees beats one that mentions a
       // fee in passing — but damp it, or one repeated word wins outright.
-      const hits = hay.split(kw.toLowerCase()).length - 1;
+      const hits = (hay.match(keywordRe(kw)) ?? []).length;
       if (hits) score += 1 + Math.log2(hits);
     }
     return { slug: a.slug, score };

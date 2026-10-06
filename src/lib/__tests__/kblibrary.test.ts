@@ -267,3 +267,31 @@ describe("which source wins when two disagree", () => {
     expect(r.concept.tags.sort()).toEqual(["brochure", "website"]);
   });
 })
+
+describe("a keyword is a word, not a run of letters", () => {
+  // Found by auditing the classifier against ordinary English. Both of these
+  // filed with FULL confidence, which is the worst combination: wrong and
+  // certain. "fee" sits inside "coffee"; "emi" sits inside "academic".
+  it("does not find a fee inside coffee", () => {
+    expect(classifyByKeywords("We serve free coffee in the lounge.").area).not.toBe("fees");
+  });
+
+  it("does not find EMI inside academic", () => {
+    expect(classifyByKeywords("Our academic standards are high.").area).not.toBe("fees");
+  });
+
+  it("does not find a job inside jobbing or a role inside enrolled", () => {
+    expect(classifyByKeywords("The student enrolled last week.").area).not.toBe("placements");
+  });
+
+  it("still matches the words it is meant to", () => {
+    expect(classifyByKeywords("The course fee is ₹85,000 with EMI available.").area).toBe("fees");
+    expect(classifyByKeywords("Our Noida centre has a classroom at that address.").area).toBe("centres");
+  });
+
+  it("still matches an inflection of a longer stem", () => {
+    // "eligib" has to reach "eligibility" without every form being listed.
+    expect(classifyByKeywords("Eligibility: any graduate may apply for admission to the batch.").area).toBe("admissions");
+    expect(classifyByKeywords("We are accredited and our accreditation is current since 2011.").area).toBe("company");
+  });
+});
