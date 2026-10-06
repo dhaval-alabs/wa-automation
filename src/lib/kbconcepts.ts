@@ -238,8 +238,17 @@ export async function updateConcept(id: string, patch: ConceptPatch): Promise<St
   if (patch.type !== undefined) row.type = patch.type.trim() || current.type;
   if (patch.area !== undefined && patch.area !== current.area) {
     if (!areaBySlug(patch.area)) throw new Error(`"${patch.area}" is not an area in the library.`);
+    const destination = `${patch.area}/${current.path.split("/").pop()}`;
+    // Two live concepts cannot share a path, and the database says so as
+    // "duplicate key value violates unique constraint" — not a sentence
+    // anybody can act on. Checked here so the message names the real problem.
+    const { data: clash } = await db().from("kb_concepts").select("id")
+      .eq("path", destination).eq("status", "active").limit(1);
+    if ((clash ?? []).some(r => (r as { id: string }).id !== id)) {
+      throw new Error(`${areaBySlug(patch.area)?.title ?? patch.area} already has a concept at ${destination}. Rename this one first, or merge the two.`);
+    }
     row.area = patch.area;
-    row.path = `${patch.area}/${current.path.split("/").pop()}`;
+    row.path = destination;
   }
 
   await db().from("kb_concepts").update(row).eq("id", id);
@@ -307,6 +316,8 @@ export interface IngestResult {
   skipped: number;
   /** Contradicted a better-sourced concept and was filed away unpublished. */
   outranked: number;
+  /** Concepts that could not be stored. The rest of the document still went in. */
+  failed: number;
   notes: string[];
 }
 
@@ -321,7 +332,7 @@ export async function ingestToLibrary(
   doc: { id: string; title: string; tag?: string | null },
   text: string,
 ): Promise<IngestResult> {
-  const out: IngestResult = { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, notes: [] };
+  const out: IngestResult = { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, failed: 0, notes: [] };
   try {
     // Decompose with a placeholder area: the real one is decided per concept
     // by the classifier, because one upload routinely covers several subjects
@@ -334,6 +345,14 @@ export async function ingestToLibrary(
       // A header with nothing under it. Storing it adds no answer and fills
       // the review queue with nothing to decide.
       if (c.body.trim().length < SUBSTANTIVE_BODY_CHARS) { out.skipped++; continue; }
+      // Each concept stands alone. There are no transactions across PostgREST,
+      // so the realistic guarantee is not "all or nothing" but "a failure
+      // costs one concept and says so". The whole loop used to sit inside one
+      // try: a failure on concept 400 of 1,171 abandoned the remaining 771 and
+      // returned a count that looked like a completed run. Re-running is safe
+      // — a document restating itself merges — so the right move is to carry
+      // on and report.
+      try {
       const rendered = conceptToText(c).trim();
 
       const { area, confidence } = classifyByKeywords(rendered);
@@ -399,6 +418,10 @@ export async function ingestToLibrary(
 
       if (verdict.action === "publish") out.published++;
       else { out.quarantined++; out.notes.push(`${verdict.concept.path}: ${verdict.reason}`); }
+      } catch (err) {
+        out.failed++;
+        out.notes.push(`${c.path}: ${errorMessage(err)}`);
+      }
     }
   } catch (err) {
     console.error("[kb] library ingest failed:", errorMessage(err));
@@ -446,11 +469,11 @@ const toLibrary = (c: StoredConcept): LibraryConcept => ({
  */
 export async function convertDocumentToLibrary(docId: string): Promise<IngestResult> {
   const doc = await getDocument(docId).catch(() => null);
-  if (!doc) return { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, notes: [`no document ${docId}`] };
+  if (!doc) return { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, failed: 0, notes: [`no document ${docId}`] };
   const chunks = await getChunks(docId).catch(() => [] as string[]);
   const text = reconstructText(chunks);
   if (!text.trim()) {
-    return { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, notes: [`${doc.title}: no recoverable text`] };
+    return { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, failed: 0, notes: [`${doc.title}: no recoverable text`] };
   }
   return ingestToLibrary({ id: doc.id, title: doc.title, tag: doc.tag ?? null }, text);
 }

@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 type Row = Record<string, unknown>;
 const CHUNKS = [{ content: "## Fees\n\nThe programme fee is \u20b985,000 and EMI instalments are available over six months." }];
-const h = vi.hoisted(() => ({ rows: [] as Row[], seq: 0 }));
+const h = vi.hoisted(() => ({ rows: [] as Row[], seq: 0, failInsertOn: -1, inserts: 0 }));
 
 vi.mock("../supabase", () => ({
   db: () => ({
@@ -48,6 +48,7 @@ vi.mock("../supabase", () => ({
         maybeSingle: async () => ({ data: apply()[0] ? { ...apply()[0] } : null, error: null }),
         then: (ok: (x: { data: Row[]; error: null }) => void) => { ok({ data: apply().map(r => ({ ...r })), error: null }); return Promise.resolve(); },
         insert: (v: Row | Row[]) => {
+          if (h.inserts++ === h.failInsertOn) throw new Error("insert failed: connection reset");
           const list = Array.isArray(v) ? v : [v];
           const made = list.map(r => ({ id: `c${h.seq++}`, status: "pending", tags: [], sources: [], extra: {}, ...r }));
           h.rows.push(...made);
@@ -74,7 +75,7 @@ const live = (over: Row = {}): Row => ({
   sources: ["Website export"], status: "active", extra: {}, ...over,
 });
 
-beforeEach(() => { h.rows = []; h.seq = 0; });
+beforeEach(() => { h.rows = []; h.seq = 0; h.failInsertOn = -1; h.inserts = 0; });
 
 describe("filing an upload into the library", () => {
   it("publishes concepts on subjects nothing covers yet", async () => {
@@ -353,5 +354,44 @@ describe("source precedence in the pipeline", () => {
     expect(actives).toHaveLength(1);
     expect(String(actives[0].body)).toContain("87,320");
     expect(h.rows.some(x => x.status === "superseded")).toBe(true);
+  });
+});
+
+describe("one bad concept must not abandon the rest of the document", () => {
+  it("keeps going when a single concept fails to store", async () => {
+    // The whole loop sat inside one try, so a failure on concept 400 of 1,171
+    // abandoned the remaining 771 and reported a count that looked like a
+    // completed run. A document half-filed with no sign of it is worse than
+    // one that failed outright.
+    const { ingestToLibrary } = await import("../kbconcepts");
+    h.failInsertOn = 1;                       // the second insert throws
+    const r = await ingestToLibrary(
+      { id: "dX", title: "Brochure" },
+      ["## Fees", "", "The programme fee is ₹85,000 and EMI instalments are available.", "",
+       "## Our Noida centre", "", "Classroom batches run at the Noida centre in Sector 2 daily.", "",
+       "## Refund policy", "", "A 50% fee refund applies if you are not placed within six months."].join("\n"),
+    );
+    expect(r.failed).toBe(1);
+    expect(r.published).toBe(2);               // the other two still landed
+    expect(r.notes.join(" ")).toMatch(/insert/i);
+  });
+});
+
+describe("moving a concept onto an occupied address", () => {
+  it("explains the clash instead of surfacing a database error", async () => {
+    // Two live concepts cannot share a path — the partial unique index says
+    // so — and "duplicate key value violates unique constraint" is not a
+    // sentence anybody can act on.
+    h.rows.push(live({ id: "m1", path: "fees/tuition.md", area: "fees" }));
+    h.rows.push(live({ id: "m2", path: "centres/tuition.md", area: "centres" }));
+    const { updateConcept } = await import("../kbconcepts");
+    await expect(updateConcept("m2", { area: "fees" })).rejects.toThrow(/already/i);
+  });
+
+  it("allows the move when nothing is in the way", async () => {
+    h.rows.push(live({ id: "m3", path: "centres/batch-dates.md", area: "centres" }));
+    const { updateConcept } = await import("../kbconcepts");
+    const out = await updateConcept("m3", { area: "admissions" });
+    expect(out?.path).toBe("admissions/batch-dates.md");
   });
 });

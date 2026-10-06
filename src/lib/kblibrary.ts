@@ -1,3 +1,4 @@
+import { parseTables, tableFacts } from "./okffacts";
 // The OKF library: the fixed spine of subject areas, and the rules deciding
 // where an uploaded concept is filed and whether it may go live.
 //
@@ -210,13 +211,19 @@ export function comparableFacts(text: string): Facts {
   // "₹6 lakh" / "6 LPA" — scale words first, so the plain-number pass below
   // does not record a bare "6".
   const scaled = new Set<string>();
-  for (const m of t.matchAll(/(?:₹|rs\.?\s*)?\s*(\d{1,3}(?:\.\d+)?)\s*(lakh|lac|lpa)\b/gi)) {
+  for (const m of t.matchAll(/(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:\.\d+)?)\s*(lakh|lac|lpa)\b/gi)) {
     money.push(String(Math.round(parseFloat(m[1]) * 100000)));
     scaled.add(m[0]);
   }
   let rest = t;
   for (const s of scaled) rest = rest.split(s).join(" ");
-  for (const m of rest.matchAll(/(?:₹|rs\.?\s*)\s*([\d,]{3,})/gi)) {
+  // INR belongs here. Every fee table in this knowledge base writes
+  // "INR 41,300/-", and a parser that only knew the rupee sign and "Rs."
+  // found no money in any of them — so two tables quoting different fees
+  // compared as equal and a genuine contradiction merged silently. The same
+  // oversight cannot recur in okffacts.parseMoney, which has always read all
+  // three; the duplication is the hazard, and these two must agree.
+  for (const m of rest.matchAll(/(?:₹|rs\.?|inr)\s*([\d,]{3,})/gi)) {
     money.push(m[1].replace(/,/g, ""));
   }
   const percents = [...t.matchAll(/(\d{1,3})\s*%/g)].map(m => m[1]);
@@ -295,6 +302,115 @@ export interface Reconciliation {
 }
 
 /**
+ * The published concept an upload is actually about, or null.
+ *
+ * Path equality alone matched 8 times across 1,515 real concepts, because a
+ * path comes from a heading and two documents rarely choose the same one.
+ * "Fees" and "Course Investment" are one subject and never met, so the
+ * restatement problem went undetected and the conflict check had almost
+ * nothing to check.
+ *
+ * Three rules, cheapest first, all deterministic and offline:
+ *
+ *   1. the same path, which is still the common case
+ *   2. the same priced programme in the same column — two tables quoting
+ *      Analytics Edge's classroom fee are about the same thing however their
+ *      headings are worded
+ *   3. a near-identical title within one area
+ *
+ * Area-scoped throughout. "Noida centre" under courses and under centres are
+ * different subjects, and matching them would merge a course description into
+ * an address.
+ */
+/**
+ * Near-identity, not similarity.
+ *
+ * At 0.6 this matched "Advanced Certification in Data Analytics & AI" to
+ * "Advanced Certification in Data Science & GenAI" — two different courses —
+ * because they share "advanced", "certification" and "data". Merging those
+ * would have put one course's fees and syllabus under the other's name, which
+ * is worse than never matching at all.
+ */
+const TITLE_MATCH = 0.85;
+
+/**
+ * Words carrying no distinguishing signal in this domain.
+ *
+ * Every programme title here contains most of them, so leaving them in means
+ * comparing boilerplate and calling it agreement.
+ */
+const EMPTY_WORDS = new Set([
+  "the", "our", "and", "for", "with", "what", "how", "all", "you", "your",
+  "course", "courses", "program", "programme", "programs", "certification",
+  "certificate", "advanced", "adv", "cert", "data", "analytixlabs", "part",
+]);
+
+const titleTokens = (s: string): Set<string> =>
+  new Set(String(s ?? "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/)
+    .filter(w => w.length > 2 && !EMPTY_WORDS.has(w)));
+
+/** A mechanical split of a heading-less document, not a subject anyone chose. */
+const isSplitPart = (title: string): boolean => /\(part \d+ of \d+\)/i.test(String(title ?? ""));
+
+const overlap = (a: Set<string>, b: Set<string>): number => {
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const w of a) if (b.has(w)) shared++;
+  return shared / Math.max(a.size, b.size);
+};
+
+/** Priced programme + column, as a comparable key. */
+function pricedKeys(body: string, title: string): Set<string> {
+  const out = new Set<string>();
+  for (const t of parseTables(body)) {
+    for (const f of tableFacts(t, { subject: title })) {
+      for (const col of Object.keys(f.prices)) {
+        out.add(`${f.subject.toLowerCase().replace(/[^a-z0-9]+/g, "-")}|${col}`);
+      }
+    }
+  }
+  return out;
+}
+
+const areaOf = (path: string): string => path.includes("/") ? path.split("/")[0] : "";
+
+export function relatedConcept(incoming: LibraryConcept, existing: LibraryConcept[]): LibraryConcept | null {
+  const live = existing.filter(c => c.status === "active");
+
+  const samePath = live.find(c => c.path === incoming.path);
+  if (samePath) return samePath;
+
+  const area = areaOf(incoming.path);
+  const inArea = live.filter(c => areaOf(c.path) === area);
+  if (!inArea.length) return null;
+
+  const mine = pricedKeys(incoming.body, incoming.title);
+  if (mine.size) {
+    const priced = inArea.find(c => {
+      const theirs = pricedKeys(c.body, c.title);
+      for (const k of mine) if (theirs.has(k)) return true;
+      return false;
+    });
+    if (priced) return priced;
+  }
+
+  // Mechanical splits are numbered pieces of one document, deliberately
+  // distinct, and they share every word of their title. Matching them to each
+  // other would fold a whole document back into its first fragment.
+  if (isSplitPart(incoming.title)) return null;
+
+  const myTitle = titleTokens(incoming.title);
+  if (!myTitle.size) return null;          // nothing distinguishing left to compare
+  let best: { c: LibraryConcept; score: number } | null = null;
+  for (const c of inArea) {
+    if (isSplitPart(c.title)) continue;
+    const score = overlap(myTitle, titleTokens(c.title));
+    if (score >= TITLE_MATCH && score > (best?.score ?? 0)) best = { c, score };
+  }
+  return best?.c ?? null;
+}
+
+/**
  * What an upload is allowed to do to the knowledge already in the library.
  *
  * The rule that matters:
@@ -326,7 +442,8 @@ export function reconcile(
     };
   }
 
-  const match = existing.find(c => c.path === incoming.path && c.status === "active");
+  // Subject, not filename — see relatedConcept.
+  const match = relatedConcept(incoming, existing);
   if (!match) {
     return {
       action: "publish",

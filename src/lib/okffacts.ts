@@ -109,8 +109,26 @@ export interface SubjectPrices {
  * version already produces, and it is exactly what lets a fee be quoted
  * against the wrong course.
  */
-export function tableFacts(table: MdTable): SubjectPrices[] {
+export function tableFacts(table: MdTable, opts: { subject?: string } = {}): SubjectPrices[] {
   if (!table) return [];
+
+  // A table whose first column names a delivery MODE rather than a course —
+  // the brochure's shape. The course is in the heading above it, which the
+  // caller knows and the table does not, so each row becomes a column of that
+  // one subject. Without a subject the rows are prices belonging to an unknown
+  // course, and no fact at all beats a fact attached to the wrong thing.
+  const namesSubject = /program|course|certification/i.test(table.headers[0] ?? "");
+  if (!namesSubject) {
+    const subject = (opts.subject ?? "").trim();
+    if (!subject) return [];
+    const prices: Record<string, number> = {};
+    for (const row of table.rows) {
+      const n = parseMoney(row[1] ?? "");
+      if (n !== null) prices[slug(row[0])] = n;
+    }
+    return Object.keys(prices).length ? [{ subject, prices }] : [];
+  }
+
   const out: SubjectPrices[] = [];
   for (const row of table.rows) {
     const prices: Record<string, number> = {};
@@ -131,11 +149,13 @@ export function tableFacts(table: MdTable): SubjectPrices[] {
  * on and a reviewer can check at a glance; anything vaguer would be a second
  * copy of the body with none of its nuance.
  */
-export function factsFor(body: string): Record<string, string> {
+export function factsFor(body: string, opts: { subject?: string } = {}): Record<string, string> {
   const text = String(body ?? "");
   const facts: Record<string, string> = {};
 
-  const priced = parseTables(text).flatMap(tableFacts);
+  // The subject is the concept's own title, which is where the course name
+  // lives for a table that only names delivery modes.
+  const priced = parseTables(text).flatMap(t => tableFacts(t, opts));
   const all = priced.flatMap(p => Object.values(p.prices));
 
   // A price stated in a sentence counts too — not every fee lives in a table.

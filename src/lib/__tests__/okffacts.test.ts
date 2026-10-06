@@ -116,10 +116,14 @@ describe("lifting prices out of a fee table", () => {
     expect(fs.prices["blended-elearning"]).toBe(70800);
   });
 
-  it("handles the two-column shape as well as the wide one", () => {
+  it("will not price a two-column table with no subject to attach it to", () => {
+    // This used to treat the delivery MODE as the subject, which is how three
+    // different courses' tables all came to claim "Blended eLearning" and
+    // disagree with one another in the mismatch report. The caller supplies
+    // the course now, or there is no fact.
     const narrow = "| Mode | Fee (incl. taxes) |\n|---|---|\n| Classroom Sessions | INR 41,300/- |";
-    const f = tableFacts(parseTables(narrow)[0]);
-    expect(f[0].prices["fee-incl-taxes"]).toBe(41300);
+    expect(tableFacts(parseTables(narrow)[0])).toEqual([]);
+    expect(tableFacts(parseTables(narrow)[0], { subject: "Analytics Edge" })[0].prices["classroom-sessions"]).toBe(41300);
   });
 
   it("ignores a table with no money in it", () => {
@@ -166,5 +170,41 @@ describe("the front matter a concept ends up carrying", () => {
   it("does not record a placement figure from an unrelated percentage", () => {
     // "20% discount" is not a placement rate.
     expect(factsFor("Get a 20% discount this month.").placement_pct).toBeUndefined();
+  });
+});
+
+describe("a table whose rows are modes, not programmes", () => {
+  // The brochure states fees as "| Mode | Fee |", so the row names a delivery
+  // mode and nothing in the table says which course it is for. The course is
+  // in the heading above it. Without that, the brochure's prices were never
+  // cross-checked against anything — and the brochure is the source most
+  // likely to go stale.
+  const narrow = [
+    "| Mode | Fee (incl. taxes) |",
+    "|---|---|",
+    "| Classroom Sessions | INR 41,300/- |",
+    "| Blended eLearning | INR 33,040/- |",
+  ].join("\n");
+
+  it("uses the heading as the subject when the table has none", () => {
+    const f = tableFacts(parseTables(narrow)[0], { subject: "Analytics Edge" });
+    expect(f).toHaveLength(1);
+    expect(f[0].subject).toBe("Analytics Edge");
+  });
+
+  it("turns each row into a column of that one subject", () => {
+    const f = tableFacts(parseTables(narrow)[0], { subject: "Analytics Edge" });
+    expect(f[0].prices).toEqual({ "classroom-sessions": 41300, "blended-elearning": 33040 });
+  });
+
+  it("ignores the offered subject when the table names programmes itself", () => {
+    const wide = "| Program | Classroom |\n|---|---|\n| **Full Stack AI** | INR 70,800/- |";
+    const f = tableFacts(parseTables(wide)[0], { subject: "Something else" });
+    expect(f[0].subject).toBe("Full Stack AI");
+  });
+
+  it("still yields nothing without a subject to attach the rows to", () => {
+    // Better no fact than a price belonging to an unknown course.
+    expect(tableFacts(parseTables(narrow)[0])).toEqual([]);
   });
 });

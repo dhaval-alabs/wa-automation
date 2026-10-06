@@ -27,6 +27,8 @@ export interface MismatchInput {
   source: string;
   tags: string[];
   body: string;
+  /** The concept's title: the subject for a table that names only modes. */
+  title?: string;
 }
 
 export interface Claim {
@@ -90,13 +92,12 @@ function claimsFrom(inputs: MismatchInput[]): Map<string, Claim[]> {
 
   for (const c of inputs) {
     for (const t of parseTables(c.body)) {
-      // Only a table whose FIRST column names what is being priced. In the
-      // two-column shape the row label is a delivery mode ("Blended
-      // eLearning"), so three different courses' prices collide under one
-      // name and read as a contradiction. Without knowing which course the
-      // table belongs to there is nothing comparable, so it is skipped.
-      if (!/program|course|certification/i.test(t.headers[0] ?? "")) continue;
-      for (const f of tableFacts(t)) {
+      // A table that names programmes prices itself. One that names delivery
+      // modes needs the course from outside, and the concept's own title is
+      // where it lives — that is how the brochure's fees get cross-checked at
+      // all. tableFacts yields nothing when neither is available, so a price
+      // is never attached to a course nobody identified.
+      for (const f of tableFacts(t, { subject: c.title ?? "" })) {
         for (const [col, amount] of Object.entries(f.prices)) {
           add(subjectKey(f.subject), `price:${col}`, String(amount), c);
         }

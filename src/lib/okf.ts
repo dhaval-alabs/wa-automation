@@ -405,7 +405,7 @@ export function decompose(
           // these are unverifiable; as fields an answer either agrees with
           // them or does not, which is what makes a wrong figure detectable
           // rather than merely unlikely.
-          ...factsFor(body),
+          ...factsFor(body, { subject: partName }),
           ...(parseTables(body).length ? { tables: String(parseTables(body).length) } : {}),
         },
         body,

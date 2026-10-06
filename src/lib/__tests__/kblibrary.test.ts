@@ -8,9 +8,10 @@
 import { describe, it, expect } from "vitest";
 import {
   KB_AREAS, areaBySlug, areaChoices,
-  classifyByKeywords, reconcile, comparableFacts, factsDisagree, sourceRank,
+  classifyByKeywords, reconcile, comparableFacts, factsDisagree, sourceRank, relatedConcept,
   type LibraryConcept,
 } from "@/lib/kblibrary";
+import { parseMoney } from "@/lib/okffacts";
 
 const concept = (over: Partial<LibraryConcept> = {}): LibraryConcept => ({
   path: "faq/x.md", type: "faq", title: "X", body: "Body.", tags: [], status: "active",
@@ -293,5 +294,125 @@ describe("a keyword is a word, not a run of letters", () => {
     // "eligib" has to reach "eligibility" without every form being listed.
     expect(classifyByKeywords("Eligibility: any graduate may apply for admission to the batch.").area).toBe("admissions");
     expect(classifyByKeywords("We are accredited and our accreditation is current since 2011.").area).toBe("company");
+  });
+});
+
+describe("finding the concept an upload is really about", () => {
+  // reconcile() only ever compared two concepts that landed on the SAME path,
+  // and paths come from headings. Over the real corpus that matched 8 times in
+  // 1,515 concepts: "Fees" and "Course Investment" are the same subject and
+  // never met, so the nine-way restatement problem went undetected and the
+  // conflict check had almost nothing to check.
+  const existing = [
+    concept({ path: "fees/course-investment.md", title: "Course Investment", body: "| Program | Classroom |\n|---|---|\n| **Analytics Edge** | INR 41,300/- |" }),
+    concept({ path: "centres/noida.md", title: "Noida centre", body: "Our Noida centre is in Sector 2." }),
+  ];
+
+  it("still matches an identical path", () => {
+    const same = concept({ path: "centres/noida.md", title: "Noida centre", body: "Sector 2, Noida." });
+    expect(relatedConcept(same, existing)?.path).toBe("centres/noida.md");
+  });
+
+  it("matches a different heading that prices the same programme", () => {
+    const fees = concept({ path: "fees/fees.md", title: "Fees", body: "| Program | Classroom |\n|---|---|\n| **Analytics Edge** | INR 41,300/- |" });
+    expect(relatedConcept(fees, existing)?.path).toBe("fees/course-investment.md");
+  });
+
+  it("matches a near-identical title in the same area", () => {
+    const near = concept({ path: "centres/our-noida-centre.md", title: "Our Noida Centre", body: "Sector 2." });
+    expect(relatedConcept(near, existing)?.path).toBe("centres/noida.md");
+  });
+
+  it("does not match across areas on a coincidental title", () => {
+    const other = concept({ path: "courses/noida.md", title: "Noida centre", body: "x" });
+    expect(relatedConcept(other, existing)).toBeNull();
+  });
+
+  it("does not match two concepts that merely share a word", () => {
+    const unrelated = concept({ path: "centres/centre-timings.md", title: "Centre timings", body: "Classes run 10 to 6." });
+    expect(relatedConcept(unrelated, existing)).toBeNull();
+  });
+
+  it("only considers published concepts", () => {
+    const pending = [concept({ ...existing[1], status: "pending" })];
+    expect(relatedConcept(concept({ path: "centres/noida.md", title: "Noida centre", body: "x" }), pending)).toBeNull();
+  });
+
+  it("lets reconcile catch a contradiction under a different heading", () => {
+    // The payoff: the brochure saying 38,000 under "Fees" now meets the
+    // website saying 41,300 under "Course Investment".
+    const cheaper = concept({
+      path: "fees/fees.md", title: "Fees", source: "Brochure",
+      body: "| Program | Classroom |\n|---|---|\n| **Analytics Edge** | INR 38,000/- |",
+    });
+    const live = [concept({ ...existing[0], source: "Brochure", sources: ["Brochure"] })];
+    expect(reconcile(cheaper, live).action).toBe("quarantine");
+  });
+});
+
+describe("the money this knowledge base is actually written in", () => {
+  // Every fee table here says "INR 41,300/-". comparableFacts knew only the
+  // rupee sign and "Rs.", so it found no money in any of them: two tables
+  // quoting different fees compared as equal, and a real contradiction merged
+  // without a word.
+  it("reads INR, which is the form the fee tables use", () => {
+    expect(comparableFacts("| Analytics Edge | INR 41,300/- |").money).toEqual(["41300"]);
+  });
+
+  it("sees a disagreement between two INR figures", () => {
+    expect(factsDisagree("INR 41,300/-", "INR 38,000/-")).toBe(true);
+  });
+
+  it("reads all three notations the same way", () => {
+    for (const t of ["INR 85,000", "₹85,000", "Rs. 85,000"]) {
+      expect(comparableFacts(t).money, t).toEqual(["85000"]);
+    }
+  });
+
+  it("agrees with parseMoney, which is the other parser in the codebase", () => {
+    // Two money parsers exist. They must not drift: the whole bug above was
+    // one of them knowing a notation the other did not.
+    for (const t of ["INR 1,08,560/-", "₹6 lakh", "Rs. 70,800", "10 LPA"]) {
+      expect(Number(comparableFacts(t).money[0]), t).toBe(parseMoney(t));
+    }
+  });
+});
+
+describe("what must never be treated as the same subject", () => {
+  // Measured against the real corpus: at a 0.6 title threshold these matched,
+  // and merging them would have filed one course's fees and syllabus under
+  // the other's name. Worse than never matching.
+  const live = [
+    concept({ path: "courses/advanced-certification-in-data-science-and-genai.md", title: "Advanced Certification in Data Science & GenAI", body: "Syllabus A." }),
+    concept({ path: "courses/knowledge-base-master-pdf-part-1-of-24.md", title: "KNOWLEDGE_BASE_MASTER.pdf (part 1 of 24)", body: "Fragment one." }),
+  ];
+
+  it("keeps two different certifications apart", () => {
+    const other = concept({ path: "courses/advanced-certification-in-data-analytics-and-ai.md", title: "Advanced Certification in Data Analytics & AI", body: "Syllabus B." });
+    expect(relatedConcept(other, live)).toBeNull();
+  });
+
+  it("keeps the Executive certification apart from the Advanced one", () => {
+    const exec = concept({ path: "courses/executive-certification.md", title: "Executive Certification in Data Science with AI Specialization", body: "Syllabus C." });
+    expect(relatedConcept(exec, live)).toBeNull();
+  });
+
+  it("never folds a numbered split back into its first fragment", () => {
+    const part = concept({ path: "courses/knowledge-base-master-pdf-part-2-of-24.md", title: "KNOWLEDGE_BASE_MASTER.pdf (part 2 of 24)", body: "Fragment two." });
+    expect(relatedConcept(part, live)).toBeNull();
+  });
+
+  it("still matches a genuine restatement", () => {
+    const same = concept({ path: "policies/privacy.md", title: "Privacy Policy", body: "x" });
+    const withPolicy = [concept({ path: "policies/privacy-policy.md", title: "Privacy Policy", body: "y" })];
+    expect(relatedConcept(same, withPolicy)?.path).toBe("policies/privacy-policy.md");
+  });
+
+  it("refuses to match on boilerplate alone", () => {
+    // "Course details" against "Course information" is two generic headings,
+    // not one subject.
+    const a = concept({ path: "courses/course-details.md", title: "Course details", body: "x" });
+    const b = [concept({ path: "courses/course-information.md", title: "Course information", body: "y" })];
+    expect(relatedConcept(a, b)).toBeNull();
   });
 });
