@@ -19,7 +19,6 @@ import { join } from "path";
 
 const DIR = join(__dirname, "../../../supabase/migrations");
 const files = readdirSync(DIR).filter(f => f.endsWith(".sql")).sort();
-const sql = files.map(f => readFileSync(join(DIR, f), "utf8")).join("\n");
 
 /** Table names inside a `foreach t in array array[...]` block. */
 function namesInArrays(text: string): string[] {
