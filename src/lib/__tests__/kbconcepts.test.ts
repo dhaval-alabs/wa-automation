@@ -1,0 +1,215 @@
+// The ingest pipeline: an upload becomes concepts in the library, or it waits
+// for a person. Exercised against a small in-memory fake of the exact
+// PostgREST chains kbconcepts.ts calls — no real database.
+//
+// The behaviour these pin is the one the whole design exists for:
+//
+//     an upload can never silently change what the assistant tells a lead
+//
+// so the cases that matter most are the ones where an upload is REFUSED.
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+type Row = Record<string, unknown>;
+const h = vi.hoisted(() => ({ rows: [] as Row[], seq: 0 }));
+
+vi.mock("../supabase", () => ({
+  db: () => ({
+    from(table: string) {
+      if (table !== "kb_concepts") {
+        return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }), insert: async () => ({ error: null }), update: () => ({ eq: async () => ({ error: null }) }) };
+      }
+      const filters: [string, unknown][] = [];
+      const apply = () => h.rows.filter(r => filters.every(([k, v]) => Array.isArray(v) ? (v as unknown[]).includes(r[k]) : r[k] === v));
+      const b: Row = {
+        select: () => b,
+        eq: (k: string, v: unknown) => { filters.push([k, v]); return b; },
+        in: (k: string, v: unknown[]) => { filters.push([k, v]); return b; },
+        order: () => b,
+        limit: () => Promise.resolve({ data: apply().map(r => ({ ...r })), error: null }),
+        maybeSingle: async () => ({ data: apply()[0] ? { ...apply()[0] } : null, error: null }),
+        then: (ok: (x: { data: Row[]; error: null }) => void) => { ok({ data: apply().map(r => ({ ...r })), error: null }); return Promise.resolve(); },
+        insert: (v: Row | Row[]) => {
+          const list = Array.isArray(v) ? v : [v];
+          const made = list.map(r => ({ id: `c${h.seq++}`, status: "pending", tags: [], sources: [], extra: {}, ...r }));
+          h.rows.push(...made);
+          return { select: () => ({ then: (ok: (x: { data: Row[]; error: null }) => void) => { ok({ data: made, error: null }); return Promise.resolve(); } }) };
+        },
+        update: (patch: Row) => {
+          const u: Row = {
+            eq: (k: string, v: unknown) => { filters.push([k, v]); return u; },
+            then: (ok: (x: { error: null }) => void) => { for (const r of apply()) Object.assign(r, patch); ok({ error: null }); return Promise.resolve(); },
+          };
+          return u;
+        },
+      };
+      return b;
+    },
+  }),
+}));
+
+vi.mock("../errors", () => ({ errorMessage: (e: unknown) => String(e) }));
+
+const live = (over: Row = {}): Row => ({
+  id: `live${h.seq++}`, path: "fees/tuition-and-emi.md", area: "fees", type: "policy",
+  title: "Tuition & EMI", body: "The fee is ₹85,000 for 6 months.", tags: ["website"],
+  sources: ["Website export"], status: "active", extra: {}, ...over,
+});
+
+beforeEach(() => { h.rows = []; h.seq = 0; });
+
+describe("filing an upload into the library", () => {
+  it("publishes concepts on subjects nothing covers yet", async () => {
+    const { ingestToLibrary } = await import("../kbconcepts");
+    const r = await ingestToLibrary(
+      { id: "d1", title: "Brochure", tag: "brochure" },
+      "## Tuition and EMI\n\nThe fee is ₹85,000 and EMI is available over 6 months.",
+    );
+    expect(r.published).toBe(1);
+    expect(r.quarantined).toBe(0);
+    expect(h.rows[0].status).toBe("active");
+    expect(h.rows[0].area).toBe("fees");
+  });
+
+  it("files into the fixed spine, never into an area named after the upload", async () => {
+    // The first dry run made nine areas named after source files, one holding
+    // 1,338 of 1,515 concepts. That is the fault this prevents.
+    const { ingestToLibrary } = await import("../kbconcepts");
+    await ingestToLibrary(
+      { id: "d1", title: "Some Random Export.pdf", tag: "random" },
+      "## Our Noida centre\n\nClassroom batches run at the Noida centre address in Sector 2.",
+    );
+    expect(h.rows[0].area).toBe("centres");
+    expect(String(h.rows[0].path)).toMatch(/^centres\//);
+  });
+
+  it("carries the upload's tag through, so channel scoping survives", async () => {
+    const { ingestToLibrary } = await import("../kbconcepts");
+    await ingestToLibrary(
+      { id: "d1", title: "Brochure", tag: "brochure" },
+      "## Fees\n\nThe fee is ₹85,000 with EMI and instalment options.",
+    );
+    expect(h.rows[0].tags).toContain("brochure");
+  });
+
+  it("records which upload each concept came from", async () => {
+    const { ingestToLibrary } = await import("../kbconcepts");
+    await ingestToLibrary({ id: "d1", title: "Brochure" }, "## Fees\n\nThe programme fee is ₹85,000 and EMI instalment options are available.");
+    expect(h.rows[0].sources).toContain("Brochure");
+    expect(h.rows[0].document_id).toBe("d1");
+  });
+});
+
+describe("what an upload may NOT do", () => {
+  it("quarantines a concept that contradicts a live answer", async () => {
+    h.rows.push(live());
+    const { ingestToLibrary } = await import("../kbconcepts");
+    const r = await ingestToLibrary(
+      { id: "d2", title: "Old brochure" },
+      "## Tuition and EMI\n\nThe programme fee is ₹90,000 and runs for 6 months, EMI available.",
+    );
+    expect(r.quarantined).toBe(1);
+    expect(r.published).toBe(0);
+  });
+
+  it("leaves the live answer live and retrievable", async () => {
+    h.rows.push(live());
+    const { ingestToLibrary } = await import("../kbconcepts");
+    await ingestToLibrary({ id: "d2", title: "Old brochure" }, "## Tuition and EMI\n\nThe programme fee is ₹90,000 and EMI instalments are available.");
+    const actives = h.rows.filter(r => r.status === "active");
+    expect(actives).toHaveLength(1);
+    expect(String(actives[0].body)).toContain("85,000");     // unchanged
+  });
+
+  it("writes a review note naming both figures", async () => {
+    h.rows.push(live());
+    const { ingestToLibrary } = await import("../kbconcepts");
+    await ingestToLibrary({ id: "d2", title: "Old brochure" }, "## Tuition and EMI\n\nThe programme fee is ₹90,000 and EMI instalments are available.");
+    const pending = h.rows.find(r => r.status === "pending")!;
+    expect(String(pending.review_note)).toMatch(/85000/);
+    expect(String(pending.review_note)).toMatch(/90000/);
+  });
+
+  it("holds a concept it could not file, rather than dropping it in somewhere", async () => {
+    const { ingestToLibrary } = await import("../kbconcepts");
+    const r = await ingestToLibrary({ id: "d1", title: "Blog" }, "## Lorem\n\nThe quick brown fox jumped over the lazy dog repeatedly.");
+    expect(r.quarantined).toBe(1);
+    expect(h.rows[0].status).toBe("pending");
+    expect(String(h.rows[0].review_note)).toMatch(/area|file/i);
+  });
+
+  it("merges a restatement that agrees instead of queueing noise", async () => {
+    h.rows.push(live());
+    const { ingestToLibrary } = await import("../kbconcepts");
+    const r = await ingestToLibrary(
+      { id: "d2", title: "Brochure", tag: "brochure" },
+      "## Tuition and EMI\n\nFee: Rs 85,000. Duration 6 months. EMI available.",
+    );
+    expect(r.merged).toBe(1);
+    expect(r.quarantined).toBe(0);
+    const actives = h.rows.filter(r => r.status === "active");
+    expect(actives).toHaveLength(1);
+    expect((actives[0].tags as string[]).sort()).toEqual(["brochure", "website"]);
+    expect((actives[0].sources as string[]).sort()).toEqual(["Brochure", "Website export"]);
+  });
+
+  it("drops fragments too thin to answer anything", async () => {
+    // 116 of the real 1,515 concepts are section headers with no body —
+    // "Offers", "Policies", "Important Dates". Storing them adds nothing and
+    // fills the review queue.
+    const { ingestToLibrary } = await import("../kbconcepts");
+    const r = await ingestToLibrary({ id: "d1", title: "Doc" }, "## Offers\n\n## Policies\n\n## Important Dates");
+    expect(r.skipped).toBeGreaterThan(0);
+    expect(h.rows).toHaveLength(0);
+  });
+});
+
+describe("only active concepts are answerable", () => {
+  it("lists active concepts for embedding, never pending or superseded", async () => {
+    h.rows.push(live({ path: "a/one.md" }));
+    h.rows.push(live({ path: "a/two.md", status: "pending" }));
+    h.rows.push(live({ path: "a/three.md", status: "superseded" }));
+    const { listActiveConcepts } = await import("../kbconcepts");
+    const out = await listActiveConcepts();
+    expect(out.map(c => c.path)).toEqual(["a/one.md"]);
+  });
+
+  it("surfaces the review queue oldest first", async () => {
+    h.rows.push(live({ path: "a/p.md", status: "pending", review_note: "conflicts" }));
+    h.rows.push(live({ path: "a/ok.md" }));
+    const { listPendingConcepts } = await import("../kbconcepts");
+    const out = await listPendingConcepts();
+    expect(out).toHaveLength(1);
+    expect(out[0].reviewNote).toBe("conflicts");
+  });
+});
+
+describe("resolving a conflict", () => {
+  it("approving a pending concept retires the one it replaces", async () => {
+    const existing = live();
+    h.rows.push(existing);
+    h.rows.push(live({ id: "pend1", path: "fees/tuition-and-emi.md", body: "The fee is ₹90,000.", status: "pending" }));
+    const { approveConcept } = await import("../kbconcepts");
+    await approveConcept("pend1");
+    expect(h.rows.find(r => r.id === "pend1")!.status).toBe("active");
+    expect(h.rows.find(r => r.id === existing.id)!.status).toBe("superseded");
+  });
+
+  it("never leaves two concepts live at one path", async () => {
+    h.rows.push(live());
+    h.rows.push(live({ id: "pend1", path: "fees/tuition-and-emi.md", body: "₹90,000.", status: "pending" }));
+    const { approveConcept, listActiveConcepts } = await import("../kbconcepts");
+    await approveConcept("pend1");
+    const actives = await listActiveConcepts();
+    expect(actives.filter(c => c.path === "fees/tuition-and-emi.md")).toHaveLength(1);
+  });
+
+  it("rejecting leaves the live answer untouched", async () => {
+    const existing = live();
+    h.rows.push(existing);
+    h.rows.push(live({ id: "pend1", path: "fees/tuition-and-emi.md", body: "₹90,000.", status: "pending" }));
+    const { rejectConcept } = await import("../kbconcepts");
+    await rejectConcept("pend1");
+    expect(h.rows.find(r => r.id === "pend1")!.status).toBe("superseded");
+    expect(h.rows.find(r => r.id === existing.id)!.status).toBe("active");
+  });
+});
