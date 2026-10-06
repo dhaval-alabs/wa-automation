@@ -366,3 +366,32 @@ describe("the bundle report — what a human has to go and fix", () => {
     expect(r.total).toBe(1);
   });
 });
+
+describe("an address has to fit, and has to be readable", () => {
+  // Found by running the decomposer over the real corpus: blog-article
+  // headings produced ninety-character filenames, which overflow tar's
+  // 100-byte name field and make a poor address regardless — the path is what
+  // a person types and an agent follows.
+  const long = "4. What is the difference between cognitive analytics, predictive and prescriptive analytics?";
+
+  it("bounds a very long heading", () => {
+    expect(conceptSlug(long).length).toBeLessThanOrEqual(60);
+  });
+
+  it("cuts at a word boundary, not mid-syllable", () => {
+    expect(conceptSlug(long)).not.toMatch(/-$/);
+    expect(conceptSlug(long).split("-").pop()!.length).toBeGreaterThan(1);
+  });
+
+  it("still starts with the words that identify it", () => {
+    expect(conceptSlug(long)).toMatch(/^4-what-is-the-difference/);
+  });
+
+  it("leaves a normal heading untouched", () => {
+    expect(conceptSlug("What is the refund policy?")).toBe("what-is-the-refund-policy");
+  });
+
+  it("keeps the whole path inside tar's 100-byte name field", () => {
+    expect(`courses/${conceptSlug(long)}.md`.length).toBeLessThanOrEqual(100);
+  });
+});

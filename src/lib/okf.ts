@@ -140,14 +140,28 @@ export function serialiseConcept(c: OkfConcept): string {
  * the same rule leadtokens.ts already uses to match CRM course spellings.
  *
  * Path separators are flattened, so a title can never climb out of the bundle.
+ *
+ * Bounded length. Run over the real corpus, blog-article headings produced
+ * ninety-character filenames ("4-what-is-the-difference-between-cognitive-
+ * analytics-predictive-and-prescriptive-analytics"), which overflow tar's
+ * 100-byte name field — and would be a poor address even if they fitted,
+ * since the path is what a person types and an agent follows. Trimmed at a
+ * word boundary so the result still reads as words rather than a cut-off
+ * syllable.
  */
+const MAX_SLUG = 60;
+
 export function conceptSlug(name: string): string {
   const s = String(name ?? "")
     .toLowerCase()
     .replace(/&/g, " and ")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return s || "untitled";
+  if (!s) return "untitled";
+  if (s.length <= MAX_SLUG) return s;
+  const cut = s.slice(0, MAX_SLUG);
+  const lastDash = cut.lastIndexOf("-");
+  return (lastDash > MAX_SLUG / 2 ? cut.slice(0, lastDash) : cut).replace(/-+$/, "");
 }
 
 /** The links a body points at, excluding anything that leaves the bundle. */
