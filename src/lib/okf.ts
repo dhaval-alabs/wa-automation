@@ -1,3 +1,4 @@
+import { factsFor, parseTables } from "./okffacts";
 // Open Knowledge Format (OKF v0.1 — Google Cloud, 12 June 2026).
 //
 // A bundle is a directory of Markdown files. One file is one concept, the file
@@ -311,7 +312,14 @@ export function buildIndexes(
  */
 const MAX_CONCEPT_CHARS = 8000;
 
-/** Break an over-long section on paragraph boundaries, never mid-sentence. */
+/**
+ * Break an over-long section on paragraph boundaries, never mid-sentence.
+ *
+ * A markdown table has no blank line inside it, so it arrives here as a single
+ * paragraph and survives whole. That is load-bearing rather than lucky: half a
+ * fee table is a column of figures with no programme beside them, which is
+ * exactly how a price gets quoted against the wrong course.
+ */
 function splitOversized(body: string): string[] {
   const paras = body.split(/\n{2,}/).map(p => p.trim()).filter(Boolean);
   const out: string[] = [];
@@ -390,7 +398,16 @@ export function decompose(
         type: opts.type,
         title: partName,
         ...(tags ? { tags } : {}),
-        extra: { source: doc.title, ...(shortcut ? { needs_review: "split without headings" } : {}) },
+        extra: {
+          source: doc.title,
+          ...(shortcut ? { needs_review: "split without headings" } : {}),
+          // Prices, durations and rates lifted into typed fields. In prose
+          // these are unverifiable; as fields an answer either agrees with
+          // them or does not, which is what makes a wrong figure detectable
+          // rather than merely unlikely.
+          ...factsFor(body),
+          ...(parseTables(body).length ? { tables: String(parseTables(body).length) } : {}),
+        },
         body,
       });
     });

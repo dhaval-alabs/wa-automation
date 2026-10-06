@@ -395,3 +395,53 @@ describe("an address has to fit, and has to be readable", () => {
     expect(`courses/${conceptSlug(long)}.md`.length).toBeLessThanOrEqual(100);
   });
 });
+
+describe("tables and the numbers in them", () => {
+  const feeTable = [
+    "## Fees",
+    "",
+    "| Program | Classroom Mode | Blended eLearning |",
+    "|---|---|---|",
+    "| **Adv. Cert. in Data Analytics & AI** | INR 87,320/- | INR 70,800/- |",
+    "| **Analytics Edge** | INR 41,300/- | INR 33,040/- |",
+    "",
+    "Fees run 6 months and include 90% placement support.",
+  ].join("\n");
+
+  it("keeps a table whole inside its concept", () => {
+    // Half a fee table is a column of figures with no programme beside them,
+    // which is precisely how a price gets quoted against the wrong course.
+    const [c] = decompose({ title: "Brochure" }, feeTable, { type: "policy", area: "fees" });
+    expect(c.body).toContain("| **Adv. Cert. in Data Analytics & AI** | INR 87,320/- | INR 70,800/- |");
+    expect(c.body).toContain("| **Analytics Edge** | INR 41,300/- | INR 33,040/- |");
+  });
+
+  it("lifts the prices into front matter where they can be checked", () => {
+    const [c] = decompose({ title: "Brochure" }, feeTable, { type: "policy", area: "fees" });
+    expect(c.extra?.price_min_inr).toBe("33040");
+    expect(c.extra?.price_max_inr).toBe("87320");
+  });
+
+  it("records the duration and placement rate as fields too", () => {
+    const [c] = decompose({ title: "Brochure" }, feeTable, { type: "policy", area: "fees" });
+    expect(c.extra?.duration_months).toBe("6");
+    expect(c.extra?.placement_pct).toBe("90");
+  });
+
+  it("notes that the concept contains a table", () => {
+    const [c] = decompose({ title: "Brochure" }, feeTable, { type: "policy", area: "fees" });
+    expect(c.extra?.tables).toBe("1");
+  });
+
+  it("survives the round trip, front matter and table alike", () => {
+    const [c] = decompose({ title: "Brochure" }, feeTable, { type: "policy", area: "fees" });
+    const { concept: back } = parseConcept(c.path, serialiseConcept(c));
+    expect(back?.extra?.price_max_inr).toBe("87320");
+    expect(back?.body).toContain("| **Analytics Edge** |");
+  });
+
+  it("adds no price fields to a concept that has no prices", () => {
+    const [c] = decompose({ title: "Doc" }, "## About us\n\nWe have taught learners since 2011 and run three centres.", { type: "company", area: "company" });
+    expect(c.extra?.price_min_inr).toBeUndefined();
+  });
+});
