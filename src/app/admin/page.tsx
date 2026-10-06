@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
+import { areaChoices } from "@/lib/kblibrary";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
@@ -1731,6 +1732,9 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       {/* Test the assistant (no WhatsApp send) */}
       <TestAssistantBox />
 
+      {/* How to organise what you upload — the OKF library's shape */}
+      <KbStructureGuide />
+
       {/* Knowledge base */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between">
@@ -3105,6 +3109,77 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
       </aside>
       {showProfile && conv?.phone && <ContactProfile phone={conv.leadPhone || conv.phone} onClose={() => setShowProfile(false)} onChanged={() => { load(); onChanged(); }} goTo={goTo} />}
     </>
+  );
+}
+
+// The shape of the knowledge base, and how to upload into it.
+//
+// Not decoration. Ten documents were uploaded by different people over several
+// months and nine of them restate the same knowledge — fees appear in 9 of 10,
+// eligibility in 9, the centres in 8. When a lead asks what the fee is,
+// retrieval ranks nine competing passages by similarity and returns whichever
+// embeds closest, which is not the same as whichever is correct. Showing the
+// intended structure BEFORE the upload button is the cheapest point at which
+// that can be prevented.
+//
+// Areas come from kblibrary.ts, so this panel and the classifier that files
+// uploads can never drift apart — if the help text said one thing and the
+// backend believed another, uploaders would be actively misled.
+function KbStructureGuide() {
+  const [open, setOpen] = useState(false);
+  const areas = areaChoices();
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <button onClick={() => setOpen(o => !o)} className="w-full flex items-center justify-between text-left group">
+        <div className="min-w-0">
+          <p className="text-xs font-bold text-slate-400 uppercase">Recommended structure</p>
+          <p className="text-sm text-slate-500 mt-0.5">
+            {areas.length} subject areas. Upload against these and the assistant answers from one place per subject instead of nine.
+          </p>
+        </div>
+        <ChevronRight className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+      </button>
+
+      {open && (
+        <div className="space-y-4 pt-1">
+          <div className="grid gap-2 sm:grid-cols-2">
+            {areas.map(a => (
+              <div key={a.slug} className="rounded-lg border border-line bg-slate-50 p-3">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-sm font-bold text-brand-dark">{a.title}</span>
+                  <code className="text-[10px] text-slate-400">{a.slug}/</code>
+                </div>
+                <p className="text-[11px] leading-snug text-slate-500 mt-1">{a.description}</p>
+                <p className="text-[11px] text-slate-400 mt-1.5">
+                  e.g. {a.examples.slice(0, 3).join(" · ")}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-lg border border-line p-3 space-y-2">
+            <p className="text-xs font-bold text-slate-400 uppercase">Uploading for the best answers</p>
+            <ul className="text-[12px] leading-relaxed text-slate-600 space-y-1.5">
+              <li><b className="text-brand-dark">Use headings.</b> Every heading becomes one answerable concept. A document with no headings is split mechanically and flagged for review — four of the current ten are in that state.</li>
+              <li><b className="text-brand-dark">Prefer Markdown or text over PDF.</b> PDF extraction loses heading structure, which is why one 174,000-character upload could not be split at all.</li>
+              <li><b className="text-brand-dark">One subject per heading.</b> Keep a figure and its conditions together — a fee separated from what it covers gets quoted without them.</li>
+              <li><b className="text-brand-dark">Do not re-upload the same knowledge in another format.</b> A second copy does not add anything; it gives the assistant a second answer to choose between.</li>
+              <li><b className="text-brand-dark">Leave out blog and SEO pages.</b> Articles explaining SQL or statistics are not what a sales assistant should answer from, and they currently outnumber the real knowledge.</li>
+              <li><b className="text-brand-dark">Tag by audience, not by source.</b> The tag decides which numbers may use a document. &ldquo;brochure&rdquo; describes where it came from, which the system already records on its own.</li>
+            </ul>
+          </div>
+
+          <div className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <p className="text-[11px] leading-snug text-amber-800">
+              An upload that <b>contradicts</b> a published answer is held for review rather than going live, and the current
+              answer keeps being used until someone decides between them. Uploading can never silently change what the
+              assistant tells a lead.
+            </p>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

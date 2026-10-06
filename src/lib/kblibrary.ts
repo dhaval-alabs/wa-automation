@@ -1,0 +1,315 @@
+// The OKF library: the fixed spine of subject areas, and the rules deciding
+// where an uploaded concept is filed and whether it may go live.
+//
+// ── Why a fixed spine ────────────────────────────────────────────────────────
+//
+// Ten documents were uploaded by different people at different times and nine
+// of them restate the same body of knowledge: fees appear in 9, eligibility in
+// 9, the centres in 8. Decomposing each upload on its own reproduces that mess
+// one level down — the first dry run produced nine areas named after their
+// source files, one holding 1,338 of 1,515 concepts.
+//
+// So uploads may NOT invent areas. The library's shape is declared here, once,
+// and an upload is filed INTO it. That single rule is what stops the structure
+// depending on who happened to upload what.
+//
+// Each area's `description` does double duty: it is the guidance an uploader
+// reads in the portal, and the signal the classifier files against. Keeping
+// them the same text is deliberate — if the help says one thing and the
+// classifier believes another, uploaders are being misled.
+
+export type ConceptStatus = "active" | "pending" | "superseded";
+
+export interface KbArea {
+  /** Directory name, and the first segment of every concept path in it. */
+  slug: string;
+  title: string;
+  /** What belongs here. Shown to uploaders; used to classify. */
+  description: string;
+  /** Concept types that make sense in this area. */
+  types: string[];
+  /** Concrete concept names, so "what goes here" is never abstract. */
+  examples: string[];
+  /** Words that indicate this area. Weighted: a word may appear in several. */
+  keywords: string[];
+}
+
+export const KB_AREAS: KbArea[] = [
+  {
+    slug: "courses",
+    title: "Courses & curriculum",
+    description: "What each programme teaches: syllabus, modules, tools covered, duration, format (online, classroom, hybrid) and who it is for. One concept per programme.",
+    types: ["course"],
+    examples: ["Data Analytics", "Data Science & AI", "Full Stack AI", "GenAI"],
+    keywords: ["course", "programme", "program", "curriculum", "syllabus", "module", "certification", "training", "learn", "topics", "tools", "python", "sql", "power bi", "tableau", "machine learning"],
+  },
+  {
+    slug: "fees",
+    title: "Fees & payment",
+    description: "What a programme costs and how it can be paid: fees, instalments, EMI, scholarships, discounts and the refund policy. Keep the figure and its conditions together.",
+    types: ["policy", "fees"],
+    examples: ["Tuition & EMI", "Refund policy", "Scholarships"],
+    keywords: ["fee", "fees", "cost", "price", "pricing", "emi", "instalment", "installment", "payment", "scholarship", "discount", "refund", "inr", "rupees", "₹"],
+  },
+  {
+    slug: "centres",
+    title: "Centres & locations",
+    description: "The physical centres and how to reach them: addresses, cities served, classroom availability and visiting arrangements. One concept per centre.",
+    types: ["centre"],
+    examples: ["Noida centre", "Gurgaon centre", "Bangalore centre", "Online delivery"],
+    keywords: ["centre", "center", "campus", "classroom", "address", "location", "noida", "gurgaon", "gurugram", "bangalore", "bengaluru", "delhi", "ncr", "visit", "walk in", "metro", "directory", "directories", "branch", "office address", "sector"],
+  },
+  {
+    slug: "admissions",
+    title: "Admissions & batches",
+    description: "Getting in and getting started: eligibility, prerequisites, the application process, batch dates, schedules and class timings.",
+    types: ["policy", "faq"],
+    examples: ["Eligibility criteria", "Batch dates", "How to apply"],
+    keywords: ["eligibility", "eligible", "admission", "admissions", "admission process", "apply", "application", "enrol", "enroll", "enrollment", "enrolment", "prerequisite", "required document", "documents required", "joining", "batch", "schedule", "timing", "weekend", "weekday", "start date", "intake", "qualification", "graduate"],
+  },
+  {
+    slug: "placements",
+    title: "Placements & careers",
+    description: "Career outcomes and the support behind them: placement rates, salary ranges, job roles graduates move into, hiring partners and interview preparation.",
+    types: ["policy", "faq"],
+    examples: ["Placement outcomes", "Placement support", "Roles & salaries"],
+    keywords: ["placement", "placed", "job", "career", "hiring", "recruiter", "salary", "ctc", "lpa", "package", "interview", "resume", "company", "role", "hike"],
+  },
+  {
+    slug: "company",
+    title: "About AnalytixLabs",
+    description: "Who we are: history, accreditations and affiliations, faculty and trainers, awards, and the claims made about the organisation itself.",
+    types: ["company"],
+    examples: ["About us", "Accreditations", "Faculty"],
+    keywords: ["analytixlabs", "about us", "founded", "since", "accreditation", "accredited", "affiliat", "faculty", "trainer", "mentor", "award", "recognition", "alumni", "learners trained"],
+  },
+  {
+    slug: "masterclass",
+    title: "Masterclasses & events",
+    description: "Free sessions, webinars, demo classes and workshops: what they cover, when they run and how to register.",
+    types: ["event"],
+    examples: ["Masterclass schedule", "How to register"],
+    keywords: ["masterclass", "master class", "webinar", "workshop", "demo class", "free session", "register", "registration", "live session"],
+  },
+  {
+    slug: "support",
+    title: "Student support",
+    description: "Help while studying: how doubts are resolved, mentor and trainer access, office hours, escalation routes, and who to contact when something goes wrong.",
+    types: ["policy", "faq"],
+    examples: ["Doubt resolution", "Office hours", "Escalation process"],
+    keywords: ["support", "doubt", "query resolution", "mentor", "office hours", "escalation", "escalate", "helpdesk", "contact", "assistance", "grievance", "complaint", "ticket", "response time"],
+  },
+  {
+    slug: "faq",
+    title: "Frequently asked questions",
+    description: "Direct answers to questions leads actually ask, where the answer does not belong to one of the areas above. One concept per question, titled as the question.",
+    types: ["faq"],
+    examples: ["Is the certificate recognised?", "Can I switch batches?"],
+    keywords: ["faq", "question", "frequently asked", "what is", "how do i", "can i", "do you"],
+  },
+  {
+    slug: "policies",
+    title: "Policies & terms",
+    description: "The rules of engagement: terms and conditions, privacy, cancellation, deferral and code of conduct. Not fees — those live under Fees & payment.",
+    types: ["policy"],
+    examples: ["Terms & conditions", "Privacy policy", "Deferral policy"],
+    keywords: ["policy", "terms", "conditions", "privacy", "cancellation", "deferral", "postpone", "code of conduct", "agreement", "liability"],
+  },
+];
+
+const BY_SLUG = new Map(KB_AREAS.map(a => [a.slug, a]));
+
+/** An area by slug. Case is not a new area; an unknown slug is not an area. */
+export function areaBySlug(slug: string): KbArea | null {
+  return BY_SLUG.get(String(slug ?? "").trim().toLowerCase()) ?? null;
+}
+
+/** The areas, for a portal picker, in declaration order. */
+export function areaChoices(): { slug: string; title: string; description: string; examples: string[] }[] {
+  return KB_AREAS.map(({ slug, title, description, examples }) => ({ slug, title, description, examples }));
+}
+
+// ── Filing ───────────────────────────────────────────────────────────────────
+
+/**
+ * Which area a piece of text belongs to, by keyword evidence.
+ *
+ * Deterministic and offline — no model call, so it runs identically in a test,
+ * in a migration script and in the request path. In production this is the
+ * first pass; a concept it cannot place is reviewed, and embedding centroids
+ * can be layered on later for the ones keywords miss.
+ *
+ * It returns NULL rather than a best guess when the evidence is absent or
+ * split. A misfiled concept is worse than an unfiled one: it is findable only
+ * by accident, and nobody knows it is in the wrong place.
+ */
+export function classifyByKeywords(text: string): { area: string | null; confidence: number } {
+  const hay = ` ${String(text ?? "").toLowerCase().replace(/\s+/g, " ")} `;
+  const scores = KB_AREAS.map(a => {
+    let score = 0;
+    for (const kw of a.keywords) {
+      // Count occurrences, so a passage about fees beats one that mentions a
+      // fee in passing — but damp it, or one repeated word wins outright.
+      const hits = hay.split(kw.toLowerCase()).length - 1;
+      if (hits) score += 1 + Math.log2(hits);
+    }
+    return { slug: a.slug, score };
+  }).sort((x, y) => y.score - x.score);
+
+  const [best, second] = scores;
+  if (!best || best.score === 0) return { area: null, confidence: 0 };
+  // A tie is not a coin toss worth taking silently.
+  if (second && second.score === best.score) return { area: null, confidence: 0 };
+  const margin = (best.score - (second?.score ?? 0)) / best.score;
+  return { area: best.slug, confidence: Number(margin.toFixed(3)) };
+}
+
+// ── Facts ────────────────────────────────────────────────────────────────────
+
+export interface Facts {
+  /** Money in rupees, normalised: "₹6 lakh" and "600000" are the same fact. */
+  money: string[];
+  percents: string[];
+  months: string[];
+}
+
+const uniqSorted = (xs: string[]): string[] => [...new Set(xs)].sort();
+
+/**
+ * The figures a lead would act on, pulled out of prose.
+ *
+ * Only numbers are compared, never wording. Two documents describing the same
+ * fee in different sentences must not read as a disagreement, or the review
+ * queue fills with prose edits and nobody reads it.
+ */
+export function comparableFacts(text: string): Facts {
+  const t = String(text ?? "");
+  const money: string[] = [];
+  // "₹6 lakh" / "6 LPA" — scale words first, so the plain-number pass below
+  // does not record a bare "6".
+  const scaled = new Set<string>();
+  for (const m of t.matchAll(/(?:₹|rs\.?\s*)?\s*(\d{1,3}(?:\.\d+)?)\s*(lakh|lac|lpa)\b/gi)) {
+    money.push(String(Math.round(parseFloat(m[1]) * 100000)));
+    scaled.add(m[0]);
+  }
+  let rest = t;
+  for (const s of scaled) rest = rest.split(s).join(" ");
+  for (const m of rest.matchAll(/(?:₹|rs\.?\s*)\s*([\d,]{3,})/gi)) {
+    money.push(m[1].replace(/,/g, ""));
+  }
+  const percents = [...t.matchAll(/(\d{1,3})\s*%/g)].map(m => m[1]);
+  const months = [...t.matchAll(/(\d{1,2})\s*months?\b/gi)].map(m => m[1]);
+  return { money: uniqSorted(money), percents: uniqSorted(percents), months: uniqSorted(months) };
+}
+
+/**
+ * Do two statements of the same subject contradict each other?
+ *
+ * Disagreement means both sides state a value for the same KIND of fact and
+ * the values differ. One side saying less is not a contradiction — a short
+ * summary that omits the duration has not denied it — and treating silence as
+ * conflict is the fastest way to make the queue useless.
+ */
+export function factsDisagree(a: string, b: string): boolean {
+  const fa = comparableFacts(a), fb = comparableFacts(b);
+  for (const k of ["money", "percents", "months"] as const) {
+    if (!fa[k].length || !fb[k].length) continue;        // silence is not denial
+    if (fa[k].join(",") !== fb[k].join(",")) return true;
+  }
+  return false;
+}
+
+// ── Reconciliation ───────────────────────────────────────────────────────────
+
+export interface LibraryConcept {
+  path: string;
+  type: string;
+  title: string;
+  body: string;
+  tags: string[];
+  status: ConceptStatus;
+  /** The upload this came from. */
+  source: string;
+  /** Every upload that has contributed, once merged. */
+  sources?: string[];
+}
+
+export interface Reconciliation {
+  action: "publish" | "merge" | "quarantine";
+  concept: LibraryConcept & { sources: string[] };
+  /** Concepts this one replaces. Empty on a conflict — nothing is retired. */
+  supersede: string[];
+  reason: string;
+}
+
+/**
+ * What an upload is allowed to do to the knowledge already in the library.
+ *
+ * The rule that matters:
+ *
+ *     An upload can never silently change what the bot tells a lead.
+ *
+ * Today a file dropped into the portal is retrievable minutes later with no
+ * review. Here, an upload that contradicts a live answer lands `pending` and
+ * the live answer stays live until a person chooses between them. Only
+ * `active` concepts are embedded, so retrieval is never choosing between two
+ * versions of the truth.
+ */
+export function reconcile(
+  incoming: LibraryConcept,
+  existing: LibraryConcept[],
+  opts: { area?: string | null } = {},
+): Reconciliation {
+  const sources = (xs: LibraryConcept[]): string[] =>
+    [...new Set(xs.flatMap(c => c.sources ?? (c.source ? [c.source] : [])))];
+
+  // Unplaceable: no area, so there is no shelf to put it on. Reviewed, never
+  // dropped into whichever area scored least badly.
+  if (opts.area === null || (!incoming.path && opts.area !== undefined)) {
+    return {
+      action: "quarantine",
+      concept: { ...incoming, status: "pending", sources: sources([incoming]) },
+      supersede: [],
+      reason: "could not be filed to an area — needs a person to place it",
+    };
+  }
+
+  const match = existing.find(c => c.path === incoming.path && c.status === "active");
+  if (!match) {
+    return {
+      action: "publish",
+      concept: { ...incoming, status: "active", sources: sources([incoming]) },
+      supersede: [],
+      reason: "no existing concept on this subject",
+    };
+  }
+
+  if (factsDisagree(match.body, incoming.body)) {
+    const a = comparableFacts(match.body), b = comparableFacts(incoming.body);
+    const diff = (["money", "percents", "months"] as const)
+      .filter(k => a[k].length && b[k].length && a[k].join(",") !== b[k].join(","))
+      .map(k => `${k}: live [${a[k].join(", ")}] vs upload [${b[k].join(", ")}]`)
+      .join("; ");
+    return {
+      action: "quarantine",
+      concept: { ...incoming, status: "pending", sources: sources([incoming]) },
+      supersede: [],                                   // the live answer stays live
+      reason: `conflicts with the published concept — ${diff}`,
+    };
+  }
+
+  // Agrees. One canonical concept, carrying every tag and every source, so no
+  // channel loses access and the provenance of a merged fact is still visible.
+  return {
+    action: "merge",
+    concept: {
+      ...match,
+      body: match.body.length >= incoming.body.length ? match.body : incoming.body,
+      tags: [...new Set([...match.tags, ...incoming.tags])],
+      status: "active",
+      sources: sources([match, incoming]),
+    },
+    supersede: [],
+    reason: "restates the published concept; merged",
+  };
+}
