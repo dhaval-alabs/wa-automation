@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { replaceChunks, setDocStatus, setDocSync, listSyncableUrlDocs, matchChunks, matchChunksByTag, matchChunksText, matchChunksTextByTag, getDocument, getChunks, type KbSourceType, type KbDocument } from "./store";
+import { replaceChunks, setDocStatus, setDocSync, listSyncableUrlDocs, matchChunks, matchChunksByTag, matchChunksText, matchChunksTextByTag, getDocument, getChunks, type KbSourceType, type KbDocument , matchConceptChunks, matchConceptChunksText } from "./store";
 import { errorMessage } from "./errors";
 import { safeFetch } from "./ssrf";
 import { resolveModel } from "./model-allowlist";
@@ -344,9 +344,39 @@ export async function reingestDocument(doc: KbDocument): Promise<"updated" | "fa
 export const RELEVANCE_FLOOR = 0.45;
 
 const COVERAGE_FLOOR = RELEVANCE_FLOOR;
+/**
+ * Is the OKF library serving answers yet?
+ *
+ * An env flag rather than a migration or a column, so turning it on and
+ * turning it back off are the same single action with no re-embed in between.
+ * Concept vectors and document vectors both live in kb_chunks (0105) and are
+ * searched by different functions (0106), so neither switch disturbs the
+ * other's index — the one that is off simply goes unread.
+ *
+ * Strictly "true". A half-set value must read as OFF, because the failure
+ * direction matters: falling back to the index that has been serving answers
+ * for months is safe, and silently serving from a library nobody has reviewed
+ * is not.
+ */
+export const libraryLive = (): boolean => (process.env.KB_LIBRARY_LIVE ?? "").trim() === "true";
+
+/** Vector search against whichever index is live. */
+const searchVec = (emb: number[], k: number, tag?: string | null) =>
+  libraryLive()
+    ? matchConceptChunks(emb, k, tag ?? null)
+    : (tag ? matchChunksByTag(emb, k, tag) : matchChunks(emb, k));
+
+/** Keyword search against whichever index is live. */
+const searchText = (q: string, k: number, tag?: string | null) =>
+  libraryLive()
+    ? matchConceptChunksText(q, k, tag ?? null)
+    : (tag ? matchChunksTextByTag(q, k, tag) : matchChunksText(q, k));
+
 export async function kbCoverage(query: string, embedding?: number[] | null): Promise<{ covered: boolean; top: number; embedding: number[] }> {
   const emb = embedding ?? await embedQuery(query);
-  const top = (await matchChunks(emb, 1))[0]?.similarity ?? 0;
+  // Probing documents while answers come from concepts would report "we know
+  // this" about knowledge the assistant cannot actually reach.
+  const top = (await searchVec(emb, 1))[0]?.similarity ?? 0;
   return { covered: top >= COVERAGE_FLOOR, top, embedding: emb };
 }
 
@@ -388,8 +418,8 @@ export async function retrieve(query: string, k = 6, primaryTag?: string | null)
 
   if (!primaryTag) {
     const [vec, kw] = await Promise.all([
-      matchChunks(emb, HYBRID_POOL).catch(() => []),
-      matchChunksText(q, HYBRID_POOL),
+      searchVec(emb, HYBRID_POOL).catch(() => []),
+      searchText(q, HYBRID_POOL),
     ]);
     return fuseHybrid(vec.filter(c => c.similarity >= VEC_FLOOR), kw, k);
   }
@@ -400,15 +430,15 @@ export async function retrieve(query: string, k = 6, primaryTag?: string | null)
   // anything) do we fall back to the general KB.
   const PRIMARY_FLOOR = 0.5;
   const [vecTag, kwTag] = await Promise.all([
-    matchChunksByTag(emb, HYBRID_POOL, primaryTag).catch(() => []),
-    matchChunksTextByTag(q, HYBRID_POOL, primaryTag),
+    searchVec(emb, HYBRID_POOL, primaryTag).catch(() => []),
+    searchText(q, HYBRID_POOL, primaryTag),
   ]);
   const vecLead = vecTag.filter(c => c.similarity >= PRIMARY_FLOOR);
   if (vecLead.length || kwTag.length) return fuseHybrid(vecLead, kwTag, k);
 
   const [vec, kw] = await Promise.all([
-    matchChunks(emb, HYBRID_POOL).catch(() => []),
-    matchChunksText(q, HYBRID_POOL),
+    searchVec(emb, HYBRID_POOL).catch(() => []),
+    searchText(q, HYBRID_POOL),
   ]);
   return fuseHybrid(vec.filter(c => c.similarity >= VEC_FLOOR), kw, k);
 }

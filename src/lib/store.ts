@@ -1633,6 +1633,27 @@ export async function matchChunksTextByTag(queryText: string, k: number, tag: st
   return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, rank: r.rank as number }));
 }
 
+// ── OKF library search (0106) ────────────────────────────────────────────────
+// Mirrors of the four above, scoped to concept-backed chunks. Separate rather
+// than parameterised so the document functions stay untouched: switching the
+// library on is an env flag, and switching back is the same flag with no
+// migration and no re-embed.
+//
+// Both return [] when 0106 is not applied, the same degradation the tag-scoped
+// document search already uses — the caller falls back rather than throwing.
+
+export async function matchConceptChunks(queryEmbedding: number[], k = 6, tag?: string | null): Promise<{ content: string; documentId: string; similarity: number }[]> {
+  const { data, error } = await db().rpc("match_kb_concept_chunks", { query_embedding: queryEmbedding, match_count: k, concept_tag: tag ?? null });
+  if (error) return [];
+  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: (r.document_id as string) ?? "", similarity: r.similarity as number }));
+}
+
+export async function matchConceptChunksText(queryText: string, k = 6, tag?: string | null): Promise<{ content: string; documentId: string; rank: number }[]> {
+  const { data, error } = await db().rpc("match_kb_concept_chunks_text", { query_text: queryText, match_count: k, concept_tag: tag ?? null });
+  if (error) return [];
+  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: (r.document_id as string) ?? "", rank: r.rank as number }));
+}
+
 // ── Analytics ─────────────────────────────────────────────────────────────────
 export interface Analytics {
   /** Which window these figures cover — the UI labels itself from this. */
