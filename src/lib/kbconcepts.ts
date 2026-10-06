@@ -253,6 +253,8 @@ export interface IngestResult {
   quarantined: number;
   /** Fragments too thin to be a concept at all. */
   skipped: number;
+  /** Contradicted a better-sourced concept and was filed away unpublished. */
+  outranked: number;
   notes: string[];
 }
 
@@ -267,7 +269,7 @@ export async function ingestToLibrary(
   doc: { id: string; title: string; tag?: string | null },
   text: string,
 ): Promise<IngestResult> {
-  const out: IngestResult = { published: 0, merged: 0, quarantined: 0, skipped: 0, notes: [] };
+  const out: IngestResult = { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, notes: [] };
   try {
     // Decompose with a placeholder area: the real one is decided per concept
     // by the classifier, because one upload routinely covers several subjects
@@ -293,6 +295,20 @@ export async function ingestToLibrary(
 
       const verdict = reconcile(filed, existing, { area: placed });
 
+      // Outranked by what is already published. Filed as superseded so the
+      // decision is auditable, and NOT queued — there is nothing for a person
+      // to decide when the ranking has already decided.
+      if (verdict.action === "supersede-incoming") {
+        await db().from("kb_concepts").insert({
+          path: verdict.concept.path, area: placed ?? "unfiled", type: verdict.concept.type,
+          title: verdict.concept.title, body: verdict.concept.body, tags: verdict.concept.tags,
+          sources: verdict.concept.sources, status: "superseded", review_note: verdict.reason,
+          confidence: confidence || null, document_id: doc.id, extra: c.extra ?? {},
+        }).select();
+        out.outranked++;
+        continue;
+      }
+
       if (verdict.action === "merge") {
         const live = existing[0];
         await db().from("kb_concepts").update({
@@ -303,6 +319,15 @@ export async function ingestToLibrary(
         }).eq("path", live.path).eq("status", "active");
         out.merged++;
         continue;
+      }
+
+      // A better-sourced contradiction retires the incumbent first: the
+      // partial unique index allows one active row per path, so the other
+      // order is rejected by the database.
+      for (const path of verdict.supersede) {
+        await db().from("kb_concepts")
+          .update({ status: "superseded", review_note: verdict.reason, updated_at: new Date().toISOString() })
+          .eq("path", path).eq("status", "active");
       }
 
       await db().from("kb_concepts").insert({
@@ -369,11 +394,11 @@ const toLibrary = (c: StoredConcept): LibraryConcept => ({
  */
 export async function convertDocumentToLibrary(docId: string): Promise<IngestResult> {
   const doc = await getDocument(docId).catch(() => null);
-  if (!doc) return { published: 0, merged: 0, quarantined: 0, skipped: 0, notes: [`no document ${docId}`] };
+  if (!doc) return { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, notes: [`no document ${docId}`] };
   const chunks = await getChunks(docId).catch(() => [] as string[]);
   const text = reconstructText(chunks);
   if (!text.trim()) {
-    return { published: 0, merged: 0, quarantined: 0, skipped: 0, notes: [`${doc.title}: no recoverable text`] };
+    return { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, notes: [`${doc.title}: no recoverable text`] };
   }
   return ingestToLibrary({ id: doc.id, title: doc.title, tag: doc.tag ?? null }, text);
 }

@@ -3454,6 +3454,20 @@ function KbStructureGuide() {
             </ul>
           </div>
 
+          <div className="rounded-lg border border-line p-3 space-y-2">
+            <p className="text-xs font-bold text-slate-400 uppercase">When two documents disagree</p>
+            <ol className="text-[12px] leading-relaxed text-slate-600 space-y-1 list-decimal pl-4">
+              <li><b className="text-brand-dark">Website</b> — public and kept current, so it is treated as the most accurate.</li>
+              <li><b className="text-brand-dark">Brochure</b> — a snapshot, which goes stale between printings.</li>
+              <li><b className="text-brand-dark">Everything else</b> — mail templates, exports, older knowledge bases.</li>
+            </ol>
+            <p className="text-[11px] text-slate-500">
+              A higher-ranked source replaces a lower-ranked one automatically and the old version is kept, so the
+              change can be traced. A lower-ranked one never overrides: it is filed away unpublished. Only two
+              sources of <em>equal</em> rank reach the review queue, because no ranking can settle those.
+            </p>
+          </div>
+
           <div className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <p className="text-[11px] leading-snug text-amber-800">

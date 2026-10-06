@@ -219,6 +219,36 @@ export function factsDisagree(a: string, b: string): boolean {
   return false;
 }
 
+// ── Source precedence ────────────────────────────────────────────────────────
+
+/**
+ * Which source to believe when two disagree, most trusted first.
+ *
+ * Set by Priyesh on 6 Oct 2026: the website is public and maintained, so it is
+ * the most current statement of anything; the brochure is a snapshot that goes
+ * stale between printings; the mail templates and the master knowledge base
+ * are older still.
+ *
+ * Patterns match the document's title OR one of its tags, because the same
+ * source arrives under both spellings — "KNOWLEDGE_BASE_MASTER.pdf" tagged
+ * "Website" is website material, and "AnalytixLabs FAQ (website)" says so only
+ * in its title.
+ */
+export const KB_SOURCE_PRIORITY: { label: string; match: RegExp }[] = [
+  { label: "website", match: /website|\bweb\b/i },
+  { label: "brochure", match: /brochure/i },
+];
+
+/** Lower is more trusted. An unlisted source ranks last, never nowhere. */
+export function sourceRank(source: string, tags: string[] = []): number {
+  const hay = [source, ...tags].join(" ");
+  const i = KB_SOURCE_PRIORITY.findIndex(p => p.match.test(hay));
+  return i === -1 ? KB_SOURCE_PRIORITY.length : i;
+}
+
+const sourceLabel = (source: string, tags: string[] = []): string =>
+  KB_SOURCE_PRIORITY[sourceRank(source, tags)]?.label ?? "other";
+
 // ── Reconciliation ───────────────────────────────────────────────────────────
 
 export interface LibraryConcept {
@@ -235,7 +265,7 @@ export interface LibraryConcept {
 }
 
 export interface Reconciliation {
-  action: "publish" | "merge" | "quarantine";
+  action: "publish" | "merge" | "quarantine" | "supersede-incoming";
   concept: LibraryConcept & { sources: string[] };
   /** Concepts this one replaces. Empty on a conflict — nothing is retired. */
   supersede: string[];
@@ -290,6 +320,33 @@ export function reconcile(
       .filter(k => a[k].length && b[k].length && a[k].join(",") !== b[k].join(","))
       .map(k => `${k}: live [${a[k].join(", ")}] vs upload [${b[k].join(", ")}]`)
       .join("; ");
+
+    // Precedence settles a disagreement between DIFFERENT sources, and only
+    // that. Two brochures contradicting each other is a question about the
+    // content, which no ranking can answer.
+    const liveRank = sourceRank(match.sources?.[0] ?? match.source, match.tags);
+    const inRank = sourceRank(incoming.source, incoming.tags);
+
+    if (inRank < liveRank) {
+      // A more trusted source genuinely supersedes. This is the one case where
+      // an upload changes a live answer without a person, and it does so
+      // because somebody decided in advance that it should — the retired
+      // concept is kept, so the change is auditable rather than invisible.
+      return {
+        action: "publish",
+        concept: { ...incoming, status: "active", sources: sources([incoming]) },
+        supersede: [match.path],
+        reason: `${sourceLabel(incoming.source, incoming.tags)} outranks ${sourceLabel(match.sources?.[0] ?? match.source, match.tags)} — ${diff}`,
+      };
+    }
+    if (inRank > liveRank) {
+      return {
+        action: "supersede-incoming",
+        concept: { ...incoming, status: "superseded", sources: sources([incoming]) },
+        supersede: [],
+        reason: `kept the published answer: ${sourceLabel(incoming.source, incoming.tags)} is lower priority than ${sourceLabel(match.sources?.[0] ?? match.source, match.tags)} — ${diff}`,
+      };
+    }
     return {
       action: "quarantine",
       concept: { ...incoming, status: "pending", sources: sources([incoming]) },

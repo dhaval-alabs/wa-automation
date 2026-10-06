@@ -116,8 +116,8 @@ describe("filing an upload into the library", () => {
 });
 
 describe("what an upload may NOT do", () => {
-  it("quarantines a concept that contradicts a live answer", async () => {
-    h.rows.push(live());
+  it("quarantines a concept that contradicts an equally trusted live answer", async () => {
+    h.rows.push(live({ tags: [], sources: ["Old brochure"] }));
     const { ingestToLibrary } = await import("../kbconcepts");
     const r = await ingestToLibrary(
       { id: "d2", title: "Old brochure" },
@@ -137,7 +137,7 @@ describe("what an upload may NOT do", () => {
   });
 
   it("writes a review note naming both figures", async () => {
-    h.rows.push(live());
+    h.rows.push(live({ tags: [], sources: ["Old brochure"] }));
     const { ingestToLibrary } = await import("../kbconcepts");
     await ingestToLibrary({ id: "d2", title: "Old brochure" }, "## Tuition and EMI\n\nThe programme fee is ₹90,000 and EMI instalments are available.");
     const pending = h.rows.find(r => r.status === "pending")!;
@@ -321,3 +321,34 @@ describe("converting an already-uploaded document", () => {
     expect(second.merged).toBe(first.published);
   });
 })
+
+describe("source precedence in the pipeline", () => {
+  it("files an outranked upload away instead of queueing it for a person", async () => {
+    // The brochure contradicting the website is not a question anybody needs
+    // to answer — the ranking already answered it.
+    h.rows.push(live({ tags: ["website"], sources: ["knowledge-base-export-website.md"] }));
+    const { ingestToLibrary } = await import("../kbconcepts");
+    const r = await ingestToLibrary(
+      { id: "d9", title: "Brochure" },
+      "## Tuition and EMI\n\nThe programme fee is ₹90,000 and EMI instalments are available.",
+    );
+    expect(r.outranked).toBe(1);
+    expect(r.quarantined).toBe(0);
+    expect(h.rows.filter(x => x.status === "active")).toHaveLength(1);
+    expect(String(h.rows.find(x => x.status === "active")!.body)).toContain("85,000");
+  });
+
+  it("lets a better source replace the published answer, retiring the old one", async () => {
+    h.rows.push(live({ tags: ["brochure"], sources: ["Brochure"] }));
+    const { ingestToLibrary } = await import("../kbconcepts");
+    const r = await ingestToLibrary(
+      { id: "d10", title: "knowledge-base-export-website.md", tag: "website" },
+      "## Tuition and EMI\n\nThe programme fee is ₹87,320 and EMI instalments are available.",
+    );
+    expect(r.published).toBe(1);
+    const actives = h.rows.filter(x => x.status === "active");
+    expect(actives).toHaveLength(1);
+    expect(String(actives[0].body)).toContain("87,320");
+    expect(h.rows.some(x => x.status === "superseded")).toBe(true);
+  });
+});

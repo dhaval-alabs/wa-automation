@@ -8,7 +8,7 @@
 import { describe, it, expect } from "vitest";
 import {
   KB_AREAS, areaBySlug, areaChoices,
-  classifyByKeywords, reconcile, comparableFacts, factsDisagree,
+  classifyByKeywords, reconcile, comparableFacts, factsDisagree, sourceRank,
   type LibraryConcept,
 } from "@/lib/kblibrary";
 
@@ -169,13 +169,24 @@ describe("reconcile — what an upload is allowed to do to a live answer", () =>
     expect(r.concept.sources.sort()).toEqual(["Brochure", "Website export"]);
   });
 
-  it("QUARANTINES an upload that contradicts a live answer", () => {
+  it("QUARANTINES an upload that contradicts an EQUALLY trusted live answer", () => {
     // The guarantee the whole design exists for: an upload can never silently
-    // change what the bot tells a lead.
-    const incoming = concept({ path: "fees/tuition.md", body: "The fee is ₹90,000 for 6 months." });
-    const r = reconcile(incoming, [existing]);
+    // change what the bot tells a lead. Where the two sources rank the same,
+    // no ranking can settle it and a person decides.
+    const sameRank = concept({ ...existing, tags: [], source: "Brochure", sources: ["Brochure"] });
+    const incoming = concept({ path: "fees/tuition.md", body: "The fee is ₹90,000 for 6 months.", source: "Brochure" });
+    const r = reconcile(incoming, [sameRank]);
     expect(r.action).toBe("quarantine");
     expect(r.concept.status).toBe("pending");
+  });
+
+  it("never lets a contradiction go live on a lower-ranked source", () => {
+    // existing is website-tagged; the incoming brochure is outranked, so the
+    // published answer stands and the newcomer is filed away, not queued.
+    const incoming = concept({ path: "fees/tuition.md", body: "The fee is ₹90,000 for 6 months.", source: "Brochure" });
+    const r = reconcile(incoming, [existing]);
+    expect(r.concept.status).not.toBe("active");
+    expect(r.supersede).toEqual([]);
   });
 
   it("leaves the live answer live while the conflict waits", () => {
@@ -203,3 +214,56 @@ describe("reconcile — what an upload is allowed to do to a live answer", () =>
     expect(reconcile(incoming, [existing]).concept.status).not.toBe("active");
   });
 });
+
+describe("which source wins when two disagree", () => {
+  // Priority set by Priyesh, 6 Oct 2026: the website is maintained and public,
+  // so it is the most current; the brochure is a snapshot that goes stale;
+  // everything else is older still.
+  it("ranks website above brochure above the rest", () => {
+    expect(sourceRank("knowledge-base-export-website.md")).toBeLessThan(sourceRank("Brochure"));
+    expect(sourceRank("Brochure")).toBeLessThan(sourceRank("analytixlabs_knowledge_base_mail.md"));
+  });
+
+  it("recognises the website whether it is named in the title or the tag", () => {
+    expect(sourceRank("AnalytixLabs FAQ (website)")).toBe(sourceRank("knowledge-base-export-website.md"));
+    expect(sourceRank("KNOWLEDGE_BASE_MASTER.pdf", ["Website"])).toBe(sourceRank("knowledge-base-export-website.md"));
+  });
+
+  it("gives an unknown source the lowest rank rather than refusing it", () => {
+    expect(sourceRank("Some file nobody listed.docx")).toBeGreaterThan(sourceRank("Brochure"));
+  });
+
+  it("publishes a better-sourced contradiction and retires the old answer", () => {
+    const livePrice = concept({ path: "fees/tuition.md", body: "The programme fee is ₹85,000 for 6 months.", source: "Brochure", sources: ["Brochure"] });
+    const incoming = concept({ path: "fees/tuition.md", body: "The programme fee is ₹87,320 for 6 months.", source: "knowledge-base-export-website.md" });
+    const r = reconcile(incoming, [livePrice]);
+    expect(r.action).toBe("publish");
+    expect(r.supersede).toEqual(["fees/tuition.md"]);
+    expect(r.reason).toMatch(/website/i);
+  });
+
+  it("refuses a worse-sourced contradiction outright, leaving the live answer alone", () => {
+    const liveWeb = concept({ path: "fees/tuition.md", body: "The programme fee is ₹87,320 for 6 months.", source: "knowledge-base-export-website.md", sources: ["knowledge-base-export-website.md"] });
+    const stale = concept({ path: "fees/tuition.md", body: "The programme fee is ₹85,000 for 6 months.", source: "Brochure" });
+    const r = reconcile(stale, [liveWeb]);
+    expect(r.action).toBe("supersede-incoming");
+    expect(r.supersede).toEqual([]);
+    expect(r.reason).toMatch(/lower priority|outranked/i);
+  });
+
+  it("still asks a person when two EQUAL sources disagree", () => {
+    // Precedence can only settle a conflict between different sources. Two
+    // brochures disagreeing is a question about the content, not the ranking.
+    const live = concept({ path: "fees/tuition.md", body: "Fee ₹85,000 for 6 months.", source: "Brochure", sources: ["Brochure"] });
+    const other = concept({ path: "fees/tuition.md", body: "Fee ₹90,000 for 6 months.", source: "Brochure" });
+    expect(reconcile(other, [live]).action).toBe("quarantine");
+  });
+
+  it("does not let precedence override agreement — a restatement still merges", () => {
+    const live = concept({ path: "fees/tuition.md", body: "Fee ₹85,000 for 6 months.", source: "Brochure", sources: ["Brochure"], tags: ["brochure"] });
+    const web = concept({ path: "fees/tuition.md", body: "The fee is Rs 85,000, over 6 months.", source: "knowledge-base-export-website.md", tags: ["website"] });
+    const r = reconcile(web, [live]);
+    expect(r.action).toBe("merge");
+    expect(r.concept.tags.sort()).toEqual(["brochure", "website"]);
+  });
+})
