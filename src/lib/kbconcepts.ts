@@ -20,7 +20,7 @@ import { db } from "./supabase";
 import { errorMessage } from "./errors";
 import { decompose, conceptToText, conceptSlug, type OkfConcept } from "./okf";
 import { classifyByKeywords, reconcile, areaBySlug, type LibraryConcept } from "./kblibrary";
-import { getDocument, getChunks } from "./store";
+import { getDocument, getChunks, listDocuments } from "./store";
 import { findMismatches, type Mismatch } from "./kbmismatch";
 import { reconstructText } from "./kb";
 
@@ -146,9 +146,41 @@ export async function listReviewItems(limit = 100): Promise<ReviewItem[]> {
 export async function conceptMismatches(): Promise<Mismatch[]> {
   const { data } = await db().from("kb_concepts").select("*").limit(5000);
   const rows = (data ?? []).map(r => map(r as Record<string, unknown>));
-  return findMismatches(rows.map(r => ({
-    path: r.path, source: r.sources[0] ?? "", tags: r.tags, body: r.body,
-  })));
+  if (rows.length) {
+    return findMismatches(rows.map(r => ({
+      path: r.path, source: r.sources[0] ?? "", tags: r.tags, body: r.body,
+    })));
+  }
+  // Nothing converted yet. Scan the uploaded documents directly instead of
+  // showing an empty panel: a contradiction between two documents exists the
+  // moment both are uploaded, and waiting for a migration before mentioning
+  // it helps nobody.
+  return documentMismatches();
+}
+
+/**
+ * The same check against the raw uploads, for a library that does not exist
+ * yet.
+ *
+ * Each document is one input. The subject still comes from a table's own rows,
+ * so a whole file's worth of text costs nothing in precision — what is being
+ * compared is "this programme's classroom fee" either way.
+ */
+export async function documentMismatches(): Promise<Mismatch[]> {
+  try {
+    const docs = await listDocuments();
+    const inputs = [];
+    for (const d of docs) {
+      const chunks = await getChunks(d.id).catch(() => [] as string[]);
+      const body = reconstructText(chunks);
+      if (!body.trim()) continue;
+      inputs.push({ path: `${d.tag || "untagged"}/${d.id}.md`, source: d.title, tags: d.tag ? [d.tag] : [], body });
+    }
+    return findMismatches(inputs);
+  } catch (err) {
+    console.error("[kb] document mismatch scan failed:", errorMessage(err));
+    return [];
+  }
 }
 
 /** How big each area is, and how much of it is waiting on somebody. */

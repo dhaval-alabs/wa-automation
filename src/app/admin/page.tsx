@@ -1747,7 +1747,6 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       {(review.length > 0 || areas.length > 0) && (
         <>
           <KbReviewQueue items={review} onResolved={load} />
-          <KbMismatches items={mismatches} />
           <KbConceptBrowser areas={areas} spine={spine} />
           <KbLibraryActions docs={docs.length} onChanged={load} />
           {!libraryOn && areas.length > 0 && (
@@ -1761,6 +1760,10 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       {review.length === 0 && areas.length === 0 && docs.length > 0 && (
         <KbLibraryActions docs={docs.length} onChanged={load} />
       )}
+
+      {/* Disagreements between uploads exist whether or not the library has
+          been built, so this is not gated on it. */}
+      {docs.length > 0 && <KbMismatches items={mismatches} />}
 
       {/* How to organise what you upload — the OKF library's shape */}
       <KbStructureGuide />
