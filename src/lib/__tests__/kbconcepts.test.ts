@@ -213,3 +213,73 @@ describe("resolving a conflict", () => {
     expect(h.rows.find(r => r.id === existing.id)!.status).toBe("active");
   });
 });
+
+describe("what the review screen needs", () => {
+  it("pairs a pending concept with the live one it argues with", async () => {
+    // A reviewer cannot judge "₹90,000" alone. They need the number it would
+    // replace, side by side, or the decision is a coin toss.
+    h.rows.push(live({ id: "liveA" }));
+    h.rows.push(live({ id: "pendA", status: "pending", body: "The fee is ₹90,000 and EMI is available.", review_note: "conflicts" }));
+    const { listReviewItems } = await import("../kbconcepts");
+    const items = await listReviewItems();
+    expect(items).toHaveLength(1);
+    expect(items[0].incoming.id).toBe("pendA");
+    expect(items[0].live?.id).toBe("liveA");
+  });
+
+  it("shows a pending concept with no rival as a plain new entry", async () => {
+    h.rows.push(live({ id: "pendB", path: "fees/brand-new.md", status: "pending", review_note: "could not be filed" }));
+    const { listReviewItems } = await import("../kbconcepts");
+    const items = await listReviewItems();
+    expect(items[0].live).toBeNull();
+  });
+
+  it("counts the library by area, so the browser can show sizes", async () => {
+    h.rows.push(live({ id: "a", area: "fees", path: "fees/a.md" }));
+    h.rows.push(live({ id: "b", area: "fees", path: "fees/b.md" }));
+    h.rows.push(live({ id: "c", area: "centres", path: "centres/c.md" }));
+    h.rows.push(live({ id: "d", area: "fees", path: "fees/d.md", status: "pending" }));
+    const { conceptAreaSummary } = await import("../kbconcepts");
+    const s = await conceptAreaSummary();
+    expect(s.find(x => x.area === "fees")).toMatchObject({ active: 2, pending: 1 });
+    expect(s.find(x => x.area === "centres")).toMatchObject({ active: 1, pending: 0 });
+  });
+});
+
+describe("editing a concept in the portal", () => {
+  it("saves the body and keeps it live", async () => {
+    h.rows.push(live({ id: "e1" }));
+    const { updateConcept } = await import("../kbconcepts");
+    const out = await updateConcept("e1", { body: "The fee is ₹85,000, revised wording." });
+    expect(out?.body).toContain("revised wording");
+    expect(h.rows.find(r => r.id === "e1")!.status).toBe("active");
+  });
+
+  it("saves tags, which is how channel scoping is edited", async () => {
+    h.rows.push(live({ id: "e1" }));
+    const { updateConcept } = await import("../kbconcepts");
+    await updateConcept("e1", { tags: ["website", "brochure"] });
+    expect((h.rows[0].tags as string[]).sort()).toEqual(["brochure", "website"]);
+  });
+
+  it("refuses to blank the body — an empty concept answers nothing", async () => {
+    h.rows.push(live({ id: "e1" }));
+    const { updateConcept } = await import("../kbconcepts");
+    await expect(updateConcept("e1", { body: "   " })).rejects.toThrow(/body/i);
+  });
+
+  it("will not move a concept to an area that does not exist", async () => {
+    // Uploads may not invent areas, and neither may an editor — that rule is
+    // the only thing keeping the library's shape stable.
+    h.rows.push(live({ id: "e1" }));
+    const { updateConcept } = await import("../kbconcepts");
+    await expect(updateConcept("e1", { area: "not-a-real-area" })).rejects.toThrow(/area/i);
+  });
+
+  it("re-addresses the concept when it moves area, so path still means subject", async () => {
+    h.rows.push(live({ id: "e1", path: "fees/tuition-and-emi.md", area: "fees" }));
+    const { updateConcept } = await import("../kbconcepts");
+    const out = await updateConcept("e1", { area: "admissions" });
+    expect(out?.path).toBe("admissions/tuition-and-emi.md");
+  });
+});

@@ -103,6 +103,95 @@ async function conceptById(id: string): Promise<StoredConcept | null> {
   return data ? map(data as Record<string, unknown>) : null;
 }
 
+/** One row of the review screen: what arrived, and what it argues with. */
+export interface ReviewItem {
+  incoming: StoredConcept;
+  /** The published concept at the same path, if there is one. */
+  live: StoredConcept | null;
+}
+
+/**
+ * The review queue, each pending concept paired with the answer it would
+ * replace.
+ *
+ * The pairing is the point. "₹90,000" on its own is not a decision anybody can
+ * make — a reviewer needs the figure currently being told to leads next to it,
+ * or they are guessing. Without this the queue is a list of assertions with no
+ * context, and the safe action (reject everything) becomes the only rational
+ * one.
+ */
+export async function listReviewItems(limit = 100): Promise<ReviewItem[]> {
+  const pending = await listPendingConcepts(limit);
+  const out: ReviewItem[] = [];
+  for (const incoming of pending) {
+    const { data } = await db().from("kb_concepts").select("*")
+      .eq("path", incoming.path).eq("status", "active").limit(1);
+    const live = (data ?? [])[0];
+    out.push({ incoming, live: live ? map(live as Record<string, unknown>) : null });
+  }
+  return out;
+}
+
+/** How big each area is, and how much of it is waiting on somebody. */
+export async function conceptAreaSummary(): Promise<{ area: string; active: number; pending: number }[]> {
+  const { data } = await db().from("kb_concepts").select("*").limit(5000);
+  const rows = (data ?? []).map(r => map(r as Record<string, unknown>));
+  const by = new Map<string, { area: string; active: number; pending: number }>();
+  for (const r of rows) {
+    const e = by.get(r.area) ?? { area: r.area, active: 0, pending: 0 };
+    if (r.status === "active") e.active++;
+    else if (r.status === "pending") e.pending++;
+    by.set(r.area, e);
+  }
+  return [...by.values()].sort((a, b) => a.area.localeCompare(b.area));
+}
+
+export interface ConceptPatch {
+  title?: string;
+  description?: string | null;
+  body?: string;
+  tags?: string[];
+  type?: string;
+  area?: string;
+}
+
+/**
+ * Edit one concept.
+ *
+ * Throws rather than silently ignoring a bad edit, because the two things it
+ * refuses are both ways of quietly destroying the library:
+ *
+ *   - an empty body is a concept that answers nothing while still occupying
+ *     its subject, so the real answer can never be found again
+ *   - an unknown area is an upload inventing structure, which is exactly the
+ *     rule the fixed spine exists to enforce. An editor is not exempt from it.
+ *
+ * Moving a concept re-addresses it, because the path IS the subject — leaving
+ * `fees/...` sitting in `admissions` would make the address a lie.
+ */
+export async function updateConcept(id: string, patch: ConceptPatch): Promise<StoredConcept | null> {
+  const current = await conceptById(id);
+  if (!current) return null;
+
+  const row: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (patch.body !== undefined) {
+    if (!patch.body.trim()) throw new Error("A concept needs a body — an empty one answers nothing.");
+    row.body = patch.body;
+  }
+  if (patch.title !== undefined) row.title = patch.title.trim() || null;
+  if (patch.description !== undefined) row.description = patch.description?.trim() || null;
+  if (patch.tags !== undefined) row.tags = [...new Set(patch.tags.map(t => t.trim()).filter(Boolean))];
+  if (patch.type !== undefined) row.type = patch.type.trim() || current.type;
+  if (patch.area !== undefined && patch.area !== current.area) {
+    if (!areaBySlug(patch.area)) throw new Error(`"${patch.area}" is not an area in the library.`);
+    row.area = patch.area;
+    row.path = `${patch.area}/${current.path.split("/").pop()}`;
+  }
+
+  await db().from("kb_concepts").update(row).eq("id", id);
+  return conceptById(id);
+}
+
 // ── Review decisions ─────────────────────────────────────────────────────────
 
 /**

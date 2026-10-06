@@ -1686,11 +1686,20 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [docs, setDocs] = useState<KbDoc[]>([]);
   const [backendReady, setBackendReady] = useState(true);
+  // The OKF library. Absent until 0105/0106 are applied, so a failure here is
+  // "not set up yet" and must not blank the documents list above it.
+  const [review, setReview] = useState<ReviewItem[]>([]);
+  const [areas, setAreas] = useState<AreaCount[]>([]);
+  const [spine, setSpine] = useState<{ slug: string; title: string }[]>([]);
+  const [libraryOn, setLibraryOn] = useState(false);
 
   const load = useCallback(() => {
     fetch("/api/admin/kb").then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then(d => { setDocs(d.documents ?? []); setEnabled(d.botEnabled ?? null); setBackendReady(true); })
       .catch(() => setBackendReady(false));
+    fetch("/api/admin/kb/concepts").then(r => r.ok ? r.json() : null)
+      .then(d => { if (!d || d.error) return; setReview(d.review ?? []); setAreas(d.areas ?? []); setSpine(d.spine ?? []); setLibraryOn(!!d.live); })
+      .catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -1731,6 +1740,20 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       {/* Test the assistant (no WhatsApp send) */}
       <TestAssistantBox />
+
+      {/* The OKF library. Only shown once something has been filed into it —
+          before that it is noise on a screen about documents. */}
+      {(review.length > 0 || areas.length > 0) && (
+        <>
+          <KbReviewQueue items={review} onResolved={load} />
+          <KbConceptBrowser areas={areas} spine={spine} />
+          {!libraryOn && areas.length > 0 && (
+            <p className="text-[11px] text-slate-400 -mt-3">
+              The library is being built but is not answering yet — replies still come from the documents below.
+            </p>
+          )}
+        </>
+      )}
 
       {/* How to organise what you upload — the OKF library's shape */}
       <KbStructureGuide />
@@ -3109,6 +3132,196 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
       </aside>
       {showProfile && conv?.phone && <ContactProfile phone={conv.leadPhone || conv.phone} onClose={() => setShowProfile(false)} onChanged={() => { load(); onChanged(); }} goTo={goTo} />}
     </>
+  );
+}
+
+type ReviewItem = {
+  incoming: { id: string; path: string; area: string; title: string | null; body: string; tags: string[]; reviewNote: string | null; sources: string[] };
+  live: { id: string; path: string; title: string | null; body: string; sources: string[] } | null;
+};
+type AreaCount = { area: string; active: number; pending: number };
+
+// The review queue: every upload that was NOT allowed to go live.
+//
+// Each row shows the incoming concept beside the published answer it argues
+// with, because "Rs 90,000" alone is not a decision anybody can make — the
+// reviewer needs the figure currently being quoted to leads next to it. A
+// queue of bare assertions makes "reject everything" the only rational
+// action, which would waste the whole mechanism.
+function KbReviewQueue({ items, onResolved }: { items: ReviewItem[]; onResolved: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const act = async (id: string, which: "approve" | "reject") => {
+    setBusy(id);
+    try {
+      await fetch("/api/admin/kb/concepts", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [which]: id }),
+      });
+      onResolved();
+    } finally { setBusy(null); }
+  };
+
+  if (!items.length) {
+    return (
+      <section className="bg-white rounded-card border border-line p-5">
+        <p className="text-xs font-bold text-slate-400 uppercase">Review queue</p>
+        <p className="text-sm text-slate-500 mt-1">Nothing waiting. Uploads that agree with what is published go live on their own.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-bold text-slate-400 uppercase">Review queue</p>
+        <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">
+          {items.length} waiting
+        </span>
+      </div>
+      <p className="text-sm text-slate-500">
+        These were held back. Until one is approved the published answer keeps being used.
+      </p>
+
+      <div className="space-y-3">
+        {items.map(it => (
+          <div key={it.incoming.id} className="rounded-lg border border-line overflow-hidden">
+            <div className="px-3 py-2 bg-slate-50 border-b border-line flex items-center justify-between gap-2">
+              <code className="text-[11px] text-slate-500 truncate">{it.incoming.path}</code>
+              <span className="text-[11px] text-slate-400 shrink-0">from {it.incoming.sources.join(", ") || "unknown"}</span>
+            </div>
+
+            {it.incoming.reviewNote && (
+              <p className="px-3 pt-2 text-[11px] text-amber-800">{it.incoming.reviewNote}</p>
+            )}
+
+            <div className="grid sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-100">
+              <div className="p-3">
+                <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  {it.live ? "Published now" : "Nothing published yet"}
+                </p>
+                <p className="text-[12px] leading-relaxed text-slate-600 whitespace-pre-wrap">
+                  {it.live ? it.live.body.slice(0, 600) : "—"}
+                </p>
+              </div>
+              <div className="p-3 bg-amber-50/40">
+                <p className="text-[10px] font-bold uppercase text-amber-700 mb-1">Incoming</p>
+                <p className="text-[12px] leading-relaxed text-slate-700 whitespace-pre-wrap">
+                  {it.incoming.body.slice(0, 600)}
+                </p>
+              </div>
+            </div>
+
+            <div className="px-3 py-2 border-t border-line flex items-center justify-end gap-2">
+              <button disabled={busy === it.incoming.id}
+                onClick={() => act(it.incoming.id, "reject")}
+                className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-line text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+                Keep published
+              </button>
+              <button disabled={busy === it.incoming.id}
+                onClick={() => act(it.incoming.id, "approve")}
+                className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-brand-700 text-white hover:bg-brand-900 disabled:opacity-50">
+                {busy === it.incoming.id ? "Saving…" : "Use incoming"}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// Browse the library by subject, and edit one concept.
+//
+// The list is loaded one area at a time. A flat list of every concept was what
+// the first index looked like — 130,000 characters — and it is no more usable
+// to a person than it was to an agent.
+function KbConceptBrowser({ areas, spine }: { areas: AreaCount[]; spine: { slug: string; title: string }[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [concepts, setConcepts] = useState<{ id: string; path: string; title: string | null; body: string; tags: string[] }[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [err, setErr] = useState("");
+
+  const load = useCallback(async (area: string) => {
+    const r = await fetch(`/api/admin/kb/concepts?area=${encodeURIComponent(area)}`).then(x => x.json()).catch(() => null);
+    setConcepts(r?.concepts ?? []);
+  }, []);
+
+  const pick = (slug: string) => {
+    const next = open === slug ? null : slug;
+    setOpen(next); setEditing(null); setErr("");
+    setConcepts([]);
+    if (next) void load(next);
+  };
+
+  const save = async (id: string) => {
+    setErr("");
+    const r = await fetch("/api/admin/kb/concepts", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ save: id, body: draft }),
+    }).then(x => x.json()).catch(() => ({ error: "save failed" }));
+    if (r.error) { setErr(r.error); return; }
+    setEditing(null);
+    if (open) void load(open);
+  };
+
+  const title = (slug: string) => spine.find(s => s.slug === slug)?.title ?? slug;
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <p className="text-xs font-bold text-slate-400 uppercase">Library</p>
+      {!areas.length && <p className="text-sm text-slate-500">Empty. Nothing has been filed into the library yet.</p>}
+
+      <div className="space-y-1.5">
+        {areas.map(a => (
+          <div key={a.area} className="rounded-lg border border-line">
+            <button onClick={() => pick(a.area)} className="w-full flex items-center justify-between px-3 py-2 text-left">
+              <span className="text-sm font-semibold text-brand-dark">{title(a.area)}</span>
+              <span className="flex items-center gap-2 text-[11px] text-slate-400">
+                {a.pending > 0 && <span className="text-amber-700 font-semibold">{a.pending} waiting</span>}
+                <span>{a.active} live</span>
+                <ChevronRight className={`w-3.5 h-3.5 transition-transform ${open === a.area ? "rotate-90" : ""}`} />
+              </span>
+            </button>
+
+            {open === a.area && (
+              <div className="border-t border-line divide-y divide-slate-100">
+                {!concepts.length && <p className="px-3 py-2 text-[12px] text-slate-400">Loading…</p>}
+                {concepts.map(c => (
+                  <div key={c.id} className="px-3 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-semibold text-brand-dark truncate">{c.title ?? c.path}</p>
+                        <code className="text-[10px] text-slate-400">{c.path}</code>
+                      </div>
+                      <button onClick={() => { setEditing(editing === c.id ? null : c.id); setDraft(c.body); setErr(""); }}
+                        className="text-[11px] font-semibold text-brand-700 hover:underline shrink-0">
+                        {editing === c.id ? "Cancel" : "Edit"}
+                      </button>
+                    </div>
+
+                    {editing === c.id ? (
+                      <div className="mt-2 space-y-2">
+                        <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={8}
+                          className="w-full border border-line rounded-lg p-2 text-[12px] font-mono leading-relaxed" />
+                        {err && <p className="text-[11px] text-red-600">{err}</p>}
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10px] text-slate-400">Saving re-embeds this concept only.</p>
+                          <button onClick={() => save(c.id)}
+                            className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-brand-700 text-white hover:bg-brand-900">Save</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">{c.body.slice(0, 180)}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
