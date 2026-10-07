@@ -269,25 +269,66 @@ export function waLeadAttribution(p: {
  *
  * Never throws: a missing label must not fail the lead or the activity push.
  */
-export async function setLeadTypeFilter(leadId: string, label: string): Promise<boolean> {
+export async function setLeadTypeFilter(leadId: string, label: string, opts: { phone?: string | null } = {}): Promise<boolean> {
   const value = (label ?? "").trim();
   if (!leadId || !value) return false;
   if (!PPC_WA_LABEL.test(value)) {
     console.warn(`[leadsquared] refusing to write mx_Type_Filter="${value.replace(/[^\x20-\x7e]/g, "?").slice(0, 60)}" — not a ppc-wa-* label`);
     return false;
   }
+  const phone = (opts.phone ?? "").replace(/\D/g, "");
   try {
     const { accessKey, secretKey, host } = await cfg();
-    const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify([{ Attribute: "mx_Type_Filter", Value: value }]),
-      signal: AbortSignal.timeout(8000),
-    });
-    const body = (await res.text().catch(() => "")).slice(0, 300);
+
+    // Fill if empty, NEVER overwrite. A counsellor or an import may already
+    // have graded this lead, and a later WhatsApp tap must not relabel their
+    // work. Only possible when the caller supplies the phone, because that is
+    // the only identifier we can re-read a lead by.
+    //
+    // Reading an EXISTING value is safe; the 7-37s read lag documented above
+    // applies to a value we just wrote, not to one that has been sitting there.
+    if (phone) {
+      const held = String((await retrieveLead(phone).catch(() => null))?.mx_Type_Filter ?? "").trim();
+      if (held && held !== "-") {
+        if (held.toLowerCase() !== value.toLowerCase()) {
+          console.warn(`[leadsquared] mx_Type_Filter already "${held}" on lead ${leadId}; leaving it (would have written "${value}")`);
+        }
+        return held.toLowerCase() === value.toLowerCase();
+      }
+    }
+
+    const write = async (id: string) => {
+      const r = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(id)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify([{ Attribute: "mx_Type_Filter", Value: value }]),
+        signal: AbortSignal.timeout(8000),
+      });
+      return { r, body: (await r.text().catch(() => "")).slice(0, 300) };
+    };
+
+    let target = leadId;
+    let { r: res, body } = await write(target);
+
+    // The 6 Oct failure: the write ran against an id that was not a lead, and
+    // LeadSquared answered MXInvalidEntityException "Lead does not exist in the
+    // system". upsertLead no longer trusts Lead.Capture's id, so this should be
+    // unreachable — it stays because it is cheap, and because the symptom was
+    // indistinguishable from the field being wrong for six days. Note that
+    // lsqLeadMissing does NOT match this wording; it gates terminal discard of
+    // buffered sessions, and discarding is the wrong answer to a bad id.
+    if ((!res.ok || lsqRejectedInput(body)) && phone && /does not exist|MXInvalidEntity/i.test(body)) {
+      const real = await findLeadId(phone).catch(() => null);
+      if (real && real !== target) {
+        console.warn(`[leadsquared] mx_Type_Filter: lead ${target} does not exist — retrying on ${real}`);
+        target = real;
+        ({ r: res, body } = await write(target));
+      }
+    }
+
     // HTTP 200 is not proof here — see lsqRejectedInput. Reported, not retried:
     // the lead, its Source and its click ids are already safely in place.
     if (!res.ok || lsqRejectedInput(body)) {
-      console.error(`[leadsquared] mx_Type_Filter="${value}" rejected for lead ${leadId} (HTTP ${res.status}) — is it an option on the dropdown? ${body}`);
+      console.error(`[leadsquared] mx_Type_Filter="${value}" rejected for lead ${target} (HTTP ${res.status}): ${body}`);
       return false;
     }
     return true;
@@ -329,10 +370,36 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(attrs),
     });
     if (!res.ok) return null;
-    const data = (await res.json().catch(() => null)) as { Status?: string; Message?: { Id?: string } } | null;
-    const id = data?.Message?.Id ?? null;
-    if (id) recentLeadIds.set(key, { id, at: Date.now() });
-    return id;
+    const data = (await res.json().catch(() => null)) as { Status?: string; Message?: Record<string, unknown> } | null;
+    const str = (v: unknown) => { const t = String(v ?? "").trim(); return t && t !== "null" ? t : null; };
+    // RelatedId first: on the endpoints that return both, that is the lead.
+    const claimed = str(data?.Message?.RelatedId) ?? str(data?.Message?.Id);
+
+    // Lead.Capture's id is NOT a ProspectID. Measured 7 Oct 2026 against the
+    // live CRM: both ids this returned on 6 Oct resolve to ZERO leads through
+    // Leads.GetById, while the real leads exist with CreatedOn in the same
+    // second and our own Source. The id was then used for the mx_Type_Filter
+    // write AND for the timeline activity in the same request, and cached for
+    // ten minutes — so one bad value took out everything that touched the lead,
+    // and the failure read as "the dropdown rejected our label".
+    //
+    // So the id is resolved by a read, which is the only thing that can be
+    // wrong in a way we would notice.
+    const real = await findLeadId(digits).catch(() => null);
+    if (real) {
+      if (claimed && claimed !== real) {
+        console.warn(`[leadsquared] Lead.Capture returned ${claimed} but the lead is ${real} — using the lead. Message was: ${JSON.stringify(data?.Message ?? {}).slice(0, 200)}`);
+      }
+      recentLeadIds.set(key, { id: real, at: Date.now() });
+      return real;
+    }
+
+    // The read found nothing. The lead was just created, so this is far more
+    // likely to be LeadSquared not showing it yet than a failed create. Hand
+    // back what it claimed so the caller can proceed, but do NOT cache it: an
+    // unverified id must not be reused for the next ten minutes.
+    if (claimed) console.warn(`[leadsquared] lead created but not yet readable by phone; using unverified id ${claimed}`);
+    return claimed;
   } catch (err) {
     console.error("[leadsquared] lead create failed:", errorMessage(err));
     return null;
@@ -975,18 +1042,28 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
       // mx_sclx_id — the exact failure the note on lsqFields describes, and one
       // that has already cost this integration a fortnight of attribution. A
       // separate call means a rejected label costs only the label.
-      if (p.typeFilter) await setLeadTypeFilter(leadId, p.typeFilter);
+      if (p.typeFilter) await setLeadTypeFilter(leadId, p.typeFilter, { phone: p.phone });
     }
-    else if (leadId && p.fields?.length) {
-      // The lead ALREADY exists — the common case for a paid visitor, because
-      // the landing page's own capture usually reaches LSQ before they tap
-      // through to WhatsApp. Writing the attribution only on auto-create would
-      // therefore miss most of the leads this exists to grade.
+    else if (leadId) {
+      // Attribution that arrives AFTER the lead exists.
       //
-      // createOrUpdateLead's existing-lead branch is a Lead.Update of these
-      // fields alone, so Source / Owner / ProspectStage are untouched, and its
-      // 10-minute id cache means this costs no extra lookup in practice.
-      await createOrUpdateLead({ phone: p.phone, fields: p.fields }).catch(() => null);
+      // This branch used to write the click identifiers and nothing else, so a
+      // lead already in LeadSquared when the WhatsApp tap landed never got its
+      // page label at all — which is most of them, because the landing page's
+      // own capture usually beats the tap. Lead 487960ac is the worked example:
+      // created from an inbound with no resolvable reference, so Source fell
+      // back to "WhatsApp", and by the time the label resolved the lead existed
+      // and nothing wrote it.
+      //
+      // Source is still never touched here — that is the rule, and it is what
+      // keeps a landing-page lead's own attribution intact. Only the label,
+      // and only when the field is empty.
+      // The click identifiers. createOrUpdateLead's existing-lead branch is a
+      // Lead.Update of these fields alone, so Source / Owner / ProspectStage
+      // are untouched, and its 10-minute id cache means this costs no extra
+      // lookup in practice.
+      if (p.fields?.length) await createOrUpdateLead({ phone: p.phone, fields: p.fields }).catch(() => null);
+      if (p.typeFilter) await setLeadTypeFilter(leadId, p.typeFilter, { phone: p.phone });
     }
     if (!leadId) return { ok: true }; // phone not in CRM — nothing to attach to
 

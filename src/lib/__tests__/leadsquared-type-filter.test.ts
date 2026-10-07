@@ -16,13 +16,15 @@ import { setLeadTypeFilter, PPC_WA_LABEL, pushWaActivity, waLeadAttribution, PAI
 
 type Call = { url: string; body?: string };
 
-function stub(calls: Call[], opts: { existingLead?: string | null; typeFilterReply?: { status: number; body: string } } = {}) {
+function stub(calls: Call[], opts: { existingLead?: string | null; existingTypeFilter?: string; capturedId?: string; typeFilterReply?: { status: number; body: string } } = {}) {
   calls.length = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: { body?: string }) => {
     const u = String(url);
     calls.push({ url: u, body: init?.body });
     if (u.includes("RetrieveLeadByPhoneNumber")) {
-      const leads = opts.existingLead ? [{ ProspectID: opts.existingLead }] : [];
+      const leads = opts.existingLead
+        ? [{ ProspectID: opts.existingLead, ...(opts.existingTypeFilter ? { mx_Type_Filter: opts.existingTypeFilter } : {}) }]
+        : [];
       return { ok: true, status: 200, json: async () => leads, text: async () => JSON.stringify(leads) } as unknown as Response;
     }
     if (u.includes("Lead.Update") && String(init?.body).includes("mx_Type_Filter")) {
@@ -30,7 +32,7 @@ function stub(calls: Call[], opts: { existingLead?: string | null; typeFilterRep
       return { ok: r.status >= 200 && r.status < 300, status: r.status, text: async () => r.body, json: async () => JSON.parse(r.body) } as unknown as Response;
     }
     if (u.includes("Lead.Capture")) {
-      return { ok: true, status: 200, json: async () => ({ Message: { Id: "NEW-LEAD" } }), text: async () => "" } as unknown as Response;
+      return { ok: true, status: 200, json: async () => ({ Message: { Id: opts.capturedId ?? "NEW-LEAD" } }), text: async () => "" } as unknown as Response;
     }
     return { ok: true, status: 200, json: async () => ({ Status: "Success" }), text: async () => '{"Status":"Success"}' } as unknown as Response;
   }));
@@ -158,11 +160,17 @@ describe("a new paid lead", () => {
 });
 
 describe("an EXISTING lead", () => {
+  // Fill if empty, never overwrite. Approved by Dhaval on 7 Oct 2026 after the
+  // 487960ac post-mortem: the landing page's own capture usually reaches
+  // LeadSquared before the visitor taps through to WhatsApp, so writing the
+  // label only on auto-create missed most of the leads it exists to grade.
+  //
+  // Source is a different rule and keeps it: never touched on an existing lead,
+  // because that is the lead's own attribution and ours is only a second
+  // opinion.
   const calls: Call[] = [];
 
-  it("never has its mx_Type_Filter rewritten", async () => {
-    // First-touch only. Existing leads carry values reports depend on, e.g.
-    // "Organic" — the same rule Source has always followed.
+  it("fills mx_Type_Filter when the lead has none", async () => {
     stub(calls, { existingLead: "OLD-LEAD" });
     await pushWaActivity({
       phone: "+919000000103", direction: "inbound", body: "hi", via: "lead",
@@ -170,9 +178,75 @@ describe("an EXISTING lead", () => {
       fields: [{ Attribute: "mx_gclid", Value: "G-123456789012345678901" }],
     });
     expect(calls.find(c => c.url.includes("Lead.Capture"))).toBeFalsy();      // not re-created
-    expect(JSON.stringify(calls)).not.toContain("mx_Type_Filter");            // not re-sourced
-    // The click id still reaches the existing lead — that path is unchanged.
+    const write = calls.find(c => String(c.body).includes("mx_Type_Filter"))!;
+    expect(write.url).toContain("leadId=OLD-LEAD");
+    expect(JSON.parse(write.body!)).toEqual([{ Attribute: "mx_Type_Filter", Value: "ppc-wa-ds-delhi" }]);
     expect(JSON.stringify(calls)).toContain("mx_gclid");
+  });
+
+  it("leaves a label that is already there, even a different one", async () => {
+    // A counsellor or an import graded this lead. A later WhatsApp tap is not
+    // grounds to relabel their work, and a report built on the old value would
+    // change underneath whoever ran it.
+    stub(calls, { existingLead: "OLD-LEAD", existingTypeFilter: "ppc-wa-placement" });
+    await pushWaActivity({
+      phone: "+919000000113", direction: "inbound", body: "hi", via: "lead",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+    });
+    expect(JSON.stringify(calls)).not.toContain("mx_Type_Filter");
+  });
+
+  it("never writes Source on a lead that already exists", async () => {
+    stub(calls, { existingLead: "OLD-LEAD" });
+    await pushWaActivity({
+      phone: "+919000000123", direction: "inbound", body: "hi", via: "lead",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+    });
+    expect(JSON.stringify(calls)).not.toContain("\"Source\"");
+  });
+});
+
+describe("the id a new lead is written against", () => {
+  // The 6 Oct failure. Lead.Capture answered with an id that was not the
+  // lead's: verified 7 Oct against the live CRM, both ids from that day's logs
+  // resolve to zero leads, while the real leads exist with CreatedOn in the
+  // same second. The id was then used for the label AND the timeline activity
+  // and cached for ten minutes, so one bad value took out everything touching
+  // that lead — and the error text blamed the dropdown.
+  const calls: Call[] = [];
+
+  it("uses the id a READ returns, not the one Lead.Capture claims", async () => {
+    stub(calls, { existingLead: null, capturedId: "NOT-A-LEAD" });
+    // After the capture the lead becomes readable: flip the stub's answer.
+    let created = false;
+    const inner = globalThis.fetch as unknown as (u: unknown, i?: { body?: string }) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (u: unknown, i?: { body?: string }) => {
+      const s = String(u);
+      if (s.includes("RetrieveLeadByPhoneNumber") && created) {
+        calls.push({ url: s });
+        const leads = [{ ProspectID: "REAL-LEAD" }];
+        return { ok: true, status: 200, json: async () => leads, text: async () => JSON.stringify(leads) } as unknown as Response;
+      }
+      if (s.includes("Lead.Capture")) created = true;
+      return inner(u, i);
+    }));
+
+    await pushWaActivity({
+      phone: "+919000000133", direction: "inbound", body: "hi", via: "lead",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+    });
+
+    const write = calls.find(c => String(c.body).includes("mx_Type_Filter"));
+    expect(write?.url).toContain("leadId=REAL-LEAD");
+    expect(JSON.stringify(calls)).not.toContain("NOT-A-LEAD");
+  });
+
+  it("falls back to the claimed id when the lead is not readable yet", async () => {
+    // Rather than returning null, which the caller treats as a failed create
+    // and would eventually re-create the lead.
+    stub(calls, { existingLead: null, capturedId: "CLAIMED" });
+    await pushWaActivity({ phone: "+919000000143", direction: "inbound", body: "hi", via: "lead" });
+    expect(calls.find(c => c.url.includes("Lead.Capture"))).toBeTruthy();
   });
 });
 
