@@ -2128,7 +2128,17 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
-    return () => clearInterval(t);
+    // The poll skips hidden tabs, so coming back to one left the list showing
+    // whatever was true when it was last visible for up to another 10s. Fetch
+    // on the way back in: that gap is exactly when the inbox looks frozen.
+    const wake = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
   }, [load]);
 
   // Per-chat CRM markers. Polled a third as often as the conversations: this
@@ -2198,6 +2208,19 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const igCount = inView.filter(c => onPlatform(c, "instagram")).length;
   const fbCount = inView.filter(c => onPlatform(c, "messenger")).length;
   const wcCount = inView.filter(c => onPlatform(c, "webchat")).length;
+
+  // When the chat was last TOUCHED — a message in either direction. Stamping
+  // the row with the inbound time alone read as "13h" on a chat a counsellor
+  // had replied to twenty minutes earlier, because that was when the customer
+  // had last written. The preview line underneath already showed that reply,
+  // so the row contradicted itself.
+  const lastTouch = (c: Conversation) => {
+    const t = Math.max(
+      c.lastInboundAt ? Date.parse(c.lastInboundAt) : 0,
+      c.lastOutboundAt ? Date.parse(c.lastOutboundAt) : 0,
+    );
+    return t ? new Date(t).toISOString() : null;
+  };
 
   const timeAgo = (iso: string | null) => {
     if (!iso) return "";
@@ -2312,7 +2335,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                       Hidden entirely when LeadSquared isn't configured, so a
                       workspace that doesn't use it sees no unexplained dots. */}
                   {crmOn && <CrmChatDot status={crmStatusFor(c, crmChats)} lastError={crmErr} />}
-                  <span className="text-[10px] text-ink-400 shrink-0">{timeAgo(c.lastInboundAt ?? c.lastOutboundAt ?? null)}</span>
+                  <span className="text-[10px] text-ink-400 shrink-0">{timeAgo(lastTouch(c))}</span>
                 </div>
                 <p className="text-[12px] text-ink-400 truncate">{c.lastMessage ?? "—"}</p>
                 <div className="flex items-center gap-1.5 mt-1 flex-wrap">
@@ -2513,10 +2536,19 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     } finally { setBatchBusy(false); }
   }
   // Live thread: poll every 4s so inbound messages, AI replies, and flow
-  // sends appear without a manual refresh.
+  // sends appear without a manual refresh — and immediately on returning to
+  // the tab, since the poll skips hidden ones and the chat is stalest at
+  // exactly the moment somebody looks at it again.
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 4_000);
-    return () => clearInterval(t);
+    const wake = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
   }, [load]);
   // Contact card (tags + attributes collected by flows/forms/AI functions).
   // Web-chat/IG conversations are keyed by an opaque id, not a phone — their

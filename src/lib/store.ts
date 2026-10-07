@@ -1160,8 +1160,21 @@ export async function getConversation(id: string): Promise<Conversation | null> 
   return data ? mapConversation(data as Record<string, unknown>) : null;
 }
 
+/**
+ * When something last HAPPENED on a chat — a message in either direction.
+ *
+ * Epoch 0 for a chat that has never been touched, so it sorts last rather than
+ * throwing on a null.
+ */
+export function conversationActivityAt(c: Pick<Conversation, "lastInboundAt" | "lastOutboundAt">): number {
+  return Math.max(
+    c.lastInboundAt ? Date.parse(c.lastInboundAt) : 0,
+    c.lastOutboundAt ? Date.parse(c.lastOutboundAt) : 0,
+  );
+}
+
 export async function listConversations(
-  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null } = {},
+  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null; order?: "inbound" | "activity" } = {},
 ): Promise<Conversation[]> {
   // channelIds is the team/number scope (0073). Three distinct meanings, and
   // conflating them leaks or hides chats:
@@ -1174,13 +1187,44 @@ export async function listConversations(
   // would search only the newest page and quietly drop a team's older chats —
   // the same row-cap trap that broke the analytics range filter.
   if (opts.channelIds && opts.channelIds.length === 0) return [];
-  let q = db().from("wa_conversations").select("*")
-    .order("last_inbound_at", { ascending: false, nullsFirst: false })
-    .limit(Math.min(200, opts.limit ?? 100));
-  if (opts.status) q = q.eq("status", opts.status);
-  if (opts.channelIds) q = q.in("channel_id", opts.channelIds);
-  const { data } = await q;
-  return (data ?? []).map(r => mapConversation(r as Record<string, unknown>));
+  const limit = Math.min(200, opts.limit ?? 100);
+  const page = (col: "last_inbound_at" | "last_outbound_at") => {
+    let q = db().from("wa_conversations").select("*")
+      .order(col, { ascending: false, nullsFirst: false })
+      .limit(limit);
+    if (opts.status) q = q.eq("status", opts.status);
+    if (opts.channelIds) q = q.in("channel_id", opts.channelIds);
+    return q;
+  };
+
+  // "inbound" — who wrote to US most recently. Right for the 24-hour-window
+  // pickers, wrong for an inbox, where a reply we just sent is the latest
+  // thing that happened.
+  if (opts.order !== "activity") {
+    const { data } = await page("last_inbound_at");
+    return (data ?? []).map(r => mapConversation(r as Record<string, unknown>));
+  }
+
+  // "activity" — ordered by the last message either way. PostgREST cannot sort
+  // on greatest(inbound, outbound), so take the top page by each column and
+  // merge. That is EXACT, not an approximation: if a row belongs in the true
+  // top N by last activity, it cannot be missing from both pages — being
+  // absent from the inbound page means N rows have a later inbound (so a later
+  // activity), and the same argument holds for outbound.
+  //
+  // Sorting on inbound alone did not merely mis-order the list, it hid chats:
+  // 658 of the 799 conversations messaged in the week to 7 Oct 2026 fell below
+  // the 150-row page, including one messaged that morning which had never had
+  // an inbound message at all and therefore sorted last of 3,734.
+  const [inbound, outbound] = await Promise.all([page("last_inbound_at"), page("last_outbound_at")]);
+  const byId = new Map<string, Conversation>();
+  for (const r of [...(inbound.data ?? []), ...(outbound.data ?? [])]) {
+    const c = mapConversation(r as Record<string, unknown>);
+    byId.set(c.id, c);
+  }
+  return [...byId.values()]
+    .sort((a, b) => conversationActivityAt(b) - conversationActivityAt(a))
+    .slice(0, limit);
 }
 
 // Returns the persisted row's id + created_at so callers (e.g. the web-chat

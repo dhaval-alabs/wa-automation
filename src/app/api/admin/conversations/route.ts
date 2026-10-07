@@ -28,7 +28,10 @@ export const GET = scoped(async (req: Request) => {
     if (scope.denied) {
       return NextResponse.json({ error: "That number belongs to another team" }, { status: 403 });
     }
-    const conversations = await listConversations({ status, limit: 150, channelIds: scope.ids });
+    // order:"activity" — the inbox is ranked by the last message in EITHER
+    // direction. Ranking on inbound alone pushed every chat we had replied to
+    // but not heard back from below the 150-row page.
+    const conversations = await listConversations({ status, limit: 150, channelIds: scope.ids, order: "activity" });
     // Pipeline stage per chat, so the inbox shows WHERE each lead is, not just
     // which number it came in on. One batched query for the whole page —
     // best-effort, because a missing pipeline table must not blank the inbox.
