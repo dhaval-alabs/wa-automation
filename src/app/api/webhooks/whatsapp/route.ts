@@ -9,7 +9,7 @@ import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import {
   updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
   getOrCreateConversation, autoHandoverToCounselorLine, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting, markNumberNotOnWhatsApp,
-  setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound,
+  setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound, getContactByPhoneLoose,
 } from "@/lib/store";
 import { parseRef, stripRef, resolveRef, recordTouch, resolveSessionRef, markSessionRefMatched, type SessionRef } from "@/lib/handlehub";
 import { growthToolForOptIn, recordGrowthConversion } from "@/lib/growth";
@@ -23,7 +23,7 @@ import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
-import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution } from "@/lib/leadsquared";
+import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution, mergeAttribution } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -332,6 +332,34 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     void setContactAttributes(from, refAttrs).catch(() => undefined);
   }
 
+  // ── Attribution the MESSAGE did not carry ─────────────────────────────────
+  //
+  // Everything above reads the campaign out of a [ref:CODE] inside the message
+  // body. The /chat bridge, though, stamps handle_source, gclid and sclx_id on
+  // the CONTACT at click time — seconds before the first message arrives — and
+  // a prefilled text does not always carry the code.
+  //
+  // Lead 487960ac is the worked example, and the window is two seconds wide:
+  //
+  //   18:11:34.65  contact stamped by the bridge: label + gclid + sclx_id
+  //   18:11:36.95  inbound "Hi! I'd like to learn more about the courses…"
+  //                                                        ← no [ref:…]
+  //   18:11:43     lead created, Source "WhatsApp", no label, no click ids
+  //
+  // The data was already on the contact. Nothing looked at it, and nothing
+  // downstream could repair it afterwards. So when the message says nothing,
+  // ask the contact — it is a read we have already paid for on most paths, and
+  // it only ever ADDS attribution where there was none.
+  let storedGclid: string | undefined;
+  let storedSclx: string | undefined;
+  if (!adSource || !sessionRef?.gclid || !sessionRef?.sclxId) {
+    const held = (await getContactByPhoneLoose(from).catch(() => null))?.attributes as Record<string, string> | undefined;
+    const merged = mergeAttribution({ label: adSource, gclid: sessionRef?.gclid, sclxId: sessionRef?.sclxId }, held);
+    adSource = merged.label;
+    storedGclid = merged.gclid;
+    storedSclx = merged.sclxId;
+  }
+
   // Click-to-WhatsApp ad attribution — when the chat was opened from an ad,
   // Meta attaches a referral object. Stamp the contact so the Ads tab can show
   // exactly which ad produced which conversations and leads.
@@ -400,7 +428,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // everything else keeps the behaviour it had. The rules, and why, live in
   // waLeadAttribution.
   const { source: leadSource, typeFilter: paidLabel } = waLeadAttribution({
-    label: adSource, hasSession: !!sessionRef, channelSource: channel?.crmSource,
+    label: adSource, hasSession: !!sessionRef || !!storedSclx, channelSource: channel?.crmSource,
   });
   // The visitor's click identifiers, on their way to Google Ads bidding.
   //
@@ -413,8 +441,8 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // lsqAttributes drops empties and LSQ's "-" placeholder rather than writing
   // one — see the note on it.
   const lsqFields = lsqAttributes([
-    ["mx_gclid", sessionRef?.gclid],
-    ["mx_sclx_id", sessionRef?.sclxId],
+    ["mx_gclid", storedGclid ?? sessionRef?.gclid],
+    ["mx_sclx_id", storedSclx ?? sessionRef?.sclxId],
   ]);
   // profileName seeds a brand-new lead's name so it isn't created as "No Name"
   // (existing leads keep theirs; a flow-captured name backfills later).

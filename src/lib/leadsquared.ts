@@ -165,6 +165,8 @@ export function plausiblePhone(phone: string | null | undefined): boolean {
 // because LSQ's phone search indexes a new lead with a small lag.
 const leadUpsertQueue = new Map<string, Promise<string | null>>();
 const recentLeadIds = new Map<string, { id: string; at: number }>();
+/** One Lead.Capture response printed in full per instance — see upsertLead. */
+let loggedCaptureShape = false;
 const RECENT_LEAD_TTL = 10 * 60_000;
 
 // Creates the lead if the phone is genuinely new, otherwise updates the
@@ -216,6 +218,35 @@ export const PAID_WA_SOURCE = "PPC-whatsapp";
  * no longer resolves. That is paid traffic whose page we cannot name — fixed
  * Source, and NO label rather than a guessed one.
  */
+/**
+ * What the message carried, topped up from what the contact already holds.
+ *
+ * The /chat bridge stamps handle_source, gclid and sclx_id on the contact at
+ * CLICK time, seconds before the first WhatsApp message arrives. The webhook
+ * reads attribution out of a [ref:CODE] in the message body, and a prefilled
+ * text does not always carry one — so the lead was created with nothing on it
+ * while the answer sat on the contact record (lead 487960ac, 5 Oct 2026).
+ *
+ * The message still wins where it has an answer: it is this visit, whereas the
+ * contact's copy may be from an earlier one. The contact only fills gaps.
+ */
+export function mergeAttribution(
+  fromMessage: { label?: string | null; gclid?: string | null; sclxId?: string | null },
+  fromContact: Record<string, string> | null | undefined,
+): { label?: string; gclid?: string; sclxId?: string } {
+  // LeadSquared hands back "-" for an unset field and our own writes have
+  // echoed that around, so it is not a value.
+  const val = (v: unknown) => {
+    const t = String(v ?? "").trim();
+    return !t || t === "-" || /^(null|undefined|n\/a|na)$/i.test(t) ? undefined : t;
+  };
+  return {
+    label: val(fromMessage.label) ?? val(fromContact?.handle_source),
+    gclid: val(fromMessage.gclid) ?? val(fromContact?.gclid),
+    sclxId: val(fromMessage.sclxId) ?? val(fromContact?.sclx_id),
+  };
+}
+
 export function waLeadAttribution(p: {
   label?: string | null;
   hasSession?: boolean;
@@ -355,6 +386,9 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
       }
       return existing;
     }
+    // Taken BEFORE the capture: a lead created by this call cannot predate it,
+    // and the clock skew between us and LeadSquared is unknown.
+    const startedAt = Date.now();
     const parts = (p.name || "").trim().split(/\s+/).filter(Boolean);
     const first = parts[0] ?? "", last = parts.slice(1).join(" ");
     const local = lsqPhone(digits);
@@ -375,31 +409,40 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
     // RelatedId first: on the endpoints that return both, that is the lead.
     const claimed = str(data?.Message?.RelatedId) ?? str(data?.Message?.Id);
 
+    // The whole response shape, once per instance. We still do not know WHICH
+    // mechanism produced the 6 Oct ids — a field that was never a ProspectID,
+    // or a capture LeadSquared merged away under us — and the two want
+    // different fixes. One line per cold start answers it within a day without
+    // flooding anything.
+    if (!loggedCaptureShape) {
+      loggedCaptureShape = true;
+      console.warn(`[leadsquared] Lead.Capture response shape: ${JSON.stringify(data ?? {}).slice(0, 600)}`);
+    }
+
     // Lead.Capture's id is NOT a ProspectID. Measured 7 Oct 2026 against the
-    // live CRM: both ids this returned on 6 Oct resolve to ZERO leads through
+    // live CRM: both ids it returned on 6 Oct resolve to ZERO leads through
     // Leads.GetById, while the real leads exist with CreatedOn in the same
-    // second and our own Source. The id was then used for the mx_Type_Filter
+    // second and our own Source. That id was then used for the mx_Type_Filter
     // write AND for the timeline activity in the same request, and cached for
-    // ten minutes — so one bad value took out everything that touched the lead,
-    // and the failure read as "the dropdown rejected our label".
+    // ten minutes — so one bad value took out everything that touched the
+    // lead, and the failure read as "the dropdown rejected our label".
     //
-    // So the id is resolved by a read, which is the only thing that can be
-    // wrong in a way we would notice.
-    const real = await findLeadId(digits).catch(() => null);
+    // So the id comes from a READ, and only from a read.
+    const real = await resolveCapturedLeadId(digits, startedAt);
     if (real) {
       if (claimed && claimed !== real) {
-        console.warn(`[leadsquared] Lead.Capture returned ${claimed} but the lead is ${real} — using the lead. Message was: ${JSON.stringify(data?.Message ?? {}).slice(0, 200)}`);
+        console.warn(`[leadsquared] Lead.Capture returned ${claimed} but the lead is ${real} — using the lead. Message: ${JSON.stringify(data?.Message ?? {}).slice(0, 300)}`);
       }
       recentLeadIds.set(key, { id: real, at: Date.now() });
       return real;
     }
 
-    // The read found nothing. The lead was just created, so this is far more
-    // likely to be LeadSquared not showing it yet than a failed create. Hand
-    // back what it claimed so the caller can proceed, but do NOT cache it: an
-    // unverified id must not be reused for the next ten minutes.
-    if (claimed) console.warn(`[leadsquared] lead created but not yet readable by phone; using unverified id ${claimed}`);
-    return claimed;
+    // Still not readable after a minute. Hold everything: null makes the caller
+    // park the work and the queue replays it, by which time the lead will
+    // resolve and every write will land on the right record. Falling back to
+    // the captured id here is precisely the bug — it would repeat it.
+    console.error(`[leadsquared] lead captured but no lead readable for this phone after ${Math.round(captureResolveMs() / 1000)}s — holding the writes for the queue. Claimed id was ${claimed ?? "(none)"}`);
+    return null;
   } catch (err) {
     console.error("[leadsquared] lead create failed:", errorMessage(err));
     return null;
@@ -645,10 +688,10 @@ export async function createLeadTask(leadId: string, p: { name: string; notes?: 
 // +<digits> first (LSQ usually stores E.164), then bare digits, plus the last-10
 // form so a lead saved WITHOUT a country code (common for Indian numbers) still
 // matches the WhatsApp sender id (e.g. 91XXXXXXXXXX vs a lead saved as XXXXXXXXXX).
-async function retrieveLead(phone: string): Promise<Record<string, unknown> | null> {
+async function retrieveLeads(phone: string): Promise<Record<string, unknown>[]> {
   const { accessKey, secretKey, host } = await cfg();
   const digits = (phone || "").replace(/\D/g, "");
-  if (!digits) return null;
+  if (!digits) return [];
   const last10 = digits.length > 10 ? digits.slice(-10) : "";
   let okResponses = 0;
   for (const candidate of [`+${digits}`, digits, ...(last10 ? [`+${last10}`, last10] : [])]) {
@@ -657,15 +700,66 @@ async function retrieveLead(phone: string): Promise<Record<string, unknown> | nu
     if (!res.ok) continue;
     okResponses++;
     const leads = (await res.json().catch(() => [])) as Record<string, unknown>[];
-    if (Array.isArray(leads) && leads[0]?.ProspectID) return leads[0];
+    if (Array.isArray(leads) && leads[0]?.ProspectID) return leads;
   }
   // Every candidate was rejected (401 bad key / wrong host / 429) — that's a
   // LOOKUP FAILURE, not "no lead". Throw so activity pushes retry via the queue
   // instead of silently dropping (the classic mis-escaped-key 401). A genuine
-  // no-match returns null above via ok responses with empty results.
+  // no-match returns [] above via ok responses with empty results.
   if (okResponses === 0) throw new Error("lead lookup rejected for all phone forms (check LSQ keys/host or rate limit)");
-  return null;
+  return [];
 }
+
+async function retrieveLead(phone: string): Promise<Record<string, unknown> | null> {
+  return (await retrieveLeads(phone))[0] ?? null;
+}
+
+/** LeadSquared stamps CreatedOn as "YYYY-MM-DD HH:mm:ss.SSS", in UTC. */
+function leadCreatedAt(lead: Record<string, unknown>): number {
+  const raw = String(lead.CreatedOn ?? "").trim();
+  if (!raw) return 0;
+  return Date.parse(raw.replace(" ", "T") + (/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw) ? "" : "Z")) || 0;
+}
+
+// How long a just-created lead is allowed to take to become readable, and how
+// recent a lead must be to be the one we just made.
+//
+// Read at call time, not at import: the suite sets it to 0 so a test that
+// stubs "no lead yet" finishes instead of waiting a minute, and one test turns
+// it back up to prove the polling itself works.
+const captureResolveMs = () => Number(process.env.LSQ_CAPTURE_RESOLVE_MS ?? 60_000) || 0;
+const CAPTURE_RECENT_MS = 2 * 60_000;
+
+/**
+ * The ProspectID of the lead Lead.Capture just made.
+ *
+ * Polls, because the lead is not always readable the instant the capture
+ * returns. Returns null rather than guessing: the caller then parks the work
+ * and the queue replays it, which is the ONLY safe answer. Handing back
+ * Lead.Capture's own id instead is what produced the 6 Oct failure — every
+ * write aimed at a lead that did not exist, for ten minutes, silently.
+ */
+async function resolveCapturedLeadId(digits: string, capturedBefore: number): Promise<string | null> {
+  const deadline = Date.now() + captureResolveMs();
+  for (let wait = 500; ; wait = Math.min(wait * 2, 8000)) {
+    const leads = await retrieveLeads(digits).catch(() => [] as Record<string, unknown>[]);
+    if (leads.length === 1) return String(leads[0].ProspectID);
+    if (leads.length > 1) {
+      // A phone with more than one lead. Ours is the one made moments ago;
+      // anything older is a duplicate that was already there, and writing our
+      // label onto it would relabel somebody else's record.
+      const fresh = leads
+        .filter(l => leadCreatedAt(l) >= capturedBefore - CAPTURE_RECENT_MS)
+        .sort((a, b) => leadCreatedAt(b) - leadCreatedAt(a))[0];
+      if (fresh) return String(fresh.ProspectID);
+      console.warn(`[leadsquared] ${leads.length} leads for this phone and none created recently — using the first`);
+      return String(leads[0].ProspectID);
+    }
+    if (Date.now() + wait >= deadline) return null;
+    await new Promise(r => setTimeout(r, wait));
+  }
+}
+
 
 // ProspectID only — the common case. Wraps retrieveLead so both share the exact
 // same candidate/throw semantics.

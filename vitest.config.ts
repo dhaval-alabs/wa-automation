@@ -22,6 +22,12 @@ export default defineConfig({
     // Asia/Kolkata through Intl and never consults TZ, and
     // businessclock.test.ts proves the UTC-server behaviour using explicit
     // instants. This line only stops the fixtures from drifting.
-    env: { TZ: "Asia/Kolkata" },
+    //
+    // LSQ_CAPTURE_RESOLVE_MS: after Lead.Capture the code polls for up to a
+    // minute for the new lead to become readable, because trusting the id the
+    // capture returns is what broke mx_Type_Filter for six days. Zero here so
+    // the tests that stub "no lead" finish at once; capture-id.test.ts raises
+    // it to prove the polling works.
+    env: { TZ: "Asia/Kolkata", LSQ_CAPTURE_RESOLVE_MS: "0" },
   },
 });

@@ -16,15 +16,27 @@ import { setLeadTypeFilter, PPC_WA_LABEL, pushWaActivity, waLeadAttribution, PAI
 
 type Call = { url: string; body?: string };
 
-function stub(calls: Call[], opts: { existingLead?: string | null; existingTypeFilter?: string; capturedId?: string; typeFilterReply?: { status: number; body: string } } = {}) {
+function stub(calls: Call[], opts: {
+  existingLead?: string | null; existingTypeFilter?: string; capturedId?: string;
+  /** false = the new lead never becomes readable, so the writes must be held. */
+  readableAfterCapture?: string | false;
+  typeFilterReply?: { status: number; body: string };
+} = {}) {
   calls.length = 0;
+  // Lead.Capture makes the lead readable by phone, as it does in reality. The
+  // code no longer trusts the id the capture itself returns, so a stub that
+  // never serves the new lead is modelling a lead that was not created.
+  let captured = false;
   vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: { body?: string }) => {
     const u = String(url);
     calls.push({ url: u, body: init?.body });
     if (u.includes("RetrieveLeadByPhoneNumber")) {
-      const leads = opts.existingLead
+      const born = captured && opts.readableAfterCapture !== false
+        ? [{ ProspectID: opts.readableAfterCapture ?? "NEW-LEAD", CreatedOn: new Date().toISOString().replace("T", " ").slice(0, 23) }]
+        : null;
+      const leads = born ?? (opts.existingLead
         ? [{ ProspectID: opts.existingLead, ...(opts.existingTypeFilter ? { mx_Type_Filter: opts.existingTypeFilter } : {}) }]
-        : [];
+        : []);
       return { ok: true, status: 200, json: async () => leads, text: async () => JSON.stringify(leads) } as unknown as Response;
     }
     if (u.includes("Lead.Update") && String(init?.body).includes("mx_Type_Filter")) {
@@ -32,6 +44,7 @@ function stub(calls: Call[], opts: { existingLead?: string | null; existingTypeF
       return { ok: r.status >= 200 && r.status < 300, status: r.status, text: async () => r.body, json: async () => JSON.parse(r.body) } as unknown as Response;
     }
     if (u.includes("Lead.Capture")) {
+      captured = true;
       return { ok: true, status: 200, json: async () => ({ Message: { Id: opts.capturedId ?? "NEW-LEAD" } }), text: async () => "" } as unknown as Response;
     }
     return { ok: true, status: 200, json: async () => ({ Status: "Success" }), text: async () => '{"Status":"Success"}' } as unknown as Response;
@@ -216,37 +229,76 @@ describe("the id a new lead is written against", () => {
   const calls: Call[] = [];
 
   it("uses the id a READ returns, not the one Lead.Capture claims", async () => {
-    stub(calls, { existingLead: null, capturedId: "NOT-A-LEAD" });
-    // After the capture the lead becomes readable: flip the stub's answer.
-    let created = false;
-    const inner = globalThis.fetch as unknown as (u: unknown, i?: { body?: string }) => Promise<Response>;
-    vi.stubGlobal("fetch", vi.fn(async (u: unknown, i?: { body?: string }) => {
-      const s = String(u);
-      if (s.includes("RetrieveLeadByPhoneNumber") && created) {
-        calls.push({ url: s });
-        const leads = [{ ProspectID: "REAL-LEAD" }];
-        return { ok: true, status: 200, json: async () => leads, text: async () => JSON.stringify(leads) } as unknown as Response;
-      }
-      if (s.includes("Lead.Capture")) created = true;
-      return inner(u, i);
-    }));
-
+    stub(calls, { existingLead: null, capturedId: "NOT-A-LEAD", readableAfterCapture: "REAL-LEAD" });
     await pushWaActivity({
       phone: "+919000000133", direction: "inbound", body: "hi", via: "lead",
       source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
     });
-
     const write = calls.find(c => String(c.body).includes("mx_Type_Filter"));
     expect(write?.url).toContain("leadId=REAL-LEAD");
     expect(JSON.stringify(calls)).not.toContain("NOT-A-LEAD");
   });
 
-  it("falls back to the claimed id when the lead is not readable yet", async () => {
-    // Rather than returning null, which the caller treats as a failed create
-    // and would eventually re-create the lead.
-    stub(calls, { existingLead: null, capturedId: "CLAIMED" });
-    await pushWaActivity({ phone: "+919000000143", direction: "inbound", body: "hi", via: "lead" });
-    expect(calls.find(c => c.url.includes("Lead.Capture"))).toBeTruthy();
+  it("HOLDS every write when the new lead never becomes readable", async () => {
+    // Dhaval, 7 Oct: never fall back to the captured id, because that just
+    // repeats the bug. Returning nothing parks the push, and the queue replay
+    // re-runs it once the lead resolves — so the work is delayed, not lost.
+    stub(calls, { existingLead: null, capturedId: "CLAIMED", readableAfterCapture: false });
+    await pushWaActivity({
+      phone: "+919000000143", direction: "inbound", body: "hi", via: "lead",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+    });
+    expect(calls.find(c => c.url.includes("Lead.Capture"))).toBeTruthy();   // it did try
+    expect(JSON.stringify(calls)).not.toContain("CLAIMED");                 // but never used it
+    expect(JSON.stringify(calls)).not.toContain("mx_Type_Filter");          // nothing written
+  });
+
+  it("keeps polling, rather than giving up on the first empty read", async () => {
+    process.env.LSQ_CAPTURE_RESOLVE_MS = "3000";
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      calls.push({ url: u, body: init?.body });
+      if (u.includes("RetrieveLeadByPhoneNumber")) {
+        reads++;
+        const leads = reads >= 3 ? [{ ProspectID: "LATE-LEAD", CreatedOn: new Date().toISOString().replace("T", " ").slice(0, 23) }] : [];
+        return { ok: true, status: 200, json: async () => leads, text: async () => JSON.stringify(leads) } as unknown as Response;
+      }
+      if (u.includes("Lead.Capture")) return { ok: true, status: 200, json: async () => ({ Message: { Id: "NOT-A-LEAD" } }), text: async () => "" } as unknown as Response;
+      return { ok: true, status: 200, json: async () => ({ Status: "Success" }), text: async () => '{"Status":"Success"}' } as unknown as Response;
+    }));
+    calls.length = 0;
+    await pushWaActivity({
+      phone: "+919000000153", direction: "inbound", body: "hi", via: "lead",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+    });
+    expect(calls.find(c => String(c.body).includes("mx_Type_Filter"))?.url).toContain("leadId=LATE-LEAD");
+  });
+
+  it("takes the lead created moments ago when a phone has more than one", async () => {
+    // A duplicate that was already there must not be relabelled with our page.
+    const now = new Date();
+    const old = new Date(now.getTime() - 40 * 86400_000);
+    const stamp = (d: Date) => d.toISOString().replace("T", " ").slice(0, 23);
+    let captured = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      calls.push({ url: u, body: init?.body });
+      if (u.includes("RetrieveLeadByPhoneNumber")) {
+        const leads = captured
+          ? [{ ProspectID: "OLD-DUPLICATE", CreatedOn: stamp(old) }, { ProspectID: "JUST-MADE", CreatedOn: stamp(now) }]
+          : [];
+        return { ok: true, status: 200, json: async () => leads, text: async () => JSON.stringify(leads) } as unknown as Response;
+      }
+      if (u.includes("Lead.Capture")) { captured = true; return { ok: true, status: 200, json: async () => ({ Message: { Id: "NOT-A-LEAD" } }), text: async () => "" } as unknown as Response; }
+      return { ok: true, status: 200, json: async () => ({ Status: "Success" }), text: async () => '{"Status":"Success"}' } as unknown as Response;
+    }));
+    calls.length = 0;
+    await pushWaActivity({
+      phone: "+919000000163", direction: "inbound", body: "hi", via: "lead",
+      source: "PPC-whatsapp", typeFilter: "ppc-wa-ds-delhi",
+    });
+    expect(calls.find(c => String(c.body).includes("mx_Type_Filter"))?.url).toContain("leadId=JUST-MADE");
   });
 });
 
@@ -314,4 +366,52 @@ describe("the exact Source string", () => {
   // That the case SURVIVES the write is proved end to end by the Lead.Capture
   // assertion above: cleanSource strips zero-width paste artifacts on the way
   // through, and that test would fail if it folded case too.
+});
+
+describe("attribution the message did not carry", () => {
+  // Lead 487960ac, 5 Oct 2026. The bridge stamped the contact at 18:11:34.65
+  // with the label AND both click ids; the first message arrived 2.3 seconds
+  // later with no [ref:…] in it; the lead was created at 18:11:43 as plain
+  // "WhatsApp" with nothing on it. The answer was already on the contact and
+  // nothing looked.
+  const contact = {
+    handle_source: "ppc-wa-ds-bangalore",
+    gclid: "CjwKCAjwTEST",
+    sclx_id: "sclx_01M46M3QDC649JST26G13Q7HNC",
+  };
+
+  it("takes the label and the click ids off the contact when the message has none", async () => {
+    const { mergeAttribution } = await import("../leadsquared");
+    expect(mergeAttribution({}, contact)).toEqual({
+      label: "ppc-wa-ds-bangalore", gclid: "CjwKCAjwTEST", sclxId: "sclx_01M46M3QDC649JST26G13Q7HNC",
+    });
+  });
+
+  it("and that is enough to file the lead as paid", async () => {
+    const { mergeAttribution, waLeadAttribution, PAID_WA_SOURCE } = await import("../leadsquared");
+    const m = mergeAttribution({}, contact);
+    expect(waLeadAttribution({ label: m.label, hasSession: !!m.sclxId, channelSource: "PPC SM" }))
+      .toEqual({ source: PAID_WA_SOURCE, typeFilter: "ppc-wa-ds-bangalore" });
+  });
+
+  it("lets THIS visit win over the contact's older copy", async () => {
+    // The contact's values can be from a previous click. What the message
+    // carries is the campaign the person is on now.
+    const { mergeAttribution } = await import("../leadsquared");
+    expect(mergeAttribution({ label: "ppc-wa-da-delhi", gclid: "NEW" }, contact)).toEqual({
+      label: "ppc-wa-da-delhi", gclid: "NEW", sclxId: "sclx_01M46M3QDC649JST26G13Q7HNC",
+    });
+  });
+
+  it("treats LeadSquared's \"-\" and friends as no value, not as a value", async () => {
+    const { mergeAttribution } = await import("../leadsquared");
+    expect(mergeAttribution({}, { handle_source: "-", gclid: "", sclx_id: "null" })).toEqual({
+      label: undefined, gclid: undefined, sclxId: undefined,
+    });
+  });
+
+  it("invents nothing when neither side has anything", async () => {
+    const { mergeAttribution } = await import("../leadsquared");
+    expect(mergeAttribution({}, null)).toEqual({ label: undefined, gclid: undefined, sclxId: undefined });
+  });
 });
