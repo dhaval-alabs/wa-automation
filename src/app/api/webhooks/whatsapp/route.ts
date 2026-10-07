@@ -23,7 +23,7 @@ import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
-import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution, mergeAttribution } from "@/lib/leadsquared";
+import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution, mergeAttribution, ATTRIBUTION_AT_ATTR } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -309,6 +309,10 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // grade can be told apart from one that never carried a GCLID at all.
     if (sessionRef?.gclid) refAttrs.gclid = sessionRef.gclid;
     if (sessionRef?.sclxId) refAttrs.sclx_id = sessionRef.sclxId;
+    // When this attribution was collected. Without it the copy on the contact
+    // has no age, and a click from a fortnight ago would file today's organic
+    // message as paid — see ATTRIBUTION_FRESH_MS.
+    if (Object.keys(refAttrs).length) refAttrs[ATTRIBUTION_AT_ATTR] = new Date().toISOString();
   }
 
   // Ensure the sender is a contact, then attach to a conversation. The receiving
@@ -390,8 +394,9 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // last pushed and makes no CRM call unless something actually changed. The
   // form answers are written above first, so a submission is picked up on the
   // same message that carried it.
-  after(() => syncLeadProfileOnce(from, { name: profileName }));
-
+  // Registered further down, once the lead Source is known — see the note
+  // there. It used to run here, and that is what cost lead 487960ac its
+  // attribution.
   let conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
   // A customer writing to a counsellor's own line hands them the lead. Placed on
   // the INBOUND path only — the coexistence echo path (handleEcho) must not move
@@ -444,6 +449,24 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     ["mx_gclid", storedGclid ?? sessionRef?.gclid],
     ["mx_sclx_id", storedSclx ?? sessionRef?.sclxId],
   ]);
+  // ── Why the profile sync is registered HERE, not thirty lines earlier ─────
+  //
+  // Both of these can be the call that CREATES the lead, and whichever gets
+  // there first decides its Source for ever, because Source is never rewritten
+  // on a lead that already exists. syncLeadProfile used to hardcode
+  // "WhatsApp", so on a brand-new paid lead it won the race and filed the
+  // lead as organic; the attribution push then arrived, found the lead
+  // existing, and correctly left Source alone.
+  //
+  // That is what happened to lead 487960ac on 5 Oct, and the ref was NOT
+  // missing — the contact carries its label, which is only ever written when
+  // a code resolves. It reads as missing because the code is stripped out of
+  // the message before we store it.
+  //
+  // So the resolved Source is passed in, and it no longer matters which of
+  // the two wins.
+  after(() => syncLeadProfileOnce(from, { name: profileName, source: leadSource }));
+
   // profileName seeds a brand-new lead's name so it isn't created as "No Name"
   // (existing leads keep theirs; a flow-captured name backfills later).
   after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource, name: profileName || undefined, ...(paidLabel ? { typeFilter: paidLabel } : {}), ...(lsqFields.length ? { fields: lsqFields } : {}) }));

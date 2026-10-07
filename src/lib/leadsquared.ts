@@ -18,7 +18,7 @@ import { errorMessage } from "./errors";
 import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
-import { getSetting, getContactByPhoneLoose, setContactAttributes } from "./store";
+import { getSetting, setSetting, getContactByPhoneLoose, setContactAttributes } from "./store";
 import { tenantSecret } from "./tenantsecrets";
 import { tenantCache } from "./tenantcache";
 import { extFetch } from "./extfetch";
@@ -230,9 +230,22 @@ export const PAID_WA_SOURCE = "PPC-whatsapp";
  * The message still wins where it has an answer: it is this visit, whereas the
  * contact's copy may be from an earlier one. The contact only fills gaps.
  */
+export const ATTRIBUTION_AT_ATTR = "attribution_at";
+/**
+ * How old the contact's stored attribution may be before it stops counting as
+ * "this visit".
+ *
+ * Dhaval's guard, 7 Oct 2026, and he is right: without it, someone who clicked
+ * a paid ad a fortnight ago and messages organically today gets filed as paid,
+ * for ever, because Source is never rewritten. Half an hour is longer than any
+ * plausible click-to-message gap and far shorter than a second visit.
+ */
+export const ATTRIBUTION_FRESH_MS = 30 * 60_000;
+
 export function mergeAttribution(
   fromMessage: { label?: string | null; gclid?: string | null; sclxId?: string | null },
   fromContact: Record<string, string> | null | undefined,
+  now: number = Date.now(),
 ): { label?: string; gclid?: string; sclxId?: string } {
   // LeadSquared hands back "-" for an unset field and our own writes have
   // echoed that around, so it is not a value.
@@ -240,10 +253,16 @@ export function mergeAttribution(
     const t = String(v ?? "").trim();
     return !t || t === "-" || /^(null|undefined|n\/a|na)$/i.test(t) ? undefined : t;
   };
+  // A contact stamped before this code shipped has no timestamp, and an
+  // unknown age is not a fresh one. Those leads are corrected by hand; the
+  // guard is for the ones arriving from now on.
+  const stampedAt = Date.parse(String(fromContact?.[ATTRIBUTION_AT_ATTR] ?? ""));
+  const fresh = Number.isFinite(stampedAt) && now - stampedAt <= ATTRIBUTION_FRESH_MS && now - stampedAt >= -60_000;
+  const held = fresh ? fromContact : undefined;
   return {
-    label: val(fromMessage.label) ?? val(fromContact?.handle_source),
-    gclid: val(fromMessage.gclid) ?? val(fromContact?.gclid),
-    sclxId: val(fromMessage.sclxId) ?? val(fromContact?.sclx_id),
+    label: val(fromMessage.label) ?? val(held?.handle_source),
+    gclid: val(fromMessage.gclid) ?? val(held?.gclid),
+    sclxId: val(fromMessage.sclxId) ?? val(held?.sclx_id),
   };
 }
 
@@ -369,6 +388,36 @@ export async function setLeadTypeFilter(leadId: string, label: string, opts: { p
   }
 }
 
+/**
+ * Every time Lead.Capture's id disagrees with the lead, written where we can
+ * READ it.
+ *
+ * The console is the natural home for this and it is the wrong one: the Vercel
+ * logs for this project are not reachable from my account, which is exactly
+ * why the original failure went six days without a cause. A counter and a few
+ * samples in wa_settings cost one row and answer "how often, and which
+ * mechanism" without anyone pulling logs.
+ *
+ * Capped at 20 samples. Never throws — diagnostics must not be able to fail a
+ * lead create.
+ */
+async function recordCaptureMismatch(claimed: string, real: string, message: unknown): Promise<void> {
+  try {
+    const KEY = "lsq_capture_id_mismatch";
+    const prev = (await getSetting<unknown>(KEY, null).catch(() => null)) as {
+      count?: number; firstAt?: string; samples?: unknown[];
+    } | null;
+    const samples = Array.isArray(prev?.samples) ? prev!.samples : [];
+    const next = {
+      count: (prev?.count ?? 0) + 1,
+      firstAt: prev?.firstAt ?? new Date().toISOString(),
+      lastAt: new Date().toISOString(),
+      samples: [{ at: new Date().toISOString(), claimed, real, message }, ...samples].slice(0, 20),
+    };
+    await setSetting(KEY, next);
+  } catch { /* diagnostics never break the caller */ }
+}
+
 async function upsertLead(p: { phone: string; name?: string; source?: string; fields?: { Attribute: string; Value: string }[] }, digits: string, key: string): Promise<string | null> {
   try {
     const { accessKey, secretKey, host } = await cfg();
@@ -432,6 +481,7 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
     if (real) {
       if (claimed && claimed !== real) {
         console.warn(`[leadsquared] Lead.Capture returned ${claimed} but the lead is ${real} — using the lead. Message: ${JSON.stringify(data?.Message ?? {}).slice(0, 300)}`);
+        void recordCaptureMismatch(claimed, real, data?.Message);
       }
       recentLeadIds.set(key, { id: real, at: Date.now() });
       return real;
@@ -477,7 +527,7 @@ export function lsqAttributes(pairs: [string, string | null | undefined][], maxL
 // lead BY ID via Lead.Update, so the Source / Owner / ProspectStage set by the PPC
 // integration are preserved (never overwritten with "WhatsApp"). Only creates a
 // lead when none exists yet and auto-create is on. Fire-and-forget; never throws.
-export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: string | null; handle?: string | null; email?: string | null; city?: string | null; name?: string | null }): Promise<void> {
+export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: string | null; handle?: string | null; email?: string | null; city?: string | null; name?: string | null; source?: string | null }): Promise<void> {
   if (!await lsqConfigured()) return;
   if (await lsqPaused()) return;
   try {
@@ -527,7 +577,12 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
       if (!res.ok) console.error(`[leadsquared] profile update HTTP ${res.status} (lead ${leadId}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
     } else if (autoCreateLeads() && phone) {
       // No lead yet (e.g. email shared before any message synced) → create it whole.
-      await createOrUpdateLead({ phone, name: name || undefined, source: "WhatsApp", fields });
+      // Source matters only when this call is the one that CREATES the lead,
+      // and then it matters for ever — it is never rewritten afterwards. The
+      // caller passes the resolved one where it knows it (the inbound webhook
+      // does); "WhatsApp" stays the fallback for the paths that genuinely have
+      // nothing better to say.
+      await createOrUpdateLead({ phone, name: name || undefined, source: p.source || "WhatsApp", fields });
     }
   } catch (err) {
     console.error("[leadsquared] profile sync failed:", errorMessage(err));
@@ -563,7 +618,7 @@ export const PROFILE_SYNC_ATTR = "lsq_profile_sig";
  * on first contact, the rest when the form lands, and nothing at all on the
  * hundreds of messages in between. Costs no CRM call when nothing changed.
  */
-export async function syncLeadProfileOnce(phone: string, opts: { name?: string | null } = {}): Promise<void> {
+export async function syncLeadProfileOnce(phone: string, opts: { name?: string | null; source?: string | null } = {}): Promise<void> {
   if (!await lsqConfigured()) return;
   if (await lsqPaused()) return;
   try {
@@ -599,7 +654,7 @@ export async function syncLeadProfileOnce(phone: string, opts: { name?: string |
     const sig = [name, email, city, phoneAlt].join("|").toLowerCase();
     if (attrs[PROFILE_SYNC_ATTR] === sig) return;      // already pushed exactly this
 
-    await syncLeadProfile({ phone, name, email, city, phoneAlt });
+    await syncLeadProfile({ phone, name, email, city, phoneAlt, source: opts.source });
     await setContactAttributes(contact?.phone ?? phone, { [PROFILE_SYNC_ATTR]: sig }).catch(() => undefined);
   } catch (err) {
     console.error("[leadsquared] profile once-sync failed:", errorMessage(err));

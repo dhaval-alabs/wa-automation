@@ -369,43 +369,71 @@ describe("the exact Source string", () => {
 });
 
 describe("attribution the message did not carry", () => {
-  // Lead 487960ac, 5 Oct 2026. The bridge stamped the contact at 18:11:34.65
-  // with the label AND both click ids; the first message arrived 2.3 seconds
-  // later with no [ref:…] in it; the lead was created at 18:11:43 as plain
-  // "WhatsApp" with nothing on it. The answer was already on the contact and
-  // nothing looked.
-  const contact = {
+  // A safety net, not the fix for 487960ac — that lead's code DID arrive (its
+  // contact carries the label, which is only written when one resolves) and it
+  // lost Source to a race with the profile sync instead. This covers the other
+  // half: roughly half of all tracked clicks never reach us with their code
+  // at all (74 of 151 matched between 20 Sep and 7 Oct 2026).
+  const fresh = () => ({
     handle_source: "ppc-wa-ds-bangalore",
     gclid: "CjwKCAjwTEST",
     sclx_id: "sclx_01M46M3QDC649JST26G13Q7HNC",
-  };
+    attribution_at: new Date().toISOString(),
+  });
 
   it("takes the label and the click ids off the contact when the message has none", async () => {
     const { mergeAttribution } = await import("../leadsquared");
-    expect(mergeAttribution({}, contact)).toEqual({
+    expect(mergeAttribution({}, fresh())).toEqual({
       label: "ppc-wa-ds-bangalore", gclid: "CjwKCAjwTEST", sclxId: "sclx_01M46M3QDC649JST26G13Q7HNC",
     });
   });
 
   it("and that is enough to file the lead as paid", async () => {
     const { mergeAttribution, waLeadAttribution, PAID_WA_SOURCE } = await import("../leadsquared");
-    const m = mergeAttribution({}, contact);
+    const m = mergeAttribution({}, fresh());
     expect(waLeadAttribution({ label: m.label, hasSession: !!m.sclxId, channelSource: "PPC SM" }))
       .toEqual({ source: PAID_WA_SOURCE, typeFilter: "ppc-wa-ds-bangalore" });
   });
 
   it("lets THIS visit win over the contact's older copy", async () => {
-    // The contact's values can be from a previous click. What the message
-    // carries is the campaign the person is on now.
     const { mergeAttribution } = await import("../leadsquared");
-    expect(mergeAttribution({ label: "ppc-wa-da-delhi", gclid: "NEW" }, contact)).toEqual({
+    expect(mergeAttribution({ label: "ppc-wa-da-delhi", gclid: "NEW" }, fresh())).toEqual({
       label: "ppc-wa-da-delhi", gclid: "NEW", sclxId: "sclx_01M46M3QDC649JST26G13Q7HNC",
     });
   });
 
+  it("IGNORES attribution older than half an hour", async () => {
+    // Dhaval's guard, 7 Oct. Someone who clicked a paid ad a fortnight ago and
+    // writes to us organically today is not a paid lead — and because Source is
+    // never rewritten, getting this wrong is permanent.
+    const { mergeAttribution, ATTRIBUTION_FRESH_MS } = await import("../leadsquared");
+    const stale = { ...fresh(), attribution_at: new Date(Date.now() - ATTRIBUTION_FRESH_MS - 1000).toISOString() };
+    expect(mergeAttribution({}, stale)).toEqual({ label: undefined, gclid: undefined, sclxId: undefined });
+  });
+
+  it("still uses it at 29 minutes", async () => {
+    const { mergeAttribution } = await import("../leadsquared");
+    const nearly = { ...fresh(), attribution_at: new Date(Date.now() - 29 * 60_000).toISOString() };
+    expect(mergeAttribution({}, nearly).label).toBe("ppc-wa-ds-bangalore");
+  });
+
+  it("treats an UNKNOWN age as stale, not as fresh", async () => {
+    // Every contact stamped before this shipped has no timestamp. Guessing
+    // "recent" there would back-file months of organic leads as paid.
+    const { mergeAttribution } = await import("../leadsquared");
+    const undated = { handle_source: "ppc-wa-ds-bangalore", gclid: "x", sclx_id: "y" };
+    expect(mergeAttribution({}, undated)).toEqual({ label: undefined, gclid: undefined, sclxId: undefined });
+  });
+
+  it("does not trust a timestamp from the future", async () => {
+    const { mergeAttribution } = await import("../leadsquared");
+    const ahead = { ...fresh(), attribution_at: new Date(Date.now() + 10 * 60_000).toISOString() };
+    expect(mergeAttribution({}, ahead).label).toBeUndefined();
+  });
+
   it("treats LeadSquared's \"-\" and friends as no value, not as a value", async () => {
     const { mergeAttribution } = await import("../leadsquared");
-    expect(mergeAttribution({}, { handle_source: "-", gclid: "", sclx_id: "null" })).toEqual({
+    expect(mergeAttribution({}, { handle_source: "-", gclid: "", sclx_id: "null", attribution_at: new Date().toISOString() })).toEqual({
       label: undefined, gclid: undefined, sclxId: undefined,
     });
   });
