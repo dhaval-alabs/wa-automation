@@ -503,6 +503,39 @@ export function bridgeUrl(origin: string, source: Pick<HandleSource, "refCode">)
 // before the invisible encoding shipped.
 export const REF_RE = /[[(]\s*ref\s*:\s*([a-z0-9]{4,16})\s*[\])]/i;
 
+/**
+ * What the zero-width reference in this message LOOKS like, without decoding
+ * it and without touching the message body.
+ *
+ * Measurement only, for the 7-14 Oct strip-rate study. Roughly half of tracked
+ * clicks reach us without their code (74 of 151 since 20 September) and that
+ * number mixes two different things: people who clicked and never wrote, and
+ * codes a WhatsApp client stripped on the way. This tells them apart.
+ *
+ *   mark   the three-ZWJ marker survived
+ *   bits   how many payload characters followed it — a short count means the
+ *          code was truncated rather than removed, which is a different bug
+ *   stray  zero-width characters present with NO marker, i.e. something ate
+ *          the marker but not the payload
+ *
+ * Returns counts only. Nothing here can reconstruct the text.
+ */
+export function invisibleRefShape(text: string): { mark: boolean; bits: number; stray: number } {
+  const t = text || "";
+  const idx = t.indexOf(ZW_MARK);
+  if (idx < 0) {
+    let stray = 0;
+    for (const ch of t) if (ch === ZW0 || ch === ZW1 || ch === "\u200D") stray++;
+    return { mark: false, bits: 0, stray };
+  }
+  let bits = 0;
+  for (let i = idx + ZW_MARK.length; i < t.length; i++) {
+    const ch = t[i];
+    if (ch === ZW0 || ch === ZW1) bits++; else break;
+  }
+  return { mark: true, bits, stray: 0 };
+}
+
 export function parseRef(text: string): string | null {
   const inv = decodeInvisibleRef(text || "");
   if (inv) return inv;

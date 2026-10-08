@@ -11,7 +11,7 @@ import {
   getOrCreateConversation, autoHandoverToCounselorLine, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting, markNumberNotOnWhatsApp,
   setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound, getContactByPhoneLoose,
 } from "@/lib/store";
-import { parseRef, stripRef, resolveRef, recordTouch, resolveSessionRef, markSessionRefMatched, type SessionRef } from "@/lib/handlehub";
+import { parseRef, stripRef, resolveRef, recordTouch, resolveSessionRef, markSessionRefMatched, invisibleRefShape, REF_RE, type SessionRef } from "@/lib/handlehub";
 import { growthToolForOptIn, recordGrowthConversion } from "@/lib/growth";
 import { enroll, matchKeywordSequence, hasActiveEnrollment } from "@/lib/sequences";
 import { getOpenCart, checkoutCart } from "@/lib/commerce";
@@ -23,7 +23,8 @@ import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
-import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution, mergeAttribution, ATTRIBUTION_AT_ATTR } from "@/lib/leadsquared";
+import { recordRefProbe } from "@/lib/refprobe";
+import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution, mergeAttribution, ATTRIBUTION_AT_ATTR, PPC_WA_LABEL } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
 import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -287,6 +288,10 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   let sessionRef: SessionRef | null = null;
   // Collected here, written once the contact is known to exist (see below).
   const refAttrs: Record<string, string> = {};
+  // Shape of the zero-width code, taken before anything strips it. Counts
+  // only — see refprobe.ts for what is deliberately not recorded.
+  const refShape = invisibleRefShape(text);
+  const visibleRef = REF_RE.test(text || "");
   const hhRef = parseRef(text);
   if (hhRef) {
     const stripped = stripRef(text);
@@ -318,6 +323,12 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // Ensure the sender is a contact, then attach to a conversation. The receiving
   // channel stamps first-touch attribution (which number produced the lead).
   await upsertContacts([{ phone: from, name: profileName }], "inbound", channel?.id ?? null).catch(() => undefined);
+
+  // The strip-rate study (7-14 Oct). Paid traffic only, which we only know
+  // once the label has resolved — from this message or from the contact.
+  // Measurement only: it reads values already computed above and changes
+  // nothing. No part of the message body is recorded.
+  const probePaid = () => PPC_WA_LABEL.test(adSource ?? "");
 
   // ── Attribution is stamped AFTER the contact exists ───────────────────────
   //
@@ -367,12 +378,24 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // Click-to-WhatsApp ad attribution — when the chat was opened from an ad,
   // Meta attaches a referral object. Stamp the contact so the Ads tab can show
   // exactly which ad produced which conversations and leads.
+  //
+  // ad_id answers "which ad produced this?" for reporting. ctwa_clid is the
+  // different, and for optimisation the more important, half: it is the click
+  // identifier Meta requires on a Conversions API event to credit a downstream
+  // conversion back to the click-to-WhatsApp ad. Without it a CTWA campaign can
+  // report conversations but can never be optimised on what those conversations
+  // are worth, because the conversion cannot be tied to the click.
+  //
+  // Originally PR #1, opened 14 Sep. The branch fell 468 files behind main, so
+  // merging it would have reverted a month of work; the ten lines are applied
+  // here instead and the PR closed against this commit.
   const referral = m.referral as Record<string, unknown> | undefined;
-  if (referral?.source_id) {
+  if (referral?.source_id || referral?.ctwa_clid) {
     void setContactAttributes(from, {
-      ad_id: String(referral.source_id),
+      ...(referral.source_id ? { ad_id: String(referral.source_id) } : {}),
       ...(referral.headline ? { ad_headline: String(referral.headline).slice(0, 120) } : {}),
       ...(referral.source_type ? { ad_source: String(referral.source_type) } : {}),
+      ...(referral.ctwa_clid ? { ctwa_clid: String(referral.ctwa_clid) } : {}),
     }).catch(() => undefined);
   }
 
@@ -445,6 +468,10 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   //
   // lsqAttributes drops empties and LSQ's "-" placeholder rather than writing
   // one — see the note on it.
+  if (probePaid()) {
+    after(() => recordRefProbe({ ...refShape, visible: visibleRef, ref: sessionRef?.refCode ?? hhRef ?? null }));
+  }
+
   const lsqFields = lsqAttributes([
     ["mx_gclid", storedGclid ?? sessionRef?.gclid],
     ["mx_sclx_id", storedSclx ?? sessionRef?.sclxId],
