@@ -443,3 +443,40 @@ describe("attribution the message did not carry", () => {
     expect(mergeAttribution({}, null)).toEqual({ label: undefined, gclid: undefined, sclxId: undefined });
   });
 });
+
+describe("the course the CLA button offers", () => {
+  // Message B names the course the lead enquired about, and our own contacts
+  // almost never hold one (122 of 2,961). LeadSquared can mail-merge its own
+  // field at the moment of the click, so the connector sends it.
+  //
+  // It is injected as an ATTRIBUTE, not passed through as a finished token, so
+  // it still goes through programmeFor. That is load-bearing: of 1,211 course
+  // values on the 4,001 leads sitting on the RNR stages, 967 are the string
+  // "66" and 100 are the string "Blank".
+  it("resolves a course spelling the table knows", async () => {
+    const { leadTokens } = await import("../leadtokens");
+    expect(leadTokens({ name: "Romi", attributes: { "Product Name": "Data Science" } }).course).toBe("Data Science");
+  });
+
+  it("resolves the REAL junk in the CRM to nothing, so the send is refused", async () => {
+    // Measured on the live account, 8 Oct 2026. "about your 66 enquiry" is
+    // worse than no message at all, and these are the actual values.
+    const { leadTokens, missingTokens } = await import("../leadtokens");
+    for (const junk of ["66", "Blank", "Select", "-", "null"]) {
+      const t = { ...leadTokens({ name: "Romi", attributes: { "Product Name": junk } }), counsellor_name: "Jahnabi" };
+      expect(t.course, junk).toBe("");
+      expect(missingTokens(["{first_name}", "{counsellor_name}", "{course}"], t), junk).toContain("course");
+    }
+  });
+
+  it("also refuses the real spellings the table does not yet know", async () => {
+    // Not a bug in the filter — a gap in the mapping. These are the live
+    // values; none of them matches a crmNames entry, so Message B currently
+    // fires on almost nobody. Pinned so that fixing the mapping is a visible
+    // change rather than a silent one.
+    const { leadTokens } = await import("../leadtokens");
+    for (const unmapped of ["Data Science 360", "Data Science Course", "Business Analytics 360", "ACDA & AI"]) {
+      expect(leadTokens({ name: "Romi", attributes: { "Product Name": unmapped } }).course, unmapped).toBe("");
+    }
+  });
+});

@@ -56,7 +56,7 @@ const RNR_SEQUENCE = "RNR follow-up";
 const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
 export const POST = keyScoped("crm", async (req: Request) => {
-  let body: { phone?: string; leadId?: string; counsellor?: string; name?: string; channelId?: string; dryRun?: boolean };
+  let body: { phone?: string; leadId?: string; counsellor?: string; name?: string; course?: string; channelId?: string; dryRun?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const phone = digits(body.phone);
@@ -101,8 +101,27 @@ export const POST = keyScoped("crm", async (req: Request) => {
     // The counsellor's name comes from the click; everything else from the
     // lead. Without a counsellor the sentence reads "this is  from
     // AnalytixLabs", so it is a refusal, not a blank.
+    // The course, when the CRM knows one and we do not.
+    //
+    // Message B names the course the lead enquired about, and our own contact
+    // records almost never hold it — 122 of 2,961. LeadSquared does rather
+    // better on the leads this button is pressed on: mx_Course_Interested is
+    // filled on about a fifth of leads sitting on Not Reachable or RNR. The
+    // connector can mail-merge it at the moment of the click for nothing, so
+    // it does.
+    //
+    // It is injected as an ATTRIBUTE rather than passed straight through as a
+    // token, so it still goes through programmeFor. That matters: the field
+    // also holds "66" and "Select" in the live data, and routed this way
+    // those resolve to no programme and the send is refused — rather than
+    // asking somebody about their "66 enquiry". The contact wins when it has
+    // a course of its own.
+    const offered = (body.course ?? "").trim();
+    const subject = offered && contact
+      ? { ...contact, attributes: { ...(contact.attributes ?? {}), "Product Name": contact.attributes?.["Product Name"] || offered } }
+      : contact;
     const tokens = {
-      ...leadTokens(contact),
+      ...leadTokens(subject),
       counsellor_name: firstName(body.counsellor ?? "") || firstName(conv?.assignedTo ?? ""),
     };
     const missing = missingTokens(spec.params, tokens);
