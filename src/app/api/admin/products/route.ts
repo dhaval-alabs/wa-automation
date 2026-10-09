@@ -18,6 +18,24 @@ export const POST = scoped(async (req: Request) => {
   let body: Partial<Product> & { name?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "Product name is required" }, { status: 400 });
+  // The editor sends `Math.round((Number(price) || 0) * 100)`, so a typo turns
+  // into a FREE product rather than an error — "abc" and "0" arrive looking
+  // identical. The UI now refuses non-numeric input, but the API is where it
+  // has to be settled: anything else posting here would hit the same trap.
+  //
+  // Zero is still allowed, because a genuinely free product is a real thing.
+  // What is refused is a price that is not a number at all, is negative, or is
+  // not finite — none of which anybody means to charge.
+  //
+  // Typed strictly rather than coerced. `Number("abc")` is NaN, and
+  // JSON.stringify turns NaN into null — so a coercing check would read the
+  // typo back as 0 and wave it through, which is the exact bug being closed.
+  if (body.priceCents !== undefined) {
+    const cents = body.priceCents as unknown;
+    if (typeof cents !== "number" || !Number.isFinite(cents) || !Number.isInteger(cents) || cents < 0) {
+      return NextResponse.json({ error: "Price must be a whole, non-negative amount." }, { status: 400 });
+    }
+  }
   try {
     const p = await saveProduct({ ...body, name: body.name! });
     logActivity(await currentUser(), "product.save", p.name);

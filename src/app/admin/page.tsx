@@ -7,6 +7,7 @@ import dynamic from "next/dynamic";
 import { areaChoices } from "@/lib/kblibrary";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
+import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
 import { KNOWN_SCORES } from "@/lib/scoredrips";
 import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/lib/lanes";
@@ -524,7 +525,22 @@ interface SystemStatus {
 
 function HomeTab({ goTo }: { goTo: GoTo }) {
   const [s, setS] = useState<SystemStatus | null>(null);
-  useEffect(() => { fetch("/api/admin/system/status").then(r => r.json()).then(setS).catch(() => undefined); }, []);
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  // A 500 from this endpoint answers with `{ error: "…" }`, which is valid
+  // JSON — so the old code stored it as the status and the first read of
+  // `s.counts.contacts` took the whole dashboard down. The shape is checked
+  // here because a 200 carrying the wrong body would do exactly the same.
+  const loadStatus = useCallback(() => {
+    setStatusError(null);
+    getJson<SystemStatus>("/api/admin/system/status")
+      .then(d => {
+        if (!d || typeof d !== "object" || !d.counts) throw new Error("The server sent a status we could not read.");
+        setS(d);
+      })
+      .catch(e => { setS(null); setStatusError(apiErrorText(e)); });
+  }, []);
+  useEffect(() => { loadStatus(); }, [loadStatus]);
 
   const guide: { icon: React.ReactNode; title: string; text: string; cta: string; tab: Tab }[] = [
     { icon: <Database className="w-5 h-5" />, title: "1 · Teach the AI", text: "Upload your business docs (PDF, text, website URL) so the assistant can answer customer questions.", cta: "Add knowledge", tab: "assistant" },
@@ -542,6 +558,15 @@ function HomeTab({ goTo }: { goTo: GoTo }) {
       </div>
 
       {/* At a glance */}
+      {statusError && (
+        <div role="alert" className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex items-start justify-between gap-4">
+          <div>
+            <p className="text-sm font-bold text-amber-900">Could not load your numbers</p>
+            <p className="text-xs text-amber-800 mt-0.5">{statusError}</p>
+          </div>
+          <button onClick={loadStatus} className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-bold">Try again</button>
+        </div>
+      )}
       {s && (
         <div className="grid grid-cols-4 gap-3">
           {([
@@ -744,9 +769,13 @@ function GroundingRail({ goTo, range }: { goTo: GoTo; range: RangeKey }) {
   const [g, setG] = useState<GroundingData | null>(null);
   useEffect(() => {
     setG(null);
-    fetch(`/api/admin/grounding?range=${range}`).then(r => r.json()).then(setG).catch(() => undefined);
+    // Silent on failure BY CHOICE — this is a side rail, not the page. What it
+    // must not do is store an error body and then read `g.stats` off it.
+    getJson<GroundingData>(`/api/admin/grounding?range=${range}`)
+      .then(d => setG(d && typeof d === "object" && d.stats ? d : null))
+      .catch(() => setG(null));
   }, [range]);
-  if (!g) return null;
+  if (!g?.stats) return null;
   const claims = (c: unknown): string[] => Array.isArray(c) ? c.filter(x => typeof x === "string") : [];
   return (
     <RailCard title={`Grounding health · ${RANGES.find(r => r.key === range)?.short ?? ""}`} action="Live Chat" onAction={() => goTo("livechat", { filter: "escalated" })}>
@@ -5327,6 +5356,14 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // Starts from the build-time hint, then syncs to the live Meta-derived cap.
   const [dailyCap, setDailyCap] = useState(parseInt(process.env.NEXT_PUBLIC_WA_DAILY_LIMIT ?? "900", 10));
 
+  // One search per keystroke, answered in whatever order the network feels
+  // like. Typing "Alice" then "Bob" could leave Alice's rows on screen under
+  // the word Bob — and the next click acts on the wrong person's record.
+  //
+  // So only the newest request is allowed to write. The abort saves the work;
+  // the generation check is what makes it correct, because a response already
+  // in flight still arrives after an abort.
+  const gen = useRef(newGeneration());
   const load = useCallback(() => {
     const params = new URLSearchParams({ search, offset: String(offset), limit: String(perPage) });
     if (tagFilter.trim()) params.set("tag", tagFilter.trim());
@@ -5337,7 +5374,14 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (applied.source) params.set("source", applied.source);
     const attrs = applied.attrs.filter(a => a.key.trim());
     if (attrs.length) params.set("attrs", JSON.stringify(attrs));
-    fetch(`/api/admin/contacts?${params}`).then(r => r.json()).then(d => { setContacts(d.contacts ?? []); setTotal(d.total ?? 0); }).catch(() => {});
+    const mine = gen.current.next();
+    getJson<{ contacts?: ContactRow[]; total?: number }>(`/api/admin/contacts?${params}`, { signal: mine.signal })
+      .then(d => {
+        if (!mine.current()) return;          // a newer search started — this answer is stale
+        setContacts(d.contacts ?? []);
+        setTotal(d.total ?? 0);
+      })
+      .catch(() => {});                        // includes our own aborts
   }, [search, tagFilter, offset, perPage, applied]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, perPage, applied]);
@@ -11679,10 +11723,12 @@ function CatalogTab() {
   async function save() {
     if (!form) return;
     if (!form.name.trim()) { setMsg("Product name is required."); return; }
+    // Left to the old `|| 0`, "abc" became a free product with no warning.
+    if (!/^\d+(\.\d{1,2})?$/.test(form.price.trim())) { setMsg("Enter a price as a number, for example 4999 or 4999.00."); return; }
     setBusy(true); setMsg(null);
     try {
       const res = await fetch("/api/admin/products", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: form.id, name: form.name, description: form.description, priceCents: Math.round((Number(form.price) || 0) * 100), currency: form.currency, imageUrl: form.imageUrl || null, retailerId: form.retailerId || null, metaProductId: form.metaProductId || null, catalogId: form.catalogId || null, available: form.available, buttonText: form.buttonText || null, buttonUrl: form.buttonUrl || null }) });
+        body: JSON.stringify({ id: form.id, name: form.name, description: form.description, priceCents: Math.round(Number(form.price) * 100), currency: form.currency, imageUrl: form.imageUrl || null, retailerId: form.retailerId || null, metaProductId: form.metaProductId || null, catalogId: form.catalogId || null, available: form.available, buttonText: form.buttonText || null, buttonUrl: form.buttonUrl || null }) });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Save failed"); else { setForm(null); load(); }
     } finally { setBusy(false); }
@@ -13467,6 +13513,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role === "admin")).catch(() => {}); }, []);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);
   const [qrShortcut, setQrShortcut] = useState("");
   const [qrBody, setQrBody] = useState("");
@@ -13490,89 +13537,114 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
     loadQr();
   }, [loadQr]);
 
+  // Every write on this tab goes through here.
+  //
+  // These switches decide whether the AI answers customers and whether the CRM
+  // is being written to, and the old code reported "Saved \u2713" whether the
+  // request succeeded or returned a 500. An operator who pauses automation and
+  // is told it is paused, while it keeps running, is the worst outcome this
+  // screen can produce.
+  //
+  // So: nothing claims success unless the server said so, a failure shows what
+  // went wrong, and an optimistic pill goes back to where it was.
+  async function persist<T = unknown>(patch: unknown, revert?: () => void): Promise<T | null> {
+    setSaving(true); setSaveError(null);
+    try {
+      const d = await postJson<T>("/api/admin/settings", patch);
+      setSavedAt(Date.now());
+      return d;
+    } catch (e) {
+      revert?.();
+      setSaveError(apiErrorText(e));
+      return null;
+    } finally { setSaving(false); }
+  }
+
   async function save() {
     if (!welcome || !away) return;
-    setSaving(true);
-    try {
-      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ welcome, away }) });
-      setSavedAt(Date.now());
-    } finally { setSaving(false); }
+    await persist({ welcome, away });
   }
 
   // The ON/OFF pills persist instantly (like every other toggle in the app) so a
   // toggle survives a refresh without needing the separate "Save messages" click.
   // We send the full local object so any in-progress text edit is saved too.
-  async function persistSettings(patch: { welcome?: WelcomeS; away?: AwayS }) {
-    setSaving(true);
-    try {
-      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
-      setSavedAt(Date.now());
-    } finally { setSaving(false); }
+  function toggleWelcome() {
+    if (!welcome) return;
+    const prev = welcome, next = { ...welcome, enabled: !welcome.enabled };
+    setWelcome(next);
+    void persist({ welcome: next }, () => setWelcome(prev));
   }
-  function toggleWelcome() { if (!welcome) return; const next = { ...welcome, enabled: !welcome.enabled }; setWelcome(next); void persistSettings({ welcome: next }); }
-  function toggleAway() { if (!away) return; const next = { ...away, enabled: !away.enabled }; setAway(next); void persistSettings({ away: next }); }
+  function toggleAway() {
+    if (!away) return;
+    const prev = away, next = { ...away, enabled: !away.enabled };
+    setAway(next);
+    void persist({ away: next }, () => setAway(prev));
+  }
   // Global AI switch — persists instantly; only a human ever flips this.
   async function toggleAi() {
     if (aiOn === null) return;
-    const next = !aiOn; setAiOn(next); setSaving(true);
-    try {
-      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ai: { enabled: next } }) });
-      setSavedAt(Date.now());
-    } finally { setSaving(false); }
+    const prev = aiOn, next = !aiOn;
+    setAiOn(next);
+    await persist({ ai: { enabled: next } }, () => setAiOn(prev));
   }
 
   // Off-script nudge — persists like the other toggles; the variation boxes have
   // their own Save so mid-edit text isn't half-written by a toggle click. One
   // BOX is one variation (multi-line messages are fine within a box).
   const nudgeList = () => nudgeVars.map(s => s.trim()).filter(Boolean).slice(0, 6);
-  async function persistNudge(enabled: boolean) {
-    setSaving(true);
-    try {
-      const d = await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flowNudge: { enabled, variations: nudgeList() } }) }).then(r => r.json());
-      if (d.flowNudge) { setNudgeOn(d.flowNudge.enabled !== false); setNudgeVars((d.flowNudge.variations ?? []) as string[]); }
-      setSavedAt(Date.now());
-    } finally { setSaving(false); }
+  async function persistNudge(enabled: boolean, revert?: () => void) {
+    const d = await persist<{ flowNudge?: { enabled?: boolean; variations?: string[] } }>(
+      { flowNudge: { enabled, variations: nudgeList() } }, revert,
+    );
+    if (d?.flowNudge) { setNudgeOn(d.flowNudge.enabled !== false); setNudgeVars((d.flowNudge.variations ?? []) as string[]); }
   }
-  function toggleNudge() { if (nudgeOn === null) return; const next = !nudgeOn; setNudgeOn(next); void persistNudge(next); }
+  function toggleNudge() {
+    if (nudgeOn === null) return;
+    const prev = nudgeOn, next = !nudgeOn;
+    setNudgeOn(next);
+    void persistNudge(next, () => setNudgeOn(prev));
+  }
 
   // Flow no-reply nudges (default chain) — same persist pattern as the
   // off-script nudge: the toggle saves instantly, the rows have their own Save.
   const remList = () => remSteps.map(s => ({ minutes: Math.max(1, Math.round(Number(s.minutes) || 0)), text: s.text.trim() })).filter(s => s.text).slice(0, 5);
-  async function persistReminders(enabled: boolean) {
-    setSaving(true);
-    try {
-      const d = await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flowReminders: { enabled, steps: remList() } }) }).then(r => r.json());
-      if (d.flowReminders) { setRemOn(d.flowReminders.enabled !== false); setRemSteps((d.flowReminders.steps ?? []) as { minutes: number; text: string }[]); }
-      setSavedAt(Date.now());
-    } finally { setSaving(false); }
+  async function persistReminders(enabled: boolean, revert?: () => void) {
+    const d = await persist<{ flowReminders?: { enabled?: boolean; steps?: { minutes: number; text: string }[] } }>(
+      { flowReminders: { enabled, steps: remList() } }, revert,
+    );
+    if (d?.flowReminders) { setRemOn(d.flowReminders.enabled !== false); setRemSteps((d.flowReminders.steps ?? []) as { minutes: number; text: string }[]); }
   }
-  function toggleReminders() { if (remOn === null) return; const next = !remOn; setRemOn(next); void persistReminders(next); }
+  function toggleReminders() {
+    if (remOn === null) return;
+    const prev = remOn, next = !remOn;
+    setRemOn(next);
+    void persistReminders(next, () => setRemOn(prev));
+  }
 
   // Follow LeadSquared ownership — moves chats between teams' inboxes, so it
   // persists instantly and is logged, like the AI master switch.
   async function toggleCrmOwner() {
     if (crmOwnerOn === null) return;
-    const next = !crmOwnerOn; setCrmOwnerOn(next); setSaving(true);
-    try {
-      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ crmOwnerSync: { enabled: next } }) });
-      setSavedAt(Date.now());
-    } finally { setSaving(false); }
+    const prev = crmOwnerOn, next = !crmOwnerOn;
+    setCrmOwnerOn(next);
+    await persist({ crmOwnerSync: { enabled: next } }, () => setCrmOwnerOn(prev));
   }
 
   // Pause / resume all automatic LeadSquared writes. Persists instantly and is
   // logged, like the AI master switch — while it is on the CRM goes stale.
   async function toggleCrmPause() {
     if (crmPaused === null) return;
-    const next = !crmPaused; setCrmPaused(next); setSaving(true);
-    try {
-      await fetch("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ crmPaused: { enabled: next } }) });
-      setSavedAt(Date.now());
-      // Show how much is waiting, so "resume" is an informed decision rather
-      // than a blind flip that dumps an unknown backlog into the CRM.
-      fetch("/api/admin/health").then(r => r.json())
-        .then(d => { const c = (d.checks ?? []).find((x: { key: string }) => x.key === "crmsync"); setCrmBuffered(c ? Number((String(c.detail).match(/(\d+)/) ?? [])[1] ?? 0) : null); })
-        .catch(() => setCrmBuffered(null));
-    } finally { setSaving(false); }
+    const prev = crmPaused, next = !crmPaused;
+    setCrmPaused(next);
+    const ok = await persist({ crmPaused: { enabled: next } }, () => setCrmPaused(prev));
+    if (ok === null) return;
+    // Show how much is waiting, so "resume" is an informed decision rather
+    // than a blind flip that dumps an unknown backlog into the CRM. Only once
+    // the pause itself actually saved — a count beside a switch that did not
+    // move would describe a state nobody is in.
+    getJson<{ checks?: { key: string; detail?: unknown }[] }>("/api/admin/health")
+      .then(d => { const c = (d.checks ?? []).find(x => x.key === "crmsync"); setCrmBuffered(c ? Number((String(c.detail).match(/(\d+)/) ?? [])[1] ?? 0) : null); })
+      .catch(() => setCrmBuffered(null));
   }
 
   async function addQr() {
@@ -13814,9 +13886,19 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
         ) : <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
       </section>
 
-      <button onClick={save} disabled={saving || !welcome || !away} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-60">
-        {saving ? <Loader2 className="w-4 h-4 animate-spin inline" /> : savedAt && Date.now() - savedAt < 3000 ? "Saved ✓" : "Save messages"}
-      </button>
+      <div className="space-y-2">
+        <button onClick={save} disabled={saving || !welcome || !away} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-60">
+          {saving ? <Loader2 className="w-4 h-4 animate-spin inline" /> : savedAt && !saveError && Date.now() - savedAt < 3000 ? "Saved ✓" : "Save messages"}
+        </button>
+        {/* Every switch on this tab reports here. A failed save used to say
+            "Saved ✓", so a paused automation that never paused looked identical
+            to one that did. */}
+        {saveError && (
+          <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            Not saved — {saveError}
+          </p>
+        )}
+      </div>
 
       {isAdmin && <CannedTemplatesCard />}
 
