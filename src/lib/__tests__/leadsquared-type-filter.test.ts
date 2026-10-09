@@ -463,7 +463,9 @@ describe("the course the CLA button offers", () => {
     // worse than no message at all, and these are the actual values.
     const { leadTokens, missingTokens } = await import("../leadtokens");
     for (const junk of ["66", "Blank", "Select", "-", "null"]) {
-      const t = { ...leadTokens({ name: "Romi", attributes: { "Product Name": junk } }), counsellor_name: "Jahnabi" };
+      // Annotated because spreading a Record<string, string> into an object
+      // literal drops the index signature, so `t.course` stops type-checking.
+      const t: Record<string, string> = { ...leadTokens({ name: "Romi", attributes: { "Product Name": junk } }), counsellor_name: "Jahnabi" };
       expect(t.course, junk).toBe("");
       expect(missingTokens(["{first_name}", "{counsellor_name}", "{course}"], t), junk).toContain("course");
     }

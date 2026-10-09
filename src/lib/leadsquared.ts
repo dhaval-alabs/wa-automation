@@ -18,6 +18,7 @@ import { errorMessage } from "./errors";
 import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
+import type { LsqEvent } from "./lsqwebhook";
 import { getSetting, setSetting, getContactByPhoneLoose, setContactAttributes } from "./store";
 import { tenantSecret } from "./tenantsecrets";
 import { tenantCache } from "./tenantcache";
@@ -770,10 +771,23 @@ async function retrieveLead(phone: string): Promise<Record<string, unknown> | nu
 }
 
 /** LeadSquared stamps CreatedOn as "YYYY-MM-DD HH:mm:ss.SSS", in UTC. */
+/**
+ * Parse a LeadSquared timestamp ("YYYY-MM-DD HH:mm:ss.SSS") as UTC.
+ *
+ * LSQ returns these without a zone. Reading them with the server's local
+ * clock would be wrong by five and a half hours against production, which
+ * runs on UTC while the business runs on IST — and for the stage poll that
+ * error is not cosmetic: a watermark half a day out either replays leads or
+ * skips them.
+ */
+export function lsqTimestamp(raw: unknown): number {
+  const s = String(raw ?? "").trim();
+  if (!s) return 0;
+  return Date.parse(s.replace(" ", "T") + (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s) ? "" : "Z")) || 0;
+}
+
 function leadCreatedAt(lead: Record<string, unknown>): number {
-  const raw = String(lead.CreatedOn ?? "").trim();
-  if (!raw) return 0;
-  return Date.parse(raw.replace(" ", "T") + (/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw) ? "" : "Z")) || 0;
+  return lsqTimestamp(lead.CreatedOn);
 }
 
 // How long a just-created lead is allowed to take to become readable, and how
@@ -936,7 +950,8 @@ function matchesCond(lead: Record<string, string>, c: LeadCond): boolean {
  */
 export const LEAD_COLUMNS = [
   "ProspectID", "FirstName", "LastName", "Phone", "Mobile", "EmailAddress",
-  "ProspectStage", "Source", "Owner", "OwnerIdName", "mx_City", "CreatedOn",
+  "ProspectStage", "Source", "Owner", "OwnerIdName", "OwnerIdEmailAddress",
+  "mx_City", "CreatedOn", "ModifiedOn",
   // Scores. mx_Lead_Score is the one a counsellor sets by hand (Hot / Warm /
   // Cold / Junk); the other three are LeadSquared's own numeric scoring.
   "mx_Lead_Score", "Score", "EngagementScore", "QualityScore01",
@@ -980,6 +995,106 @@ export async function fetchLeads(conditions: LeadCond[], max = 2000): Promise<{ 
     return { leads, scanned, truncated };
   } catch (err) {
     return { leads, scanned, truncated, error: errorMessage(err) };
+  }
+}
+
+// ── Asking LeadSquared what changed, instead of waiting to be told ──────────
+//
+// The stage-change webhook needs an Automation configured inside LeadSquared,
+// and LeadSquared has no API for creating one — it is UI-only. That made the
+// whole stage-drip feature hostage to somebody else's console, and it stayed
+// that way from 1 October with nothing enrolled.
+//
+// This reads the same facts directly. Leads.Get anchored on ProspectStage is a
+// server-side exact match (the one thing LSQ's search does reliably — see the
+// note on LEAD_COLUMNS), so the stage filter costs nothing; ModifiedOn is then
+// applied here to narrow it to leads that moved recently.
+//
+// Sorted newest-first so the usual case reads ONE page and stops. The sort is
+// an optimisation, never a correctness assumption: every row is still checked
+// against `sinceMs` individually, so if LeadSquared ignores the Sorting block
+// this gets slower and stays right.
+export interface ChangedLead { ev: LsqEvent; modifiedAt: number }
+
+export async function leadsOnStageSince(
+  stage: string,
+  sinceMs: number,
+  max = 200,
+): Promise<{ changed: ChangedLead[]; scanned: number; truncated: boolean; error?: string }> {
+  const empty = { changed: [] as ChangedLead[], scanned: 0, truncated: false };
+  if (!await lsqConfigured()) return { ...empty, error: "LeadSquared isn't configured." };
+  if (!stage.trim()) return { ...empty, error: "No stage configured to watch." };
+
+  const { accessKey, secretKey, host } = await cfg();
+  const cols = LEAD_COLUMNS.join(",");
+  const changed: ChangedLead[] = [];
+  const seen = new Set<string>();
+  let scanned = 0, truncated = false;
+
+  try {
+    for (let page = 1; page <= 20; page++) {
+      const res = await extFetch(`${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          Parameter: { LookupName: "ProspectStage", LookupValue: stage.trim() },
+          Columns: { Include_CSV: cols },
+          Paging: { PageIndex: page, PageSize: 200 },
+          Sorting: { ColumnName: "ModifiedOn", Direction: "1" },
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return { changed, scanned, truncated, error: `LeadSquared search failed (HTTP ${res.status}).` };
+      const data = await res.json().catch(() => null);
+      const rows = (Array.isArray(data) ? data : (data?.Leads ?? [])) as Record<string, unknown>[];
+      if (!rows.length) break;
+
+      let matchedOnPage = 0;
+      for (const row of rows) {
+        scanned++;
+        const lead = flattenLead(row);
+        const modifiedAt = lsqTimestamp(lead.ModifiedOn);
+        // A lead with no readable ModifiedOn cannot be placed in time. Skipping
+        // it is the safe answer: the alternative is treating it as "just now"
+        // and re-enrolling it on every single pass, forever.
+        if (!modifiedAt || modifiedAt <= sinceMs) continue;
+        matchedOnPage++;
+
+        const phone = (lead.Phone || lead.Mobile || "").replace(/\D/g, "");
+        if (phone.length < 10) continue;
+        const key = phone.slice(-10);
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const name = `${lead.FirstName ?? ""} ${lead.LastName ?? ""}`.trim();
+        const ownerEmail = (lead.OwnerIdEmailAddress || "").trim().toLowerCase();
+        changed.push({
+          modifiedAt,
+          ev: {
+            // Labelled for what it is. The label only affects logging — every
+            // action downstream is driven by the fields — but it is also what
+            // keeps a "created"-triggered lead-welcome from firing on a sweep.
+            event: "stage_changed",
+            phone,
+            name: name || null,
+            email: (lead.EmailAddress || "").trim() || null,
+            ownerEmail: ownerEmail || null,
+            ownerName: (lead.OwnerIdName || "").trim() || null,
+            stage: (lead.ProspectStage || "").trim() || null,
+            leadScore: (lead.mx_Lead_Score || "").trim() || null,
+            leadId: (lead.ProspectID || "").trim() || null,
+            source: (lead.Source || "").trim() || null,
+          },
+        });
+        if (changed.length >= max) { truncated = true; break; }
+      }
+      // Newest-first means a page with nothing new is past the window, and so
+      // is every page after it.
+      if (truncated || !matchedOnPage || rows.length < 200) break;
+    }
+    changed.sort((a, b) => a.modifiedAt - b.modifiedAt);   // oldest first — the watermark advances monotonically
+    return { changed, scanned, truncated };
+  } catch (err) {
+    return { changed, scanned, truncated, error: errorMessage(err) };
   }
 }
 

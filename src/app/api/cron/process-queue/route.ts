@@ -9,6 +9,7 @@ import { drainAdRules } from "@/lib/adrules";
 import { drainSequences, drainInactiveLeads } from "@/lib/sequences";
 import { drainAiFollowups } from "@/lib/followups";
 import { drainCrmSync, crmSyncStats, flushCrmSessions } from "@/lib/leadsquared";
+import { runStagePoll } from "@/lib/stagepoll";
 import { drainCrmOwnerSync } from "@/lib/handover";
 import { drainAdsSnapshot } from "@/lib/adsarchive";
 import { drainHealthAlerts } from "@/lib/health";
@@ -165,6 +166,17 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     try { crmOwners = await drainCrmOwnerSync(15); } catch (e) { console.error("[cron] crmowners", e); }
     }
 
+    // LeadSquared stage poll — ask the CRM which leads reached the hand-off
+    // stage, because LeadSquared has no API for creating the Automation that
+    // would otherwise tell us. Runs the same applyLsqLead the webhook runs, so
+    // both paths behave identically and running both is harmless. Reads only,
+    // seeds on first pass so switching it on enrols nobody, and OFF until
+    // configured with a stage.
+    let stagePoll = { ran: false } as Awaited<ReturnType<typeof runStagePoll>>;
+    if (Date.now() < deadlineAt) {
+    try { stagePoll = await runStagePoll(); } catch (e) { console.error("[cron] stagepoll", e); }
+    }
+
     // Ad archive — copy Meta's daily ad insights into our own table, so the
     // history survives Meta's 37-month cliff, auto-archiving, and a campaign
     // deleted in Ads Manager. Self-throttled to every 6 hours over a trailing
@@ -189,7 +201,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     if (Date.now() < deadlineAt) {
     try { escalationSweep = await drainEscalationSweep(); } catch (e) { console.error("[cron] escalationsweep", e); }
     }
-  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, adsArchive, health, escalationSweep };
+  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep };
 }
 
 export async function POST(req: Request) {
