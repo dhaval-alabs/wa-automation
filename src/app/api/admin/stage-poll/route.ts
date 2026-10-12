@@ -25,14 +25,17 @@ export const GET = scoped(async () => {
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: {
-    enabled?: boolean; stage?: string; maxPerRun?: number; burstAlarm?: number;
-    resetWatermark?: boolean; runNow?: boolean;
+    enabled?: boolean; mode?: "observe" | "apply"; stage?: string;
+    maxPerRun?: number; burstAlarm?: number; resetWatermark?: boolean; runNow?: boolean;
   };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const patch: Parameters<typeof setStagePoll>[0] = {};
   if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
   if (typeof body.stage === "string") patch.stage = body.stage.trim();
+  // Only the exact word switches it on. getStagePoll() refuses anything else
+  // too, but saying it here means a typo never even reaches the settings row.
+  if (body.mode === "apply" || body.mode === "observe") patch.mode = body.mode;
   if (Number(body.maxPerRun) > 0) patch.maxPerRun = Math.min(500, Math.floor(Number(body.maxPerRun)));
   if (Number(body.burstAlarm) > 0) patch.burstAlarm = Math.min(5000, Math.floor(Number(body.burstAlarm)));
 

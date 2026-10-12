@@ -18,10 +18,21 @@ let configured = true;
 let applyThrowsOn: string | null = null;
 let applyDripFor: Set<string> = new Set();
 let lastQuery: { stage: string; sinceMs: number; max: number } | null = null;
+const knownContacts = new Map<string, { phone: string; attributes: Record<string, string> }>();
+let drips: { stage: string; sequenceId: string }[] = [];
 
 vi.mock("../store", () => ({
   getSetting: async (k: string, fallback: unknown) => (settings.has(k) ? settings.get(k) : fallback),
   setSetting: async (k: string, v: unknown) => { settings.set(k, v); },
+  getContactByPhoneLoose: async (p: string) => knownContacts.get(p) ?? null,
+}));
+
+vi.mock("../stagedrips", () => ({
+  getStageDrips: async () => drips,
+  stageTransition: (prev: string | undefined, next: string) => ({
+    enroll: drips.find((d: { stage: string }) => d.stage === next)?.sequenceId ?? null,
+    stop: [],
+  }),
 }));
 
 vi.mock("../leadsquared", () => ({
@@ -63,6 +74,8 @@ beforeEach(() => {
   applyThrowsOn = null;
   applyDripFor = new Set();
   lastQuery = null;
+  knownContacts.clear();
+  drips = [];
 });
 
 describe("the switches that keep it off", () => {
@@ -73,20 +86,20 @@ describe("the switches that keep it off", () => {
   });
 
   it("does nothing without a stage, because 'every lead' is not a stage", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "   " });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "   " });
     expect((await runStagePoll({ now: NOW })).reason).toBe("no stage configured");
     expect(lastQuery).toBeNull();
   });
 
   it("respects the LeadSquared pause switch — reading is touching", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
     paused = true;
     expect((await runStagePoll({ now: NOW })).reason).toBe("LeadSquared sync is paused");
     expect(lastQuery).toBeNull();
   });
 
   it("does nothing when LeadSquared isn't configured", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable" });
     configured = false;
     expect((await runStagePoll({ now: NOW })).reason).toBe("LeadSquared isn't configured");
   });
@@ -94,7 +107,7 @@ describe("the switches that keep it off", () => {
 
 describe("rail 1 — the first pass enrols nobody", () => {
   it("seeds the watermark and applies nothing, however many leads are parked on the stage", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable" });
     leadsResult = { changed: Array.from({ length: 1000 }, (_, i) => lead(`9${i}`.padEnd(12, "0"), Date.now())), scanned: 1000, truncated: false };
 
     const r = await runStagePoll({ now: NOW });
@@ -108,7 +121,7 @@ describe("rail 1 — the first pass enrols nobody", () => {
   });
 
   it("seeds only once — the pass after it does real work", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable" });
     await runStagePoll({ now: NOW });
 
     leadsResult = { changed: [lead("919000000001", Date.parse("2026-10-09T12:05:00.000Z"))], scanned: 1, truncated: false };
@@ -123,7 +136,7 @@ describe("rail 1 — the first pass enrols nobody", () => {
 describe("rail 2 — a pass is capped and the watermark follows the work", () => {
   it("applies at most maxPerRun, and leaves the rest for the next pass", async () => {
     settings.set(STAGE_POLL_KEY, {
-      enabled: true, stage: "Not Reachable", maxPerRun: 3,
+      enabled: true, mode: "apply", stage: "Not Reachable", maxPerRun: 3,
       watermark: "2026-10-09T11:00:00.000Z",
     });
     const base = Date.parse("2026-10-09T11:30:00.000Z");
@@ -143,21 +156,21 @@ describe("rail 2 — a pass is capped and the watermark follows the work", () =>
   });
 
   it("a nonsense maxPerRun in the settings row falls back instead of being obeyed", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", maxPerRun: 0, burstAlarm: -5 });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", maxPerRun: 0, burstAlarm: -5 });
     const cfg = await getStagePoll();
     expect(cfg.maxPerRun).toBe(50);
     expect(cfg.burstAlarm).toBe(200);
   });
 
   it("moves the watermark to now when nothing changed, so quiet passes don't re-read", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
     const r = await runStagePoll({ now: NOW });
     expect(r.candidates).toBe(0);
     expect(r.watermark).toBe(NOW.toISOString());
   });
 
   it("re-reads a two-minute overlap, so a lead modified in the watermark's own second is not lost", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
     await runStagePoll({ now: NOW });
     expect(lastQuery!.sinceMs).toBe(Date.parse("2026-10-09T11:00:00.000Z") - 2 * 60_000);
   });
@@ -165,7 +178,7 @@ describe("rail 2 — a pass is capped and the watermark follows the work", () =>
 
 describe("rail 3 — one bad lead does not strand the queue", () => {
   it("carries on past a lead that throws, and still advances past it", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
     const base = Date.parse("2026-10-09T11:30:00.000Z");
     leadsResult = {
       changed: [lead("919000000001", base), lead("919000000002", base + 1000), lead("919000000003", base + 2000)],
@@ -183,7 +196,7 @@ describe("rail 3 — one bad lead does not strand the queue", () => {
   });
 
   it("a failed READ leaves the watermark exactly where it was", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
     leadsResult = { changed: [], scanned: 0, truncated: false, error: "LeadSquared search failed (HTTP 429)." };
 
     const r = await runStagePoll({ now: NOW });
@@ -196,7 +209,7 @@ describe("rail 3 — one bad lead does not strand the queue", () => {
 
 describe("what it reports", () => {
   it("flags a burst but still drains it", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", maxPerRun: 2, burstAlarm: 3, watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", maxPerRun: 2, burstAlarm: 3, watermark: "2026-10-09T11:00:00.000Z" });
     const base = Date.parse("2026-10-09T11:30:00.000Z");
     leadsResult = { changed: [0, 1, 2, 3].map(i => lead(`91900000000${i}`, base + i * 1000)), scanned: 4, truncated: false };
 
@@ -207,7 +220,7 @@ describe("what it reports", () => {
   });
 
   it("counts enrolments separately from applications", async () => {
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
     const base = Date.parse("2026-10-09T11:30:00.000Z");
     leadsResult = { changed: [lead("919000000001", base), lead("919000000002", base + 1000)], scanned: 2, truncated: false };
     applyDripFor = new Set(["919000000001"]);
@@ -227,7 +240,7 @@ describe("what it reports", () => {
     // cold-opening all of them.
     const mod = await import("../lsqapply");
     const spy = vi.spyOn(mod, "applyLsqLead");
-    settings.set(STAGE_POLL_KEY, { enabled: true, stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
     leadsResult = { changed: [lead("919000000001", Date.parse("2026-10-09T11:30:00.000Z"))], scanned: 1, truncated: false };
 
     await runStagePoll({ now: NOW });
@@ -246,5 +259,73 @@ describe("configuration round-trips", () => {
 
   it("is off, stageless and unseeded by default", async () => {
     expect(await getStagePoll()).toMatchObject({ enabled: false, stage: "", watermark: null });
+  });
+});
+
+
+describe("observe mode — trying it on live data without touching anything", () => {
+  it("is the default, so a half-configured poll cannot start writing", async () => {
+    expect((await getStagePoll()).mode).toBe("observe");
+  });
+
+  it("treats any value that is not exactly \"apply\" as observe", async () => {
+    // A typo must not be the thing that starts moving live conversations.
+    for (const v of ["Apply", "APPLY", "on", "", null, undefined, 1]) {
+      await setStagePoll({ mode: v as never });
+      expect((await getStagePoll()).mode, String(v)).toBe("observe");
+    }
+  });
+
+  it("reports what WOULD happen and applies nothing", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    drips = [{ stage: "Not Reachable", sequenceId: "seq-rnr" }];
+    knownContacts.set("919000000001", { phone: "919000000001", attributes: { lsq_stage: "RNR" } });
+    const base = Date.parse("2026-10-09T11:30:00.000Z");
+    leadsResult = { changed: [lead("919000000001", base), lead("919000000002", base + 1000)], scanned: 2, truncated: false };
+
+    const r = await runStagePoll({ now: NOW });
+
+    expect(r.mode).toBe("observe");
+    expect(applied).toHaveLength(0);              // nothing applied, at all
+    expect(r.applied).toBe(0);
+    expect(r.observed).toHaveLength(2);
+    expect(r.observed![0]).toMatchObject({ phone: "…0001", knownStage: "RNR", wouldEnroll: "seq-rnr", note: "would start the drip" });
+    expect(r.observed![1]).toMatchObject({ phone: "…0002", knownStage: null, note: "no contact here yet — would be created" });
+  });
+
+  it("says plainly when a lead is already on the stage", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    knownContacts.set("919000000001", { phone: "919000000001", attributes: { lsq_stage: "Not Reachable" } });
+    leadsResult = { changed: [lead("919000000001", Date.parse("2026-10-09T11:30:00.000Z"))], scanned: 1, truncated: false };
+    const r = await runStagePoll({ now: NOW });
+    expect(r.observed![0].note).toMatch(/already on this stage/);
+    expect(r.observed![0].wouldEnroll).toBeNull();
+  });
+
+  it("says when a stage change has no rule, which is today's state", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Test", watermark: "2026-10-09T11:00:00.000Z" });
+    drips = [];                                   // stage_drips is [] in production
+    knownContacts.set("919000000001", { phone: "919000000001", attributes: { lsq_stage: "RNR" } });
+    leadsResult = { changed: [lead("919000000001", Date.parse("2026-10-09T11:30:00.000Z"))], scanned: 1, truncated: false };
+    const r = await runStagePoll({ now: NOW });
+    expect(r.observed![0].note).toMatch(/no rule matches/);
+  });
+
+  it("still advances the watermark, so observing does not replay forever", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    const base = Date.parse("2026-10-09T11:30:00.000Z");
+    leadsResult = { changed: [lead("919000000001", base)], scanned: 1, truncated: false };
+    await runStagePoll({ now: NOW });
+    expect((await getStagePoll()).watermark).toBe(new Date(base).toISOString());
+  });
+
+  it("never calls applyLsqLead, checked directly", async () => {
+    const mod = await import("../lsqapply");
+    const spy = vi.spyOn(mod, "applyLsqLead");
+    spy.mockClear();   // vi.spyOn returns the EXISTING spy, history and all
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Not Reachable", watermark: "2026-10-09T11:00:00.000Z" });
+    leadsResult = { changed: [lead("919000000001", Date.parse("2026-10-09T11:30:00.000Z"))], scanned: 1, truncated: false };
+    await runStagePoll({ now: NOW });
+    expect(spy).not.toHaveBeenCalled();
   });
 });

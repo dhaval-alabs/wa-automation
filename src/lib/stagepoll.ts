@@ -43,15 +43,30 @@
 //   3. A BURST ALARM. When a pass sees more candidates than `burstAlarm`, it
 //      says so at error level with the count. It still drains, because
 //      stopping would strand the queue silently, but a human can see it.
-import { getSetting, setSetting } from "./store";
+import { getSetting, setSetting, getContactByPhoneLoose } from "./store";
 import { leadsOnStageSince, lsqPaused, lsqConfigured } from "./leadsquared";
 import { applyLsqLead } from "./lsqapply";
+import { getStageDrips, stageTransition } from "./stagedrips";
 
 export const STAGE_POLL_KEY = "lsq_stage_poll";
 
 export interface StagePoll {
   /** Off by default. Nothing reads LeadSquared until somebody turns this on. */
   enabled: boolean;
+  /**
+   * observe = read and report what WOULD happen, change nothing.
+   * apply   = actually do it.
+   *
+   * Defaulting to observe is not timidity, it is the only way to try this
+   * honestly. An empty stage_drips map already stops any message going out,
+   * but applyLsqLead also syncs the lead OWNER — and syncOwnerByPhone moves a
+   * live conversation onto another counsellor's number, which is a visible
+   * change to somebody's inbox that no "nothing will send" promise covers.
+   *
+   * So the first run of a new stage is a dry run against real data: it proves
+   * the read, the matching and the decision, and touches nothing.
+   */
+  mode: "observe" | "apply";
   /** The LeadSquared stage that hands a lead to the drip, e.g. "Not Reachable". */
   stage: string;
   /** ISO time of the newest lead change already applied. null = never run. */
@@ -67,6 +82,7 @@ export interface StagePoll {
 
 const DEFAULTS: StagePoll = {
   enabled: false,
+  mode: "observe",
   stage: "",
   watermark: null,
   maxPerRun: 50,
@@ -94,6 +110,9 @@ export async function getStagePoll(): Promise<StagePoll> {
     maxPerRun: Number(raw?.maxPerRun) > 0 ? Number(raw.maxPerRun) : DEFAULTS.maxPerRun,
     burstAlarm: Number(raw?.burstAlarm) > 0 ? Number(raw.burstAlarm) : DEFAULTS.burstAlarm,
     stage: String(raw?.stage ?? "").trim(),
+    // Anything that is not literally "apply" observes. A typo must not be the
+    // thing that starts writing to live conversations.
+    mode: raw?.mode === "apply" ? "apply" : "observe",
   };
 }
 
@@ -103,8 +122,19 @@ export async function setStagePoll(patch: Partial<StagePoll>): Promise<StagePoll
   return next;
 }
 
+/** What one lead would have caused, had the poll been applying. */
+export interface Observation {
+  phone: string;          // masked
+  stage: string | null;
+  knownStage: string | null;
+  wouldEnroll: string | null;
+  note: string;
+}
+
 export interface StagePollRun {
   ran: boolean;
+  mode?: "observe" | "apply";
+  observed?: Observation[];
   reason?: string;
   seeded?: boolean;
   candidates?: number;
@@ -166,6 +196,32 @@ export async function runStagePoll(opts: { now?: Date } = {}): Promise<StagePoll
   let applied = 0, enrolled = 0;
   let highWater = Date.parse(cfg.watermark);
 
+  // ── observe: say what would happen, do none of it ─────────────────────────
+  if (cfg.mode !== "apply") {
+    const drips = await getStageDrips();
+    const observed: Observation[] = [];
+    for (const { ev, modifiedAt } of batch) {
+      const known = await getContactByPhoneLoose(ev.phone ?? "").catch(() => null);
+      const knownStage = (known?.attributes?.lsq_stage as string | undefined) ?? null;
+      const t = ev.stage && ev.stage !== knownStage ? stageTransition(knownStage ?? undefined, ev.stage, drips) : null;
+      observed.push({
+        phone: `…${String(ev.phone).slice(-4)}`,
+        stage: ev.stage,
+        knownStage,
+        wouldEnroll: t?.enroll ?? null,
+        note: !known ? "no contact here yet — would be created"
+          : ev.stage === knownStage ? "already on this stage — no change"
+          : t?.enroll ? "would start the drip"
+          : "stage change recorded, no rule matches this stage",
+      });
+      if (modifiedAt > highWater) highWater = modifiedAt;
+    }
+    const nextWatermark = new Date(candidates ? highWater : now.getTime()).toISOString();
+    await setStagePoll({ watermark: nextWatermark, lastRunAt: now.toISOString(), lastApplied: 0, lastError: undefined });
+    console.log(JSON.stringify({ tag: "lsq_stage_poll", mode: "observe", stage: cfg.stage, candidates, observed: observed.length }));
+    return { ran: true, mode: "observe", candidates, applied: 0, enrolled: 0, scanned: res.scanned, observed, ...(burst ? { burst } : {}), watermark: nextWatermark };
+  }
+
   for (const { ev, modifiedAt } of batch) {
     try {
       const r = await applyLsqLead(ev, { allowWelcome: false });
@@ -203,7 +259,7 @@ export async function runStagePoll(opts: { now?: Date } = {}): Promise<StagePoll
   }
 
   return {
-    ran: true, candidates, applied, enrolled, scanned: res.scanned,
+    ran: true, mode: "apply", candidates, applied, enrolled, scanned: res.scanned,
     ...(burst ? { burst } : {}),
     watermark: nextWatermark,
   };
