@@ -180,9 +180,13 @@ export function probed<A extends [Request, ...unknown[]], R extends Response>(
         //
         // So a name is only echoed when it plainly is not a secret: short,
         // and not a long run of hex.
-        const names = [...u.searchParams.keys()].map(k =>
-          k.length > 20 || /^[0-9a-f]{16,}$/i.test(k) ? "<nameless value>" : k,
-        );
+        const names = [...u.searchParams.keys()].map(k => {
+          // "token=<value>" swallowed whole into the key is a client that
+          // encoded the "=" — worth saying so, since it looks identical to a
+          // bare paste and has a different cause.
+          if (/^token=/i.test(k)) return "<token= with an encoded '='>";
+          return k.length > 20 || /^[0-9a-f]{16,}$/i.test(k) ? "<nameless value>" : k;
+        });
         parts.push(`?${names.join(",")}`);
       }
       if (parts.length) cred = parts.join(" + ");
