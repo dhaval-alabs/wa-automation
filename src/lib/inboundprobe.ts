@@ -159,6 +159,35 @@ export function probed<A extends [Request, ...unknown[]], R extends Response>(
   return async (...args: A): Promise<R> => {
     const req = args[0];
     const method = req.method;
+
+    // Which credential route was used — never the value.
+    //
+    // A 401 with no further detail cost an hour: "LeadSquared sent no token"
+    // and "LeadSquared sent the wrong token" are different problems with
+    // different fixes, and both look like one word.
+    let cred = "none";
+    try {
+      const u = new URL(req.url);
+      const parts: string[] = [];
+      if (req.headers.get("authorization")) parts.push("Authorization header");
+      if (req.headers.get("x-crm-token")) parts.push("x-crm-token header");
+      if (u.searchParams.get("token")) parts.push("?token=");
+      else if (u.search) {
+        // A parameter NAME can itself be the secret: pasting a bare token
+        // into the query string makes URLSearchParams read it as a key with
+        // an empty value — which is exactly the mistake made here, and
+        // printing the key would put the credential in the log.
+        //
+        // So a name is only echoed when it plainly is not a secret: short,
+        // and not a long run of hex.
+        const names = [...u.searchParams.keys()].map(k =>
+          k.length > 20 || /^[0-9a-f]{16,}$/i.test(k) ? "<nameless value>" : k,
+        );
+        parts.push(`?${names.join(",")}`);
+      }
+      if (parts.length) cred = parts.join(" + ");
+    } catch { /* unparseable url */ }
+
     let shape: Record<string, boolean> | undefined;
     if (method !== "GET") {
       try { shape = bodyShape(await req.clone().json()); } catch { /* not JSON, or no body */ }
@@ -167,7 +196,7 @@ export function probed<A extends [Request, ...unknown[]], R extends Response>(
     try {
       res = await handler(...args);
     } catch (e) {
-      await recordInbound(key, { status: 500, reason: e instanceof Error ? e.message : "handler threw", shape, method });
+      await recordInbound(key, { status: 500, reason: `${e instanceof Error ? e.message : "handler threw"} · credential: ${cred}`, shape, method });
       throw e;
     }
     // The reason comes from the response body where the route gave one, so a
@@ -179,7 +208,9 @@ export function probed<A extends [Request, ...unknown[]], R extends Response>(
       if (said) reason = String(said);
       else if (d?.sent === true) reason = "sent";
     } catch { /* not JSON */ }
-    await recordInbound(key, { status: res.status, reason, shape, method });
+    // The credential route is named on every refusal, because that is the
+    // only question a 401 leaves open.
+    await recordInbound(key, { status: res.status, reason: res.status === 401 || res.status === 403 ? `${reason} · credential: ${cred}` : reason, shape, method });
     return res;
   };
 }

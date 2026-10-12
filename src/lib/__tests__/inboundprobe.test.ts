@@ -122,7 +122,9 @@ describe("the wrapper that sees a 401 the handler never reaches", () => {
     await h(req({ phone: "919886098754" }));
     const r = await readInbound(INBOUND_PROBES.rnrNudge);
     expect(r!.statuses["401"]).toBe(1);
-    expect(r!.samples[0].reason).toBe("Unauthorized");
+    // The credential route is appended to every refusal — see the
+    // "a 401 must say WHICH credential route" block below.
+    expect(r!.samples[0].reason).toMatch(/^Unauthorized/);
     expect(r!.samples[0].shape).toEqual({ phone: true });
   });
 
@@ -149,5 +151,48 @@ describe("the wrapper that sees a 401 the handler never reaches", () => {
     const h = probed(INBOUND_PROBES.rnrNudge, async () => Response.json({ ok: true }));
     await h(req(undefined, "GET"));
     expect((await readInbound(INBOUND_PROBES.rnrNudge))!.samples[0].method).toBe("GET");
+  });
+});
+
+describe("a 401 must say WHICH credential route was used", () => {
+  // "LeadSquared sent no token" and "LeadSquared sent the wrong token" are
+  // different problems with different fixes, and both read as one word.
+  const call = async (url: string, headers: Record<string, string> = {}) => {
+    const h = probed(INBOUND_PROBES.rnrNudge, async () => Response.json({ error: "Unauthorized" }, { status: 401 }));
+    await h(new Request(url, { method: "POST", headers }));
+    return (await readInbound(INBOUND_PROBES.rnrNudge))!.samples[0].reason;
+  };
+
+  it("names a missing credential", async () => {
+    expect(await call("https://x.test/api/crm/rnr-nudge")).toMatch(/credential: none/);
+  });
+
+  it("names the query parameter when one is used", async () => {
+    expect(await call("https://x.test/api/crm/rnr-nudge?token=abc")).toMatch(/credential: \?token=/);
+  });
+
+  it("catches a value pasted with no parameter name — a real mistake made here", async () => {
+    expect(await call("https://x.test/api/crm/rnr-nudge?b60491dc41a1438977")).toMatch(/nameless value/);
+  });
+
+  it("names a wrong parameter name rather than calling it missing", async () => {
+    expect(await call("https://x.test/api/crm/rnr-nudge?secret=abc")).toMatch(/\?secret/);
+  });
+
+  it("names the headers", async () => {
+    expect(await call("https://x.test/a", { authorization: "Bearer x" })).toMatch(/Authorization header/);
+    expect(await call("https://x.test/a", { "x-crm-token": "x" })).toMatch(/x-crm-token header/);
+  });
+
+  it("never records the value itself", async () => {
+    const reason = await call("https://x.test/a?token=SUPERSECRETVALUE", { authorization: "Bearer ALSOSECRET" });
+    expect(reason).not.toContain("SUPERSECRET");
+    expect(reason).not.toContain("ALSOSECRET");
+  });
+
+  it("leaves a successful response's reason alone", async () => {
+    const h = probed(INBOUND_PROBES.rnrNudge, async () => Response.json({ sent: true }));
+    await h(new Request("https://x.test/a?token=abc", { method: "POST" }));
+    expect((await readInbound(INBOUND_PROBES.rnrNudge))!.samples[0].reason).toBe("sent");
   });
 });
