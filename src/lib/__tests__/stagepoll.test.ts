@@ -329,3 +329,34 @@ describe("observe mode — trying it on live data without touching anything", ()
     expect(spy).not.toHaveBeenCalled();
   });
 });
+
+describe("an observation nobody can read is not a dry run", () => {
+  it("stores what it saw, so it can be read without deployment logs", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Test", watermark: "2026-10-09T11:00:00.000Z" });
+    knownContacts.set("919000000001", { phone: "919000000001", attributes: { lsq_stage: "RNR" } });
+    leadsResult = { changed: [lead("919000000001", Date.parse("2026-10-09T11:30:00.000Z"))], scanned: 1, truncated: false };
+
+    await runStagePoll({ now: NOW });
+
+    const cfg = await getStagePoll();
+    expect(cfg.lastCandidates).toBe(1);
+    expect(cfg.lastObserved).toHaveLength(1);
+    expect(cfg.lastObserved![0]).toMatchObject({ phone: "…0001", knownStage: "RNR" });
+  });
+
+  it("stores a masked number only, never the full one", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Test", watermark: "2026-10-09T11:00:00.000Z" });
+    leadsResult = { changed: [lead("919886098754", Date.parse("2026-10-09T11:30:00.000Z"))], scanned: 1, truncated: false };
+    await runStagePoll({ now: NOW });
+    expect(JSON.stringify((await getStagePoll()).lastObserved)).not.toContain("919886098754");
+  });
+
+  it("caps what it stores so the settings row cannot grow without bound", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "observe", stage: "Test", maxPerRun: 50, watermark: "2026-10-09T11:00:00.000Z" });
+    const base = Date.parse("2026-10-09T11:30:00.000Z");
+    leadsResult = { changed: Array.from({ length: 50 }, (_, i) => lead(`9190000${String(i).padStart(5, "0")}`, base + i * 1000)), scanned: 50, truncated: false };
+    await runStagePoll({ now: NOW });
+    expect((await getStagePoll()).lastObserved!.length).toBe(25);
+    expect((await getStagePoll()).lastCandidates).toBe(50);
+  });
+});

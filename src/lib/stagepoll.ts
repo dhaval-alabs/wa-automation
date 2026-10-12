@@ -50,6 +50,15 @@ import { getStageDrips, stageTransition } from "./stagedrips";
 
 export const STAGE_POLL_KEY = "lsq_stage_poll";
 
+/** What one lead would have caused, had the poll been applying. */
+export interface Observation {
+  phone: string;          // masked
+  stage: string | null;
+  knownStage: string | null;
+  wouldEnroll: string | null;
+  note: string;
+}
+
 export interface StagePoll {
   /** Off by default. Nothing reads LeadSquared until somebody turns this on. */
   enabled: boolean;
@@ -78,6 +87,16 @@ export interface StagePoll {
   lastRunAt?: string;
   lastApplied?: number;
   lastError?: string;
+  /**
+   * What the last observe pass saw.
+   *
+   * Stored rather than only logged, because the entire point of observe mode
+   * is for somebody to READ it before deciding to apply — and the people who
+   * need to read it do not have access to the deployment's logs. A dry run
+   * nobody can see is not a dry run.
+   */
+  lastObserved?: Observation[];
+  lastCandidates?: number;
 }
 
 const DEFAULTS: StagePoll = {
@@ -120,15 +139,6 @@ export async function setStagePoll(patch: Partial<StagePoll>): Promise<StagePoll
   const next = { ...(await getStagePoll()), ...patch };
   await setSetting(STAGE_POLL_KEY, next);
   return next;
-}
-
-/** What one lead would have caused, had the poll been applying. */
-export interface Observation {
-  phone: string;          // masked
-  stage: string | null;
-  knownStage: string | null;
-  wouldEnroll: string | null;
-  note: string;
 }
 
 export interface StagePollRun {
@@ -217,7 +227,10 @@ export async function runStagePoll(opts: { now?: Date } = {}): Promise<StagePoll
       if (modifiedAt > highWater) highWater = modifiedAt;
     }
     const nextWatermark = new Date(candidates ? highWater : now.getTime()).toISOString();
-    await setStagePoll({ watermark: nextWatermark, lastRunAt: now.toISOString(), lastApplied: 0, lastError: undefined });
+    await setStagePoll({
+      watermark: nextWatermark, lastRunAt: now.toISOString(), lastApplied: 0, lastError: undefined,
+      lastObserved: observed.slice(0, 25), lastCandidates: candidates,
+    });
     console.log(JSON.stringify({ tag: "lsq_stage_poll", mode: "observe", stage: cfg.stage, candidates, observed: observed.length }));
     return { ran: true, mode: "observe", candidates, applied: 0, enrolled: 0, scanned: res.scanned, observed, ...(burst ? { burst } : {}), watermark: nextWatermark };
   }
