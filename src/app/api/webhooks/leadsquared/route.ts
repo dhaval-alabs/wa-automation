@@ -5,6 +5,7 @@ import { parseLsqWebhook } from "@/lib/lsqwebhook";
 import { applyLsqLead } from "@/lib/lsqapply";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
+import { recordInbound, bodyShape, INBOUND_PROBES } from "@/lib/inboundprobe";
 
 export const dynamic = "force-dynamic";
 
@@ -32,12 +33,43 @@ function authed(req: Request): boolean {
 }
 
 export async function POST(req: Request) {
-  if (!process.env.LSQ_WEBHOOK_SECRET) return NextResponse.json({ error: "LSQ webhook not configured (LSQ_WEBHOOK_SECRET unset)" }, { status: 503 });
-  if (!authed(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // ── Every attempt is recorded, including the ones we refuse ───────────────
+  //
+  // "LeadSquared is not calling us", "LeadSquared is calling with the wrong
+  // secret" and "LeadSquared is calling the wrong URL" all look identical from
+  // the database: nothing. They have different fixes and different owners, and
+  // without this the only way to tell them apart was to change something in
+  // the LeadSquared console and wait a day. A recorded 401 is the most useful
+  // line here — it proves the Automation exists and is pointed at the right
+  // address, leaving only the credential.
+  if (!process.env.LSQ_WEBHOOK_SECRET) {
+    await recordInbound(INBOUND_PROBES.lsqWebhook, { status: 503, reason: "LSQ_WEBHOOK_SECRET is not set on this deployment", method: "POST" });
+    return NextResponse.json({ error: "LSQ webhook not configured (LSQ_WEBHOOK_SECRET unset)" }, { status: 503 });
+  }
+  if (!authed(req)) {
+    const offered = req.headers.get("x-lsq-secret") ? "x-lsq-secret header"
+      : new URL(req.url).searchParams.get("secret") ? "?secret= query"
+      : "none";
+    await recordInbound(INBOUND_PROBES.lsqWebhook, {
+      status: 401,
+      // Where the credential came from, never what it was.
+      reason: offered === "none" ? "no credential sent" : `credential sent via ${offered} did not match`,
+      method: "POST",
+    });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   let body: unknown;
-  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  try { body = await req.json(); } catch {
+    await recordInbound(INBOUND_PROBES.lsqWebhook, { status: 400, reason: "body was not valid JSON", method: "POST" });
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
   const ev = parseLsqWebhook(body);
+  // Field NAMES and whether each resolved — never values. An unresolved
+  // mail-merge token arrives as the literal "@{Lead:Phone,}" and counts as
+  // empty, which is the whole point: that failure is invisible if you only
+  // count requests.
+  const shape = bodyShape(body);
 
   // This endpoint is single-tenant BY CONSTRUCTION, and that is worth stating
   // rather than leaving to be inferred.
@@ -57,7 +89,15 @@ export async function POST(req: Request) {
   return withTenantIfEnabled(COMPANY_TENANT_ID, async (): Promise<NextResponse> => {
 
     const r = await applyLsqLead(ev);
-    if (!r.handled) return NextResponse.json({ handled: false, reason: r.reason, event: ev.event });
+    if (!r.handled) {
+      await recordInbound(INBOUND_PROBES.lsqWebhook, { status: 200, reason: r.reason ?? "handled: false", shape, method: "POST" });
+      return NextResponse.json({ handled: false, reason: r.reason, event: ev.event });
+    }
+    await recordInbound(INBOUND_PROBES.lsqWebhook, {
+      status: 200,
+      reason: `ok · stage=${ev.stage ?? "-"}${r.drip?.enrolled ? " · enrolled" : ""}`,
+      shape, method: "POST",
+    });
 
     console.log(JSON.stringify({
       tag: "lsq_webhook", event: ev.event, phone: r.phone, stage: ev.stage ?? undefined,
@@ -72,5 +112,8 @@ export async function POST(req: Request) {
 // LSQ's "Test" button sometimes probes with GET — confirm reachability without
 // leaking anything or requiring the secret.
 export async function GET() {
+  // Recorded too. A GET arriving here usually means the webhook action was
+  // configured with the wrong method, which otherwise reads as total silence.
+  await recordInbound(INBOUND_PROBES.lsqWebhook, { status: 200, reason: "GET reachability probe (a webhook must POST)", method: "GET" });
   return NextResponse.json({ ok: true, hint: "POST LeadSquared automation webhooks here with x-lsq-secret (or ?secret=)." });
 }

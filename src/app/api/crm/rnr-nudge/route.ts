@@ -45,6 +45,7 @@ import { rnrTemplates } from "@/lib/rnrseed";
 import { decideNudge, attrFor } from "@/lib/rnrnudge";
 import { resolveCannedParams } from "@/lib/canned";
 import { keyScoped } from "@/lib/routescope";
+import { probed, INBOUND_PROBES } from "@/lib/inboundprobe";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -55,7 +56,7 @@ const RNR_SEQUENCE = "RNR follow-up";
 
 const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
-export const POST = keyScoped("crm", async (req: Request) => {
+export const POST = probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
   let body: { phone?: string; leadId?: string; counsellor?: string; name?: string; course?: string; channelId?: string; dryRun?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -179,11 +180,11 @@ export const POST = keyScoped("crm", async (req: Request) => {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-});
+}));
 
 // GET — the same decision without sending, for wiring up the button and for
 // anybody asking "what would happen if I pressed this".
-export const GET = keyScoped("crm", async (req: Request) => {
+export const GET = probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
   const url = new URL(req.url);
   const phone = digits(url.searchParams.get("phone"));
   const to = phone.length === 10 ? `91${phone}` : phone;
@@ -204,4 +205,4 @@ export const GET = keyScoped("crm", async (req: Request) => {
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-});
+}));
