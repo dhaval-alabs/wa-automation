@@ -91,6 +91,28 @@ export function bodyShape(body: unknown): Record<string, boolean> {
 }
 
 /**
+ * What an UNPARSEABLE body looks like, structurally, with nothing readable
+ * left in it.
+ *
+ * When LeadSquared's button started answering "Invalid JSON" there was no way
+ * to see why: bodyShape needs valid JSON, so an unparseable body recorded
+ * nothing at all and the next move was a guess.
+ *
+ * Every run of letters and digits becomes a dot, so only punctuation and
+ * structure survive. That is enough to tell these apart at a glance —
+ *
+ *   {"·":"·","·":"·"}     JSON, so the fault is inside it
+ *   ·=·&·=·               form-encoded, wrong Content-Type
+ *   "{\"·\":\"·\"}"       JSON encoded twice, sent as a string
+ *   {"·":,"·":"·"}        a merge field vanished and took its value with it
+ *
+ * — and none of them contains a phone number, a name, or a token.
+ */
+export function bodySkeleton(raw: string): string {
+  return raw.slice(0, 300).replace(/[\p{L}\p{N}_+\-@.]+/gu, "·").replace(/\s+/g, "");
+}
+
+/**
  * Record one attempt. Never throws, and never delays the answer — a
  * measurement must not be able to break the thing it measures.
  */
@@ -193,8 +215,17 @@ export function probed<A extends [Request, ...unknown[]], R extends Response>(
     } catch { /* unparseable url */ }
 
     let shape: Record<string, boolean> | undefined;
+    let skeleton = "";
+    let contentType = "";
     if (method !== "GET") {
-      try { shape = bodyShape(await req.clone().json()); } catch { /* not JSON, or no body */ }
+      contentType = (req.headers.get("content-type") ?? "").split(";")[0].trim();
+      const raw = await req.clone().text().catch(() => "");
+      try {
+        shape = bodyShape(JSON.parse(raw));
+      } catch {
+        // Unparseable. Keep its SHAPE so the cause is visible — see bodySkeleton.
+        if (raw) skeleton = bodySkeleton(raw);
+      }
     }
     let res: R;
     try {
@@ -214,6 +245,7 @@ export function probed<A extends [Request, ...unknown[]], R extends Response>(
     } catch { /* not JSON */ }
     // The credential route is named on every refusal, because that is the
     // only question a 401 leaves open.
+    if (skeleton) reason = `${reason} · body(${contentType || "no content-type"}): ${skeleton}`;
     await recordInbound(key, { status: res.status, reason: res.status === 401 || res.status === 403 ? `${reason} · credential: ${cred}` : reason, shape, method });
     return res;
   };

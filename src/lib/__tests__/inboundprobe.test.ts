@@ -13,7 +13,7 @@ vi.mock("../store", () => ({
   setSetting: async (k: string, v: unknown) => { settings.set(k, v); },
 }));
 
-const { recordInbound, readInbound, bodyShape, diagnose, probed, INBOUND_PROBES } = await import("../inboundprobe");
+const { recordInbound, readInbound, bodyShape, bodySkeleton, diagnose, probed, INBOUND_PROBES } = await import("../inboundprobe");
 const KEY = INBOUND_PROBES.lsqWebhook;
 
 beforeEach(() => settings.clear());
@@ -193,6 +193,45 @@ describe("a 401 must say WHICH credential route was used", () => {
   it("leaves a successful response's reason alone", async () => {
     const h = probed(INBOUND_PROBES.rnrNudge, async () => Response.json({ sent: true }));
     await h(new Request("https://x.test/a?token=abc", { method: "POST" }));
+    expect((await readInbound(INBOUND_PROBES.rnrNudge))!.samples[0].reason).toBe("sent");
+  });
+});
+
+describe("seeing why a body would not parse, without reading it", () => {
+  it("leaves only punctuation and structure", () => {
+    const real = JSON.stringify({ phone: "+91-8368872108", name: "Priyesh", counsellor: "Jahnabi" });
+    const sk = bodySkeleton(real);
+    expect(sk).toBe('{"·":"·","·":"·","·":"·"}');
+    for (const secret of ["8368872108", "Priyesh", "Jahnabi", "91"]) {
+      expect(sk, secret).not.toContain(secret);
+    }
+  });
+
+  it("tells JSON apart from form-encoding", () => {
+    expect(bodySkeleton("phone=8368872108&name=Priyesh")).toBe("·=·&·=·");
+  });
+
+  it("shows a body that was JSON-encoded twice", () => {
+    expect(bodySkeleton(JSON.stringify(JSON.stringify({ a: "b" })))).toContain('\\"');
+  });
+
+  it("shows a merge field that vanished and took its value with it", () => {
+    // The shape we most expect from a token LeadSquared cannot resolve.
+    expect(bodySkeleton('{"phone":"+91-8368872108","leadId":,"name":"Priyesh"}'))
+      .toBe('{"·":"·","·":,"·":"·"}');
+  });
+
+  it("caps what it keeps", () => {
+    expect(bodySkeleton("x".repeat(5000)).length).toBeLessThanOrEqual(300);
+  });
+
+  it("is recorded on an unparseable body and not on a good one", async () => {
+    const bad = probed(INBOUND_PROBES.rnrNudge, async () => Response.json({ error: "Invalid JSON" }, { status: 400 }));
+    await bad(new Request("https://x.test/a", { method: "POST", body: "phone=1&name=2", headers: { "content-type": "application/json" } }));
+    expect((await readInbound(INBOUND_PROBES.rnrNudge))!.samples[0].reason).toContain("·=·&·=·");
+
+    const good = probed(INBOUND_PROBES.rnrNudge, async () => Response.json({ sent: true }));
+    await good(new Request("https://x.test/a", { method: "POST", body: '{"phone":"1"}', headers: { "content-type": "application/json" } }));
     expect((await readInbound(INBOUND_PROBES.rnrNudge))!.samples[0].reason).toBe("sent");
   });
 });
