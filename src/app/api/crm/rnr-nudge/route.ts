@@ -46,6 +46,7 @@ import { decideNudge, attrFor } from "@/lib/rnrnudge";
 import { resolveCannedParams } from "@/lib/canned";
 import { keyScoped } from "@/lib/routescope";
 import { probed, INBOUND_PROBES } from "@/lib/inboundprobe";
+import { crmPreflight, withCrmCors } from "@/lib/crmcors";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -56,7 +57,9 @@ const RNR_SEQUENCE = "RNR follow-up";
 
 const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
-export const POST = probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
+const corsP = (h: (req: Request) => Promise<Response>) => async (req: Request) => withCrmCors(await h(req), req);
+
+export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
   let body: { phone?: string; leadId?: string; counsellor?: string; name?: string; course?: string; channelId?: string; dryRun?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
@@ -180,11 +183,11 @@ export const POST = probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req:
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}));
+})));
 
 // GET — the same decision without sending, for wiring up the button and for
 // anybody asking "what would happen if I pressed this".
-export const GET = probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
+export const GET = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
   const url = new URL(req.url);
   const phone = digits(url.searchParams.get("phone"));
   const to = phone.length === 10 ? `91${phone}` : phone;
@@ -205,4 +208,9 @@ export const GET = probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: 
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
-}));
+})));
+
+// The preflight. LeadSquared's lead grid calls this endpoint from the
+// counsellor's BROWSER, so without an answer here the request is blocked
+// before it is ever sent and nothing appears in any log — see crmcors.ts.
+export const OPTIONS = (req: Request) => crmPreflight(req);
