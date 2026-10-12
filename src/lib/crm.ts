@@ -1,3 +1,4 @@
+import { queryTokenCandidates } from "./querytoken";
 import crypto from "crypto";
 
 // Auth for /api/crm/* — two callers, two credentials:
@@ -41,9 +42,10 @@ export function crmAuthorized(req: Request): boolean {
   // Only reached when neither header authenticated, so the cost of parsing the
   // URL is paid on the failing path rather than on every call.
   if (panelToken && queryTokenAllowed()) {
-    let queryToken = "";
-    try { queryToken = new URL(req.url).searchParams.get("token") ?? ""; } catch { /* unparseable URL */ }
-    if (eq(queryToken, panelToken)) {
+    // Every form the credential can arrive in, including the one LeadSquared
+    // actually sends — see querytoken.ts. Compared, never trusted.
+    const offered = queryTokenCandidates(req.url);
+    if (offered.some(t => eq(t, panelToken))) {
       // The path is what identifies the caller worth chasing; the token is
       // never logged, only the fact that one arrived this way.
       console.warn(`[crm] DEPRECATED: authenticated by ?token= — ${new URL(req.url).pathname}. Move this caller to the x-crm-token header; set CRM_QUERY_TOKEN=off once none remain.`);

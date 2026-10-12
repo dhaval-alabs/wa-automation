@@ -37,6 +37,7 @@
 
 import { createHash, randomBytes } from "crypto";
 import { db, serviceDb } from "./supabase";
+import { queryTokenCandidates } from "./querytoken";
 
 export type ApiScope = "broadcast" | "contacts" | "events" | "crm" | "otp";
 
@@ -206,36 +207,12 @@ export function candidateCredentials(req: Request): string[] {
   push(auth.replace(/^Bearer\s+/i, ""));
   push(req.headers.get("x-crm-token"));
   push(req.headers.get("x-otp-secret"));
-  try {
-    const u = new URL(req.url);
-    push(u.searchParams.get("token"));
+  // Every form a query credential can arrive in, including the mangled one
+  // LeadSquared sends. Shared with crm.ts, which checks the environment's
+  // token — fixing only one of the two was the first attempt at this, and the
+  // 401 did not move.
+  for (const c of queryTokenCandidates(req.url)) push(c);
 
-    // ── Clients that mangle the query string ───────────────────────────────
-    //
-    // LeadSquared's Custom Lead Action does not send "?token=<value>" as
-    // written. It arrives as ONE parameter with an empty value and the whole
-    // "token=<value>" inside the KEY — the "=" is encoded somewhere between
-    // the connector's config box and the browser. The credential is present
-    // and correct; it is simply not where searchParams can find it.
-    //
-    // Measured on the live connector, 12 Oct: a correctly configured button
-    // answered 401 with the credential sitting in plain sight.
-    //
-    // Reading it anyway is a compatibility shim, not a loosening: the value
-    // still has to MATCH, and it is the same value by the same route. The
-    // alternative is telling an operator their correct configuration is
-    // wrong, which is what we did for two hours.
-    if (!u.searchParams.get("token")) {
-      for (const [k, v] of u.searchParams.entries()) {
-        if (v) continue;                       // a real name=value pair, not this case
-        const m = /^token=(.+)$/i.exec(k);     // "token=<value>" swallowed into the key
-        push(m ? m[1] : k);                    // …or a bare value pasted with no name
-      }
-    }
-  } catch {
-    // A request without a parseable URL still has its headers; no reason to
-    // fail the whole resolution over the query string.
-  }
   return out;
 }
 
