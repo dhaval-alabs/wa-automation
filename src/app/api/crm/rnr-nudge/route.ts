@@ -47,6 +47,7 @@ import { resolveCannedParams } from "@/lib/canned";
 import { keyScoped } from "@/lib/routescope";
 import { probed, INBOUND_PROBES } from "@/lib/inboundprobe";
 import { crmPreflight, withCrmCors } from "@/lib/crmcors";
+import { parseLooseJsonObject } from "@/lib/loosejson";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -60,8 +61,12 @@ const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 const corsP = (h: (req: Request) => Promise<Response>) => async (req: Request) => withCrmCors(await h(req), req);
 
 export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
-  let body: { phone?: string; leadId?: string; counsellor?: string; name?: string; course?: string; channelId?: string; dryRun?: boolean };
-  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  // LeadSquared's lead action escapes this body as a string and then sends
+  // it without the enclosing quotes, so req.json() rejects a payload that is
+  // correct in their config box — see loosejson.ts.
+  const parsed = parseLooseJsonObject(await req.text().catch(() => ""));
+  if (!parsed) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  const body = parsed as { phone?: string; leadId?: string; counsellor?: string; name?: string; course?: string; channelId?: string; dryRun?: boolean };
 
   const phone = digits(body.phone);
   // LeadSquared stores Indian mobiles as ten digits as often as not, and a

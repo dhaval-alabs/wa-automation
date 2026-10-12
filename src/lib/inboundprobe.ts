@@ -38,6 +38,7 @@
 // the moment it has data. Read-modify-write is not atomic; at webhook volumes
 // a lost increment is noise, and the samples are what get used in practice.
 import { getSetting, setSetting } from "./store";
+import { parseLooseJson } from "./loosejson";
 
 const MAX_SAMPLES = 25;
 
@@ -220,12 +221,11 @@ export function probed<A extends [Request, ...unknown[]], R extends Response>(
     if (method !== "GET") {
       contentType = (req.headers.get("content-type") ?? "").split(";")[0].trim();
       const raw = await req.clone().text().catch(() => "");
-      try {
-        shape = bodyShape(JSON.parse(raw));
-      } catch {
-        // Unparseable. Keep its SHAPE so the cause is visible — see bodySkeleton.
-        if (raw) skeleton = bodySkeleton(raw);
-      }
+      // The same tolerant parse the routes use, so the probe reports what the
+      // handler will actually see rather than what a strict parse would.
+      const parsed = raw ? parseLooseJson(raw) : undefined;
+      if (parsed !== undefined) shape = bodyShape(parsed);
+      else if (raw) skeleton = bodySkeleton(raw);
     }
     let res: R;
     try {
