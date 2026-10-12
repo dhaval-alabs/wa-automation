@@ -59,7 +59,15 @@ vi.mock("../whatsapp", () => ({
   sendTemplateSingle: async (_p: string, name: string, _l: string, params: string[]) => { h.sent.push({ template: name, params }); return h.sendResult; },
   sendText: async () => h.sendResult,
   sendMedia: async () => h.sendResult,
+  // Reached through quota.ts, which the drip loop now consults for the daily
+  // ceiling. Not used by these tests — the cap itself is covered in
+  // drip-daily-cap.test.ts — but the module graph needs it to resolve.
+  getCreds: () => ({ token: "t", phoneId: "p" }),
 }));
+
+// The drip loop asks for the daily ceiling before it sends. These tests are
+// about audience and pacing, so the cap is held wide open and out of the way.
+vi.mock("../quota", () => ({ getDailyCap: async () => 100000 }));
 
 vi.mock("../store", () => ({
   getConversationByPhone: async () => ({ id: "c1", lastInboundAt: null, botEnabled: true, status: "active" }),
@@ -70,6 +78,8 @@ vi.mock("../store", () => ({
   appendConvMessage: async (p: { body: string; source: string }) => { h.logged.push(p); return { id: "m1", createdAt: "" }; },
   touchOutbound: async (_id: string, body: string) => { h.touched.push(body); },
   recordSequenceSend: async (p: { metaMessageId?: string | null }) => { h.receipts.push(p.metaMessageId ?? "none"); },
+  // Read once per pass for the daily-ceiling check (drip-daily-cap.test.ts).
+  dailySentCount: async () => 0,
 }));
 
 vi.mock("../channels", () => ({ getChannel: async () => ({ id: "ch1", token: "t", phoneNumberId: "p" }) }));

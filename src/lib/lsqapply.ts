@@ -197,10 +197,27 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
   //
   //    `lsq_owner_email` remembers who we last acted on, so a later sweep can
   //    tell a genuine re-owning apart from a replay.
+  //    ── Only on a CHANGE ─────────────────────────────────────────────────
+  //
+  //    This used to run on every event carrying an owner, which was harmless
+  //    while the only caller was a webhook nobody had configured. It stops
+  //    being harmless the moment a stage automation points at a busy stage:
+  //    every stage change would re-apply ownership for every lead, and
+  //    somebody bulk-moving a thousand leads onto the hand-off stage would
+  //    reshuffle a thousand conversations between counsellors' inboxes in a
+  //    few minutes.
+  //
+  //    `lsq_owner_email` already remembers who we last acted on — the rolling
+  //    sweep uses exactly this comparison and documents why ("only an owner
+  //    CHANGE moves a lead, which is what lets a manual Hand to Ops stick").
+  //    The event path simply never did the same, so the two disagreed.
+  const prevOwnerEmail = (existing?.attributes?.lsq_owner_email ?? "").trim().toLowerCase();
+  const ownerChanged = !!ev.ownerEmail && ev.ownerEmail.trim().toLowerCase() !== prevOwnerEmail;
+
   let assigned: string | false = false;
   let moved = false;
   let assignNote: string | undefined;
-  if (ev.ownerEmail) {
+  if (ev.ownerEmail && ownerChanged) {
     const r = await syncOwnerByPhone(canonical, ev.ownerEmail, "leadsquared").catch(() => null);
     if (r) {
       assigned = r.assigned ?? false;

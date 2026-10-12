@@ -10,6 +10,7 @@
 import { db } from "./supabase";
 import { getChannel } from "./channels";
 import { sendText, sendTemplateSingle, sendMedia, WA_NOT_ON_WHATSAPP } from "./whatsapp";
+import { getDailyCap } from "./quota";
 import { sendIgMessage, within24hWindow } from "./instagram";
 import {
   withinSendWindow, nextWindowOpening, shouldStopForReply, hasWindow,
@@ -18,7 +19,7 @@ import {
 import {
   getConversationByPhone, getOrCreateConversation, getContactByPhoneLoose,
   countAutomatedSends, markNumberNotOnWhatsApp, appendConvMessage, touchOutbound,
-  recordSequenceSend,
+  recordSequenceSend, dailySentCount,
 } from "./store";
 import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
 import { recordDripEvent, sendLine, humaniseTemplate } from "./driplog";
@@ -638,6 +639,30 @@ async function executeStep(seq: Sequence, enr: Record<string, unknown>, step: Se
 // are recorded but still advance (so a bad step never wedges the sequence).
 export async function drainSequences(max = 100): Promise<number> {
   const now = new Date().toISOString();
+
+  // ── The daily ceiling applies to drips too ─────────────────────────────
+  //
+  // It did not. quota.ts was wired into broadcasts, the assistant and the
+  // public API, and not into this loop — so the cap that exists to keep a
+  // number inside Meta's limit governed everything EXCEPT the one sender
+  // that enrols people in bulk.
+  //
+  // The sequence's own maxPerDay paces a CONTACT. It says nothing about a
+  // thousand contacts each receiving their one message the same morning,
+  // which is exactly what a bulk stage change in the CRM produces: four
+  // leads were moved onto "Not Reachable" in the same second on 11 Oct, and
+  // that stage holds around a thousand.
+  //
+  // Counted against the same log the broadcasts count against, deliberately.
+  // Meta's limit is per number per day and does not care which part of our
+  // system sent it, so one shared ceiling is the only correct reading.
+  const cap = await getDailyCap();
+  let headroom = Math.max(0, cap - (await dailySentCount().catch(() => 0)));
+  if (headroom <= 0) {
+    console.warn(`[sequences] daily cap reached (${cap}) — deferring every due step`);
+    return 0;
+  }
+
   const { data } = await db().from("wa_sequence_enrollments")
     .select("*").eq("status", "active").lte("next_run_at", now).order("next_run_at").limit(max);
 
@@ -722,6 +747,16 @@ export async function drainSequences(max = 100): Promise<number> {
       // overlapping cron ticks (the 1-min pinger + GitHub */5, which can run at once)
       // from both executing the same step and double-sending the nudge. A crash after
       // the claim leaves a short lease so the row retries once it expires, not wedges.
+      // Out of headroom mid-pass: DEFER, never drop — the same rule the
+      // sending window and maxPerDay already follow. A nurture message nobody
+      // sent is a lead nobody contacted, and nothing in the UI would show it.
+      if ((enr.platform as string) !== "instagram" && headroom <= 0) {
+        await db().from("wa_sequence_enrollments")
+          .update({ next_run_at: new Date(Date.now() + 60 * 60_000).toISOString() })
+          .eq("id", enr.id as string).eq("status", "active");
+        continue;
+      }
+
       const lease = new Date(Date.now() + 5 * 60_000).toISOString();
       const claimed = await db().from("wa_sequence_enrollments")
         .update({ next_run_at: lease })
@@ -755,6 +790,12 @@ export async function drainSequences(max = 100): Promise<number> {
       } else {
         res = await executeStep(seq, enr, step);
       }
+
+      // One fewer message available today. Counted only when a WhatsApp step
+      // actually went: an audience skip, a refused template (a token with no
+      // value) and an Instagram step all report ok without consuming any of
+      // Meta's allowance for this number.
+      if (res.ok && !skippedFor && (enr.platform as string) !== "instagram") headroom--;
 
       // ── Where a drip send is recorded in the CRM ────────────────────────
       //
