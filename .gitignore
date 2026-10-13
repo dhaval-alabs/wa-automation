@@ -11,9 +11,8 @@
 next-env.d.ts
 .next-build
 
-# Audit evidence — 98 screenshots and request logs, ~12MB.
-# The report itself (index.html, findings.json) IS tracked; this is the
-# raw capture behind it. Git cannot forget a binary once committed, and a
-# point-in-time screenshot set is not worth permanent history. The files
-# stay on disk, they are just not version-controlled.
-docs/product-audit-*/evidence/
+# Product audits stay OFF GitHub, report and evidence alike.
+# They are an internal read on our own product's defects, and the repo is
+# shared with people who do not need to find one by browsing. The files
+# stay on disk; they are simply not version-controlled.
+docs/product-audit-*/
