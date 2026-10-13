@@ -267,4 +267,26 @@ describe("the reply a counsellor reads", () => {
     const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
     expect(j.message).toMatch(/press again/i);
   });
+
+  // LeadSquared prints the raw JSON when there is no `message` field. A
+  // counsellor pressing twice — the commonest thing that happens — was shown
+  // {"sent":false,"reason":"A WhatsApp message already went to this lead
+  // today. One a day is the limit."}, braces and all, in a red box.
+  it("gives the one-a-day refusal a sentence, not raw JSON", async () => {
+    h.contact = {
+      phone: "918368872108", name: "Priyesh", status: "active",
+      attributes: { rnr_nudge_a_at: new Date().toISOString() },
+    };
+    const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
+    expect(j.sent).toBe(false);
+    expect(j.message).toContain("already went to this lead today");
+    expect(j.message).not.toMatch(/[{}"]/);          // no JSON punctuation
+  });
+
+  it("gives EVERY refusal a message, whatever the reason", async () => {
+    // A missing phone is the other thing a counsellor can trip over.
+    const j = await (await call({ phone: "12345", counsellor: "Neha" })).json();
+    expect(typeof j.message).toBe("string");
+    expect(j.message.length).toBeGreaterThan(10);
+  });
 });

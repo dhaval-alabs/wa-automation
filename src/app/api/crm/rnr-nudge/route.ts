@@ -60,12 +60,39 @@ const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
 const corsP = (h: (req: Request) => Promise<Response>) => async (req: Request) => withCrmCors(await h(req), req);
 
+/**
+ * Every answer carries a sentence, because LeadSquared shows the counsellor
+ * whatever we send — literally.
+ *
+ * Measured across three real presses on 13 October. Their lead page puts the
+ * response in a RED box whatever it says, and what it puts IN the box is the
+ * `message` field if there is one, or the raw JSON if there is not. So a
+ * counsellor saw, in turn:
+ *
+ *   {"sent":false,"reason":"A WhatsApp message already went to this lead
+ *    today. One a day is the limit."}
+ *
+ * …braces and quotes and all, for the commonest outcome there is. And before
+ * that, a red box containing the single letter "A", which was this route
+ * answering `message: "A"` meaning "nudge A".
+ *
+ * The red is theirs and we cannot change it. The words are ours. A reply that
+ * reads as a sentence is the difference between "the button is broken" — twice
+ * reported, both times about a send that worked — and a counsellor who knows
+ * what happened.
+ */
+const reply = (body: Record<string, unknown>, init?: ResponseInit) =>
+  NextResponse.json(
+    { ...body, message: body.message ?? body.reason ?? body.error ?? "Done." },
+    init,
+  );
+
 export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
   // LeadSquared's lead action escapes this body as a string and then sends
   // it without the enclosing quotes, so req.json() rejects a payload that is
   // correct in their config box — see loosejson.ts.
   const parsed = parseLooseJsonObject(await req.text().catch(() => ""));
-  if (!parsed) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  if (!parsed) return reply({ error: "Invalid JSON", message: "LeadSquared sent something this endpoint could not read. Tell the portal team." }, { status: 400 });
   const body = parsed as { phone?: string; leadId?: string; counsellor?: string; name?: string; course?: string; channelId?: string; dryRun?: boolean };
 
   const phone = digits(body.phone);
@@ -74,7 +101,7 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
   // tracked link dead. Add the country code rather than fail.
   const to = phone.length === 10 ? `91${phone}` : phone;
   if (to.length < 10) {
-    return NextResponse.json({ error: "A phone number is required. Check the lead has one." }, { status: 400 });
+    return reply({ error: "A phone number is required. Check the lead has one." }, { status: 400 });
   }
 
   try {
@@ -99,13 +126,13 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     });
 
     if (!decision.send) {
-      return NextResponse.json({ sent: false, reason: decision.why });
+      return reply({ sent: false, reason: decision.why });
     }
 
     // The copy, from the same definition the sequence and the approved
     // template were built from, so the three cannot disagree.
     const spec = rnrTemplates({ channelId: "" }).find(t => t.templateName === decision.template);
-    if (!spec) return NextResponse.json({ error: `Template ${decision.template} is not defined.` }, { status: 500 });
+    if (!spec) return reply({ error: `Template ${decision.template} is not defined.` }, { status: 500 });
 
     // The counsellor's name comes from the click; everything else from the
     // lead. Without a counsellor the sentence reads "this is  from
@@ -135,7 +162,7 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     };
     const missing = missingTokens(spec.params, tokens);
     if (missing.length) {
-      return NextResponse.json({
+      return reply({
         sent: false,
         reason: `Cannot send yet — no value for ${missing.map(m => m.replace(/_/g, " ")).join(", ")} on this lead.`,
         missing,
@@ -152,14 +179,15 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     const channel = (await credsFor(channelId)) ?? undefined;
 
     if (body.dryRun) {
-      return NextResponse.json({
+      return reply({
         sent: false, dryRun: true, wouldSend: decision.template,
+        message: `Dry run: would send ${decision.template}. ${decision.why}`,
         params, reason: decision.why, channelId,
       });
     }
 
     const r = await sendTemplateSingle(to, spec.templateName, "en_US", params, channel);
-    if (r.error) return NextResponse.json({ sent: false, error: r.error }, { status: 502 });
+    if (r.error) return reply({ sent: false, error: r.error, message: `WhatsApp refused this message: ${r.error}` }, { status: 502 });
 
     // Only now is it true. Recording before the send would silently skip
     // tomorrow's message because of one that never left.
@@ -201,7 +229,7 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     // is honest advice rather than a way to send the same message twice.
     const from = await displayNumberFor(channel).catch(() => null);
     const who = firstName(contact?.name ?? body.name ?? "") || "this lead";
-    return NextResponse.json({
+    return reply({
       sent: true,
       nudge: decision.send,
       message: `Message ${decision.send} sent to ${who}${from ? ` from ${from}` : ""}.`
@@ -212,7 +240,7 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
       messageId: r.id,
     });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return reply({ error: errorMessage(err), message: `Something went wrong sending this: ${errorMessage(err)}` }, { status: 500 });
   }
 })));
 
