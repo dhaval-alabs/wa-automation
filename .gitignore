@@ -10,3 +10,10 @@
 *.tsbuildinfo
 next-env.d.ts
 .next-build
+
+# Audit evidence — 98 screenshots and request logs, ~12MB.
+# The report itself (index.html, findings.json) IS tracked; this is the
+# raw capture behind it. Git cannot forget a binary once committed, and a
+# point-in-time screenshot set is not worth permanent history. The files
+# stay on disk, they are just not version-controlled.
+docs/product-audit-*/evidence/
