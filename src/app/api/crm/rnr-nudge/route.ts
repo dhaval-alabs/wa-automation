@@ -37,7 +37,7 @@ import {
   appendConvMessage, touchOutbound, recordSequenceSend,
 } from "@/lib/store";
 import { sendTemplateSingle } from "@/lib/whatsapp";
-import { credsFor } from "@/lib/channels";
+import { credsFor, displayNumberFor } from "@/lib/channels";
 import { listSequences } from "@/lib/sequences";
 import { pushWaActivity } from "@/lib/leadsquared";
 import { leadTokens, missingTokens, firstName } from "@/lib/leadtokens";
@@ -181,9 +181,35 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     await recordSequenceSend({ phone: to, name: contact?.name ?? null, metaMessageId: r.id ?? null });
     after(() => pushWaActivity({ phone: to, direction: "outbound", body: `RNR ${decision.send}: ${label}`, via: "agent" }));
 
+    // What the counsellor is told, and why it reads the way it does.
+    //
+    // This used to answer `message: "A"`, meaning "nudge A". LeadSquared
+    // renders a field called `message` as the text of its toast, so the
+    // counsellor saw a red badge containing a single letter — which looks
+    // exactly like an error, on a send that had in fact worked. Two of them
+    // reported the button as broken on 13 October because of it.
+    //
+    // So `message` is now a sentence for a human and the A/B label moved to
+    // `nudge`. It NAMES THE SENDING NUMBER, because the campaign sends from
+    // its own line rather than the counsellor's, and a lead's reply lands in
+    // a chat the counsellor does not have open.
+    //
+    // It also stops short of promising delivery. Meta returns a message id
+    // before deciding whether to deliver, and drops marketing messages that
+    // exceed a recipient's cap (131049) seconds later. The webhook retracts
+    // the stamp when that happens — see rnrdelivery.ts — so "press it again"
+    // is honest advice rather than a way to send the same message twice.
+    const from = await displayNumberFor(channel).catch(() => null);
+    const who = firstName(contact?.name ?? body.name ?? "") || "this lead";
     return NextResponse.json({
-      sent: true, message: decision.send, template: spec.templateName,
-      reason: decision.why, messageId: r.id,
+      sent: true,
+      nudge: decision.send,
+      message: `Message ${decision.send} sent to ${who}${from ? ` from ${from}` : ""}.`
+        + " If nothing arrives, WhatsApp held it back — press again later.",
+      template: spec.templateName,
+      from,
+      reason: decision.why,
+      messageId: r.id,
     });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });

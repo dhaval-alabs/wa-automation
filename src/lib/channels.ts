@@ -215,6 +215,33 @@ export async function verifyWhatsappPhoneId(phoneId: string, token: string): Pro
   }
 }
 
+/**
+ * The number a lead will actually see this channel's messages arrive from.
+ *
+ * Not stored on wa_channels — only the phone NUMBER ID is, and that is
+ * meaningless to a human. It matters because a counsellor pressing "Send
+ * WhatsApp" on a lead they have been chatting to from their own line gets a
+ * message sent from a DIFFERENT number: the RNR campaign's. On 13 October
+ * that cost an afternoon, because the message arrived in a chat nobody was
+ * looking at and everyone concluded it had not been sent.
+ *
+ * Cached for the life of the process: a display number changes about never,
+ * and a Graph round trip on every button press is not worth it. Failure is
+ * silent and returns null — naming the number is a courtesy, and must never
+ * be the reason a send cannot be reported.
+ */
+const displayNumbers = new Map<string, string | null>();
+
+export async function displayNumberFor(creds: ChannelCreds | undefined): Promise<string | null> {
+  const id = creds?.phoneId?.trim();
+  if (!id || !creds?.token) return null;
+  if (displayNumbers.has(id)) return displayNumbers.get(id) ?? null;
+  const r = await verifyWhatsappPhoneId(id, creds.token).catch(() => null);
+  const n = r?.ok ? (r.displayPhone ?? null) : null;
+  displayNumbers.set(id, n);
+  return n;
+}
+
 export async function saveChannel(input: Partial<Channel> & { name: string; phoneId: string; wabaId: string; token: string }): Promise<Channel> {
   const row = {
     name: input.name.trim(),

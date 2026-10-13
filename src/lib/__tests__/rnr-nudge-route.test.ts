@@ -53,7 +53,14 @@ vi.mock("@/lib/whatsapp", () => ({
     return h.sendResult;
   },
 }));
-vi.mock("@/lib/channels", () => ({ credsFor: async () => ({ token: "t", phoneId: "p", wabaId: "w" }) }));
+vi.mock("@/lib/channels", () => ({
+  credsFor: async () => ({ token: "t", phoneId: "p", wabaId: "w" }),
+  // The reply names the number the lead will see. A partial mock here left
+  // displayNumberFor undefined, which threw on the success path — and every
+  // test still passed, because they all asserted on the send spy and none
+  // read the status. Hence the response-shape block at the end of this file.
+  displayNumberFor: async () => "+91 95555 25908",
+}));
 vi.mock("@/lib/sequences", () => ({ listSequences: async () => [{ name: "RNR follow-up", channelId: "ch-ppc" }] }));
 vi.mock("@/lib/leadsquared", () => ({ pushWaActivity: async () => undefined }));
 vi.mock("next/server", async (orig) => {
@@ -215,5 +222,49 @@ describe("a lead LeadSquared knows and we do not", () => {
   it("does not re-create a lead we already have", async () => {
     await call({ phone: "918368872108", counsellor: "Neha" });
     expect(h.upserted).toHaveLength(0);
+  });
+});
+
+// What the counsellor actually sees.
+//
+// This block exists because of a real afternoon lost on 13 October. The
+// route answered `message: "A"` — meaning "nudge A" — and LeadSquared
+// renders a field called `message` as its toast, so two counsellors saw a
+// red badge containing one letter and reported the button as broken. It had
+// worked both times.
+describe("the reply a counsellor reads", () => {
+  it("answers 200 on a send at all", async () => {
+    // Nothing asserted this before, which is how a thrown TypeError on the
+    // success path hid behind twelve green tests.
+    const r = await call({ phone: "918368872108", counsellor: "Neha" });
+    expect(r.status).toBe(200);
+  });
+
+  it("puts a SENTENCE in `message`, never the bare letter", async () => {
+    const j = await (await call({ phone: "918368872108", counsellor: "Neha", name: "Priyesh" })).json();
+    expect(j.sent).toBe(true);
+    expect(j.message).not.toBe("A");
+    expect(j.message.length).toBeGreaterThan(20);
+    expect(j.message).toMatch(/Message A/);
+  });
+
+  it("keeps the A/B label, under its own name", async () => {
+    const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
+    expect(j.nudge).toBe("A");
+  });
+
+  it("names the number the lead will see it arrive from", async () => {
+    // The campaign sends from its own line, not the counsellor's, so the
+    // message lands in a chat they do not have open. Saying which number
+    // is the difference between "it worked" and "it is broken".
+    const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
+    expect(j.message).toContain("+91 95555 25908");
+    expect(j.from).toBe("+91 95555 25908");
+  });
+
+  it("does not promise delivery, and says what to do if nothing lands", async () => {
+    // Meta returns a message id before it decides whether to deliver.
+    const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
+    expect(j.message).toMatch(/press again/i);
   });
 });

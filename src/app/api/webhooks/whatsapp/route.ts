@@ -30,6 +30,7 @@ import { loadMemory, saveMemory } from "@/lib/router/memory";
 import { handleFlowMessage } from "@/lib/flowengine";
 import { recordFormSubmitted } from "@/lib/formresponses";
 import { resolveFlowIdForAd } from "@/lib/adflow";
+import { revertDroppedNudge } from "@/lib/rnrdelivery";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
@@ -677,6 +678,28 @@ export async function POST(req: Request) {
             if (Number(e.code) === WA_NOT_ON_WHATSAPP) {
               const to = String(status.recipient_id ?? "");
               if (to) await markNumberNotOnWhatsApp(to, `Meta ${e.code}: ${reason}`).catch(() => false);
+            }
+
+            // ── A dropped RNR nudge has to give the day back ──────────────
+            //
+            // The nudge route stamps "Message A went out" the moment Meta
+            // returns a message id, which is BEFORE Meta decides whether to
+            // deliver it. When it then drops the message — 131049, the
+            // marketing frequency cap — the stamp is a lie that costs the
+            // lead the rest of the day and sends them Message B tomorrow
+            // referring to an A they never got. Retract it here.
+            //
+            // Not gated on 131049: whatever the code, a message that failed
+            // was not received, so the stamp is wrong either way.
+            const dropped = String(status.recipient_id ?? "");
+            if (dropped) {
+              const r = await revertDroppedNudge(dropped, new Date(at), reason).catch(() => null);
+              if (r?.reverted) {
+                console.warn(JSON.stringify({
+                  tag: "rnr_nudge_dropped", nudge: r.reverted, code: e.code ?? null,
+                  phone: dropped.slice(-4), note: "stamp retracted — the counsellor can send again",
+                }));
+              }
             }
           }
         }

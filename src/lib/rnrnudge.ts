@@ -130,3 +130,51 @@ export function decideNudge(s: NudgeState): NudgeDecision {
 
 /** Which attribute records the send, once it has happened. */
 export const attrFor = (which: "A" | "B"): string => (which === "A" ? NUDGE_A_ATTR : NUDGE_B_ATTR);
+
+/**
+ * How far apart a stamp and a failure may be and still be the same message.
+ *
+ * Meta's failure webhook lands seconds after the send. A generous window
+ * still cannot reach yesterday's message, and refusing to guess is the safe
+ * outcome: retracting the WRONG stamp would re-send a message the lead
+ * already has.
+ */
+export const REVERT_WINDOW_MS = 30 * 60_000;
+
+/**
+ * Which nudge a failed delivery should retract — the heart of a bug that
+ * burnt a counsellor's whole day.
+ *
+ * Meta answers the send API with a message id, so the route records "A went
+ * out" and tells the counsellor it sent. Seconds later a webhook says the
+ * message was never delivered (131049 — the marketing frequency cap drops
+ * it to "maintain healthy ecosystem engagement"). The stamp stays.
+ *
+ * Nothing recovers from that on its own. The one-a-day rule now refuses a
+ * retry, and TOMORROW the lead is sent Message B — "we tried calling you
+ * again" — referring to a Message A they never received. Measured on
+ * 2026-10-13 against two live leads; the same drop hit a third on 7 October.
+ *
+ * So a failure retracts the stamp and the day is given back. Pure, because
+ * picking the wrong one is worse than picking none and this has to be
+ * testable without a webhook.
+ */
+export function nudgeToRevert(
+  s: { sentA: string | null; sentB: string | null },
+  failedAt: Date,
+  windowMs = REVERT_WINDOW_MS,
+): "A" | "B" | null {
+  const t = failedAt.getTime();
+  if (!Number.isFinite(t)) return null;
+
+  let best: { which: "A" | "B"; gap: number } | null = null;
+  for (const which of ["A", "B"] as const) {
+    const at = ms(which === "A" ? s.sentA : s.sentB);
+    if (Number.isNaN(at)) continue;
+    const gap = Math.abs(at - t);
+    // Outside the window this is some earlier message that did arrive.
+    if (gap > windowMs) continue;
+    if (!best || gap < best.gap) best = { which, gap };
+  }
+  return best?.which ?? null;
+}

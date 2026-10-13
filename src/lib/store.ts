@@ -263,6 +263,31 @@ export async function setContactAttributes(phone: string, attributes: Record<str
   await db().from("contacts").update({ attributes: { ...c.attributes, ...attributes } }).eq("id", c.id);
 }
 
+/**
+ * Take attributes OFF a contact.
+ *
+ * setContactAttributes merges, so it can only ever blank a key, never remove
+ * it — and a leftover `"rnr_nudge_a_at": ""` reads to a human as "we sent
+ * something and lost the date" rather than "we never sent it".
+ *
+ * The lookup is suffix-aware and the write goes to the row that lookup
+ * found, not to the number we were handed. LeadSquared says 8368872108 where
+ * we store 918368872108; an exact-match write finds nothing, changes nothing
+ * and returns without error. That combination silently lost a whole run's
+ * drip log on 1 October, so it is not repeated here.
+ */
+export async function clearContactAttributes(phone: string, keys: string[]): Promise<boolean> {
+  if (!keys.length) return false;
+  const c = await getContactByPhoneLoose(phone);
+  if (!c) return false;
+  const next = { ...(c.attributes ?? {}) };
+  let removed = false;
+  for (const k of keys) if (k in next) { delete next[k]; removed = true; }
+  if (!removed) return false;
+  const { error } = await db().from("contacts").update({ attributes: next }).eq("id", c.id);
+  return !error;
+}
+
 // Partial profile edit from the contact drawer — only the provided fields change.
 export async function updateContactProfile(phone: string, patch: { name?: string; email?: string | null; tags?: string[]; attributes?: Record<string, string> }): Promise<void> {
   const c = await getContactByPhone(phone);
