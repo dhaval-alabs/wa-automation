@@ -951,7 +951,10 @@ function matchesCond(lead: Record<string, string>, c: LeadCond): boolean {
 export const LEAD_COLUMNS = [
   "ProspectID", "FirstName", "LastName", "Phone", "Mobile", "EmailAddress",
   "ProspectStage", "Source", "Owner", "OwnerIdName", "OwnerIdEmailAddress",
-  "mx_City", "CreatedOn", "ModifiedOn",
+  // mx_City and mx_Course_Interested are what the drip's audience rules are
+  // written against: without them a polled lead fails the day 7, 12 and 18
+  // gates and gets a two-message "four-week" nurture.
+  "mx_City", "mx_Course_Interested", "CreatedOn", "ModifiedOn",
   // Scores. mx_Lead_Score is the one a counsellor sets by hand (Hot / Warm /
   // Cold / Junk); the other three are LeadSquared's own numeric scoring.
   "mx_Lead_Score", "Score", "EngagementScore", "QualityScore01",
@@ -1083,6 +1086,8 @@ export async function leadsOnStageSince(
             leadScore: (lead.mx_Lead_Score || "").trim() || null,
             leadId: (lead.ProspectID || "").trim() || null,
             source: (lead.Source || "").trim() || null,
+            course: (lead.mx_Course_Interested || "").trim() || null,
+            city: (lead.mx_City || "").trim() || null,
           },
         });
         if (changed.length >= max) { truncated = true; break; }

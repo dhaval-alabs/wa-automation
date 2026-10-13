@@ -30,6 +30,7 @@ import { stopMarketingEnrollments, enroll, stopEnrollment } from "./sequences";
 import { getLeadWelcome, shouldWelcome, toWaNumber } from "./leadwelcome";
 import { sendTemplateSingle } from "./whatsapp";
 import { getDefaultChannel } from "./channels";
+import { programmeFor } from "./leadtokens";
 import type { LsqEvent } from "./lsqwebhook";
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -98,6 +99,37 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
   if (ev.ownerEmail || ev.ownerName) attrs.lsq_owner = ev.ownerName ?? ev.ownerEmail!;
   if (ev.source) attrs.lsq_source = ev.source;
   if (ev.leadScore) attrs.lsq_lead_score = ev.leadScore;
+
+  // ── The course and city the drip is addressed by ──────────────────────────
+  //
+  // Three of the five drip steps are `attrIn` rules over "Product Name" and
+  // "city", and attrIn reads a missing value as "no". So a lead that arrives
+  // without them silently receives day 3 and day 28 and nothing in between —
+  // a four-week nurture that is two messages 25 days apart. That is what was
+  // happening to every lead this path creates.
+  //
+  // Two rules, both deliberate:
+  //
+  // FILL-IF-EMPTY. A course the lead told US — through a form or a
+  // conversation — is better evidence than one a counsellor typed into the
+  // CRM months ago, so our own value always wins. This mirrors what the
+  // "Send WhatsApp" button already does with the course it is handed.
+  //
+  // VALIDATED, NOT COPIED. mx_Course_Interested is about four-fifths "66"
+  // and "Select" on this instance — 967 of 1,211 when it was last counted.
+  // Only a value that resolves to a real programme is stamped, so the
+  // attribute never holds something that would read back as "your 66
+  // enquiry". Junk is simply left absent, which fails the gate exactly as it
+  // does today: no worse than now, and honest.
+  const existingAttrs = (existing?.attributes ?? {}) as Record<string, string>;
+  const programme = ev.course ? programmeFor(ev.course) : null;
+  if (programme && !String(existingAttrs["Product Name"] ?? "").trim()) {
+    // The CRM's own spelling, not our display name — the audience lists are
+    // built from crmNames, and leadtokens resolves it to prose at send time.
+    attrs["Product Name"] = ev.course!.trim();
+  }
+  if (ev.city && !String(existingAttrs.city ?? "").trim()) attrs.city = ev.city.trim();
+
   if (Object.keys(attrs).length) await setContactAttributes(canonical, attrs).catch(() => undefined);
 
   // 2a-ii) A counsellor just took this lead. Stop the marketing nurture.

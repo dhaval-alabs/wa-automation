@@ -15,6 +15,24 @@ export interface LsqEvent {
   leadScore: string | null;    // mx_Lead_Score — the grade a counsellor sets by hand
   leadId: string | null;       // LSQ ProspectID
   source: string | null;
+  /**
+   * The programme the lead enquired about, and the city they are in.
+   *
+   * Three of the five drip messages are addressed to a subset: the roles
+   * message needs a confirmed role pair, the results message makes a salary
+   * and refund claim only some programmes carry, and the centre invitation
+   * is meaningless to an online-only course or a lead nowhere near a centre.
+   * Each is an `attrIn` rule, and attrIn treats a MISSING value as "no" on
+   * purpose — an unverifiable claim must not go out by default.
+   *
+   * Which meant that until these two fields existed, every lead enrolled by
+   * the stage poll arrived knowing neither, failed all three gates, and
+   * received a four-week nurture consisting of day 3 and day 28. Measured
+   * 13 Oct: 122 of 3,128 contacts carried a course, and none of the leads
+   * this path creates could.
+   */
+  course: string | null;       // mx_Course_Interested
+  city: string | null;         // mx_City
 }
 
 const digits = (v: string) => v.replace(/\D/g, "");
@@ -108,5 +126,12 @@ export function parseLsqWebhook(body: unknown): LsqEvent {
     leadScore: pick(rec, [/^mx_lead_score$/i, /^lead_?score$/i, /^mx_.*lead.*score.*$/i]),
     leadId: pick(rec, [/^prospectid$/i, /^(leadid|relatedprospectid)$/i]),
     source: pick(rec, [/^(source|leadsource)$/i]),
+    // mx_Course_Interested is the field this instance actually fills;
+    // mx_Course does not exist here, and mx_Course_Suggested is the
+    // counsellor's recommendation rather than the lead's own enquiry, so it
+    // is only a fallback. Whatever arrives is validated downstream — the
+    // live field is about four-fifths "66" and "Select".
+    course: pick(rec, [/^mx_course_interested$/i, /^(course|programme|program)$/i, /^mx_course_suggested$/i]),
+    city: pick(rec, [/^mx_city$/i, /^city$/i, /^mx_city_name$/i]),
   };
 }

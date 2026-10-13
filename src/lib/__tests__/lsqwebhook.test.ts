@@ -29,6 +29,10 @@ describe("parseLsqWebhook", () => {
       leadScore: null,
       leadId: "abc-123",
       source: "PPC",
+      // Same reasoning: absent from the payload, null rather than missing.
+      // These two decide whether the lead sees days 7, 12 and 18 at all.
+      course: null,
+      city: null,
     });
   });
 
@@ -113,5 +117,52 @@ describe("parseLsqWebhook", () => {
     // A stage-change automation posts no score, and must not be read as one —
     // an empty value would look like a re-grading to Junk-or-nothing.
     expect(parseLsqWebhook({ Phone: "918368872108", ProspectStage: "Enquiry" }).leadScore).toBeNull();
+  });
+});
+
+// Three of the five drip steps are addressed by the lead's course and city.
+// `attrIn` reads a missing value as "no" — deliberately, because day 12 makes
+// a salary and refund claim — so a lead arriving without them receives day 3
+// and day 28 and nothing in between. Until these fields existed, that was
+// every lead the stage poll created.
+describe("the course and city the drip is addressed by", () => {
+  it("reads mx_Course_Interested, the field this instance actually fills", () => {
+    const ev = parseLsqWebhook({
+      Phone: "8368872108",
+      mx_Course_Interested: "Adv. Cert. in Data Analytics & AI",
+      mx_City: "Gurgaon",
+    });
+    expect(ev.course).toBe("Adv. Cert. in Data Analytics & AI");
+    expect(ev.city).toBe("Gurgaon");
+  });
+
+  it("falls back to mx_Course_Suggested, but prefers what the LEAD asked for", () => {
+    // Suggested is the counsellor's recommendation; Interested is the
+    // enquiry. Addressing someone by a course they never asked about reads
+    // worse than not addressing them at all.
+    const ev = parseLsqWebhook({
+      Phone: "8368872108",
+      mx_Course_Interested: "Certified Business Analytics",
+      mx_Course_Suggested: "Full Stack AI",
+    });
+    expect(ev.course).toBe("Certified Business Analytics");
+  });
+
+  it("treats LeadSquared's empties as absent, not as a course", () => {
+    for (const junk of ["", "   ", "null", "@{Lead:mx_Course_Interested,}"]) {
+      const ev = parseLsqWebhook({ Phone: "8368872108", mx_Course_Interested: junk });
+      expect(ev.course, junk).toBeNull();
+    }
+  });
+
+  it("picks them out of the Before/After/Current shape too", () => {
+    // The shape the live Automation actually posts.
+    const ev = parseLsqWebhook({
+      Before: { ProspectStage: "RNR", mx_City: "Delhi" },
+      After: { Phone: "8368872108", ProspectStage: "Not Reachable", mx_Course_Interested: "Data Science", mx_City: "Noida" },
+    });
+    expect(ev.stage).toBe("Not Reachable");
+    expect(ev.course).toBe("Data Science");
+    expect(ev.city).toBe("Noida");      // After wins over Before
   });
 });
