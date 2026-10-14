@@ -11,6 +11,7 @@
 
 import { getSetting, setSetting } from "./store";
 import { COMPANY_TENANT_ID, listTenants } from "./tenant";
+import { checkStageDrip } from "./rnrhealth";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
 import { rateLimit } from "./ratelimit";
 import { signupBlockedReason, signupUnverifiedWarning, signupVerifyLinkBroken } from "./signup";
@@ -620,6 +621,18 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
       ok: true, warn: true,
       detail: `ON for ${reviewEmail} (role: ${role}) — this account signs in with a password and NO second factor. Remove META_REVIEW_EMAIL from the deployment when App Review is finished.`,
     });
+  }
+
+  // ── The stage drip, end to end ──────────────────────────────────────────
+  //
+  // Every link in that chain has broken at least once in a way that produced
+  // no error: the map stored under the wrong key, the poll left in observe
+  // while everyone believed it was live, the drip log field never set. A drip
+  // that is not running looks exactly like a drip with nobody on it, so it is
+  // asserted here rather than assumed — and alerts through the same path as
+  // the cron and webhook checks.
+  for (const c of await checkStageDrip().catch(() => [])) {
+    checks.push({ ...c, tenantId: COMPANY_TENANT_ID });
   }
 
   return checks;
