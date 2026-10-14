@@ -11304,6 +11304,181 @@ function LeadWelcomePanel() {
   );
 }
 
+// The switch that starts the stage drip, and the dry run it is read from.
+//
+// ── Why this screen exists ─────────────────────────────────────────────────
+//
+// The poll asks LeadSquared which leads reached the hand-off stage, because
+// LeadSquared has no API for creating the Automation that would otherwise
+// tell us. It had an API route and no UI at all, which meant the one control
+// that starts sending marketing templates to thousands of real people could
+// only be operated by somebody with database access.
+//
+// Worse, observe mode wrote its findings to wa_settings and nothing read them
+// back. A dry run nobody can see is not a dry run — it is a delay.
+//
+// So the panel's real job is the bottom half: showing WHAT THE LAST PASS SAW,
+// so the decision to go live is made against evidence rather than a promise.
+type PollCfg = {
+  enabled: boolean; mode: "observe" | "apply"; stage: string;
+  watermark: string | null; maxPerRun: number; burstAlarm: number;
+  lastRunAt?: string; lastApplied?: number; lastError?: string;
+  lastCandidates?: number;
+  lastObserved?: { phone: string; stage: string | null; knownStage: string | null; wouldEnroll: string | null; note: string }[];
+};
+
+function StagePollPanel({ seqs }: { seqs: SeqRow[] }) {
+  const ask = useConfirm();
+  const [cfg, setCfg] = useState<PollCfg | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    fetch("/api/admin/stage-poll").then(r => r.json()).then(d => setCfg(d.poll ?? null)).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function save(patch: Record<string, unknown>, note?: string) {
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/stage-poll", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
+      }).then(r => r.json());
+      if (d.error) setMsg(d.error);
+      else { setCfg(d.poll ?? null); setMsg(note ?? "Saved ✓"); }
+    } catch { setMsg("Connection error."); }
+    finally { setBusy(false); }
+  }
+
+  if (!cfg) return null;
+  const live = cfg.enabled && cfg.mode === "apply";
+  const seqName = (id: string | null) => seqs.find(s => s.id === id)?.name ?? id ?? "—";
+  const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
+
+  // Going live is the one action here that reaches customers. It is gated on
+  // the same facts a person would want to check first — which stage, which
+  // sequence, and how many leads one pass can touch.
+  async function goLive() {
+    const ok = await ask({
+      title: "Start enrolling leads for real?",
+      message: "Leads reaching this stage will be enrolled into the sequence and will start receiving WhatsApp messages. This also turns on owner sync, which moves live conversations onto the owning counsellor's number — visible to your team.",
+      facts: [
+        { label: "Stage watched", value: cfg!.stage || "(none set)" },
+        { label: "Per pass, at most", value: String(cfg!.maxPerRun) },
+        { label: "Last pass saw", value: `${cfg!.lastCandidates ?? 0} candidate(s)` },
+      ],
+      confirmLabel: "Go live",
+      tone: "caution",
+    });
+    if (ok) await save({ mode: "apply", enabled: true }, "Live — enrolling for real.");
+  }
+
+  return (
+    <div className="bg-white rounded-card border border-line p-4 space-y-3">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5">
+            <RefreshCw className="w-4 h-4 text-brand-700" /> Stage poll
+          </p>
+          <p className="text-[11px] text-ink-400">
+            Asks LeadSquared every minute which leads reached the hand-off stage, because LeadSquared has no API for creating an Automation. Runs the same decisions as the webhook, so both together are harmless.
+          </p>
+        </div>
+        <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${live ? "bg-brand-700 text-white" : cfg.enabled ? "bg-amber-100 text-amber-900" : "bg-canvas text-ink-400 border border-line"}`}>
+          {live ? "LIVE" : cfg.enabled ? "WATCHING ONLY" : "OFF"}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-2 flex-wrap">
+        <label className="text-[11px] text-ink-400">Stage</label>
+        <input
+          className={`${inp} !py-1.5 text-xs w-44`} placeholder="e.g. Not Reachable"
+          defaultValue={cfg.stage}
+          onBlur={e => { if (e.target.value.trim() !== cfg.stage) void save({ stage: e.target.value.trim() }, "Stage changed — the next pass re-seeds and enrols nobody."); }}
+        />
+        <label className="text-[11px] text-ink-400 ml-2">Max per pass</label>
+        <input
+          type="number" min={1} max={500} className={`${inp} !py-1.5 text-xs w-20`} defaultValue={cfg.maxPerRun}
+          onBlur={e => { const n = Number(e.target.value); if (n > 0 && n !== cfg.maxPerRun) void save({ maxPerRun: n }); }}
+        />
+      </div>
+
+      <div className="flex items-center gap-2 flex-wrap">
+        <button
+          onClick={() => void save({ enabled: !cfg.enabled })}
+          disabled={busy}
+          className="px-3 py-1 rounded-control border border-line text-xs font-bold text-ink-900 hover:bg-canvas disabled:opacity-60"
+        >
+          {cfg.enabled ? "Turn off" : "Turn on"}
+        </button>
+        {cfg.mode === "apply" ? (
+          <button
+            onClick={() => void save({ mode: "observe" }, "Back to watching only — nothing will enrol.")}
+            disabled={busy}
+            className="px-3 py-1 rounded-control border border-amber-300 bg-amber-50 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+          >
+            Stop enrolling
+          </button>
+        ) : (
+          <button
+            onClick={() => void goLive()}
+            disabled={busy || !cfg.stage.trim()}
+            className="px-3 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60"
+            title={cfg.stage.trim() ? undefined : "Set the stage first"}
+          >
+            Go live
+          </button>
+        )}
+        <button
+          onClick={() => void save({ runNow: true }, "Ran one pass.")}
+          disabled={busy || !cfg.enabled}
+          className="px-3 py-1 rounded-control border border-line text-xs font-semibold text-ink-900 hover:bg-canvas disabled:opacity-60"
+        >
+          Run a pass now
+        </button>
+        {msg && <span className="text-[11px] text-ink-500">{msg}</span>}
+      </div>
+
+      <div className="text-[11px] text-ink-400 flex flex-wrap gap-x-4 gap-y-0.5">
+        <span>Last run: <b className="text-ink-900">{when(cfg.lastRunAt)}</b></span>
+        <span>Candidates: <b className="text-ink-900">{cfg.lastCandidates ?? 0}</b></span>
+        <span>Enrolled last pass: <b className="text-ink-900">{cfg.lastApplied ?? 0}</b></span>
+        {cfg.watermark && <span>Caught up to: <b className="text-ink-900">{when(cfg.watermark)}</b></span>}
+      </div>
+      {cfg.lastError && (
+        <p className="text-[11px] text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-1.5">{cfg.lastError}</p>
+      )}
+
+      {/* The point of the whole screen: what the dry run actually saw. */}
+      <div>
+        <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">
+          What the last pass saw {cfg.mode !== "apply" && <span className="normal-case tracking-normal">(nothing was sent)</span>}
+        </p>
+        {!cfg.lastObserved?.length ? (
+          <p className="text-[11px] text-ink-400">
+            Nothing yet. A lead has to MOVE onto the stage while the poll is on — leads already sitting there are treated as seen, so switching on never messages the backlog.
+          </p>
+        ) : (
+          <div className="border border-line rounded-control divide-y divide-line">
+            {cfg.lastObserved.map((o, i) => (
+              <div key={i} className="px-3 py-1.5 flex items-start justify-between gap-3">
+                <span className="text-[12px] text-ink-900 font-medium shrink-0">{o.phone}</span>
+                <span className="text-[11px] text-ink-400 text-right min-w-0 break-words">
+                  {o.knownStage ?? "new"} → {o.stage} · {o.wouldEnroll ? <b className="text-brand-700">{seqName(o.wouldEnroll)}</b> : o.note}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <p className="text-[11px] text-ink-400">
+        Switching the stage re-seeds: the leads already on it are treated as already seen, so the backlog is never messaged. Only leads who move onto it afterwards are enrolled.
+      </p>
+    </div>
+  );
+}
+
 function StageDripsPanel({ seqs }: { seqs: SeqRow[] }) {
   const [drips, setDrips] = useState<{ stage: string; sequenceId: string }[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -11858,6 +12033,7 @@ function SequencesTab() {
       <FunnelCoverage seqs={seqs} />
       <SeqMonitorPanel seqs={seqs} />
       <LeadWelcomePanel />
+      <StagePollPanel seqs={seqs} />
       <StageDripsPanel seqs={seqs} />
       <ScoreDripsPanel seqs={seqs} />
       <LsqDripPanel seqs={seqs} />
