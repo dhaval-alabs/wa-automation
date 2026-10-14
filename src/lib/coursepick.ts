@@ -85,6 +85,11 @@ export function coursePicks(): CoursePick[] {
   const seen = new Set<string>();
   for (const p of PROGRAMMES) {
     if (!unlocksSomething(p)) continue;
+    // Older catalogue names are recognised when a lead or the CRM uses one,
+    // but never OFFERED: the list holds ten rows and takes the first ten
+    // programmes, so showing the legacy names would push today's catalogue
+    // off the end of the question we ask a lead.
+    if (p.legacy) continue;
     const title = rowTitle(p);
     const key = normCourse(title);
     if (!title || seen.has(key)) continue;

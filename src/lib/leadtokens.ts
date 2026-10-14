@@ -64,6 +64,14 @@ export interface Programme {
   minCtc?: string;
   /** Runs classroom batches, so R+15 may invite them to a centre. */
   classroom?: boolean;
+  /**
+   * An older catalogue name we still RECOGNISE but never OFFER.
+   *
+   * The picker shows ten rows at most and takes the first ten programmes,
+   * so without this the legacy names would push the current catalogue off
+   * the end of the list a lead is asked to choose from.
+   */
+  legacy?: boolean;
   /** Why a value is missing, where somebody will need to decide. */
   open?: string;
 }
@@ -137,7 +145,7 @@ export const PROGRAMMES: Programme[] = [
     // Online only — carries the refund terms but gets no centre invitation.
   },
   {
-    crmNames: ["GenAI"],
+    crmNames: ["GenAI", "Generative AI"],
     display: "GenAI",
     roles: { role1: "GenAI Engineer", role2: "AI Developer" },
   },
@@ -147,9 +155,122 @@ export const PROGRAMMES: Programme[] = [
     roles: { role1: "AI Agent Developer", role2: "AI Engineer" },
   },
   {
-    crmNames: ["AI for Managers"],
+    crmNames: ["AI for Managers", "AI for Managers & Leaders"],
     display: "AI for Managers",
     open: "Needs its own wording — these managers are not changing role, so R+2 skips it.",
+  },
+
+  // ── The older catalogue, as LeadSquared still holds it ───────────────────
+  //
+  // Measured 14 Oct against the 4,033 leads on "Not Reachable": 1,072 name a
+  // course, and not one uses a spelling above. LeadSquared speaks the website
+  // catalogue; this table spoke the sales deck. The overlap was zero, which
+  // is why days 7, 12 and 18 reached nobody and the field read as junk.
+  //
+  // Each name below is placed on the evidence of the landing page its leads
+  // actually arrived on (mx_Page_Url, counted per name), plus AnalytixLabs'
+  // own published course pages.
+  //
+  // ── Why most of these carry no minCtc ────────────────────────────────────
+  //
+  // Day 12 states a minimum CTC AND a 50% fee refund. AnalytixLabs publishes
+  // that guarantee for ONE track — its placements page names "Advanced
+  // Certification in Data Science | Full Stack Applied AI" at ₹6,00,000 — and
+  // says plainly that other courses do not carry it.
+  //
+  // Several names below are MODULES of a bundle rather than the bundle: the
+  // Data Science 360 programme is Analytics Edge plus Data Science with
+  // Python plus Machine Learning, and Analytics Edge alone is listed at
+  // ₹25,000 for 220 hours. A module is not the guaranteed track. So they take
+  // the roles and the centre invitation, which are true of them, and not the
+  // salary claim, which is not established for them.
+  //
+  // Mapped generously for days 7 and 18, conservatively for day 12. That
+  // split is deliberate: naming the roles a course leads to is a description,
+  // naming a guaranteed salary is a promise.
+
+  {
+    // 302 leads. 265 of them arrived on /data-science-specialization-course —
+    // today's Advanced Certification in Data Science, the guaranteed track.
+    // Careers360 lists it as a current 425-hour AnalytixLabs programme.
+    crmNames: ["Data Science 360 Course", "Data Science 360", "Data Science Course", "Data Science Certification Course"],
+    display: "Data Science with GenAI",
+    roles: { role1: "Data Scientist", role2: "Machine Learning Engineer" },
+    minCtc: "₹6 lakh",
+    classroom: true,
+    legacy: true,
+  },
+  {
+    // 149 leads, on /business-analytics-data-science-course and
+    // /business-analyst-training-course-online. Tanvi, 14 Oct: Business
+    // Analytics carries no minimum CTC and no job guarantee — so no minCtc,
+    // exactly as the current Business Analytics entry above.
+    crmNames: ["Business Analytics 360", "Business Analytics Course", "Business Analytics Certification Course"],
+    display: "Business Analytics",
+    roles: { role1: "Business Analyst", role2: "Analytics Consultant" },
+    classroom: true,
+    legacy: true,
+  },
+  {
+    // 111 + 27 + 36 leads. Modules of the Data Science 360 bundle — AnalytixLabs
+    // describes Analytics Edge as its R training and Data Science with Python
+    // as the Python module. Real courses, but not the guaranteed bundle.
+    crmNames: [
+      "Data Science With Python", "Data Science using R", "Analytics Edge",
+      "Python Machine Learning Course", "Machine Learning Course", "Deep Learning With Python",
+    ],
+    display: "Data Science",
+    roles: { role1: "Data Scientist", role2: "Machine Learning Engineer" },
+    classroom: true,
+    legacy: true,
+  },
+  {
+    // 105 leads, split between /advanced-excel-training-certification-course-online
+    // and the data science page. Visualisation and analytics tooling — the
+    // analyst track, not the data science bundle.
+    crmNames: ["Data Visualization & Analytics", "Data Visualisation & Analytics"],
+    display: "Data Visualisation & Analytics",
+    roles: { role1: "Data Analyst", role2: "Business Intelligence Analyst" },
+    classroom: true,
+    legacy: true,
+  },
+  {
+    // 39 leads, on /artificial-intelligence-certification-courses-online and
+    // /applied-ai-and-machine-learning-course. Named on the current placements
+    // page as part of the ₹6,00,000 guaranteed track.
+    crmNames: ["Full Stack Applied AI Course", "Advanced Certification in Full Stack Applied AI"],
+    display: "Full Stack Applied AI",
+    roles: { role1: "AI Engineer", role2: "Machine Learning Engineer" },
+    minCtc: "₹6 lakh",
+    legacy: true,
+  },
+  {
+    // 25 leads, on /artificial-intelligence-engineering-course. Not named on
+    // the placements page, so it gets roles and no figure.
+    crmNames: ["Artificial Intelligence Engineering", "Artificial Intelligence Certification Course"],
+    display: "AI Engineering",
+    roles: { role1: "AI Engineer", role2: "Machine Learning Engineer" },
+    legacy: true,
+  },
+  {
+    // 56 leads, 39 of them on /big-data-analytics-hadoop-spark-training-course-online.
+    // A distinct engineering track — offered online, classroom and blended.
+    crmNames: ["Certified Big Data Engineer", "Certified Data Engineering"],
+    display: "Data Engineering",
+    roles: { role1: "Data Engineer", role2: "Big Data Engineer" },
+    classroom: true,
+    legacy: true,
+  },
+  {
+    // 49 leads. Recognised so we stop asking them a question whose answer we
+    // already hold and cannot act on — the picker does not offer Cyber
+    // Security, so asking would only invite a wrong answer. No roles and no
+    // figure: nothing published supports either, so days 7, 12 and 18 skip it
+    // and they keep days 3 and 28.
+    crmNames: ["Cyber Security", "Cybersecurity"],
+    display: "Cyber Security",
+    legacy: true,
+    open: "No role pair or CTC published for this track — R+2, R+10 and R+15 all skip it.",
   },
 ];
 

@@ -472,14 +472,33 @@ describe("the course the CLA button offers", () => {
     }
   });
 
-  it("also refuses the real spellings the table does not yet know", async () => {
-    // Not a bug in the filter — a gap in the mapping. These are the live
-    // values; none of them matches a crmNames entry, so Message B currently
-    // fires on almost nobody. Pinned so that fixing the mapping is a visible
-    // change rather than a silent one.
+  it("now RESOLVES the live spellings, which it used to refuse", async () => {
+    // This test was pinned as a gap on 8 Oct: these are the values the CRM
+    // really holds, none of them matched a crmNames entry, and Message B
+    // fired on almost nobody. It was pinned so that closing the gap would be
+    // a visible change rather than a silent one — and this is that change.
+    //
+    // 14 Oct: all 4,033 leads on "Not Reachable" were counted. 1,072 name a
+    // course, in the website catalogue's words rather than the sales deck's.
+    // Those names are in the table now and the course renders.
     const { leadTokens } = await import("../leadtokens");
-    for (const unmapped of ["Data Science 360", "Data Science Course", "Business Analytics 360", "ACDA & AI"]) {
-      expect(leadTokens({ name: "Romi", attributes: { "Product Name": unmapped } }).course, unmapped).toBe("");
+    for (const [stored, expected] of [
+      ["Data Science 360", "Data Science with GenAI"],
+      ["Data Science 360 Course", "Data Science with GenAI"],
+      ["Data Science Course", "Data Science with GenAI"],
+      ["Business Analytics 360", "Business Analytics"],
+      ["Analytics Edge", "Data Science"],
+      ["Certified Big Data Engineer", "Data Engineering"],
+    ] as const) {
+      expect(leadTokens({ name: "Romi", attributes: { "Product Name": stored } }).course, stored).toBe(expected);
     }
+  });
+
+  it("still refuses a spelling nobody has mapped", async () => {
+    // The gap is narrower, not gone. An abbreviation that appears in no
+    // measured lead is left alone rather than guessed at, and the send is
+    // refused exactly as it is for "66".
+    const { leadTokens } = await import("../leadtokens");
+    expect(leadTokens({ name: "Romi", attributes: { "Product Name": "ACDA & AI" } }).course).toBe("");
   });
 });
