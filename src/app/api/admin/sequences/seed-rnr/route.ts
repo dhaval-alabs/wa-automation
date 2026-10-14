@@ -49,17 +49,33 @@ function readOptions(body: Record<string, unknown>): RnrSeedOptions {
  * channel sends from the env default, and a missing response field means the
  * CRM workflow never fires.
  */
-function outstanding(o: RnrSeedOptions): string[] {
+function outstanding(): string[] {
   const out: string[] = [];
-  const held = heldSteps(o);
-  for (const h of held) out.push(`${h.id} (${h.templateName}) is NOT in the sequence — ${h.hold}`);
-  if (!o.courseAttr || !o.cityAttr) {
-    out.push("courseAttr / cityAttr default to \"course\" and \"city\". If LeadSquared calls them something else, R+2, R+10 and R+15 will match nobody.");
-  }
+  // Held steps are reported separately as `held`, with the same reason. They
+  // were listed here too, so the screen printed each one twice under two
+  // headings — which reads as two problems and makes the list look longer
+  // than it is. One of them says "not included", which is the accurate one.
   if (!(process.env.LSQ_RNR_RESPONSE_FIELD ?? "").trim()) {
     out.push("LSQ_RNR_RESPONSE_FIELD is not set, so a tap writes no CRM field and the notify-the-owner workflow cannot fire.");
   }
   return out;
+}
+
+/**
+ * The CRM fields the three gated steps match on.
+ *
+ * This used to be a warning that said they "default to course and city", and
+ * it was simply untrue: the defaults are "Product Name" and "city", checked
+ * against the live contacts when the drip was built. It therefore told you
+ * the journey was about to match nobody while the rule printed directly
+ * above it read "Product Name is ...".
+ *
+ * A warning that fires when nothing is wrong is worse than no warning. It is
+ * a statement of fact now, shown once, and a reader can check it against the
+ * rules on the same screen.
+ */
+function matchingOn(o: RnrSeedOptions): { course: string; city: string } {
+  return { course: o.courseAttr?.trim() || "Product Name", city: o.cityAttr?.trim() || "city" };
 }
 
 export const GET = scoped(async (req: Request) => {
@@ -83,7 +99,8 @@ export const GET = scoped(async (req: Request) => {
     held: heldSteps(o).map(s => ({ id: s.id, template: s.templateName, reason: s.hold })),
     templates: templateDrafts(steps),
     problems: validateButtons(steps),
-    todo: outstanding(o),
+    todo: outstanding(),
+    matchingOn: matchingOn(o),
   });
 });
 
@@ -175,7 +192,7 @@ export const POST = scoped(async (req: Request) => {
         ? { warning: `Migration 0103 is not applied: ${wanted - kept} audience rule(s) were NOT saved, so those steps will go to EVERY enrolled lead. Apply 0103 and re-seed before enrolling anybody.` }
         : {}),
       held: heldSteps(o).map(s => ({ id: s.id, template: s.templateName, reason: s.hold })),
-      todo: outstanding(o),
+      todo: outstanding(),
     });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });

@@ -10,7 +10,7 @@ import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
 import { KNOWN_SCORES } from "@/lib/scoredrips";
-import { audienceFingerprint } from "@/lib/seqaudience";
+import { audienceFingerprint, describeAudience as describeSeqAudience } from "@/lib/seqaudience";
 import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/lib/lanes";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
@@ -10868,17 +10868,11 @@ type SeqRow = { id: string; name: string; platform: "whatsapp" | "instagram"; tr
 type SeqDraft = { id?: string; name: string; platform: "whatsapp" | "instagram"; triggerKind: string; triggerValue: string; channelId: string | null; active: boolean; team: Lane | null; aidaStage: AidaStage | null; steps: StepDraft[] };
 const EMPTY_SEQ: SeqDraft = { name: "", platform: "whatsapp", triggerKind: "manual", triggerValue: "", channelId: null, active: true, team: null, aidaStage: null, steps: [{ delayMinutes: 0, action: { type: "text", text: "" } }] };
 
-/** One readable line for a step's audience rule. Mirrors seqaudience.ts. */
-function describeSeqAudience(rule: SeqAudience): string {
-  if (!rule) return "Everyone in this journey";
-  const parts: string[] = [];
-  for (const [k, v] of Object.entries(rule.attrIn ?? {})) parts.push(`${k} is ${v.join(" or ")}`);
-  for (const [k, v] of Object.entries(rule.attrNotIn ?? {})) parts.push(`${k} is not ${v.join(" or ")}`);
-  if (rule.hasTag?.length) parts.push(`tagged ${rule.hasTag.join(" and ")}`);
-  if (rule.lacksTag?.length) parts.push(`not tagged ${rule.lacksTag.join(" or ")}`);
-  return parts.join("; ") || "Everyone in this journey";
-}
-
+// describeAudience now lives in seqaudience.ts, imported above: the page had
+// a near-identical copy whose comment said it "mirrors" the lib one, which is
+// a promise no compiler keeps. Only the lib version learned to summarise a
+// forty-value list, so for a while the two said different things about the
+// same rule on the same screen.
 // Attaching the media a sequence step sends.
 //
 // This was a bare "Media URL" box. WhatsApp fetches media by URL, so a URL
@@ -11359,6 +11353,7 @@ type SeedPreview = {
   held: { id: string; template: string; reason: string }[];
   problems: string[];
   todo: string[];
+  matchingOn?: { course: string; city: string };
 };
 
 function SeedRnrPanel({ seqs, onBuilt }: { seqs: SeqRow[]; onBuilt: () => void }) {
@@ -11497,7 +11492,7 @@ function SeedRnrPanel({ seqs, onBuilt }: { seqs: SeqRow[]; onBuilt: () => void }
                 </span>
                 <span className="text-[11px] text-right min-w-0 break-words">
                   {st.audience
-                    ? <span className="text-ink-400">{describeSeqAudience(st.audience)}</span>
+                    ? <span className="text-ink-400" title={describeSeqAudience(st.audience, true)}>{describeSeqAudience(st.audience)}</span>
                     : <span className="text-ink-400">everyone enrolled</span>}
                   {isStale && <b className="text-amber-800"> · stale</b>}
                   {i === 0 && !preview.exists && <b className="text-brand-700"> · first message</b>}
@@ -11516,6 +11511,13 @@ function SeedRnrPanel({ seqs, onBuilt }: { seqs: SeqRow[]; onBuilt: () => void }
           {preview.held.map(h => <p key={h.id}>· <b className="text-ink-900">{h.template}</b> — {h.reason}</p>)}
         </div>
       ) : null}
+
+      {preview?.matchingOn && (
+        <p className="text-[11px] text-ink-400">
+          Matching on the CRM fields <b className="text-ink-900">{preview.matchingOn.course}</b> and{" "}
+          <b className="text-ink-900">{preview.matchingOn.city}</b> — the names LeadSquared uses on this account.
+        </p>
+      )}
 
       {preview?.todo?.length ? (
         <div className="text-[11px] text-amber-800 space-y-0.5">

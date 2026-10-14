@@ -10,7 +10,8 @@
 import { describe, it, expect } from "vitest";
 import {
   matchesAudience, parseAudience, isEveryone, describeAudience, resolveStepAudiences, audienceFingerprint,
-  type AudienceRule,
+
+  type AudienceRule, type AudienceSubject,
 } from "@/lib/seqaudience";
 
 const lead = (attributes: Record<string, string> = {}, tags: string[] = []) => ({ attributes, tags });
@@ -261,12 +262,12 @@ describe("audienceFingerprint", () => {
 
   it("agrees with the matcher on every pair it calls identical", () => {
     // The property that matters: equal fingerprints must select equally.
-    const rules = [
+    const rules: (AudienceRule | null)[] = [
       null, {}, { attrIn: { course: ["a", "b"] } }, { attrIn: { course: ["b", " A "] } },
       { attrNotIn: { course: ["a"] } }, { hasTag: ["x"] }, { lacksTag: ["x"] },
       { attrIn: { course: ["a"] }, hasTag: ["x"] },
     ];
-    const subjects = [
+    const subjects: AudienceSubject[] = [
       { attributes: { course: "a" } }, { attributes: { course: "b" } },
       { attributes: {} }, { attributes: { course: "a" }, tags: ["x"] }, { tags: ["x"] },
     ];
@@ -277,5 +278,39 @@ describe("audienceFingerprint", () => {
           .toBe(matchesAudience(q, s));
       }
     }
+  });
+});
+
+// Saying a rule out loud, at the size the rule actually is.
+//
+// The course lists went from 12 names to 40 when the legacy catalogue was
+// mapped. Spelled out, each step rendered as a paragraph and the DAY — the
+// one thing the row exists to show — was lost in it.
+describe("describeSeqAudience at scale", () => {
+  const forty = Array.from({ length: 40 }, (_, i) => `Course ${i + 1}`);
+
+  it("summarises a long list rather than printing it", () => {
+    const text = describeAudience({ attrIn: { "Product Name": forty } });
+    expect(text).toBe("Product Name is one of 40 values");
+    expect(text).not.toContain("Course 7");
+  });
+
+  it("still spells out a short one, where the names ARE the information", () => {
+    const text = describeAudience({ attrIn: { city: ["noida", "gurgaon"] } });
+    expect(text).toBe("city is noida or gurgaon");
+  });
+
+  it("spells everything out when asked, for the hover", () => {
+    const text = describeAudience({ attrIn: { "Product Name": forty } }, true);
+    expect(text).toContain("Course 1");
+    expect(text).toContain("Course 40");
+  });
+
+  it("summarises each clause on its own merits", () => {
+    // The centre step is a long course list AND a short city list. Collapsing
+    // both would hide the cities, which are the half a reader can act on.
+    const text = describeAudience({ attrIn: { city: ["noida", "delhi"], "Product Name": forty } });
+    expect(text).toContain("city is noida or delhi");
+    expect(text).toContain("one of 40 values");
   });
 });

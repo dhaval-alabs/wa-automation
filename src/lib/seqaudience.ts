@@ -198,18 +198,35 @@ export function parseAudience(raw: unknown): AudienceRule | null {
 }
 
 /**
+ * How many values are worth spelling out before a count says more.
+ *
+ * The course lists went from 12 names to 40 the day the legacy catalogue was
+ * mapped. At that size the sentence stops being a sentence: a step row became
+ * a paragraph and the DAY — the one thing the row exists to show — was lost
+ * inside it. Under this many, the names ARE the information and get printed.
+ */
+export const AUDIENCE_SPELL_OUT = 4;
+
+/**
  * A sentence an operator can read back, for the step editor and the skip log.
  *
  * Written out rather than dumping the JSON because the person who needs to
  * know why a lead did not get R+15 is a counsellor, not the person who wrote
  * the rule.
+ *
+ * Each clause is judged on its own length, not the rule's: the centre step
+ * is forty courses AND three cities, and collapsing both would hide the half
+ * a reader can actually act on. `long` spells everything out, for a tooltip
+ * or anywhere the full list is the point.
  */
-export function describeAudience(rule: AudienceRule | null | undefined): string {
+export function describeAudience(rule: AudienceRule | null | undefined, long = false): string {
   if (isEveryone(rule)) return "Everyone in this journey";
   const r = rule as AudienceRule;
+  const list = (v: string[], join: string) =>
+    !long && v.length > AUDIENCE_SPELL_OUT ? `one of ${v.length} values` : v.join(join);
   const parts: string[] = [];
-  for (const [k, v] of Object.entries(r.attrIn ?? {})) parts.push(`${k} is ${v.join(" or ")}`);
-  for (const [k, v] of Object.entries(r.attrNotIn ?? {})) parts.push(`${k} is not ${v.join(" or ")}`);
+  for (const [k, v] of Object.entries(r.attrIn ?? {})) parts.push(`${k} is ${list(v, " or ")}`);
+  for (const [k, v] of Object.entries(r.attrNotIn ?? {})) parts.push(`${k} is not ${list(v, " or ")}`);
   if (r.hasTag?.length) parts.push(`tagged ${r.hasTag.join(" and ")}`);
   if (r.lacksTag?.length) parts.push(`not tagged ${r.lacksTag.join(" or ")}`);
   return parts.join("; ");
