@@ -112,18 +112,42 @@ export const POST = scoped(async (req: Request) => {
     const settings = rnrSequenceSettings(o);
     const existing = (await listSequences()).find(s => s.name === SEQUENCE_NAME);
 
-    // ── Never rewrite the steps under a lead who is part-way through ──────
+    // ── Never MOVE a lead who is part-way through ─────────────────────────
     //
-    // Enrolments track their position by step INDEX. Re-seeding renumbers
-    // the steps, so a lead sitting on index 3 would silently jump to
-    // whatever now occupies it — a different message on a different day.
+    // Enrolments track their position by step INDEX. Re-seeding rewrites the
+    // steps, so a lead sitting on index 3 would silently jump to whatever
+    // now occupies it — a different message on a different day.
+    //
+    // But that is only true when the running order actually changes. The
+    // commonest re-seed by far adds a course name to an audience list and
+    // moves nothing: same templates, same indexes, same days, a wider
+    // audience. Refusing that one is not caution, it is a refusal to apply
+    // the fix — and the way round it is `force`, which also waves through
+    // the renumbering this guard exists to prevent.
+    //
+    // So compare the running order instead of assuming it changed. A lead
+    // can only be moved by a step list that differs, and when it differs we
+    // say exactly how.
     if (existing && !body.force) {
       const { data: active } = await db().from("wa_sequence_enrollments")
         .select("id").eq("sequence_id", existing.id).eq("status", "active").limit(1);
       if ((active ?? []).length) {
-        return NextResponse.json({
-          error: "Leads are part-way through this journey. Re-seeding renumbers the steps and would move them to a different message. Stop the enrolments first, or send force: true if that is what you want.",
-        }, { status: 409 });
+        const current = await getSequenceSteps(existing.id);
+        const order = (xs: { templateName?: string; delayMinutes?: number }[]) =>
+          JSON.stringify(xs.map(x => [x.templateName ?? "", x.delayMinutes ?? 0]));
+        const before = order(current.map(c => ({
+          templateName: (c.action as { templateName?: string })?.templateName,
+          delayMinutes: c.delayMinutes,
+        })));
+        const after = order(buildSteps(steps).map(b => ({
+          templateName: (b.action as { templateName?: string })?.templateName,
+          delayMinutes: b.delayMinutes,
+        })));
+        if (before !== after) {
+          return NextResponse.json({
+            error: "Leads are part-way through this journey, and this rebuild changes the running order — they would move to a different message on a different day. Stop the enrolments first, or send force: true if that is what you want.",
+          }, { status: 409 });
+        }
       }
     }
 

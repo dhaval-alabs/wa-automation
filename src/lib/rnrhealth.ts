@@ -27,6 +27,8 @@ import { listSequences, getSequenceSteps } from "./sequences";
 import { credsFor, getChannel } from "./channels";
 import { fetchTemplates } from "./whatsapp";
 import { DRIP_LOG_FIELD } from "./driplog";
+import { rnrSteps } from "./rnrseed";
+import { isEveryone, type AudienceRule } from "./seqaudience";
 
 export interface DripCheck {
   key: string;
@@ -37,6 +39,26 @@ export interface DripCheck {
 }
 
 const LABEL = "Stage drip";
+
+/**
+ * A stable fingerprint of an audience rule.
+ *
+ * Order carries no meaning in these lists — `["a","b"]` and `["b","a"]` select
+ * the same leads — so comparing them literally would report drift every time
+ * the programme table was merely reordered. Compared the way the matcher reads
+ * them: trimmed, lowercased, sorted. An empty rule and no rule are one thing,
+ * because `matchesAudience` already treats them as one.
+ */
+function audienceKey(rule: AudienceRule | null | undefined): string {
+  if (isEveryone(rule)) return "";
+  const r = rule as AudienceRule;
+  const attrs = (o: Record<string, string[]> | undefined) =>
+    Object.entries(o ?? {})
+      .map(([k, v]) => [k.trim().toLowerCase(), [...v].map(x => String(x).trim().toLowerCase()).sort()] as const)
+      .sort((a, b) => a[0].localeCompare(b[0]));
+  const tags = (v: string[] | undefined) => [...(v ?? [])].map(x => x.trim().toLowerCase()).sort();
+  return JSON.stringify([attrs(r.attrIn), attrs(r.attrNotIn), tags(r.hasTag), tags(r.lacksTag)]);
+}
 
 /**
  * The whole chain, in the order a lead travels it.
@@ -121,7 +143,38 @@ export async function checkStageDrip(): Promise<DripCheck[]> {
       return out;
     }
 
-    // 4. The templates, on the number that will actually send them.
+    // 4. The audience rules, against the programme table they came from.
+    //
+    //    The course lists inside wa_sequence_steps are a FROZEN COPY, taken
+    //    from PROGRAMMES at the moment the sequence was seeded. Adding a
+    //    course to that table regenerates the constants in code and changes
+    //    NOTHING about the live drip until the sequence is re-seeded.
+    //
+    //    So the fix looks applied — the table has the course, the tests pass,
+    //    the audience lists in code are right — and the step still reaches
+    //    nobody, for exactly as long as it takes somebody to notice. Of all
+    //    the silent links in this chain this is the one most likely to be
+    //    pulled next, because 17 courses are waiting to be added to it.
+    const expected = new Map(
+      rnrSteps({ channelId: seq.channelId ?? "" }).map(t => [t.templateName, t.audience] as const),
+    );
+    const drifted = steps.flatMap(st => {
+      const tpl = (st.action as { templateName?: string })?.templateName;
+      if (!tpl) return [];
+      const want = expected.get(tpl);
+      // A step the seeder does not own — hand-added, or a library change —
+      // is not drift, and calling it drift would cry wolf forever.
+      if (want === undefined) return [];
+      return audienceKey(want) === audienceKey(st.audience) ? [] : [tpl];
+    });
+    if (drifted.length) {
+      out.push({
+        key: "rnr-audience", label: LABEL, ok: false,
+        detail: `${drifted.join(", ")} ${drifted.length === 1 ? "is" : "are"} running an OLD audience rule — the course list changed in code but the sequence was never rebuilt. Re-seed it in Sequences → Build the RNR drip.`,
+      });
+    }
+
+    // 5. The templates, on the number that will actually send them.
     //
     //    Templates are WABA-SCOPED: an approved template on one business
     //    account does not exist on another, and the send fails at the moment
@@ -157,7 +210,7 @@ export async function checkStageDrip(): Promise<DripCheck[]> {
       }
     }
 
-    // 5. The drip log. Configured in an env var, so it ships inert — which
+    // 6. The drip log. Configured in an env var, so it ships inert — which
     //    means "working" and "writing to nothing" look the same.
     if (!DRIP_LOG_FIELD()) {
       out.push({
