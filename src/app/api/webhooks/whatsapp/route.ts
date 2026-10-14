@@ -31,6 +31,7 @@ import { handleFlowMessage } from "@/lib/flowengine";
 import { recordFormSubmitted } from "@/lib/formresponses";
 import { resolveFlowIdForAd } from "@/lib/adflow";
 import { revertDroppedNudge } from "@/lib/rnrdelivery";
+import { utmAttributes, deriveOrigin } from "@/lib/attribution";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
@@ -315,6 +316,10 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // grade can be told apart from one that never carried a GCLID at all.
     if (sessionRef?.gclid) refAttrs.gclid = sessionRef.gclid;
     if (sessionRef?.sclxId) refAttrs.sclx_id = sessionRef.sclxId;
+    // Where they came from, in the platforms' own words and in one readable
+    // phrase. Carried from /chat on the session row (0108), because by the
+    // time a message reaches us the URL that held it is long gone.
+    if (sessionRef?.utm) Object.assign(refAttrs, utmAttributes(sessionRef.utm));
     // When this attribution was collected. Without it the copy on the contact
     // has no age, and a click from a fortnight ago would file today's organic
     // message as paid — see ATTRIBUTION_FRESH_MS.
@@ -473,9 +478,35 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     after(() => recordRefProbe({ ...refShape, visible: visibleRef, ref: sessionRef?.refCode ?? hhRef ?? null }));
   }
 
+  // The CRM copy of the same answer. lsqAttributes drops anything empty, so
+  // a lead with no UTMs sends no UTM fields rather than five blanks — and an
+  // existing lead's values are never cleared by a later untagged message.
+  //
+  // Read from the CONTACT first, not just this session: a lead's second
+  // message carries no ref code, and the attribution was stamped on their
+  // contact when the first one arrived.
+  const heldUtm = (await getContactByPhoneLoose(from).catch(() => null))?.attributes as Record<string, string> | undefined;
+  const utm = {
+    source: sessionRef?.utm?.source ?? heldUtm?.utm_source,
+    medium: sessionRef?.utm?.medium ?? heldUtm?.utm_medium,
+    campaign: sessionRef?.utm?.campaign ?? heldUtm?.utm_campaign,
+    term: sessionRef?.utm?.term ?? heldUtm?.utm_term,
+    content: sessionRef?.utm?.content ?? heldUtm?.utm_content,
+    fbclid: sessionRef?.utm?.fbclid ?? heldUtm?.fbclid,
+    gclid: storedGclid ?? sessionRef?.gclid,
+  };
   const lsqFields = lsqAttributes([
     ["mx_gclid", storedGclid ?? sessionRef?.gclid],
     ["mx_sclx_id", storedSclx ?? sessionRef?.sclxId],
+    ["mx_mx_UTM_Source", utm.source],
+    ["mx_mx_UTM_Medium", utm.medium],
+    ["mx_mx_UTM_Campaign", utm.campaign],
+    ["mx_mx_UTM_Term", utm.term],
+    ["mx_mx_UTM_Content", utm.content],
+    ["mx_FBCLID", utm.fbclid],
+    // One readable phrase, so "where did this lead come from?" is answerable
+    // from the lead page without reading five fields and knowing the jargon.
+    ["mx_Source_Class", deriveOrigin(utm).label === "Unknown" ? null : deriveOrigin(utm).label],
   ]);
   // ── Why the profile sync is registered HERE, not thirty lines earlier ─────
   //

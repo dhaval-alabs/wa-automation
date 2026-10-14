@@ -308,7 +308,34 @@ describe("Handle Hub — session refs", () => {
     const code = (await createSessionRef({ ...ATTR, sourceRefCode: "g00gle1" }))!;
     expect(await resolveSessionRef(code)).toEqual({
       refCode: code, sclxId: ATTR.sclxId, gclid: ATTR.gclid, sourceRefCode: "g00gle1",
+      // 0108: the UTM set rides along, with the gclid repeated inside it so
+      // deriveOrigin can read one object and answer "Google (paid)".
+      utm: { source: null, medium: null, campaign: null, term: null, content: null, gclid: ATTR.gclid, fbclid: null },
     });
+  });
+
+  // 0108. The gate used to be "gclid or sclx_id", which quietly meant GOOGLE
+  // PAID ONLY — a visitor from a Facebook post, an organic search or a
+  // newsletter got no row and arrived in WhatsApp with their origin thrown
+  // away at the door. That is the traffic "organic, paid, Google, Facebook?"
+  // is actually asking about.
+  it("mints a row for a visitor carrying only UTMs — no click id", async () => {
+    const code = await createSessionRef({ utm: { source: "facebook", medium: "social", campaign: "oct-post" } });
+    expect(code).toBeTruthy();
+    const got = await resolveSessionRef(code!);
+    expect(got?.utm.source).toBe("facebook");
+    expect(got?.utm.campaign).toBe("oct-post");
+  });
+
+  it("mints a row for an fbclid alone", async () => {
+    const code = await createSessionRef({ utm: { fbclid: "IwAR1abc" } });
+    expect(code).toBeTruthy();
+    expect((await resolveSessionRef(code!))?.utm.fbclid).toBe("IwAR1abc");
+  });
+
+  it("still refuses a visitor carrying genuinely nothing", async () => {
+    expect(await createSessionRef({ utm: {} })).toBeNull();
+    expect(await createSessionRef({ utm: { source: "", medium: null } })).toBeNull();
   });
 
   it("resolves case-insensitively — the encoder lowercases everything it carries", async () => {

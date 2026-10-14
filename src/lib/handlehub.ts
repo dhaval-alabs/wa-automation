@@ -19,6 +19,7 @@ import { randomBytes } from "crypto";
 import { db } from "./supabase";
 import { runUnscoped } from "./tenantstore";
 import QRCode from "qrcode";
+import { hasAttribution, type UtmSet } from "./attribution";
 
 export interface HandleEntryPoint {
   id: string; label: string; number: string; handle: string; greeting: string; createdAt: string;
@@ -439,7 +440,7 @@ export interface BridgeTarget {
 // from outside would quietly reintroduce the bug that rule exists to prevent.
 export async function resolveBridgeTarget(
   src: string,
-  attribution?: { sclxId?: string | null; gclid?: string | null; pagePath?: string | null },
+  attribution?: { sclxId?: string | null; gclid?: string | null; pagePath?: string | null; utm?: UtmSet },
 ): Promise<BridgeTarget | null> {
   // Only entry points that can actually produce a link — a number blanked out
   // by an edit must not become the fallback and break every ad landing here.
@@ -479,12 +480,14 @@ export async function resolveBridgeTarget(
   // under a source whose number was never used is worse than booking none. The
   // session still carries the GCLID, so the lead is graded either way.
   let sessionRefCode: string | null = null;
-  if (attribution && (attribution.sclxId || attribution.gclid)) {
+  const visitorUtm: UtmSet = { ...(attribution?.utm ?? {}), gclid: attribution?.gclid ?? null };
+  if (attribution && (attribution.sclxId || hasAttribution(visitorUtm))) {
     sessionRefCode = await createSessionRef({
       sclxId: attribution.sclxId,
       gclid: attribution.gclid,
       sourceRefCode: source?.refCode ?? null,
       pagePath: attribution.pagePath ?? null,
+      utm: attribution.utm,
     });
   }
 
@@ -593,6 +596,8 @@ export type SessionRef = {
   sclxId: string | null;
   gclid: string | null;
   sourceRefCode: string | null;
+  /** What the ad platform put in the URL — see attribution.ts (0108). */
+  utm: UtmSet;
 };
 
 // Called by /chat when a visitor arrives carrying attribution. Returns the code
@@ -604,10 +609,19 @@ export async function createSessionRef(p: {
   gclid?: string | null;
   sourceRefCode?: string | null;
   pagePath?: string | null;
+  utm?: UtmSet;
 }): Promise<string | null> {
   // No attribution to carry means no reason for a session row: the plain source
   // code already says everything we know.
-  if (!p.sclxId && !p.gclid) return null;
+  //
+  // This used to require a gclid or an sclx_id, which quietly meant GOOGLE
+  // PAID ONLY. A visitor from a Facebook post, an organic search, a newsletter
+  // or a partner link carries UTM parameters and no click id, so no row was
+  // minted and every trace of where they came from was dropped at the door —
+  // the exact traffic the question "organic, paid, Google, Facebook?" is
+  // about. Any signal now earns a row (0108).
+  const utm: UtmSet = { ...(p.utm ?? {}), gclid: p.gclid ?? p.utm?.gclid ?? null };
+  if (!p.sclxId && !hasAttribution(utm)) return null;
   try {
     const refCode = mintSessionCode();
     const { error } = await db().from("wa_session_refs").insert({
@@ -616,6 +630,12 @@ export async function createSessionRef(p: {
       gclid: p.gclid || null,
       source_ref_code: p.sourceRefCode || null,
       page_path: p.pagePath || null,
+      utm_source: utm.source || null,
+      utm_medium: utm.medium || null,
+      utm_campaign: utm.campaign || null,
+      utm_term: utm.term || null,
+      utm_content: utm.content || null,
+      fbclid: utm.fbclid || null,
     });
     if (error) {
       console.error(`[handlehub] createSessionRef (migration 0078 applied?): ${error.message}`);
@@ -640,7 +660,7 @@ export async function resolveSessionRef(code: string): Promise<SessionRef | null
   try {
     const { data } = await db()
       .from("wa_session_refs")
-      .select("ref_code, sclx_id, gclid, source_ref_code")
+      .select("ref_code, sclx_id, gclid, source_ref_code, utm_source, utm_medium, utm_campaign, utm_term, utm_content, fbclid")
       .eq("ref_code", c)
       .maybeSingle();
     if (!data) return null;
@@ -650,6 +670,11 @@ export async function resolveSessionRef(code: string): Promise<SessionRef | null
       sclxId: r.sclx_id,
       gclid: r.gclid,
       sourceRefCode: r.source_ref_code,
+      utm: {
+        source: r.utm_source, medium: r.utm_medium, campaign: r.utm_campaign,
+        term: r.utm_term, content: r.utm_content,
+        gclid: r.gclid, fbclid: r.fbclid,
+      },
     };
   } catch (err) {
     console.error("[handlehub] resolveSessionRef threw:", err);

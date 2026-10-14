@@ -23,7 +23,17 @@ export const metadata: Metadata = {
 // arrives attributed instead of anonymous.
 type Param = string | string[] | undefined;
 
-export default async function ChatBridgePage({ searchParams }: { searchParams: Promise<{ src?: Param; sclx?: Param; gclid?: Param }> }) {
+type ChatParams = {
+  src?: Param; sclx?: Param; gclid?: Param;
+  // What the ad platforms append. Read here because this page is the LAST
+  // place they exist: the visitor's next hop is WhatsApp, which carries
+  // nothing but the prefilled text. Anything not captured on this line is
+  // gone for good (0108).
+  utm_source?: Param; utm_medium?: Param; utm_campaign?: Param;
+  utm_term?: Param; utm_content?: Param; fbclid?: Param;
+};
+
+export default async function ChatBridgePage({ searchParams }: { searchParams: Promise<ChatParams> }) {
   // Next hands back string[] when a param is repeated (?src=a&src=b) — anyone
   // can append one, so treating it as a string would throw and render this paid
   // destination as an error page. Take the first value.
@@ -39,10 +49,20 @@ export default async function ChatBridgePage({ searchParams }: { searchParams: P
   // junk value must cost a truncated column value and nothing more. Whatever
   // happens, the visitor still gets a working link — a lead that arrives
   // ungraded is vastly better than a visitor who bounces.
+  // Bounded here rather than in the column, so a hostile URL costs a
+  // truncated string and never a rejected insert — a visitor must not lose
+  // their way to WhatsApp over a tracking value.
+  const cap = (v: Param, n = 256) => one(v).slice(0, n) || null;
+
   const target = await resolveBridgeTarget(raw, {
     sclxId: one(sp.sclx).slice(0, 64) || null,
     gclid: one(sp.gclid).slice(0, 200) || null,
     pagePath: "/chat",
+    utm: {
+      source: cap(sp.utm_source), medium: cap(sp.utm_medium),
+      campaign: cap(sp.utm_campaign), term: cap(sp.utm_term),
+      content: cap(sp.utm_content), fbclid: cap(sp.fbclid),
+    },
   }).catch(() => null);
 
   // A tracked source that doesn't resolve still opens a working chat (just
