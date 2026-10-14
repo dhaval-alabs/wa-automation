@@ -3203,14 +3203,39 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                   cannot push everything else off screen. */}
               <div className="border border-line rounded-control divide-y divide-line">
                 {Object.entries(contact.attributes).map(([k, v]) => {
-                  const long = String(v ?? "").length > 48;
+                  const s = String(v ?? "");
+                  // Two different things overflow this panel, and length alone
+                  // only catches one of them.
+                  //
+                  //   the drip log      1,000 characters of prose
+                  //   an id             sclx_01M3E7Z7SNS5TXYFMWSDNMB313 — only
+                  //                     31, but ONE token with nothing to wrap
+                  //                     at, so a half-width right-aligned cell
+                  //                     either clips it or splits it into a
+                  //                     ragged two-line column
+                  //
+                  // So a value gets its own full-width line when it is long OR
+                  // when it is a single unbroken token that will not sit
+                  // comfortably beside its label. Ids, emails, signatures and
+                  // slugs all read better that way round anyway: left-aligned,
+                  // starting at the same column, scannable down the list.
+                  const unbrokenToken = !/\s/.test(s) && s.length > 28;
+                  const ownLine = s.length > 48 || unbrokenToken;
                   return (
-                    <div key={k} className={`px-3 py-1.5 gap-3 ${long ? "" : "flex items-start justify-between"}`}>
+                    <div key={k} className={`px-3 py-1.5 gap-3 ${ownLine ? "" : "flex items-start justify-between"}`}>
                       <span className="text-[11px] text-ink-400 capitalize shrink-0">{k.replaceAll("_", " ")}</span>
                       <span
                         className={
-                          long
-                            ? "mt-0.5 block max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-[12px] text-ink-900 font-medium"
+                          ownLine
+                            // break-all, not break-words: an id has no spaces,
+                            // and break-words leaves it overflowing rather than
+                            // splitting a "word" it cannot find a seam in.
+                            // max-h caps the drip log so one attribute cannot
+                            // push everything below it off the screen.
+                            ? "mt-0.5 block max-h-32 overflow-y-auto whitespace-pre-wrap break-all text-[12px] text-ink-900 font-medium"
+                            // min-w-0 is what lets a flex child shrink below its
+                            // content width — without it the cell simply runs
+                            // past the edge of the panel.
                             : "min-w-0 text-[12px] text-ink-900 font-medium text-right break-words"
                         }
                       >
