@@ -83,22 +83,26 @@ export const PROGRAMMES: Programme[] = [
     classroom: true,
   },
   {
-    crmNames: ["Adv. Cert. in Data Science & AI", "Advanced Certification in Data Science", "Data Science"],
-    display: "Data Science",
+    // ONE programme under two names. Tanvi, 14 Oct: "Advanced Certification
+    // in Data Science has been renamed to Advanced Certification in Data
+    // Science with GenAI, hence it remains INR 6,00,000."
+    //
+    // These were two entries, and the newer name carried no CTC — so every
+    // lead whose CRM record used it was skipped by the results message while
+    // a lead on the older name got it, for the same course. Both spellings
+    // are live in the CRM and will stay live, because renaming a programme
+    // does not rewrite the leads already filed under the old one.
+    crmNames: [
+      "Adv. Cert. in Data Science & GenAI",
+      "Advanced Certification in Data Science with GenAI",
+      "Adv. Cert. in Data Science & AI",
+      "Advanced Certification in Data Science",
+      "Data Science",
+    ],
+    display: "Data Science with GenAI",
     roles: { role1: "Data Scientist", role2: "Machine Learning Engineer" },
     minCtc: "₹6 lakh",
     classroom: true,
-  },
-  {
-    // Nine leads are on this. It is a Data Science programme, so the roles
-    // are safe — but the library's CTC table does not list it, and GenAI
-    // does not carry the terms. Whether this one does is a question for
-    // Tanvi, and until it is answered R+10 skips it rather than promising a
-    // refund nobody has checked.
-    crmNames: ["Adv. Cert. in Data Science & GenAI"],
-    display: "Data Science & GenAI",
-    roles: { role1: "Data Scientist", role2: "Machine Learning Engineer" },
-    open: "Does it carry the ₹6L CTC and 50% refund terms? Not in the library's table, so R+10 skips it until confirmed.",
   },
   {
     crmNames: [
@@ -107,15 +111,23 @@ export const PROGRAMMES: Programme[] = [
       "Executive Data Science & AI",
     ],
     display: "Executive Data Science & AI",
+    // Tanvi, 14 Oct. The open question was whether an executive intake is
+    // changing role at all; these two say it is, and upwards.
+    roles: { role1: "Data Scientist", role2: "Data Architect" },
     minCtc: "₹10 lakh",
-    open: "No role pair confirmed — the library's table does not list it, and an executive intake is not obviously changing role. R+2 skips it.",
   },
   {
     crmNames: ["Certified Business Analytics", "Business Analytics"],
     display: "Business Analytics",
     roles: { role1: "Business Analyst", role2: "Analytics Consultant" },
     classroom: true,
-    // No minCtc: the library says Business Analytics does not carry the terms.
+    // No minCtc, and now confirmed rather than inferred. Tanvi, 14 Oct: "We
+    // don't offer any minimum CTC for Business Analytics — the program
+    // doesn't include any job guarantee."
+    //
+    // So the results message must never reach it. That was already the
+    // behaviour; this records WHY, so nobody adds a figure later on the
+    // reasonable-looking grounds that every other programme has one.
   },
   {
     crmNames: ["Full Stack AI"],

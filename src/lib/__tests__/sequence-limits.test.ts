@@ -291,7 +291,9 @@ describe("the blanks are filled for THIS lead", () => {
     h.steps = [step(0, null, ["{first_name}", "{course}"])];
     h.contact = { name: "rahul sharma", attributes: { course: "Data Science" }, tags: [] };
     return drainSequences().then(() => {
-      expect(h.sent[0].params).toEqual(["Rahul", "Data Science"]);
+      // "Data Science with GenAI" is the course's name since the 14 Oct
+      // rename; the old spelling on the contact still resolves to it.
+      expect(h.sent[0].params).toEqual(["Rahul", "Data Science with GenAI"]);
     });
   });
 

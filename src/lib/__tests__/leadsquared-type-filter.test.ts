@@ -455,7 +455,8 @@ describe("the course the CLA button offers", () => {
   // "66" and 100 are the string "Blank".
   it("resolves a course spelling the table knows", async () => {
     const { leadTokens } = await import("../leadtokens");
-    expect(leadTokens({ name: "Romi", attributes: { "Product Name": "Data Science" } }).course).toBe("Data Science");
+    // Renamed 14 Oct — the old CRM spelling still resolves, to the new name.
+    expect(leadTokens({ name: "Romi", attributes: { "Product Name": "Data Science" } }).course).toBe("Data Science with GenAI");
   });
 
   it("resolves the REAL junk in the CRM to nothing, so the send is refused", async () => {

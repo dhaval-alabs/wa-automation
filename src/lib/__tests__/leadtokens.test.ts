@@ -39,7 +39,12 @@ describe("the table is keyed on what LeadSquared actually holds", () => {
 
   it("reads the library's full wording too, for a different export", () => {
     expect(programmeFor("Advanced Certification in Data Analytics with AI")?.display).toBe("Data Analytics");
-    expect(programmeFor("Data Science")?.display).toBe("Data Science");
+    // Renamed. Tanvi, 14 Oct: "Advanced Certification in Data Science has
+    // been renamed to Advanced Certification in Data Science with GenAI."
+    // The OLD spelling must keep resolving — the leads already filed under
+    // it were not renamed with the course.
+    expect(programmeFor("Data Science")?.display).toBe("Data Science with GenAI");
+    expect(programmeFor("Adv. Cert. in Data Science & GenAI")?.display).toBe("Data Science with GenAI");
   });
 });
 
@@ -87,16 +92,42 @@ describe("the audience lists are generated from the table, so they cannot drift"
     }
   });
 
-  it("the unconfirmed Data Science & GenAI programme is kept out of R+10", () => {
-    // Nine live leads. It is not in the library's CTC table, and promising
-    // a refund nobody has checked is the one failure here with a legal edge.
-    expect(programmeFor("Adv. Cert. in Data Science & GenAI")?.minCtc).toBeUndefined();
-    expect(programmeFor("Adv. Cert. in Data Science & GenAI")?.roles).toBeTruthy();   // R+2 is still fine
+  it("Data Science with GenAI carries the CTC, under BOTH its names", () => {
+    // Was held out of R+10 pending an answer, because promising a refund
+    // nobody had checked is the one failure here with a legal edge. Tanvi
+    // answered on 14 Oct: it is the renamed Data Science course and "hence
+    // it remains INR 6,00,000".
+    //
+    // Both spellings are asserted because both are live in the CRM — a
+    // rename does not rewrite the leads already filed under the old name,
+    // and a lead on one spelling getting the message while a lead on the
+    // other does not would be the same course treated two ways.
+    for (const n of ["Adv. Cert. in Data Science & GenAI", "Adv. Cert. in Data Science & AI", "Data Science"]) {
+      expect(programmeFor(n)?.minCtc, n).toBe("₹6 lakh");
+      expect(CTC_COURSE_VALUES, n).toContain(n);
+      expect(programmeFor(n)?.roles, n).toBeTruthy();
+    }
   });
 
-  it("the Executive programme is kept out of R+2, which needs a role pair", () => {
-    expect(programmeFor("Executive Data Science & AI")?.roles).toBeUndefined();
-    expect(ROLE_COURSE_VALUES).not.toContain("Executive Data Science & AI");
+  it("the Executive programme now has its role pair", () => {
+    // Held out of R+2 while nobody could say whether an executive intake
+    // changes role at all. Tanvi, 14 Oct: Data Scientist and Data Architect.
+    expect(programmeFor("Executive Data Science & AI")?.roles).toEqual({
+      role1: "Data Scientist", role2: "Data Architect",
+    });
+    expect(ROLE_COURSE_VALUES).toContain("Executive Data Science & AI");
+  });
+
+  it("Business Analytics still carries NO figure, and now on the record", () => {
+    // Tanvi, 14 Oct: "We don't offer any minimum CTC for Business Analytics
+    // — the program doesn't include any job guarantee." Previously inferred
+    // from the library's silence; now confirmed, so it must not acquire one
+    // later on the grounds that every other programme has one.
+    for (const n of ["Certified Business Analytics", "Business Analytics"]) {
+      expect(programmeFor(n)?.minCtc, n).toBeUndefined();
+      expect(CTC_COURSE_VALUES, n).not.toContain(n);
+      expect(programmeFor(n)?.roles, n).toBeTruthy();   // R+2 is still fine
+    }
   });
 
   it("every open question is recorded rather than guessed at", () => {

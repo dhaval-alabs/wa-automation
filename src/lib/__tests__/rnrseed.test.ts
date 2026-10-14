@@ -194,8 +194,11 @@ describe("who each step is for", () => {
     expect(courses).toContain("Adv. Cert. in Data Analytics & AI");
     expect(courses).toContain("Full Stack AI");
     expect(courses.some(c => /executive/i.test(c))).toBe(true);
-    for (const c of ["GenAI", "Agentic AI", "Certified Business Analytics",
-                     "Adv. Cert. in Data Science & GenAI", "AI for Managers"]) {
+    // Data Science with GenAI moved INTO this audience on 14 Oct: Tanvi
+    // confirmed it is the renamed Data Science course and still carries the
+    // ₹6L terms. It was held out only while that was unknown.
+    expect(courses).toContain("Adv. Cert. in Data Science & GenAI");
+    for (const c of ["GenAI", "Agentic AI", "Certified Business Analytics", "AI for Managers"]) {
       expect(courses, `${c} does not carry these terms`).not.toContain(c);
     }
   });
