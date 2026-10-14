@@ -111,14 +111,52 @@ const firstLineOf = (s: string): string => {
 export const sendLine = (at: Date, label: string): string => dripLine(at, "out", label);
 
 /**
+ * The longest a single reply may be.
+ *
+ * This was a hard-coded 60, which was right while mx_RNR_DRIP_LOGS held 256
+ * characters: one long sentence would have consumed most of the field and
+ * pushed out the history it is supposed to sit in.
+ *
+ * The field holds 1,000 now, so the constraint that justified 60 is gone —
+ * and 60 was cutting real messages mid-sentence. "Hi! I'd like to learn more
+ * about the courses offered by AnalytixLabs." is 69 characters and arrived in
+ * the field as "…offered by Anal", which is unreadable and, as it happens,
+ * reads badly.
+ *
+ * Derived from the field size rather than fixed, so raising
+ * LSQ_DRIP_LOG_MAX raises this too and nobody has to remember both. A third
+ * of the field keeps the original intent intact: a single message can be
+ * generous without crowding out the two or three around it.
+ */
+export const replyMaxText = (): number => Math.max(80, Math.floor(DRIP_LOG_MAX / 3));
+
+/**
  * How a lead's reply reads.
  *
- * A tap is short and goes in whole. A typed message is cut hard, because one
- * long sentence would otherwise consume most of the field and push out the
- * history it is supposed to sit in.
+ * A tap is short and goes in whole. A typed message is cut only if it has to
+ * be — and then on a WORD BOUNDARY with an ellipsis, so a counsellor can see
+ * both what was said and that there was more of it.
  */
-export const replyLine = (at: Date, text: string, maxText = 60): string =>
-  dripLine(at, "in", String(text ?? "").replace(/\s+/g, " ").trim().slice(0, maxText));
+export const replyLine = (at: Date, text: string, maxText = replyMaxText()): string =>
+  dripLine(at, "in", clip(String(text ?? "").replace(/\s+/g, " ").trim(), maxText));
+
+/**
+ * Cut to length without severing a word.
+ *
+ * Falls back to a hard cut when there is no space to break at — one
+ * 300-character "word" is not a sentence, and losing all of it to protect a
+ * boundary that does not exist would be worse than cutting it.
+ */
+function clip(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const room = max - 1;                       // leave space for the ellipsis
+  const cut = s.slice(0, room);
+  const lastSpace = cut.lastIndexOf(" ");
+  // Only honour the boundary when it is near the end; a space at character 3
+  // of a 250-character budget would throw almost everything away.
+  const body = lastSpace > room * 0.6 ? cut.slice(0, lastSpace) : cut;
+  return `${body.trimEnd()}…`;
+}
 
 // ── Writing it down ─────────────────────────────────────────────────────────
 

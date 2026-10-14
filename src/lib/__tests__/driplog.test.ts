@@ -5,7 +5,7 @@
 // loses EVERYTHING, which is far worse than losing the oldest line.
 import { describe, it, expect } from "vitest";
 import {
-  dripLine, appendDripLine, sendLine, replyLine, stamp, humaniseTemplate, TRIM_MARK, DRIP_LOG_MAX,
+  dripLine, appendDripLine, sendLine, replyLine, stamp, humaniseTemplate, TRIM_MARK, DRIP_LOG_MAX, replyMaxText,
 } from "@/lib/driplog";
 
 const T = (d: number, h: number, m: number) => new Date(2026, 9, d, h, m);
@@ -90,8 +90,15 @@ describe("staying inside the field", () => {
 describe("a typed reply does not eat the whole field", () => {
   it("is cut, so the history it sits in survives", () => {
     const long = "I would like to know the complete fee structure including EMI options and whether there is any scholarship available for working professionals";
+    // The ceiling was a hard-coded 60, asserted here as a magic "< 90".
+    // Right while the field held 256; wrong once it held 1,000, where it was
+    // cutting a 69-character sentence mid-word. The budget now derives from
+    // the field, so this asserts the INTENT — a single reply leaves room for
+    // the ones around it — rather than yesterday's number.
     const line = replyLine(T(1, 10, 0), long);
-    expect(line.length).toBeLessThan(90);
+    const body = line.replace("01Oct 10:00 ← ", "");
+    expect(body.length).toBeLessThanOrEqual(replyMaxText());
+    expect(line.length).toBeLessThan(DRIP_LOG_MAX);
     expect(line).toContain("01Oct 10:00 ←");
   });
 
