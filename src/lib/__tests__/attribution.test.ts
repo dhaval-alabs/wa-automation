@@ -123,3 +123,15 @@ describe("hasAttribution decides whether a visitor is worth a row", () => {
     expect(hasAttribution({ source: null, gclid: null })).toBe(false);
   });
 });
+
+describe("a source we have no rule for", () => {
+  it("title-cases a word", () => {
+    expect(deriveOrigin({ source: "coursera", medium: "referral" }).platform).toBe("Coursera");
+  });
+
+  it("leaves a HOST alone — title-case turns chatgpt.com into Chatgpt.Com", () => {
+    // Seen in production: five real chats arrived from chatgpt.com.
+    expect(deriveOrigin({ source: "chatgpt.com", medium: "referral" }).platform).toBe("chatgpt.com");
+    expect(deriveOrigin({ source: "https://www.chatgpt.com" }).platform).toBe("chatgpt.com");
+  });
+});
