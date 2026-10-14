@@ -96,6 +96,30 @@ export function isEveryone(rule: AudienceRule | null | undefined): boolean {
 }
 
 /**
+ * A stable fingerprint of an audience rule.
+ *
+ * Two rules that select the same leads must produce the same string. Order
+ * carries no meaning here — `["a","b"]` and `["b","a"]` are one rule, and so
+ * are a null rule and an empty one — so anything comparing rules literally
+ * reports a difference every time the programme table is merely reordered.
+ *
+ * It lives beside the matcher deliberately: this is a claim about when two
+ * rules are the SAME, and the matcher is what decides that. A second copy
+ * somewhere else would be free to drift from it, and the drift would show up
+ * as a health check that cried wolf or, worse, one that stayed quiet.
+ */
+export function audienceFingerprint(rule: AudienceRule | null | undefined): string {
+  if (isEveryone(rule)) return "";
+  const r = rule as AudienceRule;
+  const attrs = (o: Record<string, string[]> | undefined) =>
+    Object.entries(o ?? {})
+      .map(([k, v]) => [k.trim().toLowerCase(), [...v].map(x => String(x).trim().toLowerCase()).sort()] as const)
+      .sort((a, b) => a[0].localeCompare(b[0]));
+  const tags = (v: string[] | undefined) => [...(v ?? [])].map(x => x.trim().toLowerCase()).sort();
+  return JSON.stringify([attrs(r.attrIn), attrs(r.attrNotIn), tags(r.hasTag), tags(r.lacksTag)]);
+}
+
+/**
  * Does this lead match the step's audience?
  *
  * Every clause must pass. A null/empty rule matches everyone, which is what

@@ -28,7 +28,7 @@ import { credsFor, getChannel } from "./channels";
 import { fetchTemplates } from "./whatsapp";
 import { DRIP_LOG_FIELD } from "./driplog";
 import { rnrSteps } from "./rnrseed";
-import { isEveryone, type AudienceRule } from "./seqaudience";
+import { audienceFingerprint } from "./seqaudience";
 
 export interface DripCheck {
   key: string;
@@ -39,26 +39,6 @@ export interface DripCheck {
 }
 
 const LABEL = "Stage drip";
-
-/**
- * A stable fingerprint of an audience rule.
- *
- * Order carries no meaning in these lists — `["a","b"]` and `["b","a"]` select
- * the same leads — so comparing them literally would report drift every time
- * the programme table was merely reordered. Compared the way the matcher reads
- * them: trimmed, lowercased, sorted. An empty rule and no rule are one thing,
- * because `matchesAudience` already treats them as one.
- */
-function audienceKey(rule: AudienceRule | null | undefined): string {
-  if (isEveryone(rule)) return "";
-  const r = rule as AudienceRule;
-  const attrs = (o: Record<string, string[]> | undefined) =>
-    Object.entries(o ?? {})
-      .map(([k, v]) => [k.trim().toLowerCase(), [...v].map(x => String(x).trim().toLowerCase()).sort()] as const)
-      .sort((a, b) => a[0].localeCompare(b[0]));
-  const tags = (v: string[] | undefined) => [...(v ?? [])].map(x => x.trim().toLowerCase()).sort();
-  return JSON.stringify([attrs(r.attrIn), attrs(r.attrNotIn), tags(r.hasTag), tags(r.lacksTag)]);
-}
 
 /**
  * The whole chain, in the order a lead travels it.
@@ -165,7 +145,7 @@ export async function checkStageDrip(): Promise<DripCheck[]> {
       // A step the seeder does not own — hand-added, or a library change —
       // is not drift, and calling it drift would cry wolf forever.
       if (want === undefined) return [];
-      return audienceKey(want) === audienceKey(st.audience) ? [] : [tpl];
+      return audienceFingerprint(want) === audienceFingerprint(st.audience) ? [] : [tpl];
     });
     if (drifted.length) {
       out.push({

@@ -41,7 +41,7 @@ const { rnrSteps } = await import("../rnrseed");
 /** The steps exactly as the seeder would build them today. */
 const seeded = () =>
   rnrSteps({ channelId: "ch-1" }).map((t, i) => ({
-    stepIndex: i, delayMinutes: t.day * 1440,
+    stepIndex: i, delayMinutes: (t.day ?? 0) * 1440,
     action: { type: "template", templateName: t.templateName, params: t.params, languageCode: "en_US" },
     audience: t.audience,
   }));

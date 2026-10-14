@@ -9,7 +9,7 @@
 //   R+15  centre visit    only Bangalore/NCR, never the online-only courses
 import { describe, it, expect } from "vitest";
 import {
-  matchesAudience, parseAudience, isEveryone, describeAudience, resolveStepAudiences,
+  matchesAudience, parseAudience, isEveryone, describeAudience, resolveStepAudiences, audienceFingerprint,
   type AudienceRule,
 } from "@/lib/seqaudience";
 
@@ -208,5 +208,74 @@ describe("resolveStepAudiences — a save must not widen a restricted step", () 
 
   it("garbage sent for audience becomes 'everyone', never an unmatchable rule", () => {
     expect(resolveStepAudiences([{ audience: "nonsense" }], [R])).toEqual([null]);
+  });
+});
+
+// Deciding whether two audience rules are the SAME rule.
+//
+// This is what the health check and the rebuild panel both ask before saying
+// a step is running an older course list. It has to agree with the matcher:
+// a fingerprint that differs where matchesAudience does not would report
+// drift forever, and one that matches where matchesAudience differs would
+// stay quiet while a step reached the wrong people.
+describe("audienceFingerprint", () => {
+  it("ignores the order of values", () => {
+    // Reordering PROGRAMMES changes every generated list and not one lead.
+    expect(audienceFingerprint({ attrIn: { course: ["a", "b"] } }))
+      .toBe(audienceFingerprint({ attrIn: { course: ["b", "a"] } }));
+  });
+
+  it("ignores the order of keys", () => {
+    expect(audienceFingerprint({ attrIn: { course: ["a"], city: ["x"] } }))
+      .toBe(audienceFingerprint({ attrIn: { city: ["x"], course: ["a"] } }));
+  });
+
+  it("ignores casing and padding, exactly as the matcher does", () => {
+    expect(audienceFingerprint({ attrIn: { Course: [" A "] } }))
+      .toBe(audienceFingerprint({ attrIn: { course: ["a"] } }));
+  });
+
+  it("treats no rule and an empty rule as one thing", () => {
+    // matchesAudience already does — both match everyone.
+    expect(audienceFingerprint(null)).toBe(audienceFingerprint({}));
+    expect(audienceFingerprint(undefined)).toBe(audienceFingerprint({ attrIn: {} }));
+  });
+
+  it("separates a rule from no rule", () => {
+    // The 0103 failure: the audience silently dropped, so a step carrying a
+    // salary claim went to everybody.
+    expect(audienceFingerprint({ attrIn: { course: ["a"] } })).not.toBe(audienceFingerprint(null));
+  });
+
+  it("notices a value added or removed", () => {
+    const one = audienceFingerprint({ attrIn: { course: ["a"] } });
+    expect(audienceFingerprint({ attrIn: { course: ["a", "b"] } })).not.toBe(one);
+    expect(audienceFingerprint({ attrIn: { course: [] } })).not.toBe(one);
+  });
+
+  it("notices attrIn and attrNotIn swapping places", () => {
+    // Same values, opposite meaning.
+    expect(audienceFingerprint({ attrIn: { course: ["a"] } }))
+      .not.toBe(audienceFingerprint({ attrNotIn: { course: ["a"] } }));
+  });
+
+  it("agrees with the matcher on every pair it calls identical", () => {
+    // The property that matters: equal fingerprints must select equally.
+    const rules = [
+      null, {}, { attrIn: { course: ["a", "b"] } }, { attrIn: { course: ["b", " A "] } },
+      { attrNotIn: { course: ["a"] } }, { hasTag: ["x"] }, { lacksTag: ["x"] },
+      { attrIn: { course: ["a"] }, hasTag: ["x"] },
+    ];
+    const subjects = [
+      { attributes: { course: "a" } }, { attributes: { course: "b" } },
+      { attributes: {} }, { attributes: { course: "a" }, tags: ["x"] }, { tags: ["x"] },
+    ];
+    for (const p of rules) for (const q of rules) {
+      if (audienceFingerprint(p) !== audienceFingerprint(q)) continue;
+      for (const s of subjects) {
+        expect(matchesAudience(p, s), `${JSON.stringify(p)} vs ${JSON.stringify(q)}`)
+          .toBe(matchesAudience(q, s));
+      }
+    }
   });
 });
