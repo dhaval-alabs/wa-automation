@@ -120,7 +120,32 @@ export async function handleLeadResponse(
   //    is kept apart so the timeline stays the record of what a human did.
   //    The task is what actually reaches a counsellor, and needs a lead id.
   let taskCreated = false;
-  void recordDripEvent(phone, replyLine(opts.now ?? new Date(), text));
+
+  // ── Only a DRIP conversation belongs in the drip log ──────────────────────
+  //
+  // This used to record every inbound message, because handleLeadResponse runs
+  // on every inbound. The result was mx_RNR_DRIP_LOGS filling up with ordinary
+  // chat — "Hi! I'd like to learn more about the courses", "Live Online",
+  // "Know more about Courses" — from leads who had never been in a drip at
+  // all. Seen on the live field, 14 Oct.
+  //
+  // The agreed split is the other way round: ordinary conversation belongs on
+  // the WhatsApp activity timeline, and the drip log is for what the drip
+  // itself provoked. A log that holds everything answers nothing.
+  //
+  // Two things make this message part of the drip, and nothing else does:
+  //
+  //   stopped > 0            they were mid-journey and this reply ended it.
+  //                          Checked via the count from step 1, because by now
+  //                          the enrolment is already stopped and asking the
+  //                          database would say no for exactly the person
+  //                          this is about.
+  //
+  //   a matched TAP          they pressed a button a drip message put in front
+  //                          of them. intent "reply" means matchTap found
+  //                          nothing, i.e. somebody typed to us.
+  const fromDrip = stopped > 0 || plan.intent !== "reply";
+  if (fromDrip) void recordDripEvent(phone, replyLine(opts.now ?? new Date(), text));
   const activityQueued = true;
 
   // The dedicated response field. Written BEFORE the task, because the

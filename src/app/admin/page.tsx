@@ -3194,13 +3194,31 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
           {contact && Object.keys(contact.attributes).length > 0 && (
             <div>
               <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Details collected</p>
+              {/* A row is label-left / value-right only while the value is
+                  SHORT. The drip log holds up to 1,000 characters, and forcing
+                  that into a right-aligned half-row produced a ragged column
+                  about twelve characters wide running off the panel. Long
+                  values get the full width, left-aligned so they read as
+                  text, and a ceiling with its own scroll so one attribute
+                  cannot push everything else off screen. */}
               <div className="border border-line rounded-control divide-y divide-line">
-                {Object.entries(contact.attributes).map(([k, v]) => (
-                  <div key={k} className="px-3 py-1.5 flex items-start justify-between gap-3">
-                    <span className="text-[11px] text-ink-400 capitalize shrink-0">{k.replaceAll("_", " ")}</span>
-                    <span className="text-[12px] text-ink-900 font-medium text-right break-words">{v}</span>
-                  </div>
-                ))}
+                {Object.entries(contact.attributes).map(([k, v]) => {
+                  const long = String(v ?? "").length > 48;
+                  return (
+                    <div key={k} className={`px-3 py-1.5 gap-3 ${long ? "" : "flex items-start justify-between"}`}>
+                      <span className="text-[11px] text-ink-400 capitalize shrink-0">{k.replaceAll("_", " ")}</span>
+                      <span
+                        className={
+                          long
+                            ? "mt-0.5 block max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-[12px] text-ink-900 font-medium"
+                            : "min-w-0 text-[12px] text-ink-900 font-medium text-right break-words"
+                        }
+                      >
+                        {v}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
