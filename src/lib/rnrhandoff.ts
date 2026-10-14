@@ -28,7 +28,9 @@ import { ensureLead, createLeadTask, setLeadField } from "./leadsquared";
 import { recordDripEvent, replyLine } from "./driplog";
 import { leadTokens, firstName } from "./leadtokens";
 import { replyForTap } from "./rnrreplies";
-import { sendText, sendButtons } from "./whatsapp";
+import { sendText, sendButtons, sendList } from "./whatsapp";
+import { setContactAttributes } from "./store";
+import { coursePicks, matchCoursePick, needsCourse, COURSE_PROMPT, COURSE_BUTTON } from "./coursepick";
 import type { ChannelCreds } from "./channels";
 
 export interface HandoffResult {
@@ -144,6 +146,24 @@ export async function handleLeadResponse(
   //   a matched TAP          they pressed a button a drip message put in front
   //                          of them. intent "reply" means matchTap found
   //                          nothing, i.e. somebody typed to us.
+  // ── Did they just answer "which programme?" ─────────────────────────────
+  //
+  // Checked first, because everything below reads the contact and this is
+  // the one message that changes what it says. A list reply arrives as the
+  // row's TITLE, so the match is on the text — see coursepick.ts.
+  //
+  // Stored fill-if-empty like every other course write: if they already had
+  // a usable one we would not have asked.
+  let coursePicked: string | null = null;
+  const picked = matchCoursePick(text);
+  if (picked) {
+    const held = await getContactByPhoneLoose(phone).catch(() => null);
+    if (needsCourse(held?.attributes as Record<string, string> | undefined)) {
+      await setContactAttributes(held?.phone ?? phone, { "Product Name": picked }).catch(() => undefined);
+      coursePicked = picked;
+    }
+  }
+
   const fromDrip = stopped > 0 || plan.intent !== "reply";
   if (fromDrip) void recordDripEvent(phone, replyLine(opts.now ?? new Date(), text));
   const activityQueued = true;
@@ -219,6 +239,22 @@ export async function handleLeadResponse(
       // printing a blank.
       counsellor_name: firstName(conv?.assignedTo ?? ""),
     };
+    // ── Ask which programme, when nothing else can tell us ──────────────
+    //
+    // Only for somebody the drip was actually talking to, and only when we
+    // genuinely do not know. Three of the five steps are addressed by the
+    // course and LeadSquared holds a usable one for none of these leads, so
+    // without this they receive day 3 and day 28 and nothing in between.
+    //
+    // Sent AFTER the acknowledgement, never instead of it: a lead who asked
+    // for a callback gets told the callback is coming, and only then gets
+    // the question. Reversing those two reads as a form standing between
+    // them and the thing they asked for.
+    //
+    // No template needed — their own message opened the 24-hour window.
+    const askCourse = wasNurtured && !coursePicked
+      && needsCourse(contact?.attributes as Record<string, string> | undefined);
+
     const reply = replyForTap(text, tokens, opts.now ?? new Date(), { masterclassLive: opts.masterclassLive });
     if (reply.text) {
       const r = reply.buttons.length
@@ -248,6 +284,32 @@ export async function handleLeadResponse(
           await touchOutbound(conv.id, logged).catch(() => undefined);
         }
         await recordSequenceSend({ phone, name: contact?.name ?? null, metaMessageId: r.id ?? null });
+      }
+    }
+
+    // The question, last of all. A failure here costs the course and nothing
+    // else — the acknowledgement is already sent and the counsellor already
+    // alerted, and neither should be undone by a list that did not render.
+    if (askCourse) {
+      const picks = coursePicks();
+      if (picks.length) {
+        const lr = await sendList(
+          phone, COURSE_PROMPT, COURSE_BUTTON,
+          [{ title: "Programmes", rows: picks.map(x => ({ id: x.crmName.slice(0, 200), title: x.title })) }],
+          opts.channel,
+        );
+        if (lr.error) {
+          console.error(JSON.stringify({ tag: "rnr_course_ask_failed", phone: phone.slice(-4), error: lr.error }));
+        } else if (conv?.id) {
+          // Logged like any other outbound, or a counsellor opening the chat
+          // sees the lead answer a question nobody appears to have asked.
+          await appendConvMessage({
+            conversationId: conv.id, role: "assistant",
+            body: `${COURSE_PROMPT}\n[list: ${picks.map(x => x.title).join(" | ")}]`,
+            metaId: lr.id ?? null, source: "bot", channelId: opts.channel?.id ?? null,
+          }).catch(() => undefined);
+          await touchOutbound(conv.id, COURSE_PROMPT).catch(() => undefined);
+        }
       }
     }
   } catch (e) {

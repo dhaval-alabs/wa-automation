@@ -157,6 +157,54 @@ const BY_NAME = new Map<string, Programme>();
 for (const p of PROGRAMMES) for (const n of p.crmNames) BY_NAME.set(normCourse(n), p);
 
 /** The programme a CRM value refers to, or null if we do not recognise it. */
+/**
+ * The course a tracked-link label names.
+ *
+ * ── Why this exists ────────────────────────────────────────────────────────
+ *
+ * Three of the five drip steps are addressed by the lead's course, and
+ * LeadSquared does not hold one: measured 14 Oct, 0 of the 1,000 most recent
+ * leads on Not Reachable had a usable mx_Course_Interested. 254 of them hold
+ * the literal string "66" — a form posting an option id instead of its label.
+ *
+ * But OUR OWN links already say it. `ppc-wa-da-delhi` is Data Analytics in
+ * Delhi; `ppc-wa-ds-noida` is Data Science in Noida. The webhook already
+ * stores that label on the contact as handle_source, and nothing was reading
+ * the course out of it.
+ *
+ * ── What it will and will not answer ───────────────────────────────────────
+ *
+ * Only the course segment, and only when the label states one. A label that
+ * names a PLACE or an ACTION — ppc-wa-placement, Callback, Masterclass,
+ * GMB_Whatsapp_Noida, organic-whatsapp — returns null rather than a guess.
+ * Addressing somebody by a course they never asked about is worse than not
+ * addressing them, and the day-12 message carries a salary and refund claim.
+ *
+ * `ppc-wa-ds-specialization` is Data Science: "specialization" is the variant,
+ * not a different subject.
+ */
+const LABEL_COURSE: [RegExp, string][] = [
+  // Checked before the two-letter codes: "da" would otherwise match inside
+  // a longer word and claim a lead for the wrong programme.
+  [/(^|[-_])full[-_]?stack/i, "Full Stack AI"],
+  [/(^|[-_])(business[-_]?analytics|ba)([-_]|$)/i, "Certified Business Analytics"],
+  [/(^|[-_])(ds|data[-_]?science)([-_]|$)/i, "Adv. Cert. in Data Science & GenAI"],
+  [/(^|[-_])(da|data[-_]?analytics)([-_]|$)/i, "Adv. Cert. in Data Analytics & AI"],
+  [/(^|[-_])gen[-_]?ai([-_]|$)/i, "GenAI"],
+  [/(^|[-_])agentic([-_]|$)/i, "Agentic AI"],
+];
+
+export function courseFromLabel(label: string | null | undefined): string | null {
+  const l = String(label ?? "").trim();
+  if (!l) return null;
+  for (const [re, course] of LABEL_COURSE) {
+    // The match must still resolve in the programme table — a mapping that
+    // drifted from the table would stamp a value no message can render.
+    if (re.test(l)) return programmeFor(course) ? course : null;
+  }
+  return null;
+}
+
 export const programmeFor = (v: unknown): Programme | null => BY_NAME.get(normCourse(v)) ?? null;
 
 /** Every CRM spelling of a programme that satisfies `pick`. */

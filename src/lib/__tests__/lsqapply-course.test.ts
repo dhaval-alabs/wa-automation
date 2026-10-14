@@ -121,3 +121,47 @@ describe("what it leaves alone", () => {
     expect(w.lsq_stage).toBe("Not Reachable");   // the rest still happens
   });
 });
+
+// The tracked link as a fallback source of truth (14 Oct).
+//
+// mx_Course_Interested is unusable on every one of the 1,000 most recent Not
+// Reachable leads — 254 hold the literal "66". But a lead who arrived on
+// ppc-wa-ds-delhi told us their course at the moment of the click, and
+// handle_source has been sitting on their contact ever since. Without this
+// the drip's three gated steps had no way to address them at all.
+describe("the course the tracked link implies", () => {
+  it("is used when LeadSquared has nothing", async () => {
+    h.existing = { phone: "918368872108", attributes: { handle_source: "ppc-wa-ds-delhi" } };
+    await applyLsqLead({ ...base, course: null });
+    expect(written()["Product Name"]).toBe("Adv. Cert. in Data Science & GenAI");
+  });
+
+  it("loses to a real value from LeadSquared", async () => {
+    // The CRM naming a course outranks a link implying one.
+    h.existing = { phone: "918368872108", attributes: { handle_source: "ppc-wa-ds-delhi" } };
+    await applyLsqLead({ ...base, course: "Adv. Cert. in Data Analytics & AI" });
+    expect(written()["Product Name"]).toBe("Adv. Cert. in Data Analytics & AI");
+  });
+
+  it("still loses to a course the lead gave US", async () => {
+    h.existing = { phone: "918368872108", attributes: { handle_source: "ppc-wa-ds-delhi", "Product Name": "Full Stack AI" } };
+    await applyLsqLead({ ...base, course: null });
+    expect(written()["Product Name"]).toBeUndefined();
+  });
+
+  it("writes nothing for a link that names no course", async () => {
+    for (const l of ["ppc-wa-placement", "Callback", "organic-whatsapp"]) {
+      h.attrWrites = [];
+      h.existing = { phone: "918368872108", attributes: { handle_source: l } };
+      await applyLsqLead({ ...base, course: null });
+      expect(written()["Product Name"], l).toBeUndefined();
+    }
+  });
+
+  it("rescues a lead whose CRM course is the junk value", async () => {
+    // The exact live case: mx_Course_Interested = "66", arrived on a DA link.
+    h.existing = { phone: "918368872108", attributes: { handle_source: "ppc-wa-da-noida" } };
+    await applyLsqLead({ ...base, course: "66" });
+    expect(written()["Product Name"]).toBe("Adv. Cert. in Data Analytics & AI");
+  });
+});

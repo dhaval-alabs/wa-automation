@@ -30,7 +30,7 @@ import { stopMarketingEnrollments, enroll, stopEnrollment } from "./sequences";
 import { getLeadWelcome, shouldWelcome, toWaNumber } from "./leadwelcome";
 import { sendTemplateSingle } from "./whatsapp";
 import { getDefaultChannel } from "./channels";
-import { programmeFor } from "./leadtokens";
+import { programmeFor, courseFromLabel } from "./leadtokens";
 import type { LsqEvent } from "./lsqwebhook";
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -122,11 +122,23 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
   // enquiry". Junk is simply left absent, which fails the gate exactly as it
   // does today: no worse than now, and honest.
   const existingAttrs = (existing?.attributes ?? {}) as Record<string, string>;
-  const programme = ev.course ? programmeFor(ev.course) : null;
+  // LeadSquared's own field first; failing that, the tracked link the lead
+  // originally arrived through. Measured 14 Oct, mx_Course_Interested is
+  // unusable on every one of the 1,000 most recent Not Reachable leads — but
+  // a lead who came in on ppc-wa-ds-delhi told us their course at the click,
+  // and handle_source has been on their contact ever since.
+  // The fallback fires when LeadSquared's value is ABSENT **or UNUSABLE** —
+  // not just absent. 254 of the 1,000 most recent leads hold the literal
+  // "66", which is present, truthy, and worth nothing; a null-check alone
+  // would hand them back to the gate that was already skipping them. That is
+  // the single commonest case this whole mechanism exists for.
+  const labelCourse = courseFromLabel(existingAttrs.handle_source);
+  const rawCourse = (ev.course && programmeFor(ev.course)) ? ev.course : labelCourse;
+  const programme = rawCourse ? programmeFor(rawCourse) : null;
   if (programme && !String(existingAttrs["Product Name"] ?? "").trim()) {
     // The CRM's own spelling, not our display name — the audience lists are
     // built from crmNames, and leadtokens resolves it to prose at send time.
-    attrs["Product Name"] = ev.course!.trim();
+    attrs["Product Name"] = rawCourse!.trim();
   }
   if (ev.city && !String(existingAttrs.city ?? "").trim()) attrs.city = ev.city.trim();
 

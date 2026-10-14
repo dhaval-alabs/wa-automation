@@ -32,6 +32,7 @@ import { recordFormSubmitted } from "@/lib/formresponses";
 import { resolveFlowIdForAd } from "@/lib/adflow";
 import { revertDroppedNudge } from "@/lib/rnrdelivery";
 import { utmAttributes, deriveOrigin } from "@/lib/attribution";
+import { courseFromLabel } from "@/lib/leadtokens";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
@@ -311,6 +312,16 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
       adSource = src.label;
       void recordTouch(src.id);
       refAttrs.handle_source = src.label;
+      // The label already names the course — ppc-wa-da-delhi is Data
+      // Analytics — and LeadSquared does not hold one for these leads (0 of
+      // the 1,000 most recent on Not Reachable). Reading it here is what
+      // lets the day 7, 12 and 18 drip steps address them at all.
+      //
+      // Only set when the label states a subject; a place or an action
+      // returns null rather than a guess. The contact's own value always
+      // wins — this fills a blank, it never corrects somebody.
+      const fromLabel = courseFromLabel(src.label);
+      if (fromLabel) refAttrs["Product Name"] = fromLabel;
     }
     // Stamped on the contact as well as pushed to LSQ, so a lead that failed to
     // grade can be told apart from one that never carried a GCLID at all.
@@ -350,7 +361,16 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // contact was missing, so every report built on it read empty — 4 contacts
   // carried handle_source out of thousands.
   if (Object.keys(refAttrs).length) {
-    void setContactAttributes(from, refAttrs).catch(() => undefined);
+    // FILL-IF-EMPTY for the course, specifically. setContactAttributes
+    // merges and overwrites, so without this a lead who told us their course
+    // in a conversation would have it replaced by whatever their original
+    // link implied — a worse answer from a weaker source. The rest of
+    // refAttrs is attribution about THIS message and is meant to win.
+    if (refAttrs["Product Name"]) {
+      const held = (await getContactByPhoneLoose(from).catch(() => null))?.attributes as Record<string, string> | undefined;
+      if (String(held?.["Product Name"] ?? "").trim()) delete refAttrs["Product Name"];
+    }
+    if (Object.keys(refAttrs).length) void setContactAttributes(from, refAttrs).catch(() => undefined);
   }
 
   // ── Attribution the MESSAGE did not carry ─────────────────────────────────
