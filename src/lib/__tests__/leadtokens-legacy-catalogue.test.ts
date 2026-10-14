@@ -48,27 +48,33 @@ describe("the salary claim stays where it is published", () => {
     }
   });
 
-  it("does NOT reach a module of a bundle", () => {
-    // Analytics Edge alone is listed at ₹25,000 for 220 hours. A module is
-    // not the guaranteed programme, and day 12 promises a 50% refund.
+  it("reaches every technical track, under whatever name the CRM uses", () => {
+    // Tanvi, 14 Oct: Data Science keeps ₹6,00,000 — the rename to "with
+    // GenAI" changed the name and not the figure. Every other technical
+    // programme in the table was already on ₹6 lakh. So the variants are
+    // not a separate question: a lead who wrote "Data Science using R" is
+    // on the same programme as one who wrote "Data Science 360 Course".
     for (const c of ["Analytics Edge", "Data Science With Python", "Data Science using R",
                      "Machine Learning Course", "Deep Learning With Python",
-                     "Python Machine Learning Course", "Data Visualization & Analytics"]) {
-      expect(ctc.has(c.toLowerCase()), c).toBe(false);
+                     "Python Machine Learning Course", "Data Visualization & Analytics",
+                     "Certified Big Data Engineer", "Artificial Intelligence Engineering"]) {
+      expect(ctc.has(c.toLowerCase()), c).toBe(true);
     }
   });
 
   it("does NOT reach Business Analytics under any spelling", () => {
-    // Tanvi, 14 Oct: no minimum CTC, no job guarantee.
+    // Tanvi, 14 Oct: "We don't offer any minimum CTC for Business Analytics
+    // — the program doesn't include any job guarantee." The spellings are
+    // the point: a figure must not leak in through a legacy name.
     for (const c of ["Business Analytics 360", "Business Analytics Course", "Certified Business Analytics"]) {
       expect(ctc.has(c.toLowerCase()), c).toBe(false);
     }
   });
 
-  it("does NOT reach a track with nothing published", () => {
-    for (const c of ["Cyber Security", "Certified Big Data Engineer", "Artificial Intelligence Engineering"]) {
-      expect(ctc.has(c.toLowerCase()), c).toBe(false);
-    }
+  it("does NOT reach Cyber Security, which has no figure anywhere", () => {
+    // The one track nothing establishes a role pair or a CTC for. 49 leads
+    // keep days 3 and 28 and are sent no claim we cannot stand behind.
+    expect(ctc.has("cyber security")).toBe(false);
   });
 });
 
@@ -84,6 +90,13 @@ describe("the roles message, which only describes", () => {
 
   it("skips Cyber Security, where no pair is published", () => {
     expect(roles.has("cyber security")).toBe(false);
+  });
+
+  it("gives the Executive intake its own pair, not the fresher one", () => {
+    // Tanvi, 14 Oct: Data Scientist and Data Architect.
+    const exec = programmeFor("Executive Data Science & AI");
+    expect(exec?.roles).toEqual({ role1: "Data Scientist", role2: "Data Architect" });
+    expect(exec?.minCtc).toBe("₹10 lakh");
   });
 
   it("every programme offering roles actually has two", () => {

@@ -171,23 +171,27 @@ export const PROGRAMMES: Programme[] = [
   // actually arrived on (mx_Page_Url, counted per name), plus AnalytixLabs'
   // own published course pages.
   //
-  // ── Why most of these carry no minCtc ────────────────────────────────────
+  // ── Which of these carry the ₹6 lakh and the refund ──────────────────────
   //
-  // Day 12 states a minimum CTC AND a 50% fee refund. AnalytixLabs publishes
-  // that guarantee for ONE track — its placements page names "Advanced
-  // Certification in Data Science | Full Stack Applied AI" at ₹6,00,000 — and
-  // says plainly that other courses do not carry it.
+  // Day 12 states a minimum CTC and a 50% fee refund, so this is the line
+  // that matters. Tanvi settled it on 14 Oct, and her three answers give the
+  // rule for the whole catalogue rather than only the courses she was asked
+  // about by name:
   //
-  // Several names below are MODULES of a bundle rather than the bundle: the
-  // Data Science 360 programme is Analytics Edge plus Data Science with
-  // Python plus Machine Learning, and Analytics Edge alone is listed at
-  // ₹25,000 for 220 hours. A module is not the guaranteed track. So they take
-  // the roles and the centre invitation, which are true of them, and not the
-  // salary claim, which is not established for them.
+  //   · Business Analytics carries NO minimum CTC and no job guarantee.
+  //   · Data Science keeps ₹6,00,000 — the renaming to "with GenAI" changed
+  //     the name and not the figure.
+  //   · The Executive intake is ₹10 lakh, with its own role pair.
   //
-  // Mapped generously for days 7 and 18, conservatively for day 12. That
-  // split is deliberate: naming the roles a course leads to is a description,
-  // naming a guaranteed salary is a promise.
+  // Every other technical track in this table was already on ₹6 lakh before
+  // she was asked. So the rule is: ₹6 lakh for the technical programmes,
+  // ₹10 lakh for the Executive one, nothing for Business Analytics, and
+  // nothing for AI for Managers. The names below follow it.
+  //
+  // Cyber Security is the one exception, and not from caution: nothing in
+  // the catalogue, the placements page or the programme table establishes a
+  // role pair OR a figure for it, so there is no sentence to send. Those 49
+  // leads keep days 3 and 28.
 
   {
     // 302 leads. 265 of them arrived on /data-science-specialization-course —
@@ -221,6 +225,7 @@ export const PROGRAMMES: Programme[] = [
     ],
     display: "Data Science",
     roles: { role1: "Data Scientist", role2: "Machine Learning Engineer" },
+    minCtc: "₹6 lakh",
     classroom: true,
     legacy: true,
   },
@@ -231,6 +236,7 @@ export const PROGRAMMES: Programme[] = [
     crmNames: ["Data Visualization & Analytics", "Data Visualisation & Analytics"],
     display: "Data Visualisation & Analytics",
     roles: { role1: "Data Analyst", role2: "Business Intelligence Analyst" },
+    minCtc: "₹6 lakh",
     classroom: true,
     legacy: true,
   },
@@ -250,6 +256,7 @@ export const PROGRAMMES: Programme[] = [
     crmNames: ["Artificial Intelligence Engineering", "Artificial Intelligence Certification Course"],
     display: "AI Engineering",
     roles: { role1: "AI Engineer", role2: "Machine Learning Engineer" },
+    minCtc: "₹6 lakh",
     legacy: true,
   },
   {
@@ -258,6 +265,7 @@ export const PROGRAMMES: Programme[] = [
     crmNames: ["Certified Big Data Engineer", "Certified Data Engineering"],
     display: "Data Engineering",
     roles: { role1: "Data Engineer", role2: "Big Data Engineer" },
+    minCtc: "₹6 lakh",
     classroom: true,
     legacy: true,
   },
