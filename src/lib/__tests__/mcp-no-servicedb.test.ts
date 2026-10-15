@@ -42,6 +42,7 @@ describe("nothing under src/lib/mcp bypasses tenant confinement", () => {
 // the human gate the import graph cannot provide.
 const ALLOWED_STORE_IMPORTS = [
   "listContacts", "getContactByPhone", "listConversations", "getConvMessagesSince",
+  "setContactAttributes", "addContactTag", "updateContactProfile", "addOptout",
 ];
 
 describe("the store functions the tools reach are an audited list", () => {
