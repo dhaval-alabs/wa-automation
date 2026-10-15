@@ -79,3 +79,28 @@ describe("the store functions the tools reach are an audited list", () => {
     }
   });
 });
+
+// The gate, as a static property.
+//
+// mcp-proposals.test.ts asserts the senders are not CALLED, which is true of
+// the code as written. This asserts they are not even reachable, which stays
+// true through a refactor that the behavioural test would survive — somebody
+// adding "and then actually send it" is the one change that removes the
+// human from the loop, and it would look reasonable in review.
+describe("the gated tools cannot send, by construction", () => {
+  const SENDERS = ["sendTemplateSingle", "sendText", "sendButtons", "sendList", "enroll", "runBroadcast", "queueBroadcast"];
+
+  it("gated.ts imports no sender", () => {
+    const src = fs.readFileSync(path.join(MCP, "tools/gated.ts"), "utf8");
+    const imports = [...src.matchAll(/import\s*\{([^}]+)\}\s*from/g)].flatMap(m => m[1].split(","))
+      .map(n => n.replace(/\btype\b/, "").trim());
+    const found = imports.filter(n => SENDERS.includes(n));
+    expect(found, `gated.ts can reach ${found.join(", ")} — the human gate is gone`).toEqual([]);
+  });
+
+  it("proposals.ts imports no sender either", () => {
+    const src = fs.readFileSync(path.join(MCP, "proposals.ts"), "utf8");
+    const found = SENDERS.filter(s => new RegExp(`\\b${s}\\b`).test(src));
+    expect(found, `proposals.ts can reach ${found.join(", ")}`).toEqual([]);
+  });
+});

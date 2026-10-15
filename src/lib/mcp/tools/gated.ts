@@ -1,0 +1,108 @@
+// The two tools that prepare rather than do.
+//
+// Everything else an agent can reach is either reversible or touches one
+// person. These two reach thousands and cannot be undone, so they stop at a
+// proposal — see ../proposals.ts for why that line and not read-vs-write.
+//
+// The invariant worth stating, because a future refactor is exactly how it
+// would be lost: NOTHING IN THIS FILE SENDS. It must never import
+// sendTemplateSingle or enroll. mcp-proposals.test.ts asserts the senders
+// are never called, which is the only form of that promise a test can hold.
+import type { McpTool } from "../registry";
+import { propose } from "../proposals";
+import { fetchTemplates } from "../../whatsapp";
+import { credsFor, listChannels } from "../../channels";
+import { listSequences } from "../../sequences";
+import { listContacts } from "../../store";
+
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/** Who proposed it. The key prefix — a uuid is unmappable for whoever reviews. */
+let proposer = "an API key";
+export const setProposer = (who: string) => { proposer = who || "an API key"; };
+
+export const GATED_TOOLS: McpTool[] = [
+  {
+    name: "broadcasts_create",
+    scope: "broadcast",
+    description:
+      "PREPARE a template broadcast. This does NOT send: it checks the template and works out how many " +
+      "contacts match, then returns a link for a person to review and send. Nobody is messaged by this call.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        template: { type: "string", description: "An approved template name" },
+        channel_id: { type: "string", description: "Which WhatsApp number to send from" },
+        tag: { type: "string", description: "Only contacts with this tag" },
+        source: { type: "string", description: "Only contacts from this lead source" },
+      },
+      required: ["template"],
+    },
+    async run(args) {
+      const template = str(args.template);
+      if (!template) throw new Error("template is required");
+
+      // Validate before asking a human. A confirmation screen for a send
+      // that cannot work wastes their attention and teaches them to click
+      // through the next one without reading it.
+      const channelId = str(args.channel_id);
+      const channel = channelId
+        ? (await listChannels()).find(c => c.id === channelId)
+        : null;
+      if (channelId && !channel) return { sent: false, error: "That number is not connected." };
+
+      const creds = await credsFor(channelId).catch(() => undefined);
+      const live = await fetchTemplates(creds).catch(() => []);
+      const found = live.find(t => t.name === template);
+      if (!found) {
+        return { sent: false, error: `No template called "${template}" on ${channel?.name ?? "that number"}. Templates are approved per WhatsApp business account.` };
+      }
+      if (found.status !== "APPROVED") {
+        return { sent: false, error: `"${template}" is ${found.status} on ${channel?.name ?? "that number"}, not APPROVED, so it cannot be sent.` };
+      }
+
+      const { total } = await listContacts({ tag: str(args.tag), source: str(args.source), limit: 1 });
+      if (!total) return { sent: false, error: "No contacts match that audience, so there is nothing to send." };
+
+      return propose("broadcasts_create", args, {
+        template, audience: total,
+        channel: channel?.name ?? "the default number",
+        ...(str(args.tag) ? { tag: str(args.tag) } : {}),
+        ...(str(args.source) ? { source: str(args.source) } : {}),
+      }, proposer);
+    },
+  },
+  {
+    name: "sequences_enroll_segment",
+    scope: "sequences",
+    description:
+      "PREPARE enrolling a group of contacts into a drip journey. This does NOT enrol anyone: it returns a " +
+      "link for a person to review and confirm. Use sequences_enroll_one for a single lead, which is direct.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sequence_id: { type: "string" },
+        tag: { type: "string", description: "Only contacts with this tag" },
+        source: { type: "string", description: "Only contacts from this lead source" },
+      },
+      required: ["sequence_id"],
+    },
+    async run(args) {
+      const sequenceId = str(args.sequence_id);
+      if (!sequenceId) throw new Error("sequence_id is required");
+
+      const seq = (await listSequences()).find(s => s.id === sequenceId);
+      if (!seq) return { sent: false, error: "No such journey." };
+      if (!seq.active) return { sent: false, error: `"${seq.name}" is inactive — enrolled leads would never be sent anything.` };
+
+      const { total } = await listContacts({ tag: str(args.tag), source: str(args.source), limit: 1 });
+      if (!total) return { sent: false, error: "No contacts match that audience, so there is nobody to enrol." };
+
+      return propose("sequences_enroll_segment", args, {
+        sequence: seq.name, audience: total,
+        ...(str(args.tag) ? { tag: str(args.tag) } : {}),
+        ...(str(args.source) ? { source: str(args.source) } : {}),
+      }, proposer);
+    },
+  },
+];
