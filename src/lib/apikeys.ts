@@ -45,7 +45,7 @@ export type ApiScope =
   // Added for the MCP's write half. A key minted before these existed does
   // not hold them, so the tools they cover stay invisible to it — which is
   // why the MCP filters on scopes rather than on a role.
-  | "sequences" | "templates" | "analytics" | "settings";
+  | "sequences" | "templates" | "flows" | "analytics" | "settings";
 
 export interface ScopeDef {
   key: ApiScope;
@@ -64,6 +64,7 @@ export const API_SCOPES: ScopeDef[] = [
   { key: "otp", label: "OTP", detail: "Send and verify one-time codes over WhatsApp." },
   { key: "sequences", label: "Journeys", detail: "Read and change drip journeys, and start or stop one lead's place in them." },
   { key: "templates", label: "Templates", detail: "Read, create and remove WhatsApp message templates." },
+  { key: "flows", label: "Chatbot flows", detail: "Read the chatbot flows and the keywords that start them." },
   { key: "analytics", label: "Analytics", detail: "Read message, conversation and lead-source figures. No personal data." },
   { key: "settings", label: "Settings", detail: "Read and change account settings. Credentials are never readable — only replaceable." },
 ];

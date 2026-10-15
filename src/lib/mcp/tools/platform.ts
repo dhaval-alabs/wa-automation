@@ -1,0 +1,290 @@
+// Templates, journeys, flows, analytics and settings.
+//
+// The split is the same one the whole design turns on: reversible or
+// single-person actions are direct, and anything that reaches a crowd goes
+// through a proposal. So deleting a template is direct — it can be
+// resubmitted — and enrolling ONE lead is direct, while enrolling a segment
+// is not and lives in gated.ts.
+//
+// Settings are readable but not writable here, and credentials are not even
+// readable. See SETTINGS_TOOLS below for why.
+import type { McpTool } from "../registry";
+import { fetchTemplates, createTemplate, deleteTemplate } from "../../whatsapp";
+import { credsFor, listChannels } from "../../channels";
+import { listSequences, getSequenceSteps, enroll, stopEnrollment, updateSequence } from "../../sequences";
+import { listFlows } from "../../flowengine";
+import { getLeadSources } from "../../leadsources";
+import { runHealthChecks } from "../../health";
+import type { RangeKey } from "../../analytics-range";
+
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+
+const RANGES: RangeKey[] = ["7d", "14d", "30d", "90d", "all"];
+
+export const TEMPLATE_TOOLS: McpTool[] = [
+  {
+    name: "templates_list",
+    scope: "templates",
+    description: "List WhatsApp message templates on a number, with their approval status. Templates are approved per WhatsApp business account, so the same name can be APPROVED on one number and absent on another.",
+    inputSchema: {
+      type: "object",
+      properties: { channel_id: { type: "string", description: "Which number. Omitted means the default." } },
+    },
+    async run(args) {
+      const channelId = str(args.channel_id);
+      const creds = await credsFor(channelId).catch(() => undefined);
+      const live = await fetchTemplates(creds);
+      const channel = channelId ? (await listChannels()).find(c => c.id === channelId) : null;
+      return {
+        number: channel?.name ?? "the default number",
+        templates: live.map(t => ({ name: t.name, status: t.status, language: t.language, category: t.category })),
+      };
+    },
+  },
+  {
+    name: "templates_create",
+    scope: "templates",
+    description: "Submit a new template to Meta for approval. It cannot be used until Meta approves it, which usually takes minutes to hours.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Lowercase, underscores only" },
+        body: { type: "string", description: "The message. Use {{1}}, {{2}} for variables." },
+        category: { type: "string", enum: ["MARKETING", "UTILITY", "AUTHENTICATION"] },
+        language: { type: "string", description: "Default en_US" },
+        example_values: { type: "array", items: { type: "string" }, description: "One sample per variable. Meta rejects a template whose variables have no examples." },
+        channel_id: { type: "string" },
+      },
+      required: ["name", "body", "category"],
+    },
+    async run(args) {
+      const name = str(args.name);
+      const body = str(args.body);
+      const category = str(args.category);
+      if (!name) throw new Error("name is required");
+      if (!body) throw new Error("body is required");
+      if (!category) throw new Error("category is required");
+      const creds = await credsFor(str(args.channel_id)).catch(() => undefined);
+      const res = await createTemplate({
+        name, bodyText: body,
+        category: category as "MARKETING" | "UTILITY" | "AUTHENTICATION",
+        language: str(args.language) ?? "en_US",
+        exampleValues: Array.isArray(args.example_values) ? (args.example_values as unknown[]).map(String) : [],
+      }, creds);
+      if (res.error) return { created: false, error: res.error };
+      return { created: true, name, status: res.status ?? "PENDING", detail: "Submitted. It cannot be sent until Meta approves it." };
+    },
+  },
+  {
+    name: "templates_delete",
+    scope: "templates",
+    description: "Remove a template from a number. Reversible in the sense that it can be submitted again, but any journey step using it will start failing immediately.",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string" }, channel_id: { type: "string" }, idempotency_key: { type: "string" } },
+      required: ["name"],
+    },
+    async run(args) {
+      const name = str(args.name);
+      if (!name) throw new Error("name is required");
+      const creds = await credsFor(str(args.channel_id)).catch(() => undefined);
+      const res = await deleteTemplate(name, creds);
+      return res.success
+        ? { deleted: true, name, detail: "Removed. Any journey step using it will now be skipped." }
+        : { deleted: false, error: res.error ?? "Meta refused the deletion." };
+    },
+  },
+];
+
+export const SEQUENCE_TOOLS: McpTool[] = [
+  {
+    name: "sequences_list",
+    scope: "sequences",
+    description: "List drip journeys in this account, with whether each is active.",
+    inputSchema: { type: "object", properties: {} },
+    async run() {
+      const seqs = await listSequences();
+      return {
+        sequences: seqs.map(s => ({
+          id: s.id, name: s.name, active: s.active, platform: s.platform,
+          team: s.team, stage: s.aidaStage, channel_id: s.channelId,
+        })),
+      };
+    },
+  },
+  {
+    name: "sequences_get",
+    scope: "sequences",
+    description: "One journey's steps: what is sent, how long after enrolling, and which leads each step is restricted to.",
+    inputSchema: {
+      type: "object",
+      properties: { sequence_id: { type: "string" } },
+      required: ["sequence_id"],
+    },
+    async run(args) {
+      const id = str(args.sequence_id);
+      if (!id) throw new Error("sequence_id is required");
+      const seq = (await listSequences()).find(s => s.id === id);
+      if (!seq) return { found: false };
+      const steps = await getSequenceSteps(id);
+      let day = 0;
+      return {
+        found: true,
+        sequence: { id: seq.id, name: seq.name, active: seq.active },
+        steps: steps.map(s => {
+          day += (s.delayMinutes ?? 0) / 1440;
+          return {
+            day: Math.round(day * 10) / 10,
+            action: s.action,
+            // Stated rather than omitted: a step with an audience reaches
+            // fewer people than the enrolment count, and somebody comparing
+            // the two needs to know why.
+            restricted_to: s.audience ?? null,
+          };
+        }),
+      };
+    },
+  },
+  {
+    name: "sequences_enroll_one",
+    scope: "sequences",
+    description: "Put ONE lead into a journey. For a group, use sequences_enroll_segment, which prepares a proposal for a person to confirm.",
+    inputSchema: {
+      type: "object",
+      properties: { sequence_id: { type: "string" }, phone: { type: "string" }, idempotency_key: { type: "string" } },
+      required: ["sequence_id", "phone"],
+    },
+    async run(args) {
+      const id = str(args.sequence_id);
+      const phone = str(args.phone);
+      if (!id) throw new Error("sequence_id is required");
+      if (!phone) throw new Error("phone is required");
+      const seq = (await listSequences()).find(s => s.id === id);
+      if (!seq) return { enrolled: false, error: "No such journey." };
+      if (!seq.active) return { enrolled: false, error: `"${seq.name}" is inactive — an enrolled lead would never be sent anything.` };
+      await enroll(id, { phone });
+      return { enrolled: true, sequence: seq.name, phone };
+    },
+  },
+  {
+    name: "sequences_stop_one",
+    scope: "sequences",
+    description: "Take ONE lead out of a journey. They stop receiving its messages immediately.",
+    inputSchema: {
+      type: "object",
+      properties: { sequence_id: { type: "string" }, phone: { type: "string" }, idempotency_key: { type: "string" } },
+      required: ["sequence_id", "phone"],
+    },
+    async run(args) {
+      const id = str(args.sequence_id);
+      const phone = str(args.phone);
+      if (!id) throw new Error("sequence_id is required");
+      if (!phone) throw new Error("phone is required");
+      await stopEnrollment(id, phone);
+      return { stopped: true, phone };
+    },
+  },
+  {
+    name: "sequences_set_active",
+    scope: "sequences",
+    description: "Turn a journey on or off. Switching it off stops every enrolled lead receiving further steps; it does not un-send anything already sent.",
+    inputSchema: {
+      type: "object",
+      properties: { sequence_id: { type: "string" }, active: { type: "boolean" }, idempotency_key: { type: "string" } },
+      required: ["sequence_id", "active"],
+    },
+    async run(args) {
+      const id = str(args.sequence_id);
+      const active = bool(args.active);
+      if (!id) throw new Error("sequence_id is required");
+      if (active === null) throw new Error("active must be true or false");
+      const seq = (await listSequences()).find(s => s.id === id);
+      if (!seq) return { changed: false, error: "No such journey." };
+      await updateSequence(id, { active });
+      return { changed: true, sequence: seq.name, active };
+    },
+  },
+];
+
+export const FLOW_TOOLS: McpTool[] = [
+  {
+    name: "flows_list",
+    scope: "flows",
+    description: "List chatbot flows, with the keywords that start each one.",
+    inputSchema: { type: "object", properties: {} },
+    async run() {
+      const flows = await listFlows();
+      return {
+        flows: flows.map(f => ({
+          id: f.id, name: f.name, active: f.active,
+          keywords: f.triggerKeywords, platform: f.platform,
+          steps: Object.keys(f.graph?.nodes ?? {}).length,
+        })),
+      };
+    },
+  },
+];
+
+export const ANALYTICS_TOOLS: McpTool[] = [
+  {
+    name: "analytics_lead_sources",
+    scope: "analytics",
+    description: "Where leads came from — channel, UTM source and medium, campaign — and how many of them went on to a WhatsApp conversation.",
+    inputSchema: {
+      type: "object",
+      properties: { range: { type: "string", enum: ["7d", "14d", "30d", "90d", "all"], description: "Default 30d" } },
+    },
+    async run(args) {
+      const asked = str(args.range) as RangeKey | null;
+      const range: RangeKey = asked && RANGES.includes(asked) ? asked : "30d";
+      const data = await getLeadSources(range);
+      return { ...data, range };
+    },
+  },
+];
+
+// Settings are READABLE and not writable from here, and credentials are not
+// even readable.
+//
+// A token in an agent's context is a burnt token: contexts get logged,
+// pasted into issues and shared in screenshots. So there is no tool that
+// returns one, and health_check reports whether a thing WORKS rather than
+// what it is set to — which is the question anybody actually has.
+//
+// Writing settings is deliberately absent rather than forgotten. The keys
+// that matter are credential-adjacent (tokens, webhook secrets, the LSQ
+// keys), and a tool that can set them is a tool that can point this account
+// at somebody else's CRM. That needs its own design, not an afternoon.
+export const SETTINGS_TOOLS: McpTool[] = [
+  {
+    name: "settings_health",
+    scope: "settings",
+    description: "Run the platform's own health checks for this account: numbers, webhooks, cron, CRM sync, drip journeys. Reports what works, never what a credential is set to.",
+    inputSchema: { type: "object", properties: {} },
+    async run() {
+      const checks = await runHealthChecks();
+      return {
+        checks: checks.map(c => ({ area: c.label, ok: c.ok, warning: c.warn ?? false, detail: c.detail })),
+        failing: checks.filter(c => !c.ok).length,
+      };
+    },
+  },
+  {
+    name: "channels_list",
+    scope: "settings",
+    description: "The WhatsApp numbers connected to this account. Tokens are never returned.",
+    inputSchema: { type: "object", properties: {} },
+    async run() {
+      const channels = await listChannels();
+      return {
+        channels: channels.map(c => ({
+          id: c.id, name: c.name, active: c.active, is_default: c.isDefault,
+          mode: c.mode ?? "full",
+          // Deliberately not c.token. An agent's context is not a vault.
+          token: c.token ? "(set)" : null,
+        })),
+      };
+    },
+  },
+];
