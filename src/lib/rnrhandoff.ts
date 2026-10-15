@@ -24,7 +24,7 @@ import {
   addOptout, getContactByPhoneLoose, getConversationByPhone,
   appendConvMessage, touchOutbound, recordSequenceSend,
 } from "./store";
-import { ensureLead, createLeadTask, setLeadField } from "./leadsquared";
+import { ensureLead, createLeadTask } from "./leadsquared";
 import { recordDripEvent, replyLine } from "./driplog";
 import { leadTokens, firstName } from "./leadtokens";
 import { replyForTap } from "./rnrreplies";
@@ -223,14 +223,35 @@ export async function handleLeadResponse(
     }
   }
 
+  // ── One writer for the CRM field ────────────────────────────────────────
+  //
+  // recordDripEvent appends to our own copy and then overwrites
+  // mx_RNR_DRIP_LOGS with the WHOLE rendered conversation — deliberately,
+  // because LeadSquared's reads lag its writes and a read-modify-write would
+  // lose lines. It therefore already writes the field, and the separate
+  // setLeadField that used to follow wrote the SAME field again with a single
+  // activity line, replacing the thread with the last line of it.
+  //
+  // It stayed invisible while typed replies were being dropped altogether:
+  // the only messages reaching either writer were button taps, where the log
+  // is one line anyway and the two look alike. Fixing the gate above is what
+  // would have exposed it, on the first lead who sent two messages.
+  //
+  // Awaited rather than fired and forgotten, for the ordering the task
+  // depends on: the LeadSquared workflow that nudges a counsellor keys off
+  // this field, so a task raised before the field is written arrives without
+  // the context that explains it.
   const fromDrip = await partOfTheCampaign(phone, plan, stopped, opts.now ?? new Date());
-  if (fromDrip) void recordDripEvent(phone, replyLine(opts.now ?? new Date(), text));
+  let fieldWritten = false;
+  if (fromDrip) {
+    fieldWritten = await recordDripEvent(phone, replyLine(opts.now ?? new Date(), text))
+      .catch(() => false);
+  }
   const activityQueued = true;
 
   // The dedicated response field. Written BEFORE the task, because the
   // workflow that nudges a counsellor keys off this field — a task raised
   // first would arrive without the context that explains it.
-  let fieldWritten = false;
   const field = RNR_RESPONSE_FIELD();
 
   // ── Only for somebody who was actually being nurtured ────────────────────
@@ -256,11 +277,8 @@ export async function handleLeadResponse(
     try {
       const leadId = await ensureLead(phone);
       if (leadId) {
-        if (field) {
-          // The lead's own words where a tap has none, so the field is
-          // useful for a typed reply as well as a button.
-          fieldWritten = await setLeadField(leadId, field, plan.activity.slice(0, RNR_RESPONSE_MAX));
-        }
+        // The field is NOT written here — recordDripEvent above owns it, and
+        // writing it twice replaced the conversation with one line of itself.
         if (plan.task) {
           taskCreated = await createLeadTask(leadId, {
             name: plan.task.name,

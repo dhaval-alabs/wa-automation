@@ -68,10 +68,14 @@ describe("a typed reply to a counsellor's RNR nudge", () => {
     expect(h.dripEvents[0].line).toContain("Sorry still not required");
   });
 
-  it("reaches LeadSquared, which is where the counsellor looks", async () => {
+  it("goes through the writer that pushes it to LeadSquared", async () => {
+    // recordDripEvent owns mx_RNR_DRIP_LOGS — it appends to our copy and
+    // overwrites the CRM field with the whole thread. It is mocked here, so
+    // reaching it IS the assertion; rnrhandoff-one-writer.test.ts runs the
+    // real one and checks what the field actually ends up holding.
     await handleLeadResponse("917367870307", "Sorry still not required but in future it would be", { now: REPLIED_AT });
-    expect(h.fieldWrites.length, "mx_RNR_DRIP_LOGS was never written").toBe(1);
-    expect(h.fieldWrites[0].field).toBe("mx_RNR_DRIP_LOGS");
+    expect(h.dripEvents.length, "the CRM writer was never reached").toBe(1);
+    expect(h.fieldWrites.length, "the field must have exactly one writer").toBe(0);
   });
 
   it("works for a nudge B as well as a nudge A", async () => {

@@ -58,7 +58,20 @@ let lastFieldValue = "";
 let dripLines: string[] = [];
 vi.mock("@/lib/driplog", async (orig) => ({
   ...(await orig<typeof import("@/lib/driplog")>()),
-  recordDripEvent: async (_phone: string, line: string) => { dripLines.push(line); calls.push("driplog"); return true; },
+  // Faithful to the real one: it appends to our copy AND overwrites the CRM
+  // field with the rendered log, writing nothing when no field is configured
+  // and reporting whether the write landed. handleLeadResponse no longer
+  // writes that field itself — one writer, or the thread gets replaced by
+  // the last line of itself (see rnrhandoff-one-writer.test.ts).
+  recordDripEvent: async (_phone: string, line: string) => {
+    dripLines.push(line);
+    calls.push("driplog");
+    const field = (process.env.LSQ_RNR_RESPONSE_FIELD ?? "").trim();
+    if (!field) return false;
+    lastFieldValue = line;
+    calls.push(`field:${field}=${line.slice(0, 40)}`);
+    return fieldOk;
+  },
 }));
 vi.mock("@/lib/leadsquared", () => ({
   ensureLead: async () => { calls.push("ensureLead"); return leadId; },
@@ -245,9 +258,26 @@ describe("the drip-response field", () => {
   });
 
   it("is written for a TYPED reply too, not only a tap", async () => {
+    // Narrowed 15 Oct, and this is the bug the sales team reported. It used
+    // to be written for ANY typed message, which is how ordinary chat from
+    // people who had never been in the campaign filled the field. It must
+    // still be written for a typed reply from somebody who WAS — that is the
+    // common case, because students type rather than tap.
     process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    contact = { name: "Sanjay", attributes: { rnr_nudge_a_at: new Date().toISOString() } };
     await handleLeadResponse("91900", "what are the fees?");
     expect(calls.find(c => c.startsWith("field:"))).toMatch(/fees/);
+  });
+
+  it("is NOT written for a typed message from somebody never in the campaign", async () => {
+    // The other half of the same decision: ordinary conversation belongs on
+    // the WhatsApp timeline. Seen on the live field on 14 Oct — "Hi! I'd like
+    // to learn more about the courses" from leads with no campaign history.
+    process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_Response";
+    stopped = 0;                      // no enrolment — the default here is 2
+    contact = { name: "Stranger", attributes: {} };
+    await handleLeadResponse("91900", "what are the fees?");
+    expect(calls.some(c => c.startsWith("field:"))).toBe(false);
   });
 
   it("is written BEFORE the task — the workflow keys off the field", async () => {
@@ -357,9 +387,16 @@ describe("the CRM field has a length limit", () => {
   });
 
   it("a normal tap is nowhere near the limit, and is not truncated", async () => {
+    // The VALUE changed on 15 Oct and the limit did not. The field used to
+    // receive plan.activity — one rendered sentence — from a second writer
+    // that overwrote the log with it. It now receives the log itself, so a
+    // counsellor sees the thread rather than its last line. Asserted on
+    // shape, not on an exact string, because the line carries a timestamp.
     process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_DRIP_LOGS";
     await handleLeadResponse("91900", "Request a callback");
-    expect(lastFieldValue).toBe("Asked for a call now (Request a callback).");
+    expect(lastFieldValue).toContain("Request a callback");
+    expect(lastFieldValue.length).toBeLessThan(80);
+    expect(lastFieldValue).not.toContain("…");
   });
 });
 
