@@ -11,6 +11,7 @@ import { enforcementEnabled, withTenantIfEnabled } from "@/lib/tenantcontext";
 import { logActivity } from "@/lib/team";
 import { parseRpc, rpcResult, rpcError, MCP_PROTOCOL_VERSION } from "@/lib/mcp/protocol";
 import { ALL_TOOLS, visibleTools, findTool } from "@/lib/mcp/registry";
+import { withIdempotency } from "@/lib/mcp/idempotency";
 
 export const dynamic = "force-dynamic";
 
@@ -87,9 +88,19 @@ export async function POST(req: Request) {
       // Out of scope and non-existent are the same answer on purpose: a 403
       // tells a caller the tool is there and invites them to find a way in.
       if (!tool) return NextResponse.json(rpcError(id, -32601, `Unknown tool: ${name}`));
-      const args = ((params as { arguments?: unknown }).arguments ?? {}) as Record<string, unknown>;
+      const raw = ((params as { arguments?: unknown }).arguments ?? {}) as Record<string, unknown>;
+      // idempotency_key is protocol plumbing, not a tool argument. Stripped
+      // here so no tool has to know to ignore it — one of them eventually
+      // would not, and would store it as a contact attribute.
+      const { idempotency_key: idem, ...args } = raw;
+      const ctx = { keyPrefix: principal.prefix || principal.keyId || "an API key" };
       try {
-        const out = await tool.run(args);
+        const out = await withIdempotency(
+          principal.keyId ?? principal.tenantId,
+          typeof idem === "string" && idem.trim() ? idem.trim() : null,
+          name,
+          () => tool.run(args, ctx),
+        );
         // Audited by tool name only. Arguments can carry a contact's message.
         logActivity({ email: `key:${principal.prefix || principal.keyId || "env"}` }, "mcp.tool", name);
         return NextResponse.json(rpcResult(id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] }));

@@ -14,6 +14,15 @@ const h = vi.hoisted(() => ({
   convArgs: null as Record<string, unknown> | null,
   msgCount: 2,
   logged: [] as { actor: string; detail: string }[],
+  idem: null as { keyId: string; key: string | null; tool: string } | null,
+  ctx: null as { keyPrefix: string } | null,
+}));
+
+vi.mock("@/lib/mcp/idempotency", () => ({
+  withIdempotency: async (keyId: string, key: string | null, tool: string, work: () => Promise<unknown>) => {
+    h.idem = { keyId, key, tool };
+    return work();
+  },
 }));
 
 vi.mock("@/lib/apikeys", async (orig) => ({
@@ -37,6 +46,11 @@ vi.mock("../store", () => ({
   getConvMessagesSince: async () => Array.from({ length: h.msgCount }, (_, i) => ({ id: `m${i}`, role: "user" as const, body: `msg ${i}`, source: "inbound" as const, createdAt: `2026-10-15T10:${String(i).padStart(2, "0")}:00Z` })),
 }));
 
+const { ALL_TOOLS } = await import("../mcp/registry");
+// Observe the context the route hands a tool, without a second mock layer.
+const realRun = ALL_TOOLS.find(t => t.name === "contacts_list")!.run;
+ALL_TOOLS.find(t => t.name === "contacts_list")!.run = async (a, c) => { h.ctx = c ?? null; return realRun(a, c); };
+
 const { POST } = await import("../../app/api/mcp/route");
 const { CONTACT_TOOLS } = await import("../mcp/tools/contacts");
 const { CHAT_TOOLS } = await import("../mcp/tools/chats");
@@ -47,7 +61,7 @@ const call = (body: unknown) =>
 beforeEach(() => {
   h.principal = { tenantId: "t1", keyId: "k1", prefix: "mb_live_abcd", source: "tenant-key", scopes: ["contacts", "crm"] };
   h.enforcement = true; h.threw = false; h.msgCount = 2; h.logged = [];
-  h.listArgs = null; h.convArgs = null;
+  h.listArgs = null; h.convArgs = null; h.idem = null; h.ctx = null;
 });
 
 // C1 — a key minted while enforcement was off defaults to tenant_id = COMPANY.
@@ -174,5 +188,32 @@ describe("I1: a key authenticates on any scope it holds", () => {
     h.principal = { tenantId: "t1", keyId: "k1", prefix: "mb_live_abcd", source: "tenant-key", scopes: [] };
     const body = await (await call({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json();
     expect(body.result.tools).toEqual([]);
+  });
+});
+
+// Slice 2 — the route has to actually apply idempotency and name the
+// proposer, or both features exist only in their own unit tests.
+describe("slice 2: the route wires the write machinery", () => {
+  it("hands idempotency_key to the wrapper and keeps it out of the tool", async () => {
+    // The key is protocol plumbing. A tool receiving it would have to know
+    // to ignore it, and one of them eventually would not — storing it as a
+    // contact attribute, say.
+    await call({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "contacts_list", arguments: { idempotency_key: "abc", search: "asha" } },
+    });
+    expect(h.idem, "the route did not apply idempotency at all").toEqual({ keyId: "k1", key: "abc", tool: "contacts_list" });
+    expect(h.listArgs!.search).toBe("asha");
+    expect(Object.keys(h.listArgs!)).not.toContain("idempotency_key");
+  });
+
+  it("passes null when the caller did not ask for idempotency", async () => {
+    await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "contacts_list", arguments: {} } });
+    expect(h.idem!.key).toBe(null);
+  });
+
+  it("tells a tool which key is asking, so a proposal names it", async () => {
+    await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "contacts_list", arguments: {} } });
+    expect(h.ctx!.keyPrefix).toBe("mb_live_abcd");
   });
 });

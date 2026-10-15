@@ -8,7 +8,7 @@
 // would be lost: NOTHING IN THIS FILE SENDS. It must never import
 // sendTemplateSingle or enroll. mcp-proposals.test.ts asserts the senders
 // are never called, which is the only form of that promise a test can hold.
-import type { McpTool } from "../registry";
+import type { McpTool, ToolContext } from "../registry";
 import { propose } from "../proposals";
 import { fetchTemplates } from "../../whatsapp";
 import { credsFor, listChannels } from "../../channels";
@@ -18,8 +18,7 @@ import { listContacts } from "../../store";
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
 /** Who proposed it. The key prefix — a uuid is unmappable for whoever reviews. */
-let proposer = "an API key";
-export const setProposer = (who: string) => { proposer = who || "an API key"; };
+const proposerOf = (ctx?: ToolContext): string => ctx?.keyPrefix || "an API key";
 
 export const GATED_TOOLS: McpTool[] = [
   {
@@ -38,7 +37,7 @@ export const GATED_TOOLS: McpTool[] = [
       },
       required: ["template"],
     },
-    async run(args) {
+    async run(args, ctx) {
       const template = str(args.template);
       if (!template) throw new Error("template is required");
 
@@ -69,7 +68,7 @@ export const GATED_TOOLS: McpTool[] = [
         channel: channel?.name ?? "the default number",
         ...(str(args.tag) ? { tag: str(args.tag) } : {}),
         ...(str(args.source) ? { source: str(args.source) } : {}),
-      }, proposer);
+      }, proposerOf(ctx));
     },
   },
   {
@@ -87,7 +86,7 @@ export const GATED_TOOLS: McpTool[] = [
       },
       required: ["sequence_id"],
     },
-    async run(args) {
+    async run(args, ctx) {
       const sequenceId = str(args.sequence_id);
       if (!sequenceId) throw new Error("sequence_id is required");
 
@@ -102,7 +101,7 @@ export const GATED_TOOLS: McpTool[] = [
         sequence: seq.name, audience: total,
         ...(str(args.tag) ? { tag: str(args.tag) } : {}),
         ...(str(args.source) ? { source: str(args.source) } : {}),
-      }, proposer);
+      }, proposerOf(ctx));
     },
   },
 ];

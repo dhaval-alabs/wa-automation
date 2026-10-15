@@ -13,7 +13,20 @@ export interface McpTool {
   description: string;
   /** JSON Schema. MUST NOT contain a tenant field — see mcp-registry.test.ts. */
   inputSchema: Record<string, unknown>;
-  run(args: Record<string, unknown>): Promise<unknown>;
+  run(args: Record<string, unknown>, ctx?: ToolContext): Promise<unknown>;
+}
+
+/**
+ * Who is calling, handed to each tool rather than stashed in the module.
+ *
+ * A module-level "current caller" is a race: two tenants' requests overlap
+ * in one process and the second overwrites the first, so a proposal gets
+ * filed against the wrong key. Passing it down costs one parameter and
+ * cannot interleave.
+ */
+export interface ToolContext {
+  /** The key prefix — what a person reviewing a proposal can recognise. */
+  keyPrefix: string;
 }
 
 /**
