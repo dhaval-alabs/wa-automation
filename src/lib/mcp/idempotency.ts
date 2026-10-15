@@ -51,6 +51,11 @@ export async function withIdempotency<T>(
       .select("result")
       .eq("key_id", keyId)
       .eq("idem_key", idemKey)
+      // Scoped by TOOL as well. Without it an agent reusing one key per
+      // turn calls contacts_tag then chats_send, the send never runs, and
+      // it is handed the tag's result as if the message went — the lead
+      // gets nothing and nothing records a failure.
+      .eq("tool", tool)
       .maybeSingle();
     const stored = (data as { result?: unknown } | null)?.result;
     if (stored !== null && stored !== undefined) return stored as T;
@@ -61,20 +66,35 @@ export async function withIdempotency<T>(
 
   try {
     const result = await work();
-    await db()
+    const { error: saveError } = await db()
       .from("mcp_idempotency")
       .update({ result: result ?? {} })
       .eq("key_id", keyId)
-      .eq("idem_key", idemKey);
+      .eq("idem_key", idemKey)
+      .eq("tool", tool);
+    // An unchecked failure here bricks the key: the claim row keeps
+    // result: null, there is no TTL and no cleanup, and every retry is told
+    // "still running" for ever. Releasing the claim costs an at-most-once
+    // guarantee for this one call and restores a usable key.
+    if (saveError) {
+      await release(keyId, idemKey, tool);
+      console.error(JSON.stringify({ tag: "mcp_idem_save_failed", tool, error: String(saveError) }));
+    }
     return result;
   } catch (e) {
     // Release the claim so the caller can actually retry.
-    await db()
-      .from("mcp_idempotency")
-      .delete()
-      .eq("key_id", keyId)
-      .eq("idem_key", idemKey)
-      .then(() => undefined, () => undefined);
+    await release(keyId, idemKey, tool);
     throw e;
   }
+}
+
+/** Drop a claim, so the key can be used again. Never throws. */
+async function release(keyId: string, idemKey: string, tool: string): Promise<void> {
+  await db()
+    .from("mcp_idempotency")
+    .delete()
+    .eq("key_id", keyId)
+    .eq("idem_key", idemKey)
+    .eq("tool", tool)
+    .then(() => undefined, () => undefined);
 }

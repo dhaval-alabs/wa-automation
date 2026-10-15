@@ -217,3 +217,28 @@ describe("slice 2: the route wires the write machinery", () => {
     expect(h.ctx!.keyPrefix).toBe("mb_live_abcd");
   });
 });
+
+// QA #12 — the tool name and arguments were coerced rather than validated.
+describe("QA #12: params are validated, not coerced", () => {
+  it("rejects an array tool name instead of resolving it", async () => {
+    // String(["contacts_list"]) === "contacts_list", so this used to RUN.
+    const body = await (await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: ["contacts_list"], arguments: {} } })).json();
+    expect(body.error.code).toBe(-32602);
+    expect(h.listArgs, "the tool ran on an array name").toBe(null);
+  });
+
+  it("rejects array arguments rather than handing the tool {0:'a',1:'b'}", async () => {
+    const body = await (await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "contacts_list", arguments: ["a", "b"] } })).json();
+    expect(body.error.code).toBe(-32602);
+  });
+
+  it("rejects a string for arguments rather than one key per character", async () => {
+    const body = await (await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "contacts_list", arguments: "pwned" } })).json();
+    expect(body.error.code).toBe(-32602);
+  });
+
+  it("still accepts arguments being omitted", async () => {
+    const body = await (await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "contacts_list" } })).json();
+    expect(body.result).toBeTruthy();
+  });
+});

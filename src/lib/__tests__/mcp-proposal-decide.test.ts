@@ -16,15 +16,29 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("../supabase", () => {
-  const o: Record<string, unknown> = {};
-  o.from = () => o;
-  o.select = () => o;
-  o.eq = () => o;
-  o.update = (p: Record<string, unknown>) => { h.patched = p; return o; };
-  o.maybeSingle = async () => ({ data: h.row, error: null });
-  o.single = async () => ({ data: h.row, error: null });
-  o.then = (res: (v: unknown) => unknown) => Promise.resolve({ error: null }).then(res);
-  return { db: () => o };
+  // Close enough to the real client to show a race. A conditional update
+  // (.is("decided_at", null)) matches only while the row is undecided, so
+  // the second concurrent caller gets zero rows back.
+  const chain = () => {
+    const st: { patch: Record<string, unknown> | null; conditional: boolean } = { patch: null, conditional: false };
+    const run = () => {
+      if (!st.patch) return { data: h.row, error: null };
+      if (st.conditional && h.row?.decided_at) return { data: [], error: null };
+      if (h.row) { Object.assign(h.row, st.patch); h.patched = st.patch; }
+      return { data: h.row ? [{ id: h.row.id }] : [], error: null };
+    };
+    const o: Record<string, unknown> = {};
+    o.from = () => o;
+    o.select = () => o;
+    o.eq = () => o;
+    o.is = () => { st.conditional = true; return o; };
+    o.update = (patch: Record<string, unknown>) => { st.patch = patch; return o; };
+    o.maybeSingle = async () => ({ data: h.row, error: null });
+    o.single = async () => ({ data: h.row, error: null });
+    o.then = (res: (v: unknown) => unknown) => Promise.resolve(run()).then(res);
+    return o;
+  };
+  return { db: () => chain() };
 });
 
 const { loadProposal, decideProposal } = await import("../mcp/proposals");
@@ -87,5 +101,33 @@ describe("decideProposal", () => {
     h.row = null;
     const r = await decideProposal("nope", "dispatched", "me@x.test");
     expect(r.ok).toBe(false);
+  });
+});
+
+// QA #2 — decideProposal was a read-then-write claim: SELECT, check
+// `decided`, then UPDATE with no conditional WHERE. Three concurrent
+// dispatches all read "not decided" and all won, so runBroadcast ran three
+// times against the same audience. A double-click does it.
+//
+// This is the same non-atomic claim that re-sent 1,739 duplicate templates,
+// and the repo already has the right shape in store.ts claimReply: put the
+// condition in the UPDATE and let Postgres arbitrate.
+describe("deciding is a claim, not a check-then-write", () => {
+  it("only ONE of three concurrent dispatches wins", async () => {
+    const rs = await Promise.all([
+      decideProposal("p1", "dispatched", "a@t"),
+      decideProposal("p1", "dispatched", "b@t"),
+      decideProposal("p1", "dispatched", "c@t"),
+    ]);
+    expect(rs.filter(r => r.ok).length, "more than one caller was told to send").toBe(1);
+  });
+
+  it("the losers are told why", async () => {
+    const rs = await Promise.all([
+      decideProposal("p1", "dispatched", "a@t"),
+      decideProposal("p1", "dispatched", "b@t"),
+    ]);
+    const lost = rs.find(r => !r.ok)!;
+    expect(lost.reason).toMatch(/already/i);
   });
 });

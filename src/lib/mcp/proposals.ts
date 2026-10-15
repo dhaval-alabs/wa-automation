@@ -33,6 +33,27 @@ export interface Proposed {
   preview: Record<string, unknown>;
 }
 
+/**
+ * The arguments each dispatcher actually consumes.
+ *
+ * The gate rests entirely on the preview and the dispatch agreeing, and
+ * nothing enforced that. broadcasts_create previewed an audience filtered by
+ * `source`, the dispatcher destructured only `{template, channel_id, tag}`,
+ * and a source-filtered proposal that showed "12 people" sent to EVERY
+ * contact in the account.
+ *
+ * Declared here, checked against the tool schemas by a test, and enforced at
+ * dispatch — so a filter added to a tool and forgotten in the dispatcher
+ * stops the send rather than quietly widening it.
+ */
+export const BROADCAST_ARGS = ["template", "channel_id", "tag"] as const;
+export const SEGMENT_ARGS = ["sequence_id", "tag", "source"] as const;
+
+/** Arguments on a stored proposal that its dispatcher would silently drop. */
+export function unconsumedArgs(args: Record<string, unknown>, consumed: readonly string[]): string[] {
+  return Object.keys(args ?? {}).filter(k => k !== "idempotency_key" && !consumed.includes(k));
+}
+
 /** Where a human goes to look at it. Relative, so it works on any host. */
 export const proposalPath = (id: string) => `/admin/proposals/${id}`;
 
@@ -118,8 +139,25 @@ export async function decideProposal(
   if (p.expired) {
     return { ok: false, reason: "This proposal expired. The audience it describes may have changed, so ask the agent to prepare it again." };
   }
-  await db().from("mcp_proposals")
+
+  // The UPDATE is the claim, not the check above it.
+  //
+  // Reading `decided` and then writing is a race with a window: three
+  // concurrent dispatches all read "not decided", all win, and runBroadcast
+  // runs three times against the same audience. A double-click does it, so
+  // does a retried POST, so do two admins on the same link. It is the same
+  // non-atomic claim that re-sent 1,739 duplicate templates, and the fix is
+  // the one store.ts/claimReply already uses: put the condition IN the
+  // update and let Postgres arbitrate. The check above stays because it
+  // produces a better message for the ordinary case.
+  const { data, error } = await db().from("mcp_proposals")
     .update({ outcome, decided_by: by, decided_at: new Date().toISOString() })
-    .eq("id", id);
+    .eq("id", id)
+    .is("decided_at", null)
+    .select("id");
+  if (error) return { ok: false, reason: "Could not record the decision, so nothing was done." };
+  if (!Array.isArray(data) || data.length === 0) {
+    return { ok: false, reason: "This was already decided by someone else a moment ago." };
+  }
   return { ok: true, proposal: p };
 }

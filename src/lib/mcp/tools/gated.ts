@@ -33,7 +33,7 @@ export const GATED_TOOLS: McpTool[] = [
         template: { type: "string", description: "An approved template name" },
         channel_id: { type: "string", description: "Which WhatsApp number to send from" },
         tag: { type: "string", description: "Only contacts with this tag" },
-        source: { type: "string", description: "Only contacts from this lead source" },
+        idempotency_key: { type: "string", description: "Pass the same value to retry safely; one proposal is created, not two." },
       },
       required: ["template"],
     },
@@ -60,14 +60,20 @@ export const GATED_TOOLS: McpTool[] = [
         return { sent: false, error: `"${template}" is ${found.status} on ${channel?.name ?? "that number"}, not APPROVED, so it cannot be sent.` };
       }
 
-      const { total } = await listContacts({ tag: str(args.tag), source: str(args.source), limit: 1 });
+      // No `source` filter here, deliberately: runBroadcast's audience has
+      // no source mode, so offering one meant previewing a number the
+      // sender could never honour.
+      const tag = str(args.tag);
+      const { total } = await listContacts({ tag, limit: 1 });
       if (!total) return { sent: false, error: "No contacts match that audience, so there is nothing to send." };
 
-      return propose("broadcasts_create", args, {
+      // NORMALISED args are stored, not the raw ones. The preview counted
+      // with str() applied; storing the raw value meant "  hot  " previewed
+      // as 12 people and dispatched as a tag that matches nothing.
+      return propose("broadcasts_create", { template, channel_id: channelId, ...(tag ? { tag } : {}) }, {
         template, audience: total,
         channel: channel?.name ?? "the default number",
-        ...(str(args.tag) ? { tag: str(args.tag) } : {}),
-        ...(str(args.source) ? { source: str(args.source) } : {}),
+        ...(tag ? { tag } : {}),
       }, proposerOf(ctx));
     },
   },
@@ -83,6 +89,7 @@ export const GATED_TOOLS: McpTool[] = [
         sequence_id: { type: "string" },
         tag: { type: "string", description: "Only contacts with this tag" },
         source: { type: "string", description: "Only contacts from this lead source" },
+        idempotency_key: { type: "string", description: "Pass the same value to retry safely; one proposal is created, not two." },
       },
       required: ["sequence_id"],
     },
@@ -94,13 +101,16 @@ export const GATED_TOOLS: McpTool[] = [
       if (!seq) return { sent: false, error: "No such journey." };
       if (!seq.active) return { sent: false, error: `"${seq.name}" is inactive — enrolled leads would never be sent anything.` };
 
-      const { total } = await listContacts({ tag: str(args.tag), source: str(args.source), limit: 1 });
+      const tag = str(args.tag);
+      const source = str(args.source);
+      const { total } = await listContacts({ tag, source, limit: 1 });
       if (!total) return { sent: false, error: "No contacts match that audience, so there is nobody to enrol." };
 
-      return propose("sequences_enroll_segment", args, {
+      return propose("sequences_enroll_segment", {
+        sequence_id: sequenceId, ...(tag ? { tag } : {}), ...(source ? { source } : {}),
+      }, {
         sequence: seq.name, audience: total,
-        ...(str(args.tag) ? { tag: str(args.tag) } : {}),
-        ...(str(args.source) ? { source: str(args.source) } : {}),
+        ...(tag ? { tag } : {}), ...(source ? { source } : {}),
       }, proposerOf(ctx));
     },
   },

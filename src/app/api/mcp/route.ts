@@ -12,6 +12,7 @@ import { logActivity } from "@/lib/team";
 import { parseRpc, rpcResult, rpcError, MCP_PROTOCOL_VERSION } from "@/lib/mcp/protocol";
 import { ALL_TOOLS, visibleTools, findTool } from "@/lib/mcp/registry";
 import { withIdempotency } from "@/lib/mcp/idempotency";
+import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -83,12 +84,27 @@ export async function POST(req: Request) {
     }
 
     if (method === "tools/call") {
-      const name = String((params as { name?: unknown }).name ?? "");
+      // Validated, not coerced.
+      //
+      // String(["contacts_list"]) is "contacts_list", so an array name used
+      // to resolve and RUN the tool. And `arguments` cast from an array gave
+      // a tool {"0":"a","1":"b"}, while a string gave it one key per
+      // character — neither is what the caller meant, and both reached the
+      // tool body as if they were.
+      const rawName = (params as { name?: unknown }).name;
+      if (typeof rawName !== "string" || !rawName.trim()) {
+        return NextResponse.json(rpcError(id, -32602, "params.name must be the tool's name, as a string."));
+      }
+      const name = rawName.trim();
+      const rawArgs = (params as { arguments?: unknown }).arguments;
+      if (rawArgs !== undefined && (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))) {
+        return NextResponse.json(rpcError(id, -32602, "params.arguments must be an object."));
+      }
       const tool = findTool(ALL_TOOLS, scopes, name);
       // Out of scope and non-existent are the same answer on purpose: a 403
       // tells a caller the tool is there and invites them to find a way in.
       if (!tool) return NextResponse.json(rpcError(id, -32601, `Unknown tool: ${name}`));
-      const raw = ((params as { arguments?: unknown }).arguments ?? {}) as Record<string, unknown>;
+      const raw = (rawArgs ?? {}) as Record<string, unknown>;
       // idempotency_key is protocol plumbing, not a tool argument. Stripped
       // here so no tool has to know to ignore it — one of them eventually
       // would not, and would store it as a contact attribute.
@@ -102,12 +118,26 @@ export async function POST(req: Request) {
           () => tool.run(args, ctx),
         );
         // Audited by tool name only. Arguments can carry a contact's message.
-        logActivity({ email: `key:${principal.prefix || principal.keyId || "env"}` }, "mcp.tool", name);
+        logActivity({ email: `key:${principal.prefix || principal.keyId || "env"}` }, "mcp.tool", `${name} ok`);
         return NextResponse.json(rpcResult(id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] }));
       } catch (e) {
+        // Two problems in one line previously.
+        //
+        // Supabase throws PLAIN OBJECTS, not Errors, so `String(e)` gave the
+        // agent the literal text "[object Object]" — "the database is down"
+        // was indistinguishable from every other failure.
+        //
+        // And relaying the real message is its own leak: a Postgres
+        // unique-violation DETAIL carries the conflicting row's values, and
+        // unique indexes are not RLS-filtered, so it can name a row this
+        // caller may not read. A tool's own thrown message is ours and safe;
+        // anything carrying a database error code is not.
+        const raw = errorMessage(e);
+        const fromDb = typeof e === "object" && e !== null && "code" in (e as object);
+        logActivity({ email: `key:${principal.prefix || principal.keyId || "env"}` }, "mcp.tool.failed", `${name}: ${raw}`.slice(0, 300));
         return NextResponse.json(rpcResult(id, {
           isError: true,
-          content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
+          content: [{ type: "text", text: fromDb ? "The server could not complete that — a storage error. It has been logged." : raw }],
         }));
       }
     }

@@ -33,7 +33,7 @@ vi.mock("../channels", () => ({ credsFor: async () => ({ token: "t", phoneNumber
 const { CHAT_WRITE_TOOLS } = await import("../mcp/tools/chatwrites");
 const send = () => CHAT_WRITE_TOOLS.find(t => t.name === "chats_send")!;
 
-const OPEN = () => ({ id: "k1", phone: "919876543210", channelId: "ch1", lastInboundAt: new Date(Date.now() - 60_000).toISOString() });
+const OPEN = () => ({ id: "k1", phone: "919876543210", channelId: "ch1", platform: "whatsapp", lastInboundAt: new Date(Date.now() - 60_000).toISOString() });
 
 beforeEach(() => {
   h.conv = OPEN(); h.optedOut = false; h.sent = []; h.touched = []; h.logged = [];
@@ -100,5 +100,54 @@ describe("what it does when it may", () => {
     expect(out.sent).toBe(false);
     expect(out.reason).toContain("131049");
     expect(h.logged, "a dropped message must not appear as sent").toEqual([]);
+  });
+});
+
+// QA #6 — Instagram and Messenger conversations live in the same table,
+// keyed by a numeric IGSID/PSID. chats_list returned no platform, so an
+// agent could not tell one from a phone number, and chats_send pushed it
+// through the WhatsApp Cloud API — which accepts a well-formed numeric
+// recipient and silently drops it. The tool reported sent: true and wrote
+// the message into the thread the lead never received.
+describe("chats_send only sends on WhatsApp", () => {
+  it("refuses an Instagram conversation", async () => {
+    h.conv = { ...OPEN(), platform: "instagram" };
+    const out = await send().run({ phone: "17841400000000", text: "hi" }) as { sent: boolean; reason: string };
+    expect(out.sent).toBe(false);
+    expect(out.reason).toMatch(/instagram|whatsapp only|not a whatsapp/i);
+    expect(h.sent).toEqual([]);
+  });
+
+  it("still sends on an explicit whatsapp conversation", async () => {
+    h.conv = { ...OPEN(), platform: "whatsapp" };
+    const out = await send().run({ phone: "919876543210", text: "hi" }) as { sent: boolean };
+    expect(out.sent).toBe(true);
+  });
+});
+
+// QA #13 — `Date.now() - t < WINDOW_MS` is true for any negative difference,
+// so a timestamp in the future held the window open for ever.
+describe("a future inbound timestamp does not hold the window open", () => {
+  it("treats it as closed", async () => {
+    h.conv = { ...OPEN(), lastInboundAt: new Date(Date.now() + 365 * 86400_000).toISOString() };
+    const out = await send().run({ phone: "919876543210", text: "hi" }) as { sent: boolean };
+    expect(out.sent).toBe(false);
+  });
+});
+
+// QA #14 — the opt-out and window checks ran against the normalised phone,
+// and the send went to the raw string.
+describe("the number checked is the number sent to", () => {
+  it("sends to the conversation's stored phone, not the caller's spelling", async () => {
+    await send().run({ phone: " +91 98765-43210 ", text: "hi" });
+    expect(h.sent[0].phone).toBe("919876543210");
+  });
+});
+
+// QA #15 — an LLM passing a JSON number for a phone was told "phone is
+// required", which is not what went wrong and invites an identical retry.
+describe("a wrong type is reported as a wrong type", () => {
+  it("says so for a numeric phone", async () => {
+    await expect(send().run({ phone: 919876543210, text: "hi" })).rejects.toThrow(/string/i);
   });
 });

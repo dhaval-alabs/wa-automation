@@ -13,10 +13,12 @@ import {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
+/** A supplied-but-wrong type is reported as such, not as "required". */
 const phoneOf = (args: Record<string, unknown>): string => {
-  const p = str(args.phone);
-  if (!p) throw new Error("phone is required");
-  return p;
+  const v = args.phone;
+  if (typeof v === "string" && v.trim()) return v.trim();
+  if (v === undefined || v === null || v === "") throw new Error("phone is required");
+  throw new Error(`phone must be a string, not ${Array.isArray(v) ? "an array" : typeof v}`);
 };
 
 /** Writing to a contact that is not there would create nothing and report success. */
@@ -24,12 +26,29 @@ async function existing(phone: string) {
   return getContactByPhone(phone);
 }
 
+/** More than this in one call is a mistake, not a use case. */
+const MAX_ATTRS = 50;
+const MAX_ATTR_LEN = 1000;
+
+/**
+ * Attributes are a flat map of strings.
+ *
+ * A nested object used to be written as the literal "[object Object]" and
+ * an array as "1,2", both reported as a successful change — so the agent
+ * believed it had stored something it had destroyed. Rejecting says what
+ * actually happened.
+ */
 const attrsOf = (v: unknown): Record<string, string> | null => {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "object" || Array.isArray(v)) throw new Error("attributes must be an object of string values");
+  const entries = Object.entries(v as Record<string, unknown>).filter(([, val]) => val !== null && val !== undefined);
+  if (entries.length > MAX_ATTRS) throw new Error(`attributes may hold at most ${MAX_ATTRS} keys in one call, not ${entries.length}`);
   const out: Record<string, string> = {};
-  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-    if (val === null || val === undefined) continue;
-    out[k] = String(val);
+  for (const [k, val] of entries) {
+    if (typeof val === "object") throw new Error(`attributes.${k} must be text or a number, not an object or array`);
+    const str = String(val);
+    if (str.length > MAX_ATTR_LEN) throw new Error(`attributes.${k} is longer than ${MAX_ATTR_LEN} characters`);
+    out[k] = str;
   }
   return Object.keys(out).length ? out : null;
 };

@@ -99,8 +99,14 @@ describe("the gated tools cannot send, by construction", () => {
   });
 
   it("proposals.ts imports no sender either", () => {
+    // Checked on IMPORTS, like the case above, not on any mention: the
+    // comments in that file name runBroadcast to explain what must not
+    // happen, and a guard that fires on its own documentation is a guard
+    // somebody deletes.
     const src = fs.readFileSync(path.join(MCP, "proposals.ts"), "utf8");
-    const found = SENDERS.filter(s => new RegExp(`\\b${s}\\b`).test(src));
+    const imports = [...src.matchAll(/import\s*\{([^}]+)\}\s*from/g)].flatMap(m => m[1].split(","))
+      .map(n => n.replace(/\btype\b/, "").trim());
+    const found = imports.filter(n => SENDERS.includes(n));
     expect(found, `proposals.ts can reach ${found.join(", ")}`).toEqual([]);
   });
 });

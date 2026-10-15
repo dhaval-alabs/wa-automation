@@ -80,7 +80,11 @@ create table if not exists mcp_idempotency (
   -- null knows the work is in flight rather than finished.
   result      jsonb,
   created_at  timestamptz not null default now(),
-  unique (tenant_id, key_id, idem_key)
+  -- Scoped by TOOL as well as by key. Agents commonly reuse one
+  -- idempotency key for a whole turn, and without `tool` the second tool
+  -- they call is treated as a repeat of the first: it never runs, and the
+  -- first tool's result is handed back as if it had.
+  unique (tenant_id, key_id, idem_key, tool)
 );
 
 create index if not exists mcp_idempotency_created_idx

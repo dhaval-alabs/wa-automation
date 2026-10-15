@@ -32,7 +32,16 @@ export const CHAT_TOOLS: McpTool[] = [
         // happened. The description promises activity order, so ask for it.
         order: "activity",
       });
-      return { conversations: convs.map(c => ({ id: c.id, phone: c.phone, status: c.status, channel_id: c.channelId })) };
+      // `platform` is not decoration. Instagram and Messenger threads are
+      // keyed by a numeric IGSID/PSID that reads exactly like a phone
+      // number, so without it an agent cannot tell which of these it can
+      // reply to — and chats_send only sends on WhatsApp.
+      return {
+        conversations: convs.map(c => ({
+          id: c.id, phone: c.phone, platform: c.platform ?? "whatsapp",
+          status: c.status, channel_id: c.channelId,
+        })),
+      };
     },
   },
   {

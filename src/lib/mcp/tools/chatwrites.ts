@@ -22,12 +22,30 @@ import { credsFor } from "../../channels";
 /** WhatsApp's customer-service window. */
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
-const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+/**
+ * A supplied-but-wrong type is reported as such.
+ *
+ * `str()` returning null for a number meant a model passing
+ * `{phone: 919876543210}` — an extremely common mistake — was told "phone
+ * is required". That is not what went wrong, and it invites an identical
+ * retry.
+ */
+const required = (v: unknown, field: string): string => {
+  if (typeof v === "string" && v.trim()) return v.trim();
+  if (v === undefined || v === null || v === "") throw new Error(`${field} is required`);
+  throw new Error(`${field} must be a string, not ${Array.isArray(v) ? "an array" : typeof v}`);
+};
 
 const windowOpen = (lastInboundAt: string | null | undefined): boolean => {
   if (!lastInboundAt) return false;
   const t = new Date(lastInboundAt).getTime();
-  return Number.isFinite(t) && Date.now() - t < WINDOW_MS;
+  if (!Number.isFinite(t)) return false;
+  const age = Date.now() - t;
+  // A FUTURE timestamp gives a negative age, which "age < WINDOW_MS" happily
+  // accepts — so one bad import or a skewed clock would hold the window open
+  // for ever. Not attacker-reachable today, since touchInbound stamps it
+  // server-side, but nothing enforces that.
+  return age >= 0 && age < WINDOW_MS;
 };
 
 export const CHAT_WRITE_TOOLS: McpTool[] = [
@@ -48,19 +66,33 @@ export const CHAT_WRITE_TOOLS: McpTool[] = [
       required: ["phone", "text"],
     },
     async run(args) {
-      const phone = str(args.phone);
-      if (!phone) throw new Error("phone is required");
-      const text = str(args.text);
-      if (!text) throw new Error("text is required");
+      const asked = required(args.phone, "phone");
+      const text = required(args.text, "text");
 
-      if (await isOptedOut(phone)) {
+      if (await isOptedOut(asked)) {
         return { sent: false, reason: "This contact has opted out of WhatsApp messages. Call them instead." };
       }
 
-      const conv = await getConversationByPhone(phone);
+      const conv = await getConversationByPhone(asked);
       if (!conv) {
         return { sent: false, reason: "There is no conversation with this number yet. A contact has to write to you first." };
       }
+
+      // Instagram and Messenger threads live in the same table, keyed by a
+      // numeric IGSID/PSID that looks like a phone number. Pushed through
+      // the WhatsApp Cloud API they are ACCEPTED and silently dropped — the
+      // 131049 pattern — so the tool would report success for a message
+      // nobody received.
+      const platform = (conv as { platform?: string }).platform ?? "whatsapp";
+      if (platform !== "whatsapp") {
+        return { sent: false, reason: `That conversation is on ${platform}, and this tool only sends on WhatsApp.` };
+      }
+
+      // From here on, the number the checks ran against — not the caller's
+      // spelling. " +91 98765-43210 " passed the opt-out and window checks
+      // as 919876543210 and was then handed to Meta verbatim.
+      const phone = conv.phone;
+
       if (!windowOpen(conv.lastInboundAt)) {
         return {
           sent: false,
