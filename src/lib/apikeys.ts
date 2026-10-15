@@ -40,7 +40,12 @@ import { db, serviceDb } from "./supabase";
 import { currentTenantId } from "./tenantstore";
 import { queryTokenCandidates } from "./querytoken";
 
-export type ApiScope = "broadcast" | "contacts" | "events" | "crm" | "otp";
+export type ApiScope =
+  | "broadcast" | "contacts" | "events" | "crm" | "otp"
+  // Added for the MCP's write half. A key minted before these existed does
+  // not hold them, so the tools they cover stay invisible to it — which is
+  // why the MCP filters on scopes rather than on a role.
+  | "sequences" | "templates" | "analytics" | "settings";
 
 export interface ScopeDef {
   key: ApiScope;
@@ -57,6 +62,10 @@ export const API_SCOPES: ScopeDef[] = [
   { key: "events", label: "Events", detail: "Post lead and form events that trigger automations." },
   { key: "crm", label: "CRM bridge", detail: "Send and read individual chats, and embed the chat panel." },
   { key: "otp", label: "OTP", detail: "Send and verify one-time codes over WhatsApp." },
+  { key: "sequences", label: "Journeys", detail: "Read and change drip journeys, and start or stop one lead's place in them." },
+  { key: "templates", label: "Templates", detail: "Read, create and remove WhatsApp message templates." },
+  { key: "analytics", label: "Analytics", detail: "Read message, conversation and lead-source figures. No personal data." },
+  { key: "settings", label: "Settings", detail: "Read and change account settings. Credentials are never readable — only replaceable." },
 ];
 
 const SCOPE_KEYS = new Set<string>(API_SCOPES.map(s => s.key));
