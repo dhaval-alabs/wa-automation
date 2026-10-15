@@ -67,3 +67,59 @@ export async function propose(
     preview,
   };
 }
+
+/** A proposal as the review screen needs it. */
+export interface LoadedProposal extends ProposalRow {
+  /** Past its 24 hours. The audience it describes has moved on. */
+  expired: boolean;
+  /** Somebody has already said yes or no. */
+  decided: boolean;
+}
+
+const mapRow = (r: Record<string, unknown>): LoadedProposal => ({
+  id: r.id as string,
+  tool: r.tool as string,
+  args: (r.args as Record<string, unknown>) ?? {},
+  preview: (r.preview as Record<string, unknown>) ?? {},
+  proposedBy: (r.proposed_by as string) ?? "",
+  createdAt: r.created_at as string,
+  expiresAt: r.expires_at as string,
+  decidedAt: (r.decided_at as string | null) ?? null,
+  outcome: (r.outcome as LoadedProposal["outcome"]) ?? null,
+  expired: Date.parse(r.expires_at as string) < Date.now(),
+  decided: !!r.decided_at,
+});
+
+export async function loadProposal(id: string): Promise<LoadedProposal | null> {
+  const { data } = await db().from("mcp_proposals").select("*").eq("id", id).maybeSingle();
+  return data ? mapRow(data as Record<string, unknown>) : null;
+}
+
+/**
+ * Record a human's decision, once.
+ *
+ * Refuses an expired proposal and refuses one already decided. Both are the
+ * same hazard from different directions: a double-click, a re-opened tab, a
+ * link found in a chat tomorrow. A broadcast that goes twice is worse than
+ * one that does not go at all, because the second cannot be recalled either.
+ *
+ * It does NOT recount the audience or execute anything — dispatching is the
+ * caller's job, and it must recount, because `preview` is what the agent saw
+ * when it proposed and not what is true now.
+ */
+export async function decideProposal(
+  id: string,
+  outcome: "dispatched" | "declined",
+  by: string,
+): Promise<{ ok: boolean; reason?: string; proposal?: LoadedProposal }> {
+  const p = await loadProposal(id);
+  if (!p) return { ok: false, reason: "No such proposal." };
+  if (p.decided) return { ok: false, reason: `This was already ${p.outcome} on ${new Date(p.decidedAt!).toLocaleString()}.` };
+  if (p.expired) {
+    return { ok: false, reason: "This proposal expired. The audience it describes may have changed, so ask the agent to prepare it again." };
+  }
+  await db().from("mcp_proposals")
+    .update({ outcome, decided_by: by, decided_at: new Date().toISOString() })
+    .eq("id", id);
+  return { ok: true, proposal: p };
+}
