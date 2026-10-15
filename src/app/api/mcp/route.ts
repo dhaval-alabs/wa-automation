@@ -5,28 +5,44 @@
 // here rather than reused wholesale because the SCOPE a call needs is only
 // known after the body is parsed, and keyScoped takes one scope up front.
 import { NextResponse } from "next/server";
-import { resolveApiKey, type ApiScope } from "@/lib/apikeys";
+import { resolveAnyKey } from "@/lib/apikeys";
 import { rateLimit, apiPerKey } from "@/lib/ratelimit";
 import { enforcementEnabled, withTenantIfEnabled } from "@/lib/tenantcontext";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { logActivity } from "@/lib/team";
 import { parseRpc, rpcResult, rpcError, MCP_PROTOCOL_VERSION } from "@/lib/mcp/protocol";
 import { ALL_TOOLS, visibleTools, findTool } from "@/lib/mcp/registry";
 
 export const dynamic = "force-dynamic";
 
-/** Any scope resolves the key; the per-tool scope is checked after parsing. */
-const ANY_SCOPE: ApiScope = "contacts";
-
 export async function POST(req: Request) {
-  const principal = await resolveApiKey(req, ANY_SCOPE).catch(() => null);
+  // Scope-agnostic on purpose. One route serves every tool, so which tools a
+  // caller may SEE is decided after the body is parsed — resolving against a
+  // single hardcoded scope locked out every key that lacked it.
+  const principal = await resolveAnyKey(req).catch(() => null);
   if (!principal) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  // A real tenant must never run unconfined. With the switch off,
-  // withTenantIfEnabled is a plain function call and every tool would read on
-  // the service client — which is the leak this server exists to prevent, so
-  // it refuses rather than degrading. The company runs unconfined by design.
-  if (principal.tenantId !== COMPANY_TENANT_ID && !enforcementEnabled()) {
+  // The platform's own environment credential is not an MCP client.
+  //
+  // It resolves to the company with every scope and runs unconfined, which
+  // would make it a single credential that reads every tenant — the
+  // cross-tenant owner MCP the design explicitly declined (spec §9).
+  // resolveAnyKey already declines to consult it; this is the second lock,
+  // so a later change there cannot quietly open this door.
+  if (principal.source === "platform-env") {
+    return NextResponse.json({
+      error: "The platform credential cannot be used with the MCP server. Mint a tenant API key instead.",
+    }, { status: 403 });
+  }
+
+  // Nobody runs unconfined here, the company included.
+  //
+  // The exemption that used to sit on this check was the bypass. tenant_id on
+  // a new key DEFAULTS to coalesce(current_tenant(), COMPANY) (0093:87), and
+  // current_tenant() is NULL on a service connection — so a key minted while
+  // the switch was off was born a COMPANY key, and a COMPANY key was exactly
+  // what skipped this gate. The condition that produced the bad credential
+  // was the condition the gate existed to catch.
+  if (!enforcementEnabled()) {
     return NextResponse.json({
       error: "Tenant isolation is not enabled on this deployment, so the MCP server will not serve tenant data. Set MINDBIRD_TENANT_DB=on and SUPABASE_JWT_SECRET.",
     }, { status: 503 });
@@ -40,7 +56,13 @@ export async function POST(req: Request) {
   const { id, method, params } = parsed.req;
   const scopes = principal.scopes;
 
-  return withTenantIfEnabled(principal.tenantId, async () => {
+  // withTenantIfEnabled THROWS when the signed tenant token cannot reach
+  // Postgres — the 18 Sep incident, by design, because serving that request
+  // unconfined would hand over every tenant's rows. It throws before any
+  // branch below runs, so without this the client gets a 500 with an HTML
+  // body and cannot even parse the failure.
+  try {
+    return await withTenantIfEnabled(principal.tenantId, async () => {
     if (method === "initialize") {
       return NextResponse.json(rpcResult(id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
@@ -69,7 +91,7 @@ export async function POST(req: Request) {
       try {
         const out = await tool.run(args);
         // Audited by tool name only. Arguments can carry a contact's message.
-        logActivity({ email: `key:${principal.keyId ?? "env"}` }, "mcp.tool", name);
+        logActivity({ email: `key:${principal.prefix || principal.keyId || "env"}` }, "mcp.tool", name);
         return NextResponse.json(rpcResult(id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] }));
       } catch (e) {
         return NextResponse.json(rpcResult(id, {
@@ -80,5 +102,9 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json(rpcError(id, -32601, `Method not found: ${method}`));
-  });
+    });
+  } catch (e) {
+    console.error(JSON.stringify({ tag: "mcp_isolation_failed", tenant: principal.tenantId, error: String(e) }));
+    return NextResponse.json(rpcError(id, -32603, "The server could not confine this request to your account, so it was refused. This is a server configuration problem, not a problem with your request."));
+  }
 }

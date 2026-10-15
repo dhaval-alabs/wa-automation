@@ -16,7 +16,13 @@ const mask = (p: string): string => `••••${p.replace(/\D/g, "").slice(-4
 export function untrusted(text: string, meta: { source: string; from?: string }): string {
   // A lead who writes the closing tag could otherwise end the fence and
   // continue outside it, which is the whole attack this prevents.
-  const body = String(text ?? "").replace(/<\/?untrusted-content/gi, "&lt;untrusted-content");
+  // Whitespace is permitted inside a tag, so "</ untrusted-content>" and
+  // "< /untrusted-content>" both read as a closing tag to anything parsing
+  // this — and both survived the stricter pattern this replaces.
+  const body = String(text ?? "").replace(/<\s*\/?\s*untrusted-content/gi, "&lt;untrusted-content");
   const from = meta.from ? ` from="${mask(meta.from)}"` : "";
-  return `<untrusted-content source="${meta.source}"${from}>\n${body}\n</untrusted-content>`;
+  // The source is ours today, but escaping it costs nothing and stops a
+  // channel name ever closing the attribute.
+  const source = String(meta.source).replace(/"/g, "");
+  return `<untrusted-content source="${source}"${from}>\n${body}\n</untrusted-content>`;
 }

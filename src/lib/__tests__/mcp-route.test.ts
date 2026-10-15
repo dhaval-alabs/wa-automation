@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/apikeys", async (orig) => ({
   ...(await orig<typeof import("@/lib/apikeys")>()),
   resolveApiKey: async () => h.principal,
+  resolveAnyKey: async () => h.principal,
 }));
 vi.mock("@/lib/ratelimit", () => ({ rateLimit: async () => ({ allowed: true }), apiPerKey: () => ({ limit: 60, windowSec: 60 }) }));
 vi.mock("@/lib/tenantcontext", () => ({

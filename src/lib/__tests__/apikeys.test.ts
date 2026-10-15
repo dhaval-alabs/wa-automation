@@ -159,6 +159,43 @@ describe("resolving a caller", () => {
     expect(p?.tenantId).toBe(TENANT);
     expect(p?.source).toBe("tenant-key");
     expect(p?.keyId).toBe("k1");
+    // I7: without this, resolveApiKey could return scopes: [] for every
+    // tenant key and the whole suite would still pass — while the MCP showed
+    // every tenant an empty tool list.
+    expect(p?.scopes).toEqual(["broadcast"]);
+  });
+
+  // ── Resolving WITHOUT naming a scope ──────────────────────────────────────
+  //
+  // resolveApiKey answers "may this credential do X?" and returns null when
+  // it may not, which is right for the thirteen REST routes: each knows its
+  // scope up front. The MCP endpoint serves every tool from one route and
+  // cannot know the scope until the body is parsed, so asking it with a
+  // hardcoded scope meant a crm-only key got 401 and the chat tools it
+  // exists to reach were unreachable.
+  describe("resolveAnyKey", () => {
+    it("resolves a key on a scope it holds, without being told which", async () => {
+      result = { data: { id: "k1", tenant_id: TENANT, prefix: "mb_live_abcd", scopes: ["crm"], last_used_at: null }, error: null };
+      const { resolveAnyKey } = await load();
+      const p = await resolveAnyKey(req({ authorization: "Bearer mb_live_whatever" }));
+      expect(p?.tenantId).toBe(TENANT);
+      expect(p?.scopes).toEqual(["crm"]);
+    });
+
+    it("still refuses a revoked or unknown key", async () => {
+      result = { data: null, error: null };
+      const { resolveAnyKey } = await load();
+      expect(await resolveAnyKey(req({ authorization: "Bearer mb_live_nope" }))).toBe(null);
+    });
+
+    it("resolves a key holding NO scopes, so the caller can show it nothing", async () => {
+      // An unprivileged key is not an invalid one. 401 would say the
+      // credential is wrong; an empty tool list says what is true.
+      result = { data: { id: "k1", tenant_id: TENANT, prefix: "mb_live_abcd", scopes: [], last_used_at: null }, error: null };
+      const { resolveAnyKey } = await load();
+      const p = await resolveAnyKey(req({ authorization: "Bearer mb_live_whatever" }));
+      expect(p?.scopes).toEqual([]);
+    });
   });
 
   it("a key is refused where it was not granted", async () => {
