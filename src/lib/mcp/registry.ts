@@ -1,4 +1,5 @@
 import type { ApiScope } from "../apikeys";
+import { CONTACT_TOOLS } from "./tools/contacts";
 
 export interface McpTool {
   /** Wire name, namespaced with an underscore: contacts_list. */
@@ -28,5 +29,5 @@ export function findTool(all: McpTool[], scopes: ApiScope[], name: string): McpT
   return visibleTools(all, scopes).find(t => t.name === name) ?? null;
 }
 
-/** Populated by Tasks 4 and 5. */
-export const ALL_TOOLS: McpTool[] = [];
+/** Every tool the server knows. Scope decides who sees which. */
+export const ALL_TOOLS: McpTool[] = [...CONTACT_TOOLS];
