@@ -250,6 +250,27 @@ function Keys() {
             browser or a mobile app, and never in a repository.
           </p>
         </section>
+
+        {/* Connecting an outside agent to this account.
+            The key IS the login: it is minted here by a signed-in admin and
+            carries one tenant's identity. No tool schema has a tenant field,
+            so an agent cannot ask for anybody else's data. */}
+        <section className="bg-white border border-line rounded-xl p-4">
+          <h2 className="font-bold text-sm text-ink-900 mb-2">Connect an AI agent</h2>
+          <p className="text-xs text-slate-500 mb-2">
+            Point Claude Desktop, Claude Code or your own agent at this address and authenticate
+            with a key from above. The agent sees only this business, and only the tools that
+            key&apos;s permissions cover.
+          </p>
+          <code className="block font-mono text-[11px] bg-canvas border border-line rounded-lg px-3 py-2 text-ink-800 mb-3 break-all">
+            {typeof window === "undefined" ? "/api/mcp" : `${window.location.origin}/api/mcp`}
+          </code>
+          <p className="text-xs text-slate-500">
+            Send the key as <code className="font-mono text-[11px]">Authorization: Bearer …</code>,
+            the same header as above. Revoking it cuts the agent off immediately. Today the agent
+            can <b>read</b> contacts and conversations; it cannot send, change or delete anything.
+          </p>
+        </section>
       </div>
     </div>
   );
