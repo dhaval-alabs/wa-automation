@@ -21,6 +21,27 @@ const BASE_HEADERS = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "X-Permitted-Cross-Domain-Policies", value: "none" },
+  // Keep this subdomain out of Google. It is an internal platform that was
+  // ranking under the AnalytixLabs brand in site: queries.
+  //
+  // ── Why a header and not robots.txt ───────────────────────────────────────
+  //
+  // The instinct is Disallow: / , and it is the one move that cannot work
+  // here. The pages are ALREADY indexed, and Google has to crawl a page to
+  // see that it should drop it. Disallow stops the crawl, so the instruction
+  // is never read and the pages sit in the index indefinitely, labelled
+  // "Indexed, though blocked by robots.txt". There is deliberately no
+  // robots.txt in this repo; leaving it absent is what lets this work.
+  //
+  // ── Why a header and not only the meta tag ────────────────────────────────
+  //
+  // The root layout carries the meta tag too, and the two are not redundant:
+  // a meta tag exists only in HTML. This header also covers API responses,
+  // uploaded PDFs and images served from this domain, which a meta tag can
+  // never reach.
+  //
+  // nofollow is safe here — an internal tool has no link equity to pass.
+  { key: "X-Robots-Tag", value: "noindex, nofollow" },
 ];
 const FRAME_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
