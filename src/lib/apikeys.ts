@@ -183,6 +183,17 @@ export interface Principal {
   source: "tenant-key" | "platform-env";
   keyId?: string;
   prefix?: string;
+  /**
+   * Every scope this credential holds, not just the one that was checked.
+   *
+   * resolveApiKey answers "may this credential do X?", which is all the
+   * thirteen REST routes need — each one knows its own scope up front. The
+   * MCP endpoint does not: one route serves every tool, and which tools a
+   * caller may even SEE is decided after the body is parsed. The row is
+   * already selected with its scopes, so this returns what was read instead
+   * of making the caller fetch the key a second time.
+   */
+  scopes: ApiScope[];
 }
 
 /**
@@ -254,7 +265,9 @@ const COMPANY = "00000000-0000-0000-0000-000000000001";
 export async function resolveApiKey(req: Request, scope: ApiScope): Promise<Principal | null> {
   // 1. The platform's own key. Same code as before, and no database needed.
   if (await envAllows(req, scope)) {
-    return { tenantId: COMPANY, source: "platform-env" };
+    // The platform's own credential already bypasses per-key scoping — it is
+    // gated on the environment, not on a row — so it holds every scope.
+    return { tenantId: COMPANY, source: "platform-env", scopes: API_SCOPES.map(s => s.key) };
   }
 
   // 2. A minted tenant key.
@@ -286,7 +299,7 @@ export async function resolveApiKey(req: Request, scope: ApiScope): Promise<Prin
     }
     if (!row) continue;
 
-    const scopes = ((row.scopes as string[]) ?? []);
+    const scopes = ((row.scopes as string[]) ?? []).filter((v): v is ApiScope => SCOPE_KEYS.has(v));
     if (!scopes.includes(scope)) {
       // A real key being used somewhere it was not granted. Logged, because
       // this is either a misconfigured integration or someone probing with a
@@ -301,6 +314,7 @@ export async function resolveApiKey(req: Request, scope: ApiScope): Promise<Prin
       source: "tenant-key",
       keyId: row.id as string,
       prefix: (row.prefix as string) ?? "",
+      scopes,
     };
   }
   return null;

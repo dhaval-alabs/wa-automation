@@ -140,9 +140,15 @@ describe("resolving a caller", () => {
     process.env.BROADCAST_API_KEY = "platform-key";
     // Any lookup would find this tenant — proving the env path returned first.
     result = { data: { id: "k1", tenant_id: TENANT, prefix: "mb_live_zzzz", scopes: ["broadcast"], last_used_at: null }, error: null };
-    const { resolveApiKey } = await load();
+    const { resolveApiKey, API_SCOPES } = await load();
     const p = await resolveApiKey(req({ authorization: "Bearer platform-key" }), "broadcast");
-    expect(p).toEqual({ tenantId: COMPANY, source: "platform-env" });
+    expect(p?.tenantId).toBe(COMPANY);
+    expect(p?.source).toBe("platform-env");
+    // Gained a scopes list on 15 Oct for the MCP endpoint, which serves every
+    // tool from one route and so cannot know the scope before parsing the
+    // body. The platform credential is gated on the environment rather than
+    // on a row, so it already bypassed per-key scoping — it holds them all.
+    expect(p?.scopes).toEqual(API_SCOPES.map(s => s.key));
   });
 
   it("a minted key acts as ITS tenant, not the company", async () => {
