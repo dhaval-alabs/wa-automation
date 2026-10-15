@@ -83,6 +83,73 @@ export const RNR_RESPONSE_MAX = 256;
  * a partial handoff (drip stopped, CRM unreachable) as the useful thing it is
  * instead of losing the whole record to one failed call.
  */
+/**
+ * How long after a counsellor's nudge a reply still belongs to the campaign.
+ *
+ * It has to be long enough for a real answer — a student nudged on Friday
+ * writes back on Monday — and short enough that the campaign ends. Without a
+ * limit, a lead nudged once in October would have every message they ever
+ * sent filed as a drip reply, which is the contamination this split was
+ * introduced to stop.
+ *
+ * Fourteen days: twice the gap the nudge pair itself spans, and well inside
+ * the 28-day drip. After that the counsellor has either spoken to them or
+ * given up, and whatever they write is an ordinary conversation.
+ */
+export const NUDGE_REPLY_WINDOW_MS = 14 * 24 * 60 * 60_000;
+
+/** The nudge stamps a counsellor's send leaves on the contact. */
+const NUDGE_ATTRS = ["rnr_nudge_a_at", "rnr_nudge_b_at"] as const;
+
+/**
+ * Is this message part of the RNR campaign, or ordinary conversation?
+ *
+ * The drip log is for what the campaign provoked; everything else belongs on
+ * the WhatsApp activity timeline. Three things put a message in the first
+ * group, and nothing else does:
+ *
+ *   stopped > 0            they were mid-journey and this reply ended it.
+ *                          Taken from the count in step 1, because by now the
+ *                          enrolment is stopped and asking the database would
+ *                          say no for exactly the person this is about.
+ *
+ *   a matched TAP          they pressed a button a campaign message put in
+ *                          front of them. intent "reply" means matchTap found
+ *                          nothing, i.e. somebody typed to us.
+ *
+ *   a recent NUDGE         ← added 15 Oct. A counsellor pressing "Send
+ *                          WhatsApp" in LeadSquared creates no enrolment, it
+ *                          sends the template and stamps the contact. So a
+ *                          lead nudged that way who TYPES rather than taps
+ *                          matched neither test above, and their reply was
+ *                          recorded nowhere — no drip log, no CRM field, no
+ *                          task. Sanjay Sah replied to a nudge on 13 Oct with
+ *                          "Sorry still not required but in future it would
+ *                          be then I will contact"; the portal had it and
+ *                          LeadSquared's field was null. Students type, so
+ *                          this was most of the real traffic.
+ *
+ * Reads the contact only when the cheap tests have already failed, so the
+ * ordinary inbound message — which is every message from every visitor —
+ * costs nothing extra.
+ */
+async function partOfTheCampaign(phone: string, plan: TapPlan, stopped: number, now: Date): Promise<boolean> {
+  if (stopped > 0 || plan.intent !== "reply") return true;
+  try {
+    const contact = await getContactByPhoneLoose(phone);
+    const attrs = (contact?.attributes ?? {}) as Record<string, string>;
+    return NUDGE_ATTRS.some(a => {
+      const at = Date.parse(attrs[a] ?? "");
+      return Number.isFinite(at) && now.getTime() - at >= 0 && now.getTime() - at <= NUDGE_REPLY_WINDOW_MS;
+    });
+  } catch {
+    // A contact we cannot read is not evidence of a campaign. Staying out of
+    // the drip log is the safe direction: the message is still on the
+    // timeline and in the inbox, it is simply not claimed as a drip reply.
+    return false;
+  }
+}
+
 export async function handleLeadResponse(
   phone: string,
   text: string,
@@ -135,17 +202,9 @@ export async function handleLeadResponse(
   // the WhatsApp activity timeline, and the drip log is for what the drip
   // itself provoked. A log that holds everything answers nothing.
   //
-  // Two things make this message part of the drip, and nothing else does:
-  //
-  //   stopped > 0            they were mid-journey and this reply ended it.
-  //                          Checked via the count from step 1, because by now
-  //                          the enrolment is already stopped and asking the
-  //                          database would say no for exactly the person
-  //                          this is about.
-  //
-  //   a matched TAP          they pressed a button a drip message put in front
-  //                          of them. intent "reply" means matchTap found
-  //                          nothing, i.e. somebody typed to us.
+  // What counts as part of the campaign now lives in partOfTheCampaign above,
+  // with the reasoning for each of its three tests.
+
   // ── Did they just answer "which programme?" ─────────────────────────────
   //
   // Checked first, because everything below reads the contact and this is
@@ -164,7 +223,7 @@ export async function handleLeadResponse(
     }
   }
 
-  const fromDrip = stopped > 0 || plan.intent !== "reply";
+  const fromDrip = await partOfTheCampaign(phone, plan, stopped, opts.now ?? new Date());
   if (fromDrip) void recordDripEvent(phone, replyLine(opts.now ?? new Date(), text));
   const activityQueued = true;
 
@@ -191,7 +250,7 @@ export async function handleLeadResponse(
   // from somebody no journey was ever talking to is an ordinary inbound, and
   // belongs to the inbox. So: act when we actually stopped a journey, or when
   // the text matched a real RNR button — never on an unrecognised first hello.
-  const wasNurtured = stopped > 0 || plan.intent !== "reply";
+  const wasNurtured = fromDrip;
 
   if (wasNurtured && (plan.task || field)) {
     try {
