@@ -2,6 +2,7 @@ import type { ApiScope } from "../apikeys";
 import { CONTACT_TOOLS } from "./tools/contacts";
 import { CHAT_TOOLS } from "./tools/chats";
 import { CONTACT_WRITE_TOOLS } from "./tools/contactwrites";
+import { CHAT_WRITE_TOOLS } from "./tools/chatwrites";
 
 export interface McpTool {
   /** Wire name, namespaced with an underscore: contacts_list. */
@@ -32,4 +33,4 @@ export function findTool(all: McpTool[], scopes: ApiScope[], name: string): McpT
 }
 
 /** Every tool the server knows. Scope decides who sees which. */
-export const ALL_TOOLS: McpTool[] = [...CONTACT_TOOLS, ...CHAT_TOOLS, ...CONTACT_WRITE_TOOLS];
+export const ALL_TOOLS: McpTool[] = [...CONTACT_TOOLS, ...CHAT_TOOLS, ...CONTACT_WRITE_TOOLS, ...CHAT_WRITE_TOOLS];

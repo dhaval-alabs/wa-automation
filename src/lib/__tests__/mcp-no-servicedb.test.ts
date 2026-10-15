@@ -43,6 +43,7 @@ describe("nothing under src/lib/mcp bypasses tenant confinement", () => {
 const ALLOWED_STORE_IMPORTS = [
   "listContacts", "getContactByPhone", "listConversations", "getConvMessagesSince",
   "setContactAttributes", "addContactTag", "updateContactProfile", "addOptout",
+  "getConversationByPhone", "isOptedOut", "touchOutbound", "appendConvMessage",
 ];
 
 describe("the store functions the tools reach are an audited list", () => {
