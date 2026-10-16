@@ -49,7 +49,7 @@ export async function POST(req: Request) {
     // already proved, and a mail provider having a bad minute must not cost
     // somebody the signup they just completed. sendVerification never throws;
     // an unproved address simply stays unproved and shows on the owner board.
-    after(() => sendVerification(user.email, user.name).catch(() => {}));
+    after(() => sendVerification(user.email, user.name, tenant.id).catch(() => {}));
 
     // Signed in immediately. Asking somebody to type the password they chose
     // ninety seconds ago, on the next screen, is a step that exists only

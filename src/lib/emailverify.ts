@@ -112,7 +112,18 @@ export async function isVerified(email: string): Promise<boolean> {
  * a business, and an email failure must not undo it. The caller reports "we
  * could not send the email" rather than "signup failed".
  */
-export async function sendVerification(email: string, name: string): Promise<boolean> {
+/**
+ * `tenantId` is the business this address belongs to.
+ *
+ * Optional only so an unattributed send still goes out — a confirmation is
+ * worth sending even when we cannot file it. But a signup always knows:
+ * 16 Oct, one verify email sat in wa_email_log owned by nobody because this
+ * was called with the address and the name and nothing else, while the
+ * user's own tenant was right there at the call site. With two businesses
+ * live, an unowned row is read as the company's, which is how one business
+ * comes to see another's data.
+ */
+export async function sendVerification(email: string, name: string, tenantId?: string | null): Promise<boolean> {
   if (!mailConfigured()) return false;
 
   // Refuse rather than send a confirmation whose link goes nowhere. An email
@@ -131,6 +142,7 @@ export async function sendVerification(email: string, name: string): Promise<boo
   const who = (name ?? "").trim().split(/\s+/)[0] || "there";
   const res = await sendMail({
     kind: "verify",
+    tenantId: tenantId ?? null,
     to: email,
     subject: "Confirm your email address",
     text: [
