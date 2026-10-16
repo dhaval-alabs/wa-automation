@@ -10264,10 +10264,13 @@ function SystemHealthCard() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  // `force` is the button, not the mount. Opening the page serves whatever
+  // was checked in the last ten minutes; asking again pays for a fresh
+  // sweep, and even that is floored — see healthcache.ts.
+  const load = useCallback(async (force = false) => {
     setBusy(true); setMsg(null);
     try {
-      const d = await fetch("/api/admin/health").then(r => r.json()).catch(() => null);
+      const d = await fetch(`/api/admin/health${force ? "?force=1" : ""}`).then(r => r.json()).catch(() => null);
       if (d?.checks) { setChecks(d.checks); setAlertPhone(d.alertPhone ?? ""); setAllowedApps((d.allowedAppIds ?? []).join(", ")); }
       else { setChecks(cs => cs ?? []); setMsg(d?.error ?? "Could not run the checks — try again (Meta may be slow)."); }
     } finally { setBusy(false); }
@@ -10329,7 +10332,7 @@ function SystemHealthCard() {
           <p className="text-xs font-bold text-slate-400 uppercase">System health</p>
           <p className="text-xs text-slate-500 mt-0.5">Live checks on the plumbing that breaks silently: Meta tokens, webhook subscriptions, the cron, and CRM sync. The cron re-checks hourly and WhatsApps NEW failures to the alert number.</p>
         </div>
-        <button onClick={load} disabled={busy} className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 disabled:opacity-60">{busy ? "…" : "Re-check"}</button>
+        <button onClick={() => void load(true)} disabled={busy} className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 disabled:opacity-60">{busy ? "…" : "Re-check"}</button>
       </div>
 
       {checks === null && <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}

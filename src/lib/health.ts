@@ -19,6 +19,9 @@ import { tenantIdGaps, stage3Check } from "./tenantstage";
 import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
+import {
+  cacheIsFresh, isRateLimited, throttleUntil, stillThrottled,
+} from "./healthcache";
 import { missingLegalIdentity } from "./legalidentity";
 import { listChannels } from "./channels";
 import { crmSyncStats, lsqHealthCheck, lsqConfigured, lsqPaused } from "./leadsquared";
@@ -252,7 +255,51 @@ async function checkTemplates(name: string, wabaId: string, token: string): Prom
  * `tenantId` omitted — every number on the platform, for the owner's
  * cross-tenant board. Only isPlatformOwner() callers may omit it.
  */
-export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]> {
+/** Where a tenant's last answers live. Shared, so it survives an instance. */
+const cacheKey = (tenantId?: string) => `health_cache:${tenantId ?? "all"}`;
+const THROTTLE_KEY = "health_waba_throttle";
+
+type CachedRun = { at: string; checks: HealthCheck[] };
+
+/**
+ * Store a finished run for the next load.
+ *
+ * Called from BOTH of runHealthChecks' returns. The first version wrote only
+ * at the end, and a tenant request takes the early return above the platform
+ * checks — so for every real tenant the cache was read, missed, and never
+ * written, and the page went on costing a full sweep of Meta on each load.
+ *
+ * Best-effort: a cache that cannot be written is slower, not wrong.
+ */
+async function storeRun(tenantId: string | undefined, checks: HealthCheck[]): Promise<HealthCheck[]> {
+  await setSetting(cacheKey(tenantId), { at: new Date().toISOString(), checks } satisfies CachedRun)
+    .catch(() => undefined);
+  return checks;
+}
+
+/** "2 minutes ago", for a cached row to say how old it is. */
+function sinceWords(at: string): string {
+  const mins = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 60_000));
+  return mins < 1 ? "just now" : mins === 1 ? "1 minute ago" : `${mins} minutes ago`;
+}
+
+export async function runHealthChecks(
+  tenantId?: string,
+  opts: { force?: boolean } = {},
+): Promise<HealthCheck[]> {
+  // Serve what we already have unless it is stale.
+  //
+  // Each channel costs five or six Graph calls and the page runs this on
+  // mount, so twelve numbers made every refresh ~70 calls to Meta — which is
+  // what tripped the per-WABA limit on 16 Oct. None of these answers can
+  // change between two refreshes. See healthcache.ts.
+  const key = cacheKey(tenantId);
+  const cached = await getSetting<CachedRun | null>(key, null);
+  if (cached?.at && cacheIsFresh(cached.at, opts.force === true)) {
+    const when = sinceWords(cached.at);
+    return (cached.checks ?? []).map(c => ({ ...c, detail: `${c.detail} · checked ${when}` }));
+  }
+
   const checks: HealthCheck[] = [];
 
   // Every active WhatsApp number (channel rows), plus the env primary when no
@@ -280,8 +327,23 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
   // one, so five extra parameters would add no information.
   const tag = (t: string, p: Promise<UntaggedCheck | UntaggedCheck[]>): Promise<HealthCheck | HealthCheck[]> =>
     p.then(r => (Array.isArray(r) ? r.map(c => ({ ...c, tenantId: t })) : { ...r, tenantId: t }));
+  // Accounts Meta told us to back off from, and when they may be called
+  // again. Calling a throttled WABA still counts against it, so retrying on
+  // the next page load is what turns a short throttle into a long one.
+  const throttled = await getSetting<Record<string, string>>(THROTTLE_KEY, {});
+
   for (const t of targets) {
     if (!t.phoneId || !t.token) continue;
+    if (t.wabaId && stillThrottled(throttled[t.wabaId])) {
+      // One row for the number, not six identical red ones.
+      const mins = Math.max(1, Math.round((Date.parse(throttled[t.wabaId]) - Date.now()) / 60_000));
+      checks.push({
+        key: `${t.id || t.phoneId}:throttled`, label: `${t.name} — checks paused`,
+        ok: true, warn: true, tenantId: t.tenantId,
+        detail: `WhatsApp is rate-limiting this business account (#80008), so its checks are paused for about ${mins} more minute(s). Calling it again would extend the limit.`,
+      });
+      continue;
+    }
     jobs.push(tag(t.tenantId, checkNumber(t.name, t.phoneId, t.token)));
     jobs.push(tag(t.tenantId, checkProfile(t.name, t.phoneId, t.token, t.wabaId)));
     if (t.wabaId && !seenWaba.has(t.wabaId)) {
@@ -291,7 +353,19 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
       jobs.push(tag(t.tenantId, checkTemplates(t.name, t.wabaId, t.token)));
     }
   }
-  checks.push(...(await Promise.all(jobs)).flat());
+  const ran = (await Promise.all(jobs)).flat();
+  checks.push(...ran);
+
+  // Record any account that just told us to slow down, so the next load
+  // leaves it alone rather than spending more of its allowance.
+  const nowThrottled: Record<string, string> = { ...throttled };
+  let changed = false;
+  for (const t of targets) {
+    if (!t.wabaId || stillThrottled(nowThrottled[t.wabaId])) continue;
+    const hit = ran.some(c => c.label.startsWith(t.name) && isRateLimited(String(c.detail)));
+    if (hit) { nowThrottled[t.wabaId] = throttleUntil(); changed = true; }
+  }
+  if (changed) await setSetting(THROTTLE_KEY, nowThrottled).catch(() => undefined);
 
   // ── Platform-level checks ───────────────────────────────────────────────────
   //
@@ -303,7 +377,7 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
   // So they appear for an owner-scoped call and for the company's own admins,
   // and NOT for a customer, to whom "cron is stale" is both meaningless and a
   // disclosure of platform internals they cannot act on.
-  if (!platformInScope(tenantId)) return checks;
+  if (!platformInScope(tenantId)) return storeRun(tenantId, checks);
 
   // Cron liveness — process-queue stamps this every tick (per-minute Vercel
   // cron + the */5 GitHub pinger). Stale >10 min = nothing is draining
@@ -635,7 +709,7 @@ export async function runHealthChecks(tenantId?: string): Promise<HealthCheck[]>
     checks.push({ ...c, tenantId: COMPANY_TENANT_ID });
   }
 
-  return checks;
+  return storeRun(tenantId, checks);
 }
 
 // ── Hourly alerting (from the cron) ───────────────────────────────────────────
