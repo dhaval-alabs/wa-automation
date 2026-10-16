@@ -143,6 +143,28 @@ export async function issueOtp(rawPhone: string, opts?: { area?: string; channel
 
   const template = await getSetting<string>(OTP_TEMPLATE_KEY, OTP_TEMPLATE_DEFAULT);
   const channel = channelId ? await credsFor(channelId) : undefined;
+
+  // A channel that is CONFIGURED but cannot be resolved is a
+  // misconfiguration, not a reason to use a different number.
+  //
+  // credsFor returns undefined for an id it cannot find, and sendAuthTemplate
+  // then falls back to the environment credentials — a different WABA.
+  // Templates are WABA-scoped, so the send fails with "(#132001) Template
+  // name does not exist in the translation": Meta naming the template when
+  // the problem is the number. Live on 16 Oct, with otp_channel pointing at
+  // a channel that had been removed, and it read as though international
+  // signups were blocked. Every signup was failing, from every country.
+  //
+  // An unset setting still means the env number. Only a set-but-dead one
+  // stops here.
+  if (channelId && !channel) {
+    console.error(JSON.stringify({ tag: "otp_channel_missing", channelId }));
+    return {
+      error: `The OTP number is misconfigured: setting "${OTP_CHANNEL_KEY}" points at channel ${channelId}, which no longer exists. Pick a connected number in Settings → OTP.`,
+      status: 503,
+    };
+  }
+
   const r = await sendAuthTemplate(phone, template, OTP_TEMPLATE_LANG, code, channel);
   if (r.error) {
     console.warn(`[otp] send failed for …${phone.slice(-4)}: ${r.error}`);

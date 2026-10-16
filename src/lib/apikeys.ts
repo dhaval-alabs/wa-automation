@@ -37,9 +37,15 @@
 
 import { createHash, randomBytes } from "crypto";
 import { db, serviceDb } from "./supabase";
+import { currentTenantId } from "./tenantstore";
 import { queryTokenCandidates } from "./querytoken";
 
-export type ApiScope = "broadcast" | "contacts" | "events" | "crm" | "otp";
+export type ApiScope =
+  | "broadcast" | "contacts" | "events" | "crm" | "otp"
+  // Added for the MCP's write half. A key minted before these existed does
+  // not hold them, so the tools they cover stay invisible to it — which is
+  // why the MCP filters on scopes rather than on a role.
+  | "sequences" | "templates" | "flows" | "analytics" | "settings";
 
 export interface ScopeDef {
   key: ApiScope;
@@ -56,6 +62,11 @@ export const API_SCOPES: ScopeDef[] = [
   { key: "events", label: "Events", detail: "Post lead and form events that trigger automations." },
   { key: "crm", label: "CRM bridge", detail: "Send and read individual chats, and embed the chat panel." },
   { key: "otp", label: "OTP", detail: "Send and verify one-time codes over WhatsApp." },
+  { key: "sequences", label: "Journeys", detail: "Read and change drip journeys, and start or stop one lead's place in them." },
+  { key: "templates", label: "Templates", detail: "Read, create and remove WhatsApp message templates." },
+  { key: "flows", label: "Chatbot flows", detail: "Read the chatbot flows and the keywords that start them." },
+  { key: "analytics", label: "Analytics", detail: "Read message, conversation and lead-source figures. No personal data." },
+  { key: "settings", label: "Settings", detail: "Read and change account settings. Credentials are never readable — only replaceable." },
 ];
 
 const SCOPE_KEYS = new Set<string>(API_SCOPES.map(s => s.key));
@@ -130,10 +141,24 @@ export async function mintApiKey(name: string, scopes: ApiScope[], by: string): 
   const problem = mintProblem(name, scopes);
   if (problem) throw new Error(problem);
 
+  // Name the business explicitly.
+  //
+  // The column DEFAULTS to coalesce(current_tenant(), COMPANY) — 0093:87 —
+  // and current_tenant() is NULL on a service-role connection, which is what
+  // db() is whenever tenant enforcement is off. A key minted then was born
+  // stamped as the COMPANY's, silently, and switching enforcement on later
+  // does not repair the row. Refusing is the right failure: a key nobody can
+  // trace to a business is worse than an error somebody has to read.
+  const tenantId = currentTenantId();
+  if (!tenantId) {
+    throw new Error("Could not determine which business this key belongs to, so it was not created. This usually means tenant isolation is not enabled on this deployment (MINDBIRD_TENANT_DB).");
+  }
+
   const raw = `mb_live_${randomBytes(KEY_BYTES).toString("base64url")}`;
   const { data, error } = await db()
     .from("tenant_api_keys")
     .insert({
+      tenant_id: tenantId,
       key_hash: hashKey(raw),
       prefix: raw.slice(0, PREFIX_LEN),
       name: name.trim(),
@@ -183,6 +208,17 @@ export interface Principal {
   source: "tenant-key" | "platform-env";
   keyId?: string;
   prefix?: string;
+  /**
+   * Every scope this credential holds, not just the one that was checked.
+   *
+   * resolveApiKey answers "may this credential do X?", which is all the
+   * thirteen REST routes need — each one knows its own scope up front. The
+   * MCP endpoint does not: one route serves every tool, and which tools a
+   * caller may even SEE is decided after the body is parsed. The row is
+   * already selected with its scopes, so this returns what was read instead
+   * of making the caller fetch the key a second time.
+   */
+  scopes: ApiScope[];
 }
 
 /**
@@ -251,13 +287,41 @@ const COMPANY = "00000000-0000-0000-0000-000000000001";
  * Never throws: an unauthenticated request and a broken lookup must both end
  * as "no", not as a 500 that leaks which of the two it was.
  */
+/**
+ * Who is calling, without asking whether they may do a particular thing.
+ *
+ * resolveApiKey answers "may this credential do X?" and returns null when it
+ * may not — right for the thirteen REST routes, because each knows its scope
+ * before it reads the body. The MCP endpoint serves every tool from ONE
+ * route and cannot know the scope until the call is parsed, so asking with a
+ * hardcoded scope locked out every key that lacked it: a crm-only key was
+ * refused 401 and the chat tools it exists to reach were unreachable.
+ *
+ * A key holding no scopes still RESOLVES here, and the caller shows it an
+ * empty tool list. An unprivileged credential is not an invalid one, and 401
+ * would say the wrong thing about it.
+ *
+ * Minted keys only. The platform's environment credential is deliberately
+ * not consulted: it carries every scope and runs unconfined, which is the
+ * cross-tenant credential the MCP design declined.
+ */
+export async function resolveAnyKey(req: Request): Promise<Principal | null> {
+  return resolveMintedKey(req, null);
+}
+
 export async function resolveApiKey(req: Request, scope: ApiScope): Promise<Principal | null> {
   // 1. The platform's own key. Same code as before, and no database needed.
   if (await envAllows(req, scope)) {
-    return { tenantId: COMPANY, source: "platform-env" };
+    // The platform's own credential already bypasses per-key scoping — it is
+    // gated on the environment, not on a row — so it holds every scope.
+    return { tenantId: COMPANY, source: "platform-env", scopes: API_SCOPES.map(s => s.key) };
   }
 
-  // 2. A minted tenant key.
+  return resolveMintedKey(req, scope);
+}
+
+/** The minted-key half, with `null` meaning "any scope this key holds". */
+async function resolveMintedKey(req: Request, scope: ApiScope | null): Promise<Principal | null> {
   const candidates = candidateCredentials(req);
   if (!candidates.length) return null;
 
@@ -286,8 +350,8 @@ export async function resolveApiKey(req: Request, scope: ApiScope): Promise<Prin
     }
     if (!row) continue;
 
-    const scopes = ((row.scopes as string[]) ?? []);
-    if (!scopes.includes(scope)) {
+    const scopes = ((row.scopes as string[]) ?? []).filter((v): v is ApiScope => SCOPE_KEYS.has(v));
+    if (scope !== null && !scopes.includes(scope)) {
       // A real key being used somewhere it was not granted. Logged, because
       // this is either a misconfigured integration or someone probing with a
       // key they should not have — and both are worth being able to see.
@@ -301,6 +365,7 @@ export async function resolveApiKey(req: Request, scope: ApiScope): Promise<Prin
       source: "tenant-key",
       keyId: row.id as string,
       prefix: (row.prefix as string) ?? "",
+      scopes,
     };
   }
   return null;

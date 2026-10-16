@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 // GET — run the liveness checks NOW (Meta token + webhook subscription per
 // number, cron tick, inbound freshness, CRM-sync backlog) and return them with
 // the alert-phone setting for the Settings → System health card.
-export const GET = scoped(async () => {
+export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   // Scoped to the caller's own business. Today that is Analytix Labs and the
   // answer is identical to the unscoped one, so this card does not change. Once
@@ -19,8 +19,13 @@ export const GET = scoped(async () => {
   // screen being touched again — and, crucially, never sees anyone else's.
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // ?force=1 is the "check again" button. It shortens the cache window
+  // rather than removing it — each channel costs five or six Graph calls, so
+  // an uncapped refresh is a way to spend seventy of them per click, which is
+  // how Meta's per-WABA limit was reached on 16 Oct. See healthcache.ts.
+  const force = new URL(req.url).searchParams.get("force") === "1";
   const [checks, alertPhone, allowedAppIds] = await Promise.all([
-    runHealthChecks(user.tenantId),
+    runHealthChecks(user.tenantId, { force }),
     getSetting<string>("alert_phone", ""),
     getSetting<string[]>("waba_allowed_app_ids", []),
   ]);
