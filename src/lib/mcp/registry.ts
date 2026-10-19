@@ -28,6 +28,17 @@ export interface McpTool {
 export interface ToolContext {
   /** The key prefix — what a person reviewing a proposal can recognise. */
   keyPrefix: string;
+  /**
+   * Whose request this is.
+   *
+   * Most tools never need it: the database client is already confined, so a
+   * query returns one tenant's rows whether or not the tool knows which.
+   * But a few helpers take a tenant as an ARGUMENT and read "absent" as
+   * "the platform operator is asking" — runHealthChecks is one, and calling
+   * it without this handed a tenant the platform's own checks, including a
+   * count of the other businesses.
+   */
+  tenantId?: string;
 }
 
 /**

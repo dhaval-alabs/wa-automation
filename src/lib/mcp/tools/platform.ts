@@ -8,7 +8,7 @@
 //
 // Settings are readable but not writable here, and credentials are not even
 // readable. See SETTINGS_TOOLS below for why.
-import type { McpTool } from "../registry";
+import type { McpTool, ToolContext } from "../registry";
 import { fetchTemplates, createTemplate, deleteTemplate } from "../../whatsapp";
 import { credsFor, listChannels } from "../../channels";
 import { listSequences, getSequenceSteps, enroll, stopEnrollment, updateSequence } from "../../sequences";
@@ -55,6 +55,7 @@ export const TEMPLATE_TOOLS: McpTool[] = [
         language: { type: "string", description: "Default en_US" },
         example_values: { type: "array", items: { type: "string" }, description: "One sample per variable. Meta rejects a template whose variables have no examples." },
         channel_id: { type: "string" },
+        idempotency_key: { type: "string", description: "Pass the same value to retry safely; one template is submitted, not two." },
       },
       required: ["name", "body", "category"],
     },
@@ -262,8 +263,21 @@ export const SETTINGS_TOOLS: McpTool[] = [
     scope: "settings",
     description: "Run the platform's own health checks for this account: numbers, webhooks, cron, CRM sync, drip journeys. Reports what works, never what a credential is set to.",
     inputSchema: { type: "object", properties: {} },
-    async run() {
-      const checks = await runHealthChecks();
+    async run(_args, ctx?: ToolContext) {
+      // Scoped, and refusing if it cannot be.
+      //
+      // runHealthChecks reads an ABSENT tenant as "the platform operator is
+      // asking" and adds every platform-level check — the legal pages, the
+      // LeadSquared queue, the RLS posture, and "Row ownership", which in
+      // production reads "…and 2 businesses are live". That is a count of
+      // the other customers, which the design forbids by name. Database
+      // confinement does not cover it: the channel list is confined, the
+      // platform checks are not.
+      const tenantId = ctx?.tenantId;
+      if (!tenantId) {
+        return { error: "Could not tell which account is asking, so no checks were run." };
+      }
+      const checks = await runHealthChecks(tenantId);
       return {
         checks: checks.map(c => ({ area: c.label, ok: c.ok, warning: c.warn ?? false, detail: c.detail })),
         failing: checks.filter(c => !c.ok).length,

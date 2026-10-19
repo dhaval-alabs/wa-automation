@@ -56,7 +56,10 @@ describe("no credential is ever returned", () => {
   });
 
   it("settings_health says what works, not what anything is set to", async () => {
-    const out = await find("settings_health").run({}) as { checks: unknown[]; failing: number };
+    // A context is required now — without a tenant the tool refuses rather
+    // than running unscoped, which would hand the caller the PLATFORM's
+    // checks, including a count of the other businesses.
+    const out = await find("settings_health").run({}, { keyPrefix: "mb_live_abcd", tenantId: "T" }) as { checks: unknown[]; failing: number };
     expect(JSON.stringify(out)).not.toContain("SECRET-TOKEN");
     expect(out.failing).toBe(1);
   });

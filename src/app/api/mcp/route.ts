@@ -109,7 +109,10 @@ export async function POST(req: Request) {
       // here so no tool has to know to ignore it — one of them eventually
       // would not, and would store it as a contact attribute.
       const { idempotency_key: idem, ...args } = raw;
-      const ctx = { keyPrefix: principal.prefix || principal.keyId || "an API key" };
+      const ctx = {
+        keyPrefix: principal.prefix || principal.keyId || "an API key",
+        tenantId: principal.tenantId,
+      };
       try {
         const out = await withIdempotency(
           principal.keyId ?? principal.tenantId,
