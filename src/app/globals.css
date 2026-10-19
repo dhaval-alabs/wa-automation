@@ -41,3 +41,141 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    block above disables both. */
 @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
 @keyframes popIn  { from { opacity: 0; transform: translateY(6px) scale(.985) } to { opacity: 1; transform: none } }
+
+/* ── Product tour & contextual help ──────────────────────────────────────── */
+/*
+   Driver.js ships its own look. These overrides take the app's tokens so the
+   popup reads as part of the product rather than a bolted-on library: the
+   same card radius, the same ink and green, Inter, and the float shadow.
+
+   Every button state is written out — normal, hover, focus, active and
+   disabled — because the library's defaults leave a disabled "Previous" on
+   step one with grey text on a grey field that fails contrast. */
+
+.driver-popover.mb-tour {
+  background: var(--surface);
+  color: var(--ink-900);
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-float);
+  font-family: inherit;
+  max-width: 340px;
+  padding: 18px 18px 14px;
+}
+
+.driver-popover.mb-tour .driver-popover-title {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink-900);
+  margin: 0 28px 6px 0;   /* room for the close button */
+}
+
+.driver-popover.mb-tour .driver-popover-description {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-600);
+  margin: 0 0 12px;
+}
+
+.driver-popover.mb-tour .driver-popover-arrow { border-color: var(--surface); }
+
+/* The description reserves its finished height before a single character is
+   typed, so the popup and its buttons never move under the pointer. The
+   sizer holds the space; the typed copy is painted on top of it. */
+.mb-tour-desc { position: relative; display: block; }
+.mb-tour-desc-sizer { visibility: hidden; display: block; }
+.mb-tour-desc-type { position: absolute; inset: 0; display: block; }
+/* The complete text, for screen readers, available immediately. */
+.mb-tour-desc-sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* A round close button inside the popup, not floating at its corner. */
+.driver-popover.mb-tour .driver-popover-close-btn {
+  all: unset;
+  position: absolute;
+  top: 10px; right: 10px;
+  width: 26px; height: 26px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--r-pill);
+  color: var(--ink-400);
+  font-size: 17px; line-height: 1;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease;
+}
+.driver-popover.mb-tour .driver-popover-close-btn:hover { background: var(--canvas); color: var(--ink-900); }
+.driver-popover.mb-tour .driver-popover-close-btn:focus-visible {
+  outline: 2px solid var(--green-600); outline-offset: 2px; color: var(--ink-900);
+}
+
+.driver-popover.mb-tour .driver-popover-footer { gap: 8px; margin-top: 2px; }
+.driver-popover.mb-tour .driver-popover-progress-text {
+  font-size: 11px; color: var(--ink-400); font-variant-numeric: tabular-nums;
+}
+
+/* Every state spelled out. The text must stay readable in all of them. */
+.driver-popover.mb-tour .driver-popover-navigation-btns button {
+  all: unset;
+  box-sizing: border-box;
+  padding: 7px 14px;
+  border-radius: var(--r-control);
+  font-size: 13px; font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-900);
+  text-shadow: none;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+.driver-popover.mb-tour .driver-popover-navigation-btns button:hover {
+  background: var(--canvas); border-color: var(--ink-400); color: var(--ink-950);
+}
+.driver-popover.mb-tour .driver-popover-navigation-btns button:focus-visible {
+  outline: 2px solid var(--green-600); outline-offset: 2px;
+}
+.driver-popover.mb-tour .driver-popover-navigation-btns button:active { background: var(--border); }
+.driver-popover.mb-tour .driver-popover-navigation-btns button:disabled {
+  /* Driver.js greys this to near-invisibility on step one. */
+  cursor: not-allowed; opacity: 1;
+  background: var(--canvas); border-color: var(--border); color: var(--ink-400);
+}
+/* The forward action reads as the primary one. */
+.driver-popover.mb-tour .driver-popover-next-btn {
+  background: var(--green-700) !important;
+  border-color: var(--green-700) !important;
+  color: #fff !important;
+}
+.driver-popover.mb-tour .driver-popover-next-btn:hover {
+  background: var(--green-600) !important; border-color: var(--green-600) !important;
+}
+
+/* The highlight hugs its control: small padding, the control's own radius. */
+.driver-active .driver-overlay { transition: opacity .2s ease; }
+
+/* Honour the system setting: no decorative motion, text in full at once. */
+@media (prefers-reduced-motion: reduce) {
+  .driver-popover.mb-tour,
+  .driver-active .driver-overlay,
+  .mb-help-bubble { transition: none !important; animation: none !important; }
+}
+
+/* ── The four-second help bubble ─────────────────────────────────────────── */
+.mb-help-bubble {
+  position: fixed;
+  z-index: 60;
+  max-width: 260px;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: var(--ink-950);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: var(--shadow-float);
+  pointer-events: auto;   /* so it can be moved onto and read */
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity .14s ease, transform .14s ease;
+}
+.mb-help-bubble.is-in { opacity: 1; transform: translateY(0); }

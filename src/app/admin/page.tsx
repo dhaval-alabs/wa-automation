@@ -5,11 +5,14 @@ import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
 import { areaChoices } from "@/lib/kblibrary";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2} from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
 import { KNOWN_SCORES } from "@/lib/scoredrips";
+import { useTour } from "@/lib/tour/useTour";
+import { useHoverHelp } from "@/lib/tour/useHoverHelp";
+import type { Role as TourRole } from "@/lib/tour/steps";
 import { audienceFingerprint, describeAudience as describeSeqAudience } from "@/lib/seqaudience";
 import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/lib/lanes";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
@@ -91,7 +94,13 @@ export default function Admin() {
   const [chatIntent, setChatIntent] = useState<ChatIntent | null>(null);
   const goTo = useCallback<GoTo>((t, intent) => { setChatIntent(intent ?? null); setTab(t); }, []);
   const clearChatIntent = useCallback(() => setChatIntent(null), []);
-  const [me, setMe] = useState<{ email: string; name: string; role: Role; team?: Team | null } | null>(null);
+  const [me, setMe] = useState<{
+    email: string; name: string; role: Role; team?: Team | null;
+    tenantId?: string | null;
+    // Present only while support is inside a customer's account. The tour
+    // reads it so a support visit never spends the customer's first run.
+    impersonating?: { ofTenantId: string } | null;
+  } | null>(null);
   // Platform owner, reported by the server — NOT inferred from the email here.
   // The browser has no way to know which account this deployment treats as the
   // owner, and a second copy of that rule is a second thing to get wrong.
@@ -103,6 +112,19 @@ export default function Admin() {
   // flash the full admin nav at a member — and let them click it — whereas
   // guessing "member" only means an admin sees the nav expand a moment later.
   const isAdmin = me?.role === "admin";
+
+  // The product tour. Starts itself once per person per workspace, and the
+  // "Take a tour" button in the top bar replays it regardless of the flag.
+  const { startTour } = useTour({
+    email: me?.email ?? null,
+    tenantId: me?.tenantId ?? null,
+    role: (me?.role as TourRole) ?? null,
+    impersonating: !!me?.impersonating,
+  }, !!me);
+
+  // Four-second contextual help. Suppressed while the tour is running so the
+  // two never argue over the same control.
+  useHoverHelp();
   // tabsFor, not tabsForMember: a team lead's nav has one entry a member's does
   // not, and deriving it separately here is how the nav and canOpenTab drift.
   const allowedTabs = tabsFor(me);
@@ -142,6 +164,7 @@ export default function Admin() {
                   const active = tab === n.key;
                   return (
                     <button key={n.key} onClick={() => goTo(n.key)}
+                      data-tour={`nav-${n.key}`}
                       className={`w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left transition-colors ${active ? "bg-ink-950 text-white" : "text-ink-600 hover:bg-canvas"}`}>
                       {n.icon}{n.label}
                     </button>
@@ -193,9 +216,28 @@ export default function Admin() {
           <p className="text-[13px] text-ink-400">
             Mindbird <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
           </p>
-          <button onClick={() => setTab("broadcast")} className={btnPrimary}>
-            <Send className="w-4 h-4" /> New broadcast
-          </button>
+          <div className="flex items-center gap-2">
+            {/* Replay. Labelled, never icon-only, and the label survives on a
+                phone — a tour nobody can find again is a tour that only ever
+                runs when it is least wanted. */}
+            <button
+              onClick={startTour}
+              data-tour="topbar-tour"
+              data-help="Replays the short product tour. It changes nothing in your account."
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 h-9 rounded-control border border-line text-[13px] font-semibold text-ink-600 hover:bg-canvas hover:text-ink-900 transition-colors"
+            >
+              <Compass className="w-4 h-4" aria-hidden="true" />
+              <span>Take a tour</span>
+            </button>
+            <button
+              onClick={() => setTab("broadcast")}
+              data-tour="topbar-broadcast"
+              data-help="Send one message to many people at once. You confirm the audience before anything goes out."
+              className={btnPrimary}
+            >
+              <Send className="w-4 h-4" /> New broadcast
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 p-6 overflow-x-hidden">
