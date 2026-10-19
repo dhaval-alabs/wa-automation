@@ -40,7 +40,10 @@ vi.mock("../sequences", () => ({
   listSequences: async () => [{ id: "s1", name: "RNR follow-up", active: true, channelId: "ch1" }],
 }));
 vi.mock("../store", () => ({ listContacts: async () => ({ data: [], total: h.audience }) }));
-vi.mock("../channels", () => ({ credsFor: async () => ({ token: "t", phoneNumberId: "1" }), listChannels: async () => [{ id: "ch1", name: "PPC SM", active: true }] }));
+vi.mock("../channels", () => ({
+  getChannel: async (id: string) => (id === "ch1" ? { id: "ch1", name: "PPC SM", active: true, token: "t", phoneId: "1" } : null),
+  explicitDefaultChannel: async () => ({ id: "ch1", name: "PPC SM", active: true, isDefault: true, token: "t", phoneId: "1" }),
+}));
 
 const { GATED_TOOLS } = await import("../mcp/tools/gated");
 const tool = (n: string) => GATED_TOOLS.find(t => t.name === n)!;

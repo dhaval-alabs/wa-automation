@@ -28,7 +28,10 @@ vi.mock("../store", () => ({
 vi.mock("../whatsapp", () => ({
   sendText: async (phone: string, body: string) => { h.sent.push({ phone, body }); return h.sendResult; },
 }));
-vi.mock("../channels", () => ({ credsFor: async () => ({ token: "t", phoneNumberId: "1" }) }));
+vi.mock("../channels", () => ({
+  getChannel: async () => ({ id: "ch1", name: "PPC SM", active: true, token: "t", phoneId: "1" }),
+  explicitDefaultChannel: async () => ({ id: "ch1", name: "PPC SM", active: true, isDefault: true, token: "t", phoneId: "1" }),
+}));
 
 const { CHAT_WRITE_TOOLS } = await import("../mcp/tools/chatwrites");
 const send = () => CHAT_WRITE_TOOLS.find(t => t.name === "chats_send")!;

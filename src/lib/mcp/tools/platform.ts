@@ -10,7 +10,8 @@
 // readable. See SETTINGS_TOOLS below for why.
 import type { McpTool, ToolContext } from "../registry";
 import { fetchTemplates, createTemplate, deleteTemplate } from "../../whatsapp";
-import { credsFor, listChannels } from "../../channels";
+import { listChannels } from "../../channels";
+import { resolveToolChannel } from "../channel";
 import { listSequences, getSequenceSteps, enroll, stopEnrollment, updateSequence } from "../../sequences";
 import { listFlows } from "../../flowengine";
 import { getLeadSources } from "../../leadsources";
@@ -22,6 +23,28 @@ const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null)
 
 const RANGES: RangeKey[] = ["7d", "14d", "30d", "90d", "all"];
 
+/** Meta accepts exactly these. The schema's enum is advisory — this is not. */
+const CATEGORIES = ["MARKETING", "UTILITY", "AUTHENTICATION"] as const;
+type Category = (typeof CATEGORIES)[number];
+
+/**
+ * One sample per variable, as text.
+ *
+ * `.map(String)` turned `[{a:1}, null, [1,2]]` into
+ * `["[object Object]","null","1,2"]` and reported the template as created —
+ * the same mangling contactwrites.ts already refuses for attributes.
+ */
+function exampleValuesOf(v: unknown): string[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new Error("example_values must be an array of strings");
+  return v.map((x, i) => {
+    if (x === null || x === undefined || typeof x === "object") {
+      throw new Error(`example_values[${i}] must be text, not ${Array.isArray(x) ? "an array" : x === null ? "null" : typeof x}`);
+    }
+    return String(x);
+  });
+}
+
 export const TEMPLATE_TOOLS: McpTool[] = [
   {
     name: "templates_list",
@@ -32,12 +55,11 @@ export const TEMPLATE_TOOLS: McpTool[] = [
       properties: { channel_id: { type: "string", description: "Which number. Omitted means the default." } },
     },
     async run(args) {
-      const channelId = str(args.channel_id);
-      const creds = await credsFor(channelId).catch(() => undefined);
-      const live = await fetchTemplates(creds);
-      const channel = channelId ? (await listChannels()).find(c => c.id === channelId) : null;
+      const ch = await resolveToolChannel(str(args.channel_id));
+      if (ch.error) return { error: ch.error };
+      const live = await fetchTemplates(ch.creds);
       return {
-        number: channel?.name ?? "the default number",
+        number: ch.name,
         templates: live.map(t => ({ name: t.name, status: t.status, language: t.language, category: t.category })),
       };
     },
@@ -66,13 +88,17 @@ export const TEMPLATE_TOOLS: McpTool[] = [
       if (!name) throw new Error("name is required");
       if (!body) throw new Error("body is required");
       if (!category) throw new Error("category is required");
-      const creds = await credsFor(str(args.channel_id)).catch(() => undefined);
+      if (!(CATEGORIES as readonly string[]).includes(category)) {
+        throw new Error(`category must be one of ${CATEGORIES.join(", ")} — "${category}" is not a category Meta accepts`);
+      }
+      const ch = await resolveToolChannel(str(args.channel_id));
+      if (ch.error) return { created: false, error: ch.error };
       const res = await createTemplate({
         name, bodyText: body,
-        category: category as "MARKETING" | "UTILITY" | "AUTHENTICATION",
+        category: category as Category,
         language: str(args.language) ?? "en_US",
-        exampleValues: Array.isArray(args.example_values) ? (args.example_values as unknown[]).map(String) : [],
-      }, creds);
+        exampleValues: exampleValuesOf(args.example_values),
+      }, ch.creds);
       if (res.error) return { created: false, error: res.error };
       return { created: true, name, status: res.status ?? "PENDING", detail: "Submitted. It cannot be sent until Meta approves it." };
     },
@@ -89,8 +115,9 @@ export const TEMPLATE_TOOLS: McpTool[] = [
     async run(args) {
       const name = str(args.name);
       if (!name) throw new Error("name is required");
-      const creds = await credsFor(str(args.channel_id)).catch(() => undefined);
-      const res = await deleteTemplate(name, creds);
+      const ch = await resolveToolChannel(str(args.channel_id));
+      if (ch.error) return { deleted: false, error: ch.error };
+      const res = await deleteTemplate(name, ch.creds);
       return res.success
         ? { deleted: true, name, detail: "Removed. Any journey step using it will now be skipped." }
         : { deleted: false, error: res.error ?? "Meta refused the deletion." };

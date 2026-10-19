@@ -11,7 +11,7 @@
 import type { McpTool, ToolContext } from "../registry";
 import { propose } from "../proposals";
 import { fetchTemplates } from "../../whatsapp";
-import { credsFor, listChannels } from "../../channels";
+import { resolveToolChannel } from "../channel";
 import { listSequences } from "../../sequences";
 import { listContacts } from "../../store";
 
@@ -44,20 +44,25 @@ export const GATED_TOOLS: McpTool[] = [
       // Validate before asking a human. A confirmation screen for a send
       // that cannot work wastes their attention and teaches them to click
       // through the next one without reading it.
+      // Resolved the same way the DISPATCH resolves it.
+      //
+      // credsFor(null) gave undefined here, which the senders read as the
+      // environment's WABA — while runBroadcast falls back to the tenant's
+      // own default channel. Templates are WABA-scoped, so the proposal
+      // validated one number and the send used another: a template approved
+      // on the tenant's default was reported "not found", and one that
+      // happened to exist on the platform's WABA passed validation and then
+      // died at send time, after the proposal was already marked dispatched.
+      const ch = await resolveToolChannel(str(args.channel_id));
+      if (ch.error) return { sent: false, error: ch.error };
       const channelId = str(args.channel_id);
-      const channel = channelId
-        ? (await listChannels()).find(c => c.id === channelId)
-        : null;
-      if (channelId && !channel) return { sent: false, error: "That number is not connected." };
-
-      const creds = await credsFor(channelId).catch(() => undefined);
-      const live = await fetchTemplates(creds).catch(() => []);
+      const live = await fetchTemplates(ch.creds).catch(() => []);
       const found = live.find(t => t.name === template);
       if (!found) {
-        return { sent: false, error: `No template called "${template}" on ${channel?.name ?? "that number"}. Templates are approved per WhatsApp business account.` };
+        return { sent: false, error: `No template called "${template}" on ${ch.name}. Templates are approved per WhatsApp business account.` };
       }
       if (found.status !== "APPROVED") {
-        return { sent: false, error: `"${template}" is ${found.status} on ${channel?.name ?? "that number"}, not APPROVED, so it cannot be sent.` };
+        return { sent: false, error: `"${template}" is ${found.status} on ${ch.name}, not APPROVED, so it cannot be sent.` };
       }
 
       // No `source` filter here, deliberately: runBroadcast's audience has
@@ -72,7 +77,7 @@ export const GATED_TOOLS: McpTool[] = [
       // as 12 people and dispatched as a tag that matches nothing.
       return propose("broadcasts_create", { template, channel_id: channelId, ...(tag ? { tag } : {}) }, {
         template, audience: total,
-        channel: channel?.name ?? "the default number",
+        channel: ch.name,
         ...(tag ? { tag } : {}),
       }, proposerOf(ctx));
     },

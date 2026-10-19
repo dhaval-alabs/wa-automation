@@ -25,7 +25,8 @@ vi.mock("../whatsapp", () => ({
   deleteTemplate: async (n: string) => { h.deleted.push(n); return h.deleteResult; },
 }));
 vi.mock("../channels", () => ({
-  credsFor: async () => ({ token: "SECRET-TOKEN", phoneNumberId: "1" }),
+  getChannel: async (id: string) => (id === "ch1" ? { id: "ch1", name: "PPC SM", active: true, token: "SECRET-TOKEN", phoneId: "1" } : null),
+  explicitDefaultChannel: async () => ({ id: "ch1", name: "PPC SM", active: true, isDefault: true, token: "SECRET-TOKEN", phoneId: "1" }),
   listChannels: async () => [{ id: "ch1", name: "PPC SM", active: true, isDefault: true, mode: "full", token: "SECRET-TOKEN" }],
 }));
 vi.mock("../sequences", () => ({

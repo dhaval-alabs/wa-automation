@@ -17,7 +17,7 @@
 import type { McpTool } from "../registry";
 import { getConversationByPhone, isOptedOut, touchOutbound, appendConvMessage } from "../../store";
 import { sendText } from "../../whatsapp";
-import { credsFor } from "../../channels";
+import { resolveToolChannel } from "../channel";
 
 /** WhatsApp's customer-service window. */
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -100,8 +100,11 @@ export const CHAT_WRITE_TOOLS: McpTool[] = [
         };
       }
 
-      const creds = await credsFor(conv.channelId).catch(() => undefined);
-      const res = await sendText(phone, text, creds);
+      // Same rule as every other tool: a conversation whose channel row is
+      // gone (or null) must NOT reply from the platform's own number.
+      const ch = await resolveToolChannel(conv.channelId);
+      if (ch.error) return { sent: false, reason: ch.error };
+      const res = await sendText(phone, text, ch.creds);
       if (res.error || !res.id) {
         // Meta accepting is not Meta delivering, and an error here is the
         // one signal we get. Logging the message anyway would show the
