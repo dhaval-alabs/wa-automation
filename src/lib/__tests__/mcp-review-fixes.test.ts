@@ -194,22 +194,29 @@ describe("I1: a key authenticates on any scope it holds", () => {
 // Slice 2 — the route has to actually apply idempotency and name the
 // proposer, or both features exist only in their own unit tests.
 describe("slice 2: the route wires the write machinery", () => {
-  it("hands idempotency_key to the wrapper and keeps it out of the tool", async () => {
+  it("hands a WRITE's idempotency_key to the wrapper and keeps it out of the tool", async () => {
     // The key is protocol plumbing. A tool receiving it would have to know
     // to ignore it, and one of them eventually would not — storing it as a
     // contact attribute, say.
+    h.principal = { tenantId: "t1", keyId: "k1", prefix: "mb_live_abcd", source: "tenant-key", scopes: ["contacts", "crm"] };
+    await call({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "contacts_tag", arguments: { idempotency_key: "abc", phone: "919876543210", tag: "hot" } },
+    });
+    expect(h.idem, "the route did not apply idempotency at all").toEqual({ keyId: "k1", key: "abc", tool: "contacts_tag" });
+  });
+
+  it("does NOT make a READ idempotent, however the caller asks", async () => {
+    // A read is safe to repeat by definition. Pinning one meant an agent
+    // reusing a key for a turn got its first answer for ever, and every
+    // read left a row in a table with no TTL.
     await call({
       jsonrpc: "2.0", id: 1, method: "tools/call",
       params: { name: "contacts_list", arguments: { idempotency_key: "abc", search: "asha" } },
     });
-    expect(h.idem, "the route did not apply idempotency at all").toEqual({ keyId: "k1", key: "abc", tool: "contacts_list" });
+    expect(h.idem!.key, "a read was pinned to its first answer").toBe(null);
     expect(h.listArgs!.search).toBe("asha");
     expect(Object.keys(h.listArgs!)).not.toContain("idempotency_key");
-  });
-
-  it("passes null when the caller did not ask for idempotency", async () => {
-    await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "contacts_list", arguments: {} } });
-    expect(h.idem!.key).toBe(null);
   });
 
   it("tells a tool which key is asking, so a proposal names it", async () => {

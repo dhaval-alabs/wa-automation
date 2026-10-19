@@ -44,6 +44,7 @@ const ALLOWED_STORE_IMPORTS = [
   "listContacts", "getContactByPhone", "listConversations", "getConvMessagesSince",
   "setContactAttributes", "addContactTag", "updateContactProfile", "addOptout",
   "getConversationByPhone", "isOptedOut", "touchOutbound", "appendConvMessage",
+  "recipientsForAudience",
 ];
 
 describe("the store functions the tools reach are an audited list", () => {
@@ -87,6 +88,53 @@ describe("the store functions the tools reach are an audited list", () => {
 // true through a refactor that the behavioural test would survive — somebody
 // adding "and then actually send it" is the one change that removes the
 // human from the loop, and it would look reasonable in review.
+// QA, 19 Oct — the audited list covered store.ts and nothing else, so the
+// rule it states was already broken when it was written.
+//
+// platform.ts imports runHealthChecks from health.ts, and health.ts imports
+// listTenants from tenant.ts, which does `await import("./supabase")` and
+// reads the whole tenants table unconfined. The guard above cannot see any
+// of that: health.ts is not under src/lib/mcp and is not store.ts.
+//
+// A full import-graph walk is the honest fix, but it would fail on libs that
+// legitimately use serviceDb for platform tables. So this does what the
+// store check does — names the non-store libs a tool may reach, so adding a
+// new one is a decision somebody makes rather than a line nobody notices.
+const ALLOWED_LIBS = [
+  "health", "channels", "sequences", "flowengine", "leadsources", "whatsapp",
+  "store", "supabase", "apikeys", "analytics-range",
+];
+
+describe("the libraries an MCP tool may reach are an audited list", () => {
+  it("imports nothing outside the audited set", () => {
+    const used = new Set<string>();
+    for (const f of walk(MCP)) {
+      for (const m of fs.readFileSync(f, "utf8").matchAll(/from\s+"(\.\.?\/[^"]+)"/g)) {
+        const spec = m[1];
+        if (spec.startsWith("../..")) used.add(spec.replace(/^\.\.\/\.\.\//, "").replace(/\.js$/, ""));
+      }
+    }
+    const unaudited = [...used].filter(n => !ALLOWED_LIBS.includes(n));
+    expect(
+      unaudited,
+      `new library/libraries reachable from an MCP tool: ${unaudited.join(", ")}. ` +
+      "Read each one — and what IT imports — and confirm nothing reaches serviceDb on a tenant's behalf, then add it here.",
+    ).toEqual([]);
+  });
+
+  it("records that health.ts reaches listTenants, and why that is contained", () => {
+    // Not a false alarm and not fixed by deletion: runHealthChecks needs it
+    // for the OWNER view. It is contained because the only MCP caller now
+    // passes a tenant id, and a real tenant takes the early return above the
+    // platform block — so listTenants is never reached on a tenant's behalf.
+    // If settings_health ever calls runHealthChecks() unscoped again, this
+    // comment is the thing that explains why that is not allowed.
+    const tool = fs.readFileSync(path.join(MCP, "tools/platform.ts"), "utf8");
+    expect(tool, "settings_health must pass a tenant id").toMatch(/runHealthChecks\(tenantId\)/);
+    expect(tool).not.toMatch(/runHealthChecks\(\s*\)/);
+  });
+});
+
 describe("the gated tools cannot send, by construction", () => {
   const SENDERS = ["sendTemplateSingle", "sendText", "sendButtons", "sendList", "enroll", "runBroadcast", "queueBroadcast"];
 

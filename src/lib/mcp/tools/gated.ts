@@ -13,7 +13,7 @@ import { propose } from "../proposals";
 import { fetchTemplates } from "../../whatsapp";
 import { resolveToolChannel } from "../channel";
 import { listSequences } from "../../sequences";
-import { listContacts } from "../../store";
+import { listContacts, recipientsForAudience } from "../../store";
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
@@ -69,7 +69,15 @@ export const GATED_TOOLS: McpTool[] = [
       // no source mode, so offering one meant previewing a number the
       // sender could never honour.
       const tag = str(args.tag);
-      const { total } = await listContacts({ tag, limit: 1 });
+      // Counted the way the DISPATCH counts.
+      //
+      // listContacts applies no status filter; recipientsForAudience — what
+      // runBroadcast actually uses — filters status = "active". So opted-out
+      // and blocked contacts were included in the number a human approved
+      // and dropped at send time. The gate's contract is that what is
+      // confirmed is what runs, so the preview has to ask the same question.
+      const recipients = await recipientsForAudience(tag ? { mode: "tag", tag } : { mode: "all" });
+      const total = recipients.length;
       if (!total) return { sent: false, error: "No contacts match that audience, so there is nothing to send." };
 
       // NORMALISED args are stored, not the raw ones. The preview counted

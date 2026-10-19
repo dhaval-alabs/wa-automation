@@ -20,7 +20,7 @@ import { reviewExemptEmail } from "./reviewaccess";
 import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
 import {
-  cacheIsFresh, isRateLimited, throttleUntil, stillThrottled,
+  cacheIsFresh, isRateLimited, throttleUntil, stillThrottled, prunedThrottles,
 } from "./healthcache";
 import { missingLegalIdentity } from "./legalidentity";
 import { listChannels } from "./channels";
@@ -295,7 +295,12 @@ export async function runHealthChecks(
   // change between two refreshes. See healthcache.ts.
   const key = cacheKey(tenantId);
   const cached = await getSetting<CachedRun | null>(key, null);
-  if (cached?.at && cacheIsFresh(cached.at, opts.force === true)) {
+  // Shape-checked, not just type-asserted. This comes back from jsonb, and a
+  // row whose `checks` was not an array threw on .map BEFORE the write below
+  // could replace it — so the Settings card, settings_health and the hourly
+  // cron all stayed broken until somebody deleted the row by hand.
+  const usable = Array.isArray(cached?.checks);
+  if (usable && cached?.at && cacheIsFresh(cached.at, opts.force === true)) {
     const when = sinceWords(cached.at);
     return (cached.checks ?? []).map(c => ({ ...c, detail: `${c.detail} · checked ${when}` }));
   }
@@ -330,7 +335,7 @@ export async function runHealthChecks(
   // Accounts Meta told us to back off from, and when they may be called
   // again. Calling a throttled WABA still counts against it, so retrying on
   // the next page load is what turns a short throttle into a long one.
-  const throttled = await getSetting<Record<string, string>>(THROTTLE_KEY, {});
+  const throttled = prunedThrottles(await getSetting<Record<string, string>>(THROTTLE_KEY, {}));
 
   for (const t of targets) {
     if (!t.phoneId || !t.token) continue;
@@ -359,7 +364,7 @@ export async function runHealthChecks(
   // Record any account that just told us to slow down, so the next load
   // leaves it alone rather than spending more of its allowance.
   const nowThrottled: Record<string, string> = { ...throttled };
-  let changed = false;
+  let changed = Object.keys(nowThrottled).length !== Object.keys(await getSetting<Record<string, string>>(THROTTLE_KEY, {})).length;
   for (const t of targets) {
     if (!t.wabaId || stillThrottled(nowThrottled[t.wabaId])) continue;
     const hit = ran.some(c => c.label.startsWith(t.name) && isRateLimited(String(c.detail)));
@@ -726,7 +731,11 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
   // the platform operator is exactly who should hear that any customer's token
   // has died. Alerts still go to the single configured alert phone; per-tenant
   // alert routing is a later slice.
-  const checks = await runHealthChecks();
+  // Forced: this is the one caller whose whole job is to look. Unforced it
+  // took the ten-minute cache like any page load, so the hourly alert fired
+  // on up-to-ten-minute-old state — and against a stuck cache it would have
+  // alerted on frozen data for ever, or stayed silent for ever.
+  const checks = await runHealthChecks(undefined, { force: true });
   const state = await getSetting<Record<string, { failing: boolean; lastAlertAt?: string }>>("health_alert_state", {});
   const alertPhone = ((await getSetting<string>("alert_phone", "")) || "").replace(/\D/g, "");
   let alerts = 0;

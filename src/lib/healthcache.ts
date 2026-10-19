@@ -52,12 +52,39 @@ const ms = (iso: string | null | undefined): number => {
  * `force` is a person pressing "check again", so it shortens the window
  * rather than removing it.
  */
+/** Ordinary clock jitter between instances. Beyond this, the row is wrong. */
+const SKEW_TOLERANCE_MS = 30_000;
+
 export function cacheIsFresh(cachedAt: string | null | undefined, force: boolean): boolean {
   const t = ms(cachedAt);
   if (Number.isNaN(t)) return false;
   const age = Date.now() - t;
-  if (age < 0) return true;                       // a clock skew is not a reason to re-run
+  // A timestamp from the future is not fresh, it is wrong.
+  //
+  // This used to return true for ANY negative age, meaning one skewed clock
+  // on a writing instance froze the cache for ever — force included, since
+  // force only shortens the window. Nothing would ever repair it, because
+  // the write sits below the early return, and sinceWords rendered it as
+  // "checked just now" so nothing on screen said why. A few seconds of jitter
+  // is tolerated; a year is a broken row and must be re-run over.
+  if (age < 0) return -age <= SKEW_TOLERANCE_MS;
   return age < (force ? FORCE_FLOOR_MS : CACHE_TTL_MS);
+}
+
+/**
+ * Drop accounts whose cool-off has passed.
+ *
+ * The map was only ever added to, so a settings row grew by one entry for
+ * every WABA ever rate-limited and kept them for ever. Harmless to
+ * correctness — stillThrottled rejects a past timestamp — but it is
+ * unbounded, and a corrupt entry is dropped here rather than carried.
+ */
+export function prunedThrottles(map: Record<string, string> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [waba, until] of Object.entries(map ?? {})) {
+    if (stillThrottled(until)) out[waba] = until;
+  }
+  return out;
 }
 
 /**

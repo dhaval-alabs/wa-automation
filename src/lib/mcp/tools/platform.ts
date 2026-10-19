@@ -19,6 +19,26 @@ import { runHealthChecks } from "../../health";
 import type { RangeKey } from "../../analytics-range";
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/**
+ * A phone, checked before it is written anywhere.
+ *
+ * The journey tools took whatever string arrived: "not-a-phone; DROP" was
+ * enrolled verbatim, and so was a 100,000-character one. Everything else
+ * that takes a phone at least looks the contact up first.
+ */
+function phoneArg(v: unknown): string {
+  if (typeof v !== "string") {
+    if (v === undefined || v === null || v === "") throw new Error("phone is required");
+    throw new Error(`phone must be a string, not ${Array.isArray(v) ? "an array" : typeof v}`);
+  }
+  const digits = v.replace(/\D/g, "");
+  if (!digits) throw new Error("phone is required");
+  if (digits.length < 8 || digits.length > 15) {
+    throw new Error("phone must be 8–15 digits including the country code, e.g. 919876543210");
+  }
+  return digits;
+}
 const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
 
 const RANGES: RangeKey[] = ["7d", "14d", "30d", "90d", "all"];
@@ -185,9 +205,8 @@ export const SEQUENCE_TOOLS: McpTool[] = [
     },
     async run(args) {
       const id = str(args.sequence_id);
-      const phone = str(args.phone);
+      const phone = phoneArg(args.phone);
       if (!id) throw new Error("sequence_id is required");
-      if (!phone) throw new Error("phone is required");
       const seq = (await listSequences()).find(s => s.id === id);
       if (!seq) return { enrolled: false, error: "No such journey." };
       if (!seq.active) return { enrolled: false, error: `"${seq.name}" is inactive — an enrolled lead would never be sent anything.` };
@@ -206,17 +225,24 @@ export const SEQUENCE_TOOLS: McpTool[] = [
     },
     async run(args) {
       const id = str(args.sequence_id);
-      const phone = str(args.phone);
+      const phone = phoneArg(args.phone);
       if (!id) throw new Error("sequence_id is required");
-      if (!phone) throw new Error("phone is required");
+      // Looked up, like enroll_one and set_active. Without this a typo'd or
+      // cross-tenant id returned {stopped: true} and the agent believed it.
+      const seq = (await listSequences()).find(s => s.id === id);
+      if (!seq) return { stopped: false, error: "No such journey." };
       await stopEnrollment(id, phone);
-      return { stopped: true, phone };
+      return { stopped: true, sequence: seq.name, phone };
     },
   },
   {
     name: "sequences_set_active",
     scope: "sequences",
-    description: "Turn a journey on or off. Switching it off stops every enrolled lead receiving further steps; it does not un-send anything already sent.",
+    description:
+      "Turn a journey on or off. Switching it OFF is not a pause and cannot be undone: every lead " +
+      "part-way through is marked stopped as their next step comes due, and switching the journey " +
+      "back on does not resume them — they would have to be re-enrolled, which restarts them at step 1 " +
+      "and re-sends what they already received.",
     inputSchema: {
       type: "object",
       properties: { sequence_id: { type: "string" }, active: { type: "boolean" }, idempotency_key: { type: "string" } },
@@ -229,8 +255,16 @@ export const SEQUENCE_TOOLS: McpTool[] = [
       if (active === null) throw new Error("active must be true or false");
       const seq = (await listSequences()).find(s => s.id === id);
       if (!seq) return { changed: false, error: "No such journey." };
+      const before = seq.active;
       await updateSequence(id, { active });
-      return { changed: true, sequence: seq.name, active };
+      return {
+        changed: true, sequence: seq.name, active,
+        // Said in the RESULT as well as the description, because an agent
+        // reads what comes back more reliably than what it was offered.
+        ...(before && !active
+          ? { warning: "Leads part-way through this journey will be stopped permanently as their next step comes due. Turning it back on does not resume them." }
+          : {}),
+      };
     },
   },
 ];

@@ -13,25 +13,33 @@ export const UNTRUSTED_NOTE =
 /** Last four digits only. An agent transcript does not need the number. */
 const mask = (p: string): string => `••••${p.replace(/\D/g, "").slice(-4)}`;
 
+/** One message's worth. Beyond this a lead is filling the agent's context. */
+export const MAX_FENCED = 4000;
+
 export function untrusted(text: string, meta: { source: string; from?: string }): string {
-  // A lead who writes the closing tag could otherwise end the fence and
-  // continue outside it, which is the whole attack this prevents.
-  // Whitespace is permitted inside a tag, so "</ untrusted-content>" and
-  // "< /untrusted-content>" both read as a closing tag — and JS \s does NOT
-  // match the zero-width characters, so "<\u200B/untrusted-content>" walked
-  // straight through a \s-based pattern while being invisible in every
-  // editor and log.
+  // Stripped by Unicode PROPERTY, not by an enumerated block.
   //
-  // So the zero-width set is removed before matching rather than matched
-  // around: anything that renders as nothing cannot be part of a word, and
-  // an attacker gets no value from keeping it.
-  const flattened = String(text ?? "").replace(/[\u200B-\u200F\u2060\u2061-\u2064\uFEFF]/g, "");
+  // Two rounds of hand-listed characters were both incomplete: the first
+  // missed whitespace variants, the second missed nine more invisibles —
+  // U+00AD, U+034F, U+115F, U+17B4, U+180E, U+2065, U+3164, U+FE0F, U+FFA0.
+  // JS \s matches none of them and no editor renders them, so
+  // "<\u00AD/untrusted-content>" read as a closing tag and the text after it
+  // sat outside the fence.
+  //
+  // Default_Ignorable_Code_Point is the property that actually names this
+  // class, so the rule now covers characters nobody has thought of yet.
+  // Format and non-spacing marks go too; ordinary text, emoji and Indic
+  // scripts are untouched — there is a test for that.
+  const raw = String(text ?? "");
+  const clipped = raw.length > MAX_FENCED
+    ? `${raw.slice(0, MAX_FENCED)}\n[truncated — ${raw.length - MAX_FENCED} more characters]`
+    : raw;
+  const flattened = clipped.replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "");
   const body = flattened.replace(/<[\s]*\/?[\s]*untrusted-content/gi, "&lt;untrusted-content");
   const from = meta.from ? ` from="${mask(meta.from)}"` : "";
   // Both call sites pass a literal today, but the four channel kinds will
   // eventually put a name in here. Stripping quotes alone was not enough —
-  // a ">" closes the tag just as well — so this keeps only characters that
-  // cannot end an attribute or an element.
+  // a ">" closes the tag just as well.
   const source = String(meta.source).replace(/[^A-Za-z0-9 _.-]/g, "");
   return `<untrusted-content source="${source}"${from}>\n${body}\n</untrusted-content>`;
 }

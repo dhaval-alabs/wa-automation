@@ -39,7 +39,11 @@ vi.mock("../sequences", () => ({
   enroll: async () => { h.enrollCalls += 1; },
   listSequences: async () => [{ id: "s1", name: "RNR follow-up", active: true, channelId: "ch1" }],
 }));
-vi.mock("../store", () => ({ listContacts: async () => ({ data: [], total: h.audience }) }));
+vi.mock("../store", () => ({
+  listContacts: async () => ({ data: [], total: h.audience }),
+  // The preview now counts the way the dispatch does — status "active" only.
+  recipientsForAudience: async () => Array.from({ length: h.audience }, (_, i) => ({ phone: `9100000${i}`, fullName: "" })),
+}));
 vi.mock("../channels", () => ({
   getChannel: async (id: string) => (id === "ch1" ? { id: "ch1", name: "PPC SM", active: true, token: "t", phoneId: "1" } : null),
   explicitDefaultChannel: async () => ({ id: "ch1", name: "PPC SM", active: true, isDefault: true, token: "t", phoneId: "1" }),

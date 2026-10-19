@@ -16,6 +16,20 @@ import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Tools that only read.
+ *
+ * Listed rather than inferred from the name: a tool called
+ * "sequences_get_and_fix" would read as a read. Anything absent is treated
+ * as a write, which is the safe default — the cost of being wrong here is a
+ * repeated read, not a repeated send.
+ */
+const READ_ONLY_TOOLS = new Set([
+  "contacts_list", "contacts_get", "chats_list", "chats_thread",
+  "templates_list", "sequences_list", "sequences_get", "flows_list",
+  "analytics_lead_sources", "settings_health", "channels_list",
+]);
+
 export async function POST(req: Request) {
   // Scope-agnostic on purpose. One route serves every tool, so which tools a
   // caller may SEE is decided after the body is parsed — resolving against a
@@ -114,9 +128,18 @@ export async function POST(req: Request) {
         tenantId: principal.tenantId,
       };
       try {
+        // Only WRITES are made idempotent.
+        //
+        // The wrapper used to cover every method, so an agent reusing one
+        // key for a whole turn was pinned to its first contacts_list answer
+        // for ever — and every read left a row in a table with no TTL. A
+        // read is safe to repeat by definition; that is what makes it a
+        // read.
+        const isWrite = !READ_ONLY_TOOLS.has(name);
+        const idemKey = isWrite && typeof idem === "string" && idem.trim() ? idem.trim() : null;
         const out = await withIdempotency(
           principal.keyId ?? principal.tenantId,
-          typeof idem === "string" && idem.trim() ? idem.trim() : null,
+          idemKey,
           name,
           () => tool.run(args, ctx),
         );

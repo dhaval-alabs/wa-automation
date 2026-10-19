@@ -18,7 +18,7 @@
 import { describe, it, expect } from "vitest";
 import {
   CACHE_TTL_MS, FORCE_FLOOR_MS, BACKOFF_MS,
-  cacheIsFresh, isRateLimited, throttleUntil, stillThrottled,
+  cacheIsFresh, isRateLimited, throttleUntil, stillThrottled, prunedThrottles,
 } from "../healthcache";
 
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -85,5 +85,47 @@ describe("leaving a throttled account alone", () => {
   it("treats an absent or unreadable record as not throttled", () => {
     expect(stillThrottled(undefined)).toBe(false);
     expect(stillThrottled("whenever")).toBe(false);
+  });
+});
+
+// QA, 19 Oct — a timestamp in the future froze the cache permanently.
+//
+// `if (age < 0) return true` was written as "a clock skew is not a reason to
+// re-run". It also meant any `at` in the future was fresh for ever, force
+// included, and sinceWords rendered it as "checked just now" so the screen
+// gave no hint. Nothing rewrites the row, because the write sits below the
+// early return — so one skewed clock on a writing instance would stop health
+// checks and hourly alerting for good.
+describe("a cached timestamp from the future", () => {
+  const ahead = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+  it("is treated as stale, not as eternally fresh", () => {
+    expect(cacheIsFresh(ahead(365 * 86400_000), false)).toBe(false);
+  });
+
+  it("cannot be forced past either", () => {
+    expect(cacheIsFresh(ahead(365 * 86400_000), true)).toBe(false);
+  });
+
+  it("still tolerates a second or two of ordinary clock jitter", () => {
+    // Refusing the cache on every tiny skew would undo the whole point.
+    expect(cacheIsFresh(ahead(2_000), false)).toBe(true);
+  });
+});
+
+// QA #18 — the backoff map only ever grew.
+describe("pruning the rate-limit record", () => {
+  it("drops accounts whose cool-off has passed", () => {
+    const past = new Date(Date.now() - 999 * 3600_000).toISOString();
+    const live = new Date(Date.now() + 60_000).toISOString();
+    expect(prunedThrottles({ old1: past, old2: past, current: live })).toEqual({ current: live });
+  });
+
+  it("survives a corrupt entry rather than throwing", () => {
+    expect(prunedThrottles({ bad: "whenever" })).toEqual({});
+  });
+
+  it("handles an absent map", () => {
+    expect(prunedThrottles(undefined)).toEqual({});
   });
 });

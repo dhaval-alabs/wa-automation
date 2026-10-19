@@ -57,8 +57,8 @@ export async function withIdempotency<T>(
       // gets nothing and nothing records a failure.
       .eq("tool", tool)
       .maybeSingle();
-    const stored = (data as { result?: unknown } | null)?.result;
-    if (stored !== null && stored !== undefined) return stored as T;
+    const stored = (data as { result?: { v?: unknown } | null } | null)?.result;
+    if (stored && typeof stored === "object" && "v" in stored) return stored.v as T;
     // Claimed but not finished: the first call is still in flight. Saying so
     // is better than running the work alongside it.
     throw new Error("A call with this idempotency_key is still running. Retry shortly, or use a new key.");
@@ -68,7 +68,11 @@ export async function withIdempotency<T>(
     const result = await work();
     const { error: saveError } = await db()
       .from("mcp_idempotency")
-      .update({ result: result ?? {} })
+      // Wrapped, not coalesced. `result ?? {}` turned a legitimate null into
+      // an empty object on replay — the first caller got null, the second
+      // got {}. (false, 0 and "" always round-tripped; ?? does not catch
+      // them.) A wrapper keeps every value, null included.
+      .update({ result: { v: result ?? null } })
       .eq("key_id", keyId)
       .eq("idem_key", idemKey)
       .eq("tool", tool);

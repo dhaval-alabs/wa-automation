@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   resolves: null as object | null,
   sentWith: undefined as unknown,
   sendResult: { id: "wamid.1" } as { id?: string; error?: string },
+  rpcCalls: [] as string[],
 }));
 
 vi.mock("../store", () => ({
@@ -39,14 +40,14 @@ vi.mock("../whatsapp", () => ({
   },
 }));
 vi.mock("../supabase", () => ({
-  db: () => ({ rpc: async () => ({ data: [{ allowed: true }], error: null }) }),
+  db: () => ({ rpc: async (name: string) => { h.rpcCalls.push(name); return { data: [{ allowed: true }], error: null }; } }),
 }));
 
 const { issueOtp } = await import("../otp");
 
 beforeEach(() => {
   h.settings = {}; h.resolves = null; h.sentWith = undefined;
-  h.sendResult = { id: "wamid.1" };
+  h.sendResult = { id: "wamid.1" }; h.rpcCalls = [];
 });
 
 describe("a configured OTP channel that cannot be resolved", () => {
@@ -88,5 +89,22 @@ describe("when the channel resolves", () => {
     const r = await issueOtp("971557435407");
     expect(r.error).toBeUndefined();
     expect(h.sentWith).toEqual({ token: "t", phoneNumberId: "1" });
+  });
+});
+
+// QA, 19 Oct — the guard sat AFTER otp_reserve_send, so every refusal spent
+// one of the ten daily sends and armed the cooldown with an unsendable code.
+describe("a refusal costs the caller nothing", () => {
+  it("does not reserve a send slot when the channel is dead", async () => {
+    h.settings = { otp_channel: "ch-dead" };
+    await issueOtp("971557435407");
+    expect(h.rpcCalls, "the refusal burned a daily-cap slot").toEqual([]);
+  });
+
+  it("still reserves for a channel that resolves", async () => {
+    h.settings = { otp_channel: "ch-live" };
+    h.resolves = { token: "t", phoneNumberId: "1" };
+    await issueOtp("971557435407");
+    expect(h.rpcCalls).toContain("otp_reserve_send");
   });
 });
