@@ -486,8 +486,15 @@ export interface EnrollmentRow {
   currentStep: number; status: string; nextRunAt: string | null; lastError: string | null;
   updatedAt: string | null; createdAt: string | null;
 }
-export async function listRecentEnrollments(limit = 100): Promise<EnrollmentRow[]> {
-  const { data } = await db().from("wa_sequence_enrollments").select("*").order("updated_at", { ascending: false }).limit(limit);
+export async function listRecentEnrollments(
+  limit = 50,
+  offset = 0,
+): Promise<{ data: EnrollmentRow[]; total: number }> {
+  const { data, count } = await db()
+    .from("wa_sequence_enrollments")
+    .select("*", { count: "exact" })
+    .order("updated_at", { ascending: false })
+    .range(offset, offset + limit - 1);
   const rows = (data ?? []) as Record<string, unknown>[];
   const ids = [...new Set(rows.map(r => r.sequence_id as string))];
   const names = new Map<string, string>();
@@ -495,13 +502,16 @@ export async function listRecentEnrollments(limit = 100): Promise<EnrollmentRow[
     const { data: sd } = await db().from("wa_sequences").select("id,name").in("id", ids);
     for (const s of (sd ?? []) as Record<string, unknown>[]) names.set(s.id as string, s.name as string);
   }
-  return rows.map(r => ({
-    id: r.id as string, sequenceId: r.sequence_id as string, sequenceName: names.get(r.sequence_id as string) ?? "—",
-    phone: r.phone as string, platform: (r.platform as string) ?? "whatsapp",
-    currentStep: (r.current_step as number) ?? 0, status: (r.status as string) ?? "active",
-    nextRunAt: (r.next_run_at as string | null) ?? null, lastError: (r.last_error as string | null) ?? null,
-    updatedAt: (r.updated_at as string | null) ?? null, createdAt: (r.created_at as string | null) ?? null,
-  }));
+  return {
+    total: count ?? 0,
+    data: rows.map(r => ({
+      id: r.id as string, sequenceId: r.sequence_id as string, sequenceName: names.get(r.sequence_id as string) ?? "—",
+      phone: r.phone as string, platform: (r.platform as string) ?? "whatsapp",
+      currentStep: (r.current_step as number) ?? 0, status: (r.status as string) ?? "active",
+      nextRunAt: (r.next_run_at as string | null) ?? null, lastError: (r.last_error as string | null) ?? null,
+      updatedAt: (r.updated_at as string | null) ?? null, createdAt: (r.created_at as string | null) ?? null,
+    })),
+  };
 }
 
 // ── Execution ─────────────────────────────────────────────────────────────────

@@ -11978,13 +11978,24 @@ function fmtWhen(s: string | null): string {
 const ENR_BADGE: Record<string, string> = { active: "bg-blue-50 text-blue-600", completed: "bg-emerald-50 text-emerald-600", stopped: "bg-slate-100 text-slate-500", failed: "bg-red-50 text-red-600" };
 function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
   const [enr, setEnr] = useState<EnrRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [perPage, setPerPage] = useState(25);
+  const [offset, setOffset] = useState(0);
   const [seqId, setSeqId] = useState("");
   const [phone, setPhone] = useState("");
   const [busy, setBusy] = useState<"" | "test" | "run" | "refresh">("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [contacts, setContacts] = useState<{ phone: string; name: string; withinWindow: boolean }[]>([]);
-  const loadEnr = useCallback(() => { fetch("/api/admin/sequences/enrollments").then(r => r.json()).then(d => setEnr(d.enrollments ?? [])).catch(() => {}); }, []);
+  const loadEnr = useCallback((lim = perPage, off = offset) => {
+    fetch(`/api/admin/sequences/enrollments?limit=${lim}&offset=${off}`)
+      .then(r => r.json())
+      .then(d => { setEnr(d.enrollments ?? []); setTotal(d.total ?? 0); })
+      .catch(() => {});
+  }, [perPage, offset]);
   useEffect(() => { loadEnr(); }, [loadEnr]);
+
+  const page = Math.floor(offset / perPage) + 1;
+  const lastPage = Math.max(1, Math.ceil(total / perPage));
 
   // The picked sequence drives the platform — and the test sends on THAT platform
   // (a WhatsApp sequence can't reach Instagram). Load valid contacts for it.
@@ -12003,7 +12014,7 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
       const res = await fetch("/api/admin/sequences/test-enroll", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sequenceId: seqId, phone }) });
       const d = await res.json();
       setMsg(res.ok ? { ok: true, text: d.note || "Enrolled." } : { ok: false, text: d.error || "Failed" });
-      loadEnr();
+      setOffset(0); loadEnr(perPage, 0);
     } catch { setMsg({ ok: false, text: "Connection error" }); }
     finally { setBusy(""); }
   }
@@ -12039,7 +12050,7 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
         <input className={`${inp} w-44`} placeholder={platform === "instagram" ? "IG id — pick a contact ↑" : "WhatsApp number"} value={phone} onChange={e => setPhone(e.target.value)} />
         <button onClick={testEnroll} disabled={busy !== "" || !seqId} className="px-3 py-2 rounded-control border border-brand-700 text-brand-700 text-xs font-bold hover:bg-brand-50 disabled:opacity-50 shrink-0 flex items-center gap-1.5">{busy === "test" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Enroll &amp; send</button>
         <button onClick={runNow} disabled={busy !== ""} className="px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-50 shrink-0 flex items-center gap-1.5">{busy === "run" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-3.5 h-3.5" />} Run due steps now</button>
-        <button onClick={loadEnr} className="p-2 rounded-control border border-line text-ink-500 hover:bg-canvas shrink-0" title="Refresh"><RefreshCw className="w-3.5 h-3.5" /></button>
+        <button onClick={() => loadEnr()} className="p-2 rounded-control border border-line text-ink-500 hover:bg-canvas shrink-0" title="Refresh"><RefreshCw className="w-3.5 h-3.5" /></button>
       </div>
       {msg && <p className={`text-[11px] font-semibold ${msg.ok ? "text-brand-700" : "text-red-600"}`}>{msg.text}</p>}
       <p className="text-[10px] text-ink-400">The test sends on the <b>sequence&apos;s platform</b> — to test Instagram, pick an <b>Instagram</b> sequence. Instagram can only message someone who <b>DMed your IG first</b> (so pick them from the list — you can&apos;t message a @handle). <b>✅</b> = messaged in the last 24h, so a plain <b>text</b> step will deliver; otherwise use an approved <b>template</b> step.</p>
@@ -12049,7 +12060,7 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
         <div className="grid grid-cols-12 gap-2 px-3 py-1.5 bg-canvas text-[10px] font-bold text-ink-400 uppercase">
           <div className="col-span-3">Sequence</div><div className="col-span-3">Contact</div><div className="col-span-2">Step</div><div className="col-span-2">Status</div><div className="col-span-2">Next / error</div>
         </div>
-        {enr.length === 0 && <p className="px-3 py-3 text-xs text-ink-400">No enrollments yet. Enroll a number above, or wire a trigger (keyword / growth tool) and have someone message you.</p>}
+        {enr.length === 0 && <p className="px-3 py-3 text-xs text-ink-400">{total === 0 ? "No enrollments yet. Enroll a number above, or wire a trigger (keyword / growth tool) and have someone message you." : "No results on this page."}</p>}
         {enr.map(e => (
           <div key={e.id} className="grid grid-cols-12 gap-2 px-3 py-2 border-t border-line text-[12px] items-center">
             <div className="col-span-3 truncate font-medium text-ink-800">{e.sequenceName}</div>
@@ -12059,6 +12070,20 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
             <div className="col-span-2 truncate text-[11px]">{e.lastError ? <span className="text-red-600" title={e.lastError}>⚠ {e.lastError}</span> : <span className="text-ink-400">{e.status === "active" ? fmtWhen(e.nextRunAt) : fmtWhen(e.updatedAt)}</span>}</div>
           </div>
         ))}
+        {/* Pagination */}
+        {total > 0 && (
+          <div className="flex items-center justify-between px-3 py-2 border-t border-line text-xs text-ink-500">
+            <span>{total === 0 ? "0" : `${offset + 1}–${Math.min(offset + perPage, total)}`} of {total.toLocaleString()}</span>
+            <div className="flex items-center gap-3">
+              <select className="border border-line rounded-lg px-2 py-1 text-xs" value={perPage} onChange={e => { setPerPage(Number(e.target.value)); setOffset(0); }}>
+                {[25, 50, 100].map(n => <option key={n} value={n}>{n} per page</option>)}
+              </select>
+              <button onClick={() => setOffset(o => Math.max(0, o - perPage))} disabled={page <= 1} className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronLeft className="w-4 h-4" /></button>
+              <span className="font-semibold">{page}/{lastPage}</span>
+              <button onClick={() => setOffset(o => o + perPage)} disabled={page >= lastPage} className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronRight className="w-4 h-4" /></button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
