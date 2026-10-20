@@ -11976,7 +11976,589 @@ function fmtWhen(s: string | null): string {
   return diff >= 0 ? `in ${rel}` : `${rel} ago`;
 }
 const ENR_BADGE: Record<string, string> = { active: "bg-blue-50 text-blue-600", completed: "bg-emerald-50 text-emerald-600", stopped: "bg-slate-100 text-slate-500", failed: "bg-red-50 text-red-600" };
-function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
+
+type DripAnalyticsPayload = {
+  overview: {
+    totalEnrolled: number;
+    active: number;
+    completed: number;
+    stopped: number;
+    failed: number;
+    completionRate: number;
+    stoppedRate: number;
+    failedRate: number;
+  };
+  bySequence: {
+    id: string;
+    name: string;
+    platform: "whatsapp" | "instagram";
+    triggerKind: string;
+    triggerValue: string | null;
+    active: boolean;
+    team: Lane | null;
+    aidaStage: AidaStage | null;
+    totalSteps: number;
+    totalEnrolled: number;
+    activeCount: number;
+    completedCount: number;
+    stoppedCount: number;
+    failedCount: number;
+    completionRate: number;
+    stoppedRate: number;
+    failedRate: number;
+    steps: {
+      stepIndex: number;
+      stepNumber: number;
+      type: string;
+      templateName: string | null;
+      delayMinutes: number;
+      label: string;
+      currentlyOn: number;
+      reachedCount: number;
+      stoppedCount: number;
+      failedCount: number;
+      retentionRate: number;
+    }[];
+    errors: { error: string; count: number }[];
+  }[];
+  dailyTrend: { date: string; enrolled: number; completed: number; stopped: number; failed: number }[];
+  sequences: { id: string; name: string; platform: string; active: boolean }[];
+  filter: {
+    sequenceId: string;
+    range: string;
+    status: string;
+    platform: string;
+  };
+};
+
+function fmtDripDelay(min: number): string {
+  if (min <= 0) return "Immediate (0m)";
+  if (min < 60) return `Wait ${min}m`;
+  if (min < 1440) return `Wait ${Math.round(min / 60)}h`;
+  const d = Math.round(min / 1440);
+  return `Wait ${d} day${d === 1 ? "" : "s"}`;
+}
+
+function SeqAnalyticsPanel({
+  seqs,
+  onFilterEnrollments,
+}: {
+  seqs: SeqRow[];
+  onFilterEnrollments?: (filter: { seqId?: string; status?: string }) => void;
+}) {
+  const [selectedSeq, setSelectedSeq] = useState<string>("all");
+  const [range, setRange] = useState<string>("all");
+  const [platform, setPlatform] = useState<string>("all");
+  const [status, setStatus] = useState<string>("all");
+  const [data, setData] = useState<DripAnalyticsPayload | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [err, setErr] = useState<string | null>(null);
+
+  const loadAnalytics = useCallback(() => {
+    setLoading(true);
+    setErr(null);
+    const params = new URLSearchParams();
+    if (selectedSeq !== "all") params.set("sequenceId", selectedSeq);
+    if (range !== "all") params.set("range", range);
+    if (platform !== "all") params.set("platform", platform);
+    if (status !== "all") params.set("status", status);
+
+    fetch(`/api/admin/sequences/analytics?${params.toString()}`)
+      .then(async r => {
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          throw new Error(d.error || `HTTP ${r.status}`);
+        }
+        return r.json();
+      })
+      .then(d => {
+        setData(d);
+      })
+      .catch(e => {
+        setErr(e.message || "Failed to load drip analytics");
+      })
+      .finally(() => setLoading(false));
+  }, [selectedSeq, range, platform, status]);
+
+  useEffect(() => {
+    loadAnalytics();
+  }, [loadAnalytics]);
+
+  const overview = data?.overview ?? {
+    totalEnrolled: 0,
+    active: 0,
+    completed: 0,
+    stopped: 0,
+    failed: 0,
+    completionRate: 0,
+    stoppedRate: 0,
+    failedRate: 0,
+  };
+
+  const currentSeq = selectedSeq !== "all"
+    ? data?.bySequence.find(s => s.id === selectedSeq)
+    : data?.bySequence.length === 1
+      ? data.bySequence[0]
+      : null;
+
+  return (
+    <div className="bg-white rounded-card border border-line p-5 space-y-4">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-extrabold text-ink-900 flex items-center gap-2">
+            <BarChart3 className="w-5 h-5 text-brand-700" /> Drip Analytics &amp; Funnel Performance
+          </h3>
+          <p className="text-xs text-ink-400 mt-0.5">
+            Real-time delivery, funnel conversion, and step drop-off analysis across your automated drip journeys.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={loadAnalytics}
+            disabled={loading}
+            className="px-2.5 py-1.5 rounded-control border border-line text-xs font-semibold text-ink-600 hover:bg-canvas flex items-center gap-1.5 disabled:opacity-50"
+            title="Refresh analytics"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-brand-700" : ""}`} /> Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="bg-canvas border border-line rounded-control p-3 flex flex-wrap items-center gap-2.5 text-xs">
+        <div className="flex items-center gap-1.5 text-ink-600 font-semibold shrink-0">
+          <Filter className="w-3.5 h-3.5 text-brand-700" /> Filters:
+        </div>
+
+        {/* Sequence Selector */}
+        <select
+          className={`${inp} !py-1 text-xs max-w-xs`}
+          value={selectedSeq}
+          onChange={e => setSelectedSeq(e.target.value)}
+        >
+          <option value="all">All Drip Campaigns ({seqs.length})</option>
+          {seqs.map(s => (
+            <option key={s.id} value={s.id}>
+              {s.name} ({s.platform === "instagram" ? "IG" : "WA"})
+            </option>
+          ))}
+        </select>
+
+        {/* Date Range Selector */}
+        <select
+          className={`${inp} !py-1 text-xs`}
+          value={range}
+          onChange={e => setRange(e.target.value)}
+        >
+          <option value="all">All time</option>
+          <option value="today">Today</option>
+          <option value="7d">Last 7 days</option>
+          <option value="14d">Last 14 days</option>
+          <option value="30d">Last 30 days</option>
+          <option value="90d">Last 90 days</option>
+        </select>
+
+        {/* Platform Selector */}
+        <select
+          className={`${inp} !py-1 text-xs`}
+          value={platform}
+          onChange={e => setPlatform(e.target.value)}
+        >
+          <option value="all">All platforms</option>
+          <option value="whatsapp">WhatsApp</option>
+          <option value="instagram">Instagram</option>
+        </select>
+
+        <div className="h-4 w-px bg-line hidden md:block" />
+
+        {/* Status Filter Pills */}
+        <div className="flex items-center gap-1 flex-wrap">
+          {[
+            { id: "all", label: "All Statuses", count: overview.totalEnrolled },
+            { id: "active", label: "Active", count: overview.active },
+            { id: "completed", label: "Completed", count: overview.completed },
+            { id: "stopped", label: "Stopped", count: overview.stopped },
+            { id: "failed", label: "Failed", count: overview.failed },
+          ].map(tab => {
+            const isSel = status === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setStatus(tab.id)}
+                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-all flex items-center gap-1 ${
+                  isSel
+                    ? "bg-ink-950 border-ink-950 text-white shadow-xs"
+                    : "bg-white border-line text-ink-600 hover:bg-slate-50"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    isSel ? "bg-white/20 text-white" : "bg-slate-100 text-ink-600"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {(selectedSeq !== "all" || range !== "all" || platform !== "all" || status !== "all") && (
+          <button
+            onClick={() => {
+              setSelectedSeq("all");
+              setRange("all");
+              setPlatform("all");
+              setStatus("all");
+            }}
+            className="text-[11px] text-brand-700 hover:underline font-semibold ml-auto"
+          >
+            Reset filters
+          </button>
+        )}
+      </div>
+
+      {err && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-control text-xs text-red-600 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" /> {err}
+        </div>
+      )}
+
+      {/* KPI Cards Grid */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        {/* Total Enrolled */}
+        <div className="bg-canvas border border-line rounded-control p-3">
+          <div className="flex items-center justify-between text-ink-400">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Total Enrolled</span>
+            <Users className="w-3.5 h-3.5 text-brand-700" />
+          </div>
+          <p className="text-2xl font-black text-ink-900 mt-1.5 tnum">{overview.totalEnrolled.toLocaleString()}</p>
+          <p className="text-[10px] text-ink-400 mt-0.5">Contacts entered journey</p>
+        </div>
+
+        {/* Active */}
+        <div className="bg-canvas border border-line rounded-control p-3">
+          <div className="flex items-center justify-between text-blue-500">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Active</span>
+            <Zap className="w-3.5 h-3.5" />
+          </div>
+          <p className="text-2xl font-black text-blue-600 mt-1.5 tnum">{overview.active.toLocaleString()}</p>
+          <p className="text-[10px] text-ink-400 mt-0.5">
+            {overview.totalEnrolled > 0 ? Math.round((overview.active / overview.totalEnrolled) * 100) : 0}% in progress
+          </p>
+        </div>
+
+        {/* Completed */}
+        <div className="bg-canvas border border-line rounded-control p-3">
+          <div className="flex items-center justify-between text-emerald-500">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Completed</span>
+            <CircleCheck className="w-3.5 h-3.5" />
+          </div>
+          <p className="text-2xl font-black text-emerald-600 mt-1.5 tnum">{overview.completed.toLocaleString()}</p>
+          <p className="text-[10px] text-emerald-700 font-medium mt-0.5">
+            {overview.completionRate}% completion rate
+          </p>
+        </div>
+
+        {/* Stopped (Replied) */}
+        <div className="bg-canvas border border-line rounded-control p-3">
+          <div className="flex items-center justify-between text-amber-600">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Stopped</span>
+            <Reply className="w-3.5 h-3.5" />
+          </div>
+          <p className="text-2xl font-black text-slate-800 mt-1.5 tnum">{overview.stopped.toLocaleString()}</p>
+          <p className="text-[10px] text-ink-400 mt-0.5" title="Stopped automatically when lead replied or took action">
+            {overview.stoppedRate}% stopped on reply
+          </p>
+        </div>
+
+        {/* Failed */}
+        <div className="bg-canvas border border-line rounded-control p-3">
+          <div className="flex items-center justify-between text-red-500">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Failed</span>
+            <AlertTriangle className="w-3.5 h-3.5" />
+          </div>
+          <p className="text-2xl font-black text-red-600 mt-1.5 tnum">{overview.failed.toLocaleString()}</p>
+          <p className="text-[10px] text-red-600 font-medium mt-0.5">{overview.failedRate}% delivery errors</p>
+        </div>
+
+        {/* Completion Rate Banner */}
+        <div className="bg-gradient-to-br from-brand-50/80 to-emerald-50/60 border border-brand-200/80 rounded-control p-3 flex flex-col justify-between">
+          <div className="flex items-center justify-between text-brand-800">
+            <span className="text-[10px] font-bold uppercase tracking-wider">Completion</span>
+            <TrendingUp className="w-3.5 h-3.5 text-brand-700" />
+          </div>
+          <div>
+            <p className="text-2xl font-black text-brand-900 tnum">{overview.completionRate}%</p>
+            <div className="w-full bg-brand-200/60 rounded-full h-1.5 mt-1 overflow-hidden">
+              <div
+                className="bg-brand-700 h-full rounded-full transition-all"
+                style={{ width: `${Math.min(100, Math.max(3, overview.completionRate))}%` }}
+              />
+            </div>
+          </div>
+          <p className="text-[10px] text-brand-700 font-semibold">Of finished leads</p>
+        </div>
+      </div>
+
+      {/* Main Body: Single Drip Funnel vs Multi-Drip Comparison */}
+      {currentSeq ? (
+        /* ── Specific Drip Funnel & Details ── */
+        <div className="space-y-4 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-line">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0">
+                <Workflow className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-bold text-ink-900">{currentSeq.name}</h4>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      currentSeq.platform === "instagram" ? "bg-pink-50 text-pink-600" : "bg-emerald-50 text-emerald-700"
+                    }`}
+                  >
+                    {currentSeq.platform === "instagram" ? "Instagram" : "WhatsApp"}
+                  </span>
+                  {!currentSeq.active && <span className="text-[10px] font-bold text-red-500">OFF</span>}
+                </div>
+                <p className="text-[11px] text-ink-400">
+                  Trigger: <span className="font-semibold text-ink-600">{triggerLabel(currentSeq.triggerKind)}</span>
+                  {currentSeq.triggerValue ? ` “${currentSeq.triggerValue}”` : ""} · {currentSeq.totalSteps} step{currentSeq.totalSteps === 1 ? "" : "s"} · {currentSeq.totalEnrolled} total enrolled
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {selectedSeq !== "all" && seqs.length > 1 && (
+                <button
+                  onClick={() => setSelectedSeq("all")}
+                  className="text-xs text-brand-700 hover:underline font-semibold"
+                >
+                  ← Compare all drips
+                </button>
+              )}
+              {onFilterEnrollments && (
+                <button
+                  onClick={() => onFilterEnrollments({ seqId: currentSeq.id, status })}
+                  className="px-2.5 py-1 rounded-control bg-canvas hover:bg-slate-100 border border-line text-xs font-semibold text-ink-700 flex items-center gap-1"
+                >
+                  View in monitor table ↓
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Step Funnel Visualization */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-400 uppercase tracking-wider">Step-by-Step Drop-off &amp; Retention Funnel</span>
+              <span className="text-ink-400 text-[11px]">
+                Tracking retention &amp; drop-off across sequential steps
+              </span>
+            </div>
+
+            {currentSeq.steps.length === 0 ? (
+              <p className="text-xs text-ink-400 py-4 text-center bg-canvas rounded-control border border-line">
+                No steps configured for this sequence.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {currentSeq.steps.map((st, i) => {
+                  const isFirst = i === 0;
+                  const prevStep = isFirst ? null : currentSeq.steps[i - 1];
+                  const dropFromPrev = prevStep && prevStep.reachedCount > 0
+                    ? Math.round(((prevStep.reachedCount - st.reachedCount) / prevStep.reachedCount) * 100)
+                    : 0;
+
+                  return (
+                    <div
+                      key={st.stepIndex}
+                      className="border border-line rounded-control p-3 bg-white hover:border-slate-300 transition-colors space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="w-6 h-6 rounded-full bg-brand-50 text-brand-700 font-bold flex items-center justify-center text-xs shrink-0">
+                            #{st.stepNumber}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 uppercase">
+                            {st.type}
+                          </span>
+                          <span className="font-semibold text-ink-900 truncate max-w-xs" title={st.label}>
+                            {st.templateName ? `template "${st.templateName}"` : st.label}
+                          </span>
+                          <span className="text-ink-400 text-[11px]">
+                            ({fmtDripDelay(st.delayMinutes)})
+                          </span>
+                        </div>
+
+                        {/* Counts Badge Summary */}
+                        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                          <span className="font-bold text-ink-900">
+                            {st.reachedCount.toLocaleString()}{" "}
+                            <span className="text-ink-400 font-normal">reached ({st.retentionRate}%)</span>
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 font-semibold" title="Currently waiting at or on this step">
+                            {st.currentlyOn} in flight
+                          </span>
+                          {st.stoppedCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-700 font-semibold" title="Stopped at this step (replied / opt-out)">
+                              {st.stoppedCount} stopped
+                            </span>
+                          )}
+                          {st.failedCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-red-50 text-red-600 font-semibold" title="Failed at this step">
+                              {st.failedCount} failed
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Retention Progress Bar */}
+                      <div className="space-y-1">
+                        <div className="w-full bg-canvas rounded-full h-2.5 overflow-hidden flex">
+                          <div
+                            className="bg-brand-600 h-full rounded-full transition-all duration-300"
+                            style={{ width: `${Math.max(1, st.retentionRate)}%` }}
+                            title={`${st.reachedCount} of ${currentSeq.totalEnrolled} reached this step (${st.retentionRate}%)`}
+                          />
+                        </div>
+                        <div className="flex justify-between text-[10px] text-ink-400">
+                          <span>{st.reachedCount} leads delivered</span>
+                          {!isFirst && dropFromPrev > 0 && (
+                            <span className="text-amber-600 font-medium">
+                              ▼ {dropFromPrev}% drop-off from step #{st.stepNumber - 1}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Errors for this sequence */}
+          {currentSeq.errors.length > 0 && (
+            <div className="border border-red-200 bg-red-50/60 rounded-control p-3 space-y-2">
+              <p className="text-xs font-bold text-red-700 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5" /> Recent Delivery Failures &amp; Errors
+              </p>
+              <div className="divide-y divide-red-200/60 text-xs">
+                {currentSeq.errors.map((er, idx) => (
+                  <div key={idx} className="py-1.5 flex items-center justify-between gap-2">
+                    <span className="text-red-800 truncate font-mono text-[11px]" title={er.error}>
+                      {er.error}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-bold text-[10px] shrink-0">
+                      {er.count} contact{er.count === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* ── All Drips Comparison Table ── */
+        <div className="space-y-3 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+              Every Drip Campaign — Comparison &amp; Conversion
+            </p>
+            <p className="text-[11px] text-ink-400">Click any drip to inspect its step drop-off funnel</p>
+          </div>
+
+          {!data?.bySequence.length ? (
+            <p className="text-xs text-ink-400 py-6 text-center bg-canvas rounded-control border border-line">
+              No drip campaigns found matching the current filters.
+            </p>
+          ) : (
+            <div className="border border-line rounded-control overflow-hidden">
+              <div className="grid grid-cols-12 gap-2 px-3 py-2 bg-canvas text-[10px] font-bold text-ink-400 uppercase">
+                <div className="col-span-4 sm:col-span-3">Drip Campaign</div>
+                <div className="col-span-2 hidden sm:block">Trigger / Steps</div>
+                <div className="col-span-2 text-right">Enrolled</div>
+                <div className="col-span-2 text-right">Active</div>
+                <div className="col-span-2 text-right">Stopped</div>
+                <div className="col-span-2 sm:col-span-1 text-right">Done</div>
+              </div>
+
+              <div className="divide-y divide-line text-xs">
+                {data.bySequence.map(seq => (
+                  <div
+                    key={seq.id}
+                    onClick={() => setSelectedSeq(seq.id)}
+                    className="grid grid-cols-12 gap-2 px-3 py-2.5 items-center hover:bg-slate-50 cursor-pointer transition-colors group"
+                  >
+                    {/* Name & platform */}
+                    <div className="col-span-4 sm:col-span-3 min-w-0">
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="font-bold text-ink-900 group-hover:text-brand-700 transition-colors truncate">
+                          {seq.name}
+                        </span>
+                        {!seq.active && <span className="text-[9px] font-bold text-red-500">OFF</span>}
+                      </div>
+                      <div className="flex items-center gap-1 text-[10px] text-ink-400 mt-0.5">
+                        <span className={seq.platform === "instagram" ? "text-pink-600 font-semibold" : "text-emerald-700 font-semibold"}>
+                          {seq.platform === "instagram" ? "IG" : "WA"}
+                        </span>
+                        {seq.team && <span>· {seq.team}</span>}
+                      </div>
+                    </div>
+
+                    {/* Trigger & Steps */}
+                    <div className="col-span-2 hidden sm:block truncate text-ink-500 text-[11px]">
+                      <span>{triggerLabel(seq.triggerKind)}</span>
+                      <span className="text-ink-400"> · {seq.totalSteps} steps</span>
+                    </div>
+
+                    {/* Enrolled */}
+                    <div className="col-span-2 text-right font-black text-ink-900 tnum">
+                      {seq.totalEnrolled.toLocaleString()}
+                    </div>
+
+                    {/* Active */}
+                    <div className="col-span-2 text-right tnum">
+                      <span className="font-semibold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded-md">
+                        {seq.activeCount}
+                      </span>
+                    </div>
+
+                    {/* Stopped */}
+                    <div className="col-span-2 text-right tnum">
+                      <span className="font-medium text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded-md" title="Stopped on reply or action">
+                        {seq.stoppedCount}
+                      </span>
+                    </div>
+
+                    {/* Completed */}
+                    <div className="col-span-2 sm:col-span-1 text-right tnum">
+                      <span className="font-bold text-emerald-700">
+                        {seq.completedCount}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SeqMonitorPanel({
+  seqs,
+  filterFromAnalytics,
+}: {
+  seqs: SeqRow[];
+  filterFromAnalytics?: { seqId?: string; status?: string } | null;
+}) {
   const [enr, setEnr] = useState<EnrRow[]>([]);
   const [total, setTotal] = useState(0);
   const [perPage, setPerPage] = useState(25);
@@ -11986,16 +12568,51 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
   const [busy, setBusy] = useState<"" | "test" | "run" | "refresh">("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [contacts, setContacts] = useState<{ phone: string; name: string; withinWindow: boolean }[]>([]);
-  const loadEnr = useCallback((lim = perPage, off = offset) => {
-    fetch(`/api/admin/sequences/enrollments?limit=${lim}&offset=${off}`)
+
+  // Monitor-level filters
+  const [filterSeq, setFilterSeq] = useState<string>("all");
+  const [filterStatus, setFilterStatus] = useState<string>("all");
+  const [filterPlatform, setFilterPlatform] = useState<string>("all");
+  const [search, setSearch] = useState<string>("");
+
+  // Sync external filters from analytics when clicked
+  useEffect(() => {
+    if (filterFromAnalytics) {
+      if (filterFromAnalytics.seqId !== undefined) setFilterSeq(filterFromAnalytics.seqId);
+      if (filterFromAnalytics.status !== undefined) setFilterStatus(filterFromAnalytics.status);
+      setOffset(0);
+    }
+  }, [filterFromAnalytics]);
+
+  const loadEnr = useCallback((
+    lim = perPage,
+    off = offset,
+    fSeq = filterSeq,
+    fStatus = filterStatus,
+    fPlat = filterPlatform,
+    sTerm = search,
+  ) => {
+    const params = new URLSearchParams({
+      limit: String(lim),
+      offset: String(off),
+    });
+    if (fSeq && fSeq !== "all") params.set("sequenceId", fSeq);
+    if (fStatus && fStatus !== "all") params.set("status", fStatus);
+    if (fPlat && fPlat !== "all") params.set("platform", fPlat);
+    if (sTerm.trim()) params.set("search", sTerm.trim());
+
+    fetch(`/api/admin/sequences/enrollments?${params.toString()}`)
       .then(r => r.json())
       .then(d => { setEnr(d.enrollments ?? []); setTotal(d.total ?? 0); })
       .catch(() => {});
-  }, [perPage, offset]);
+  }, [perPage, offset, filterSeq, filterStatus, filterPlatform, search]);
+
   useEffect(() => { loadEnr(); }, [loadEnr]);
 
   const page = Math.floor(offset / perPage) + 1;
   const lastPage = Math.max(1, Math.ceil(total / perPage));
+
+  const hasFilters = filterSeq !== "all" || filterStatus !== "all" || filterPlatform !== "all" || search.trim() !== "";
 
   // The picked sequence drives the platform — and the test sends on THAT platform
   // (a WhatsApp sequence can't reach Instagram). Load valid contacts for it.
@@ -12030,10 +12647,10 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
   }
 
   return (
-    <div className="bg-white rounded-card border border-line p-4 space-y-3">
+    <div id="seq-enrollment-monitor" className="bg-white rounded-card border border-line p-4 space-y-3">
       <div>
         <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><FlaskConical className="w-4 h-4 text-brand-700" /> Test &amp; monitor</p>
-        <p className="text-[11px] text-ink-400">Enroll your own number to test a drip, force due steps to send now (instead of waiting up to 5 min for the scheduler), and watch every enrollment below.</p>
+        <p className="text-[11px] text-ink-400">Enroll your own number to test a drip, force due steps to send now (instead of waiting up to 5 min for the scheduler), and monitor every enrollment below.</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <select className={`${inp} flex-1 min-w-[10rem]`} value={seqId} onChange={e => { setSeqId(e.target.value); setPhone(""); setMsg(null); }}>
@@ -12055,12 +12672,67 @@ function SeqMonitorPanel({ seqs }: { seqs: SeqRow[] }) {
       {msg && <p className={`text-[11px] font-semibold ${msg.ok ? "text-brand-700" : "text-red-600"}`}>{msg.text}</p>}
       <p className="text-[10px] text-ink-400">The test sends on the <b>sequence&apos;s platform</b> — to test Instagram, pick an <b>Instagram</b> sequence. Instagram can only message someone who <b>DMed your IG first</b> (so pick them from the list — you can&apos;t message a @handle). <b>✅</b> = messaged in the last 24h, so a plain <b>text</b> step will deliver; otherwise use an approved <b>template</b> step.</p>
 
+      {/* Monitor Filter Controls */}
+      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-line text-xs">
+        <div className="relative flex-1 min-w-[12rem]">
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
+          <input
+            className={`${inp} w-full !pl-8 !py-1 text-xs`}
+            placeholder="Search contact phone number…"
+            value={search}
+            onChange={e => { setSearch(e.target.value); setOffset(0); }}
+          />
+        </div>
+        <select
+          className={`${inp} !py-1 text-xs`}
+          value={filterSeq}
+          onChange={e => { setFilterSeq(e.target.value); setOffset(0); }}
+        >
+          <option value="all">All Sequences</option>
+          {seqs.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+        <select
+          className={`${inp} !py-1 text-xs`}
+          value={filterStatus}
+          onChange={e => { setFilterStatus(e.target.value); setOffset(0); }}
+        >
+          <option value="all">All Statuses</option>
+          <option value="active">Active</option>
+          <option value="completed">Completed</option>
+          <option value="stopped">Stopped</option>
+          <option value="failed">Failed</option>
+        </select>
+        <select
+          className={`${inp} !py-1 text-xs`}
+          value={filterPlatform}
+          onChange={e => { setFilterPlatform(e.target.value); setOffset(0); }}
+        >
+          <option value="all">All Platforms</option>
+          <option value="whatsapp">WhatsApp</option>
+          <option value="instagram">Instagram</option>
+        </select>
+        {hasFilters && (
+          <button
+            onClick={() => {
+              setFilterSeq("all");
+              setFilterStatus("all");
+              setFilterPlatform("all");
+              setSearch("");
+              setOffset(0);
+            }}
+            className="text-xs text-brand-700 hover:underline font-semibold"
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
+
       {/* Enrollment monitor */}
       <div className="border border-line rounded-control overflow-hidden">
         <div className="grid grid-cols-12 gap-2 px-3 py-1.5 bg-canvas text-[10px] font-bold text-ink-400 uppercase">
           <div className="col-span-3">Sequence</div><div className="col-span-3">Contact</div><div className="col-span-2">Step</div><div className="col-span-2">Status</div><div className="col-span-2">Next / error</div>
         </div>
-        {enr.length === 0 && <p className="px-3 py-3 text-xs text-ink-400">{total === 0 ? "No enrollments yet. Enroll a number above, or wire a trigger (keyword / growth tool) and have someone message you." : "No results on this page."}</p>}
+        {enr.length === 0 && <p className="px-3 py-3 text-xs text-ink-400">{total === 0 ? "No enrollments found matching the current filter." : "No results on this page."}</p>}
         {enr.map(e => (
           <div key={e.id} className="grid grid-cols-12 gap-2 px-3 py-2 border-t border-line text-[12px] items-center">
             <div className="col-span-3 truncate font-medium text-ink-800">{e.sequenceName}</div>
@@ -12093,6 +12765,7 @@ function SequencesTab() {
   const ask = useConfirm();
   const [seqs, setSeqs] = useState<SeqRow[]>([]);
   const [form, setForm] = useState<SeqDraft | null>(null);
+  const [monitorFilter, setMonitorFilter] = useState<{ seqId?: string; status?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -12307,7 +12980,15 @@ function SequencesTab() {
       )}
 
       <FunnelCoverage seqs={seqs} />
-      <SeqMonitorPanel seqs={seqs} />
+      <SeqAnalyticsPanel
+        seqs={seqs}
+        onFilterEnrollments={(f) => {
+          setMonitorFilter(f);
+          const el = document.getElementById("seq-enrollment-monitor");
+          if (el) el.scrollIntoView({ behavior: "smooth" });
+        }}
+      />
+      <SeqMonitorPanel seqs={seqs} filterFromAnalytics={monitorFilter} />
       <LeadWelcomePanel />
       <SeedRnrPanel seqs={seqs} onBuilt={load} />
       <StagePollPanel seqs={seqs} />

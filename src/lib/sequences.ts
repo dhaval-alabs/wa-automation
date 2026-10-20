@@ -27,6 +27,7 @@ import { resolveCannedParams } from "./canned";
 import { leadTokens, missingTokens } from "./leadtokens";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
 import { toWaNumber } from "./leadwelcome";
+import { rangeStart, type RangeKey } from "./analytics-range";
 
 export type SequenceTriggerKind =
   | "manual" | "keyword" | "tag_added" | "opt_in" | "story_reply"
@@ -486,13 +487,39 @@ export interface EnrollmentRow {
   currentStep: number; status: string; nextRunAt: string | null; lastError: string | null;
   updatedAt: string | null; createdAt: string | null;
 }
+export interface EnrollmentFilter {
+  sequenceId?: string | null;
+  status?: string | null;
+  platform?: string | null;
+  search?: string | null;
+  range?: RangeKey | string | null;
+}
+
 export async function listRecentEnrollments(
   limit = 50,
   offset = 0,
+  filter?: EnrollmentFilter,
 ): Promise<{ data: EnrollmentRow[]; total: number }> {
-  const { data, count } = await db()
-    .from("wa_sequence_enrollments")
-    .select("*", { count: "exact" })
+  let q = db().from("wa_sequence_enrollments").select("*", { count: "exact" });
+  if (filter?.sequenceId && filter.sequenceId !== "all") {
+    q = q.eq("sequence_id", filter.sequenceId);
+  }
+  if (filter?.status && filter.status !== "all") {
+    q = q.eq("status", filter.status);
+  }
+  if (filter?.platform && filter.platform !== "all") {
+    q = q.eq("platform", filter.platform);
+  }
+  if (filter?.search?.trim()) {
+    const term = filter.search.trim().replace(/[%_]/g, "\\$&");
+    q = q.ilike("phone", `%${term}%`);
+  }
+  if (filter?.range && filter.range !== "all") {
+    const start = rangeStart(filter.range as RangeKey);
+    if (start) q = q.gte("created_at", start.toISOString());
+  }
+
+  const { data, count } = await q
     .order("updated_at", { ascending: false })
     .range(offset, offset + limit - 1);
   const rows = (data ?? []) as Record<string, unknown>[];
@@ -511,6 +538,250 @@ export async function listRecentEnrollments(
       nextRunAt: (r.next_run_at as string | null) ?? null, lastError: (r.last_error as string | null) ?? null,
       updatedAt: (r.updated_at as string | null) ?? null, createdAt: (r.created_at as string | null) ?? null,
     })),
+  };
+}
+
+// ── Drip Analytics ────────────────────────────────────────────────────────────
+export interface DripAnalyticsFilter {
+  sequenceId?: string | null;
+  range?: RangeKey | string | null;
+  status?: string | null;
+  platform?: string | null;
+}
+
+export interface DripStepMetric {
+  stepIndex: number;
+  stepNumber: number;
+  type: string;
+  templateName?: string | null;
+  delayMinutes: number;
+  label: string;
+  currentlyOn: number;
+  reachedCount: number;
+  stoppedCount: number;
+  failedCount: number;
+  retentionRate: number;
+}
+
+export interface DripSeqAnalytics {
+  id: string;
+  name: string;
+  platform: "whatsapp" | "instagram";
+  triggerKind: string;
+  triggerValue: string | null;
+  active: boolean;
+  team: string | null;
+  aidaStage: string | null;
+  totalSteps: number;
+  totalEnrolled: number;
+  activeCount: number;
+  completedCount: number;
+  stoppedCount: number;
+  failedCount: number;
+  completionRate: number;
+  stoppedRate: number;
+  failedRate: number;
+  steps: DripStepMetric[];
+  errors: { error: string; count: number }[];
+}
+
+export interface DripAnalyticsSummary {
+  overview: {
+    totalEnrolled: number;
+    active: number;
+    completed: number;
+    stopped: number;
+    failed: number;
+    completionRate: number;
+    stoppedRate: number;
+    failedRate: number;
+  };
+  bySequence: DripSeqAnalytics[];
+  dailyTrend: { date: string; enrolled: number; completed: number; stopped: number; failed: number }[];
+  sequences: { id: string; name: string; platform: string; active: boolean }[];
+  filter: {
+    sequenceId: string;
+    range: string;
+    status: string;
+    platform: string;
+  };
+}
+
+export async function getDripAnalytics(
+  filter: DripAnalyticsFilter = {},
+): Promise<DripAnalyticsSummary> {
+  const seqId = filter.sequenceId && filter.sequenceId !== "all" ? filter.sequenceId : "all";
+  const range = filter.range && filter.range !== "all" ? (filter.range as RangeKey) : "all";
+  const platform = filter.platform && filter.platform !== "all" ? filter.platform : "all";
+  const statusFilter = filter.status && filter.status !== "all" ? filter.status : "all";
+
+  const seqs = await listSequences();
+
+  const { data: stepRows } = await db()
+    .from("wa_sequence_steps")
+    .select("*")
+    .order("step_index", { ascending: true });
+
+  const stepsBySeq = new Map<string, SequenceStep[]>();
+  for (const r of (stepRows ?? []) as Record<string, unknown>[]) {
+    const sId = r.sequence_id as string;
+    if (!stepsBySeq.has(sId)) stepsBySeq.set(sId, []);
+    stepsBySeq.get(sId)!.push({
+      id: r.id as string,
+      stepIndex: r.step_index as number,
+      delayMinutes: (r.delay_minutes as number) ?? 0,
+      action: (r.action as SequenceStepAction) ?? { type: "text" },
+      audience: parseAudience(r.audience),
+    });
+  }
+
+  let q = db()
+    .from("wa_sequence_enrollments")
+    .select("id, sequence_id, platform, current_step, status, last_error, created_at, updated_at");
+
+  if (range !== "all") {
+    const start = rangeStart(range);
+    if (start) q = q.gte("created_at", start.toISOString());
+  }
+  if (platform !== "all") {
+    q = q.eq("platform", platform);
+  }
+  if (seqId !== "all") {
+    q = q.eq("sequence_id", seqId);
+  }
+
+  const { data: enrData } = await q.order("created_at", { ascending: false });
+  const allEnrs = (enrData ?? []) as Record<string, unknown>[];
+
+  const totalEnrolled = allEnrs.length;
+  let activeCount = 0;
+  let completedCount = 0;
+  let stoppedCount = 0;
+  let failedCount = 0;
+
+  for (const e of allEnrs) {
+    const s = e.status as string;
+    if (s === "active") activeCount++;
+    else if (s === "completed") completedCount++;
+    else if (s === "stopped") stoppedCount++;
+    else if (s === "failed") failedCount++;
+  }
+
+  const concluded = completedCount + stoppedCount + failedCount;
+  const completionRate = concluded > 0 ? Math.round((completedCount / concluded) * 100) : 0;
+  const stoppedRate = totalEnrolled > 0 ? Math.round((stoppedCount / totalEnrolled) * 100) : 0;
+  const failedRate = totalEnrolled > 0 ? Math.round((failedCount / totalEnrolled) * 100) : 0;
+
+  const targetSeqs = seqId === "all" ? seqs : seqs.filter(s => s.id === seqId);
+  const bySequence: DripSeqAnalytics[] = targetSeqs
+    .filter(s => platform === "all" || s.platform === platform)
+    .map(s => {
+      const sAllEnrs = allEnrs.filter(e => (e.sequence_id as string) === s.id);
+      let sActive = 0, sCompleted = 0, sStopped = 0, sFailed = 0;
+      const errorMap = new Map<string, number>();
+
+      for (const e of sAllEnrs) {
+        const st = e.status as string;
+        if (st === "active") sActive++;
+        else if (st === "completed") sCompleted++;
+        else if (st === "stopped") sStopped++;
+        else if (st === "failed") sFailed++;
+        if (e.last_error && typeof e.last_error === "string") {
+          errorMap.set(e.last_error, (errorMap.get(e.last_error) || 0) + 1);
+        }
+      }
+
+      const sConcluded = sCompleted + sStopped + sFailed;
+      const sCompletionRate = sConcluded > 0 ? Math.round((sCompleted / sConcluded) * 100) : 0;
+      const sTotal = sAllEnrs.length;
+
+      const steps = stepsBySeq.get(s.id) ?? [];
+      const stepMetrics: DripStepMetric[] = steps.map(st => {
+        const reached = sAllEnrs.filter(e => (e.current_step as number) >= st.stepIndex || e.status === "completed").length;
+        const current = sAllEnrs.filter(e => (e.current_step as number) === st.stepIndex && e.status === "active").length;
+        const stopped = sAllEnrs.filter(e => (e.current_step as number) === st.stepIndex && e.status === "stopped").length;
+        const failed = sAllEnrs.filter(e => (e.current_step as number) === st.stepIndex && e.status === "failed").length;
+        const retentionRate = sTotal > 0 ? Math.round((reached / sTotal) * 100) : 0;
+
+        return {
+          stepIndex: st.stepIndex,
+          stepNumber: st.stepIndex + 1,
+          type: st.action.type,
+          templateName: st.action.templateName ?? null,
+          delayMinutes: st.delayMinutes,
+          label: describeStep(st.action),
+          currentlyOn: current,
+          reachedCount: reached,
+          stoppedCount: stopped,
+          failedCount: failed,
+          retentionRate,
+        };
+      });
+
+      const topErrors = Array.from(errorMap.entries())
+        .map(([error, count]) => ({ error, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5);
+
+      return {
+        id: s.id,
+        name: s.name,
+        platform: s.platform,
+        triggerKind: s.triggerKind,
+        triggerValue: s.triggerValue,
+        active: s.active,
+        team: s.team,
+        aidaStage: s.aidaStage,
+        totalSteps: steps.length,
+        totalEnrolled: sTotal,
+        activeCount: sActive,
+        completedCount: sCompleted,
+        stoppedCount: sStopped,
+        failedCount: sFailed,
+        completionRate: sCompletionRate,
+        stoppedRate: sTotal > 0 ? Math.round((sStopped / sTotal) * 100) : 0,
+        failedRate: sTotal > 0 ? Math.round((sFailed / sTotal) * 100) : 0,
+        steps: stepMetrics,
+        errors: topErrors,
+      };
+    });
+
+  const trendMap = new Map<string, { enrolled: number; completed: number; stopped: number; failed: number }>();
+  for (const e of allEnrs) {
+    if (!e.created_at) continue;
+    const dStr = (e.created_at as string).slice(0, 10);
+    if (!trendMap.has(dStr)) trendMap.set(dStr, { enrolled: 0, completed: 0, stopped: 0, failed: 0 });
+    const b = trendMap.get(dStr)!;
+    b.enrolled++;
+    if (e.status === "completed") b.completed++;
+    else if (e.status === "stopped") b.stopped++;
+    else if (e.status === "failed") b.failed++;
+  }
+
+  const dailyTrend = Array.from(trendMap.entries())
+    .map(([date, counts]) => ({ date, ...counts }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  return {
+    overview: {
+      totalEnrolled,
+      active: activeCount,
+      completed: completedCount,
+      stopped: stoppedCount,
+      failed: failedCount,
+      completionRate,
+      stoppedRate,
+      failedRate,
+    },
+    bySequence,
+    dailyTrend,
+    sequences: seqs.map(s => ({ id: s.id, name: s.name, platform: s.platform, active: s.active })),
+    filter: {
+      sequenceId: seqId,
+      range,
+      status: statusFilter,
+      platform,
+    },
   };
 }
 
@@ -559,7 +830,7 @@ async function logDripSend(
 }
 
 /** One line describing a step, for the chat log and the CRM timeline. */
-function describeStep(a: SequenceStepAction | undefined): string {
+export function describeStep(a: SequenceStepAction | undefined): string {
   if (a?.type === "template" && a.templateName) return `template "${a.templateName}"`;
   if (a?.type === "media") return `media ${a.caption ?? a.url ?? ""}`.trim();
   return (a?.text ?? "").slice(0, 300) || "step";
