@@ -172,10 +172,11 @@ describe("sendCampaign opt-in gate", () => {
     });
   });
 
-  it("does not let a consent-lookup failure block the whole broadcast", async () => {
-    // If the gate itself errors we cannot tell consented from unconsented. The
-    // send proceeds rather than silently dropping a campaign — a visible,
-    // reviewable outcome beats an invisible one, and opt-out still applies.
+  it("holds back a MARKETING send when the opt-in lookup fails, and says why", async () => {
+    // If the gate itself errors we cannot tell consented from unconsented, and
+    // sending to everyone is exactly the mistake the gate exists to prevent.
+    // Held back, not dropped silently: every row is logged as skipped with the
+    // reason, and the campaign report carries it.
     cachedCategory = "MARKETING";
     consentMissing.mockRejectedValue(new Error("db down"));
 
@@ -183,7 +184,19 @@ describe("sendCampaign opt-in gate", () => {
       campaignId: "c7", templateName: "offer", languageCode: "en_US",
       variables: [], recipients: RECIPIENTS,
     });
+    expect(r.sentCount).toBe(0);
+    expect(r.skippedCount).toBe(2);
+    expect(r.skipReasons).toEqual(["2 opt-in check failed"]);
+    expect(logged().every(x => x.status === "skipped" && x.errorDetail === "opt-in check failed")).toBe(true);
+  });
+
+  it("a failed opt-in lookup does not touch a UTILITY send", async () => {
+    cachedCategory = "UTILITY";
+    consentMissing.mockRejectedValue(new Error("db down"));
+    const r = await sendCampaign({
+      campaignId: "c8", templateName: "order_update", languageCode: "en_US",
+      variables: [], recipients: RECIPIENTS,
+    });
     expect(r.sentCount).toBe(2);
-    expect(r.skippedCount).toBe(0);
   });
 });

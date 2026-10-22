@@ -474,7 +474,10 @@ export async function optoutSet(): Promise<Set<string>> {
 export async function isOptedOut(phone: string): Promise<boolean> {
   const p = last10(phone);
   if (!p) return false;
-  const { data } = await db().from("wa_optouts").select("phone").like("phone", `%${p}`).limit(1);
+  const { data, error } = await db().from("wa_optouts").select("phone").like("phone", `%${p}`).limit(1);
+  // A failed read is not "not opted out". Throw, so a sender stops rather than
+  // messaging someone who said STOP; callers that must not fail catch it.
+  if (error) throw error;
   return (data ?? []).length > 0;
 }
 

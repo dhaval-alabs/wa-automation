@@ -194,8 +194,12 @@ export async function sendCampaign(params: {
   const spec = await templateSpec(params.templateName, params.languageCode, params.channel);
   const category = spec.category.toUpperCase();
   const gateConsent = category === "MARKETING";
+  // A lookup that fails holds every marketing recipient back. It used to read
+  // as "nobody is missing consent" and send to all of them — the one outcome
+  // the gate exists to prevent. Skipped with the reason, so the report says it.
+  let consentUnknown = false;
   const noConsent = gateConsent
-    ? await consentMissing(params.recipients.map(r => r.phone)).catch(() => new Set<string>())
+    ? await consentMissing(params.recipients.map(r => r.phone)).catch(() => { consentUnknown = true; return new Set<string>(); })
     : new Set<string>();
   const errors: string[] = [];
   const skips = new Map<string, number>();
@@ -218,6 +222,11 @@ export async function sendCampaign(params: {
     // Skipped, never failed: nothing went wrong technically — we are choosing
     // not to send. The reason is recorded per recipient so the delivery report
     // shows exactly who was held back and why.
+    if (consentUnknown) {
+      skippedCount++; skip("opt-in check failed");
+      log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opt-in check failed" });
+      continue;
+    }
     if (noConsent.has(last10(r.phone))) {
       skippedCount++; skip("no opt-in on record");
       log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });

@@ -19,7 +19,7 @@ import {
 import {
   getConversationByPhone, getOrCreateConversation, getContactByPhoneLoose,
   countAutomatedSends, markNumberNotOnWhatsApp, appendConvMessage, touchOutbound,
-  recordSequenceSend, dailySentCount,
+  recordSequenceSend, dailySentCount, isOptedOut,
 } from "./store";
 import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
 import { recordDripEvent, sendLine, humaniseTemplate } from "./driplog";
@@ -1085,6 +1085,20 @@ export async function drainSequences(max = 100): Promise<number> {
           await db().from("wa_sequence_enrollments").update({ status: "stopped", updated_at: new Date().toISOString() }).eq("id", enr.id as string);
           continue;
         }
+      }
+
+      // ── Never past a STOP ────────────────────────────────────────────────
+      //
+      // The reply check above cannot see an opt-out: the STOP handler
+      // suppresses the number and returns before the message reaches the
+      // conversation, and a number can be suppressed from the portal or the
+      // CRM without replying at all. So the suppression list is read here,
+      // for every journey whatever its stop-on-reply setting. A lookup that
+      // fails throws into the catch below — the step stays due and is
+      // retried, never sent blind.
+      if (await isOptedOut(enr.phone as string)) {
+        await db().from("wa_sequence_enrollments").update({ status: "stopped", last_error: "opted out", updated_at: new Date().toISOString() }).eq("id", enr.id as string);
+        continue;
       }
 
       // ── Hold until the sending window opens ──────────────────────────────
