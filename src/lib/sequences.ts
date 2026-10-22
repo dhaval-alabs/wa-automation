@@ -27,7 +27,12 @@ import { resolveCannedParams } from "./canned";
 import { leadTokens, missingTokens } from "./leadtokens";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
 import { toWaNumber } from "./leadwelcome";
-import { rangeStart, type RangeKey } from "./analytics-range";
+import {
+  rangeStart, isRangeKey, rangeDays, granularityFor, bucketKey, bucketKeys,
+  type RangeKey, type Granularity,
+} from "./analytics-range";
+import { startOfDayIn } from "./businessclock";
+import { pageAll } from "./pagedselect";
 
 export type SequenceTriggerKind =
   | "manual" | "keyword" | "tag_added" | "opt_in" | "story_reply"
@@ -487,12 +492,56 @@ export interface EnrollmentRow {
   currentStep: number; status: string; nextRunAt: string | null; lastError: string | null;
   updatedAt: string | null; createdAt: string | null;
 }
+/**
+ * The windows the drip screens can be read over.
+ *
+ * One key wider than RangeKey, and that one key was a bug. The filter bar
+ * offers "Today"; analytics-range does not know it, so rangeStart("today")
+ * found no entry, returned null — the same answer it gives for lifetime — and
+ * the screen silently showed ALL TIME while the dropdown said Today.
+ *
+ * "Today" is the BUSINESS day, not the UTC one. Vercel runs UTC and the
+ * business runs IST, so a UTC midnight boundary would drop every enrolment
+ * between 00:00 and 05:30 IST out of "today" — the whole first half of the
+ * morning, missing from the only view that claims to be live.
+ */
+export type DripRangeKey = RangeKey | "today";
+
+export const DRIP_RANGES: { key: DripRangeKey; label: string }[] = [
+  { key: "all",   label: "All time" },
+  { key: "today", label: "Today" },
+  { key: "7d",    label: "Last 7 days" },
+  { key: "14d",   label: "Last 14 days" },
+  { key: "30d",   label: "Last 30 days" },
+  { key: "90d",   label: "Last 90 days" },
+];
+
+/** Falls back to "all" rather than throwing — but never SILENTLY, see above. */
+export function parseDripRange(v: unknown): DripRangeKey {
+  return v === "today" || isRangeKey(v) ? v : "all";
+}
+
+/** Start of the window, or null for lifetime. */
+export function dripRangeStart(key: DripRangeKey, now = new Date()): Date | null {
+  if (key === "today") return startOfDayIn(now);
+  return rangeStart(key, now);
+}
+
+/** How many days the window spans, for picking a sane chart granularity. */
+export function dripRangeSpanDays(key: DripRangeKey, earliest: Date | null, now = new Date()): number {
+  if (key === "today") return 1;
+  const days = rangeDays(key);
+  if (days !== null) return days;
+  if (!earliest) return 1;
+  return Math.max(1, Math.ceil((now.getTime() - earliest.getTime()) / 86_400_000) + 1);
+}
+
 export interface EnrollmentFilter {
   sequenceId?: string | null;
   status?: string | null;
   platform?: string | null;
   search?: string | null;
-  range?: RangeKey | string | null;
+  range?: DripRangeKey | string | null;
 }
 
 export async function listRecentEnrollments(
@@ -515,7 +564,7 @@ export async function listRecentEnrollments(
     q = q.ilike("phone", `%${term}%`);
   }
   if (filter?.range && filter.range !== "all") {
-    const start = rangeStart(filter.range as RangeKey);
+    const start = dripRangeStart(parseDripRange(filter.range));
     if (start) q = q.gte("created_at", start.toISOString());
   }
 
@@ -544,7 +593,7 @@ export async function listRecentEnrollments(
 // ── Drip Analytics ────────────────────────────────────────────────────────────
 export interface DripAnalyticsFilter {
   sequenceId?: string | null;
-  range?: RangeKey | string | null;
+  range?: DripRangeKey | string | null;
   status?: string | null;
   platform?: string | null;
 }
@@ -585,45 +634,105 @@ export interface DripSeqAnalytics {
   errors: { error: string; count: number }[];
 }
 
+export interface DripOverview {
+  totalEnrolled: number;
+  active: number;
+  completed: number;
+  stopped: number;
+  failed: number;
+  completionRate: number;
+  stoppedRate: number;
+  failedRate: number;
+}
+
 export interface DripAnalyticsSummary {
-  overview: {
-    totalEnrolled: number;
-    active: number;
-    completed: number;
-    stopped: number;
-    failed: number;
-    completionRate: number;
-    stoppedRate: number;
-    failedRate: number;
-  };
+  overview: DripOverview;
+  /**
+   * The same five numbers BEFORE the status filter is applied — what the
+   * status pills count. Without them, selecting "Failed" zeroes every other
+   * pill and there is no way to read your way back out.
+   */
+  statusCounts: DripOverview;
   bySequence: DripSeqAnalytics[];
   dailyTrend: { date: string; enrolled: number; completed: number; stopped: number; failed: number }[];
+  granularity: Granularity;
   sequences: { id: string; name: string; platform: string; active: boolean }[];
+  /** True when the scan hit its cap, so the screen can say so instead of lying. */
+  truncated: boolean;
+  scanned: number;
   filter: {
     sequenceId: string;
-    range: string;
+    range: DripRangeKey;
     status: string;
     platform: string;
   };
 }
 
+/** Runaway guard on the analytics scan, not an expected limit. */
+const DRIP_SCAN_CAP = 50_000;
+
+function tally(rows: Record<string, unknown>[]): DripOverview {
+  let active = 0, completed = 0, stopped = 0, failed = 0;
+  for (const e of rows) {
+    const s = e.status as string;
+    if (s === "active") active++;
+    else if (s === "completed") completed++;
+    else if (s === "stopped") stopped++;
+    else if (s === "failed") failed++;
+  }
+  const total = rows.length;
+  const concluded = completed + stopped + failed;
+  return {
+    totalEnrolled: total,
+    active, completed, stopped, failed,
+    completionRate: concluded > 0 ? Math.round((completed / concluded) * 100) : 0,
+    stoppedRate: total > 0 ? Math.round((stopped / total) * 100) : 0,
+    failedRate: total > 0 ? Math.round((failed / total) * 100) : 0,
+  };
+}
+
+/**
+ * Funnel and conversion numbers for the drip screens.
+ *
+ * Three things this has to get right, each of which it got wrong before:
+ *
+ *  • READ EVERYTHING. PostgREST hands back at most 1,000 rows per request and
+ *    says nothing about the rest, so a single select turned every figure on
+ *    the page into a count of the first thousand enrolments. pageAll() pages
+ *    to the end; DRIP_SCAN_CAP stops a runaway and sets `truncated` so the
+ *    screen can admit it rather than quietly under-report.
+ *
+ *  • "REACHED" MEANS DELIVERED. current_step is the step ABOUT TO BE SENT, not
+ *    the last one sent — drain() only advances it after a successful send, and
+ *    leaves it alone on the final step, flipping status to completed instead.
+ *    Counting `current_step >= stepIndex` therefore credited every lead with a
+ *    step they were still waiting for, so the funnel read 100% at every rung
+ *    and showed no drop-off at all: a funnel that cannot fall is not a funnel.
+ *
+ *  • THE STATUS FILTER HAS TO FILTER. It was parsed, echoed back in `filter`,
+ *    and never applied to anything, so the four status pills were decoration.
+ */
 export async function getDripAnalytics(
   filter: DripAnalyticsFilter = {},
 ): Promise<DripAnalyticsSummary> {
   const seqId = filter.sequenceId && filter.sequenceId !== "all" ? filter.sequenceId : "all";
-  const range = filter.range && filter.range !== "all" ? (filter.range as RangeKey) : "all";
+  const range = parseDripRange(filter.range);
   const platform = filter.platform && filter.platform !== "all" ? filter.platform : "all";
   const statusFilter = filter.status && filter.status !== "all" ? filter.status : "all";
 
   const seqs = await listSequences();
 
-  const { data: stepRows } = await db()
-    .from("wa_sequence_steps")
-    .select("*")
-    .order("step_index", { ascending: true });
+  const stepRows = await pageAll<Record<string, unknown>>(
+    () => {
+      let sq = db().from("wa_sequence_steps").select("*");
+      if (seqId !== "all") sq = sq.eq("sequence_id", seqId);
+      return sq.order("sequence_id", { ascending: true }).order("step_index", { ascending: true });
+    },
+    { label: "drip_analytics_steps" },
+  );
 
   const stepsBySeq = new Map<string, SequenceStep[]>();
-  for (const r of (stepRows ?? []) as Record<string, unknown>[]) {
+  for (const r of stepRows) {
     const sId = r.sequence_id as string;
     if (!stepsBySeq.has(sId)) stepsBySeq.set(sId, []);
     stepsBySeq.get(sId)!.push({
@@ -635,74 +744,64 @@ export async function getDripAnalytics(
     });
   }
 
-  let q = db()
-    .from("wa_sequence_enrollments")
-    .select("id, sequence_id, platform, current_step, status, last_error, created_at, updated_at");
+  const windowStart = dripRangeStart(range);
+  const scanned = await pageAll<Record<string, unknown>>(
+    () => {
+      let q = db()
+        .from("wa_sequence_enrollments")
+        .select("id, sequence_id, platform, current_step, status, last_error, created_at, updated_at");
+      if (windowStart) q = q.gte("created_at", windowStart.toISOString());
+      if (platform !== "all") q = q.eq("platform", platform);
+      if (seqId !== "all") q = q.eq("sequence_id", seqId);
+      // created_at alone is not a stable sort — two enrolments made in the same
+      // millisecond can swap between pages, repeating one row and losing the
+      // other. id breaks the tie.
+      return q.order("created_at", { ascending: false }).order("id", { ascending: true });
+    },
+    { cap: DRIP_SCAN_CAP, label: "drip_analytics_enrollments" },
+  );
 
-  if (range !== "all") {
-    const start = rangeStart(range);
-    if (start) q = q.gte("created_at", start.toISOString());
-  }
-  if (platform !== "all") {
-    q = q.eq("platform", platform);
-  }
-  if (seqId !== "all") {
-    q = q.eq("sequence_id", seqId);
-  }
-
-  const { data: enrData } = await q.order("created_at", { ascending: false });
-  const allEnrs = (enrData ?? []) as Record<string, unknown>[];
-
-  const totalEnrolled = allEnrs.length;
-  let activeCount = 0;
-  let completedCount = 0;
-  let stoppedCount = 0;
-  let failedCount = 0;
-
-  for (const e of allEnrs) {
-    const s = e.status as string;
-    if (s === "active") activeCount++;
-    else if (s === "completed") completedCount++;
-    else if (s === "stopped") stoppedCount++;
-    else if (s === "failed") failedCount++;
-  }
-
-  const concluded = completedCount + stoppedCount + failedCount;
-  const completionRate = concluded > 0 ? Math.round((completedCount / concluded) * 100) : 0;
-  const stoppedRate = totalEnrolled > 0 ? Math.round((stoppedCount / totalEnrolled) * 100) : 0;
-  const failedRate = totalEnrolled > 0 ? Math.round((failedCount / totalEnrolled) * 100) : 0;
+  const truncated = scanned.length >= DRIP_SCAN_CAP;
+  const statusCounts = tally(scanned);
+  const allEnrs = statusFilter === "all"
+    ? scanned
+    : scanned.filter(e => (e.status as string) === statusFilter);
+  const overview = tally(allEnrs);
 
   const targetSeqs = seqId === "all" ? seqs : seqs.filter(s => s.id === seqId);
   const bySequence: DripSeqAnalytics[] = targetSeqs
     .filter(s => platform === "all" || s.platform === platform)
     .map(s => {
       const sAllEnrs = allEnrs.filter(e => (e.sequence_id as string) === s.id);
-      let sActive = 0, sCompleted = 0, sStopped = 0, sFailed = 0;
+      const t = tally(sAllEnrs);
       const errorMap = new Map<string, number>();
 
       for (const e of sAllEnrs) {
-        const st = e.status as string;
-        if (st === "active") sActive++;
-        else if (st === "completed") sCompleted++;
-        else if (st === "stopped") sStopped++;
-        else if (st === "failed") sFailed++;
         if (e.last_error && typeof e.last_error === "string") {
-          errorMap.set(e.last_error, (errorMap.get(e.last_error) || 0) + 1);
+          // One Meta blob per contact would make "top 5" a list of five
+          // one-offs. Collapse the whitespace and clip, so the same failure
+          // groups as the same failure.
+          const key = e.last_error.replace(/\s+/g, " ").trim().slice(0, 240);
+          if (key) errorMap.set(key, (errorMap.get(key) || 0) + 1);
         }
       }
 
-      const sConcluded = sCompleted + sStopped + sFailed;
-      const sCompletionRate = sConcluded > 0 ? Math.round((sCompleted / sConcluded) * 100) : 0;
       const sTotal = sAllEnrs.length;
-
       const steps = stepsBySeq.get(s.id) ?? [];
       const stepMetrics: DripStepMetric[] = steps.map(st => {
-        const reached = sAllEnrs.filter(e => (e.current_step as number) >= st.stepIndex || e.status === "completed").length;
-        const current = sAllEnrs.filter(e => (e.current_step as number) === st.stepIndex && e.status === "active").length;
-        const stopped = sAllEnrs.filter(e => (e.current_step as number) === st.stepIndex && e.status === "stopped").length;
-        const failed = sAllEnrs.filter(e => (e.current_step as number) === st.stepIndex && e.status === "failed").length;
-        const retentionRate = sTotal > 0 ? Math.round((reached / sTotal) * 100) : 0;
-
+        let reached = 0, current = 0, stopped = 0, failed = 0;
+        for (const e of sAllEnrs) {
+          const cs = (e.current_step as number) ?? 0;
+          const status = e.status as string;
+          // Delivered: the engine moved PAST this step, or finished the
+          // journey (which leaves current_step parked on the last rung).
+          if (cs > st.stepIndex || status === "completed") reached++;
+          if (cs === st.stepIndex) {
+            if (status === "active") current++;
+            else if (status === "stopped") stopped++;
+            else if (status === "failed") failed++;
+          }
+        }
         return {
           stepIndex: st.stepIndex,
           stepNumber: st.stepIndex + 1,
@@ -714,7 +813,7 @@ export async function getDripAnalytics(
           reachedCount: reached,
           stoppedCount: stopped,
           failedCount: failed,
-          retentionRate,
+          retentionRate: sTotal > 0 ? Math.round((reached / sTotal) * 100) : 0,
         };
       });
 
@@ -734,48 +833,62 @@ export async function getDripAnalytics(
         aidaStage: s.aidaStage,
         totalSteps: steps.length,
         totalEnrolled: sTotal,
-        activeCount: sActive,
-        completedCount: sCompleted,
-        stoppedCount: sStopped,
-        failedCount: sFailed,
-        completionRate: sCompletionRate,
-        stoppedRate: sTotal > 0 ? Math.round((sStopped / sTotal) * 100) : 0,
-        failedRate: sTotal > 0 ? Math.round((sFailed / sTotal) * 100) : 0,
+        activeCount: t.active,
+        completedCount: t.completed,
+        stoppedCount: t.stopped,
+        failedCount: t.failed,
+        completionRate: t.completionRate,
+        stoppedRate: t.stoppedRate,
+        failedRate: t.failedRate,
         steps: stepMetrics,
         errors: topErrors,
       };
     });
 
-  const trendMap = new Map<string, { enrolled: number; completed: number; stopped: number; failed: number }>();
+  // ── Trend ──
+  // Bucketed, not one row per date that happened to have an enrolment. A dense
+  // map skips quiet days entirely, so a week with one enrolment on Monday and
+  // one on Friday drew two bars side by side as if they were consecutive.
+  const stamps = allEnrs
+    .map(e => e.created_at as string | null)
+    .filter((v): v is string => typeof v === "string" && v.length >= 10);
+  const now = new Date();
+  const earliest = stamps.length
+    ? new Date(stamps.reduce((a, b) => (a < b ? a : b)))
+    : null;
+  const granularity: Granularity = granularityFor(dripRangeSpanDays(range, earliest, now));
+
+  const counts = new Map<string, { enrolled: number; completed: number; stopped: number; failed: number }>();
   for (const e of allEnrs) {
-    if (!e.created_at) continue;
-    const dStr = (e.created_at as string).slice(0, 10);
-    if (!trendMap.has(dStr)) trendMap.set(dStr, { enrolled: 0, completed: 0, stopped: 0, failed: 0 });
-    const b = trendMap.get(dStr)!;
+    const iso = e.created_at as string | null;
+    if (!iso) continue;
+    const k = bucketKey(iso, granularity);
+    let b = counts.get(k);
+    if (!b) { b = { enrolled: 0, completed: 0, stopped: 0, failed: 0 }; counts.set(k, b); }
     b.enrolled++;
-    if (e.status === "completed") b.completed++;
-    else if (e.status === "stopped") b.stopped++;
-    else if (e.status === "failed") b.failed++;
+    const status = e.status as string;
+    if (status === "completed") b.completed++;
+    else if (status === "stopped") b.stopped++;
+    else if (status === "failed") b.failed++;
   }
 
-  const dailyTrend = Array.from(trendMap.entries())
-    .map(([date, counts]) => ({ date, ...counts }))
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const from = windowStart ?? earliest;
+  const dailyTrend = from
+    ? bucketKeys(from, now, granularity).map(date => ({
+        date,
+        ...(counts.get(date) ?? { enrolled: 0, completed: 0, stopped: 0, failed: 0 }),
+      }))
+    : [];
 
   return {
-    overview: {
-      totalEnrolled,
-      active: activeCount,
-      completed: completedCount,
-      stopped: stoppedCount,
-      failed: failedCount,
-      completionRate,
-      stoppedRate,
-      failedRate,
-    },
+    overview,
+    statusCounts,
     bySequence,
     dailyTrend,
+    granularity,
     sequences: seqs.map(s => ({ id: s.id, name: s.name, platform: s.platform, active: s.active })),
+    truncated,
+    scanned: scanned.length,
     filter: {
       sequenceId: seqId,
       range,

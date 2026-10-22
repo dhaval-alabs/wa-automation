@@ -9,7 +9,8 @@ export const dynamic = "force-dynamic";
 // GET — analytics and performance metrics for drip sequences.
 // Query params:
 //   sequenceId – optional specific sequence uuid, or "all" (default)
-//   range      – date window ("all", "today", "7d", "14d", "30d", "90d")
+//   range      – date window ("all", "today", "7d", "14d", "30d", "90d");
+//                "today" is the BUSINESS day (IST), not the UTC one
 //   status     – enrollment status ("all", "active", "completed", "stopped", "failed")
 //   platform   – "all", "whatsapp", "instagram"
 export const GET = scoped(async (req: NextRequest) => {

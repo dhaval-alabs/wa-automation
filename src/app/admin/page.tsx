@@ -11977,17 +11977,21 @@ function fmtWhen(s: string | null): string {
 }
 const ENR_BADGE: Record<string, string> = { active: "bg-blue-50 text-blue-600", completed: "bg-emerald-50 text-emerald-600", stopped: "bg-slate-100 text-slate-500", failed: "bg-red-50 text-red-600" };
 
+type DripOverviewPayload = {
+  totalEnrolled: number;
+  active: number;
+  completed: number;
+  stopped: number;
+  failed: number;
+  completionRate: number;
+  stoppedRate: number;
+  failedRate: number;
+};
+
 type DripAnalyticsPayload = {
-  overview: {
-    totalEnrolled: number;
-    active: number;
-    completed: number;
-    stopped: number;
-    failed: number;
-    completionRate: number;
-    stoppedRate: number;
-    failedRate: number;
-  };
+  overview: DripOverviewPayload;
+  /** The same numbers before the status filter — what the status pills count. */
+  statusCounts: DripOverviewPayload;
   bySequence: {
     id: string;
     name: string;
@@ -12022,7 +12026,10 @@ type DripAnalyticsPayload = {
     errors: { error: string; count: number }[];
   }[];
   dailyTrend: { date: string; enrolled: number; completed: number; stopped: number; failed: number }[];
+  granularity: "day" | "week" | "month";
   sequences: { id: string; name: string; platform: string; active: boolean }[];
+  truncated: boolean;
+  scanned: number;
   filter: {
     sequenceId: string;
     range: string;
@@ -12030,6 +12037,64 @@ type DripAnalyticsPayload = {
     platform: string;
   };
 };
+
+// One window, named once, used by the dropdown AND by every caption that
+// reports a figure. A period that lives only in a <select> is a number with
+// no shape: "total enrolled: 428" of WHAT span?
+const RANGE_LABELS: Record<string, string> = {
+  all: "all time",
+  today: "today",
+  "7d": "last 7 days",
+  "14d": "last 14 days",
+  "30d": "last 30 days",
+  "90d": "last 90 days",
+};
+const RANGE_ORDER = ["all", "today", "7d", "14d", "30d", "90d"] as const;
+
+// The server already bucketed and zero-filled the series; this only scales it.
+// Zero-filled matters, and a zero bar is drawn as nothing rather than as a
+// stub — a gap in enrolments has to stay a visible gap.
+//
+// It sits inside the hero card rather than in a band of its own: a chart two
+// hundred pixels away from the number it explains is a second thing to read.
+function DripSparkline({
+  trend, granularity,
+}: {
+  trend: DripAnalyticsPayload["dailyTrend"];
+  granularity: DripAnalyticsPayload["granularity"];
+}) {
+  if (!trend.length) return null;
+  const max = Math.max(1, ...trend.map(t => t.enrolled));
+  const unit = granularity === "month" ? "month " : granularity === "week" ? "week of " : "";
+  const fmt = (d: string) =>
+    granularity === "month"
+      ? new Date(`${d}-01T00:00:00Z`).toLocaleDateString(undefined, { month: "short", year: "2-digit", timeZone: "UTC" })
+      : new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-end gap-px h-10" role="img" aria-label="Enrolments over the selected window">
+        {trend.map(t => (
+          <div
+            key={t.date}
+            className="flex-1 min-w-px h-full flex items-end"
+            title={`${unit}${fmt(t.date)} — ${t.enrolled} enrolled · ${t.completed} completed · ${t.stopped} stopped · ${t.failed} failed`}
+          >
+            <div
+              className="w-full bg-brand-600 rounded-t-[2px]"
+              style={{ height: t.enrolled === 0 ? 0 : `${Math.max(4, Math.round((t.enrolled / max) * 100))}%` }}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-between text-[10px] text-ink-400 tnum">
+        <span>{fmt(trend[0].date)}</span>
+        <span>peak {max.toLocaleString()}</span>
+        <span>{fmt(trend[trend.length - 1].date)}</span>
+      </div>
+    </div>
+  );
+}
 
 function fmtDripDelay(min: number): string {
   if (min <= 0) return "Immediate (0m)";
@@ -12084,7 +12149,7 @@ function SeqAnalyticsPanel({
     loadAnalytics();
   }, [loadAnalytics]);
 
-  const overview = data?.overview ?? {
+  const zeroOverview = {
     totalEnrolled: 0,
     active: 0,
     completed: 0,
@@ -12094,6 +12159,11 @@ function SeqAnalyticsPanel({
     stoppedRate: 0,
     failedRate: 0,
   };
+  const overview = data?.overview ?? zeroOverview;
+  // The pills show the unfiltered cohort on purpose. Counting the FILTERED one
+  // zeroed every pill but the selected one, so once you clicked "Failed" the
+  // other four read 0 and there was nothing left to click back to.
+  const statusCounts = data?.statusCounts ?? zeroOverview;
 
   const currentSeq = selectedSeq !== "all"
     ? data?.bySequence.find(s => s.id === selectedSeq)
@@ -12109,8 +12179,9 @@ function SeqAnalyticsPanel({
           <h3 className="text-base font-extrabold text-ink-900 flex items-center gap-2">
             <BarChart3 className="w-5 h-5 text-brand-700" /> Drip Analytics &amp; Funnel Performance
           </h3>
-          <p className="text-xs text-ink-400 mt-0.5">
-            Real-time delivery, funnel conversion, and step drop-off analysis across your automated drip journeys.
+          <p className="text-xs text-ink-400 mt-0.5 tnum">
+            {seqs.length} drip{seqs.length === 1 ? "" : "s"} · {RANGE_LABELS[range] ?? "all time"}
+            {platform !== "all" ? ` · ${platform === "instagram" ? "Instagram" : "WhatsApp"}` : ""}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -12151,12 +12222,7 @@ function SeqAnalyticsPanel({
           value={range}
           onChange={e => setRange(e.target.value)}
         >
-          <option value="all">All time</option>
-          <option value="today">Today</option>
-          <option value="7d">Last 7 days</option>
-          <option value="14d">Last 14 days</option>
-          <option value="30d">Last 30 days</option>
-          <option value="90d">Last 90 days</option>
+          {RANGE_ORDER.map(k => <option key={k} value={k}>{RANGE_LABELS[k]}</option>)}
         </select>
 
         {/* Platform Selector */}
@@ -12175,11 +12241,11 @@ function SeqAnalyticsPanel({
         {/* Status Filter Pills */}
         <div className="flex items-center gap-1 flex-wrap">
           {[
-            { id: "all", label: "All Statuses", count: overview.totalEnrolled },
-            { id: "active", label: "Active", count: overview.active },
-            { id: "completed", label: "Completed", count: overview.completed },
-            { id: "stopped", label: "Stopped", count: overview.stopped },
-            { id: "failed", label: "Failed", count: overview.failed },
+            { id: "all", label: "All Statuses", count: statusCounts.totalEnrolled },
+            { id: "active", label: "Active", count: statusCounts.active },
+            { id: "completed", label: "Completed", count: statusCounts.completed },
+            { id: "stopped", label: "Stopped", count: statusCounts.stopped },
+            { id: "failed", label: "Failed", count: statusCounts.failed },
           ].map(tab => {
             const isSel = status === tab.id;
             return (
@@ -12188,7 +12254,7 @@ function SeqAnalyticsPanel({
                 onClick={() => setStatus(tab.id)}
                 className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-all flex items-center gap-1 ${
                   isSel
-                    ? "bg-ink-950 border-ink-950 text-white shadow-xs"
+                    ? "bg-ink-950 border-ink-950 text-white"
                     : "bg-white border-line text-ink-600 hover:bg-slate-50"
                 }`}
               >
@@ -12226,83 +12292,60 @@ function SeqAnalyticsPanel({
         </div>
       )}
 
-      {/* KPI Cards Grid */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        {/* Total Enrolled */}
-        <div className="bg-canvas border border-line rounded-control p-3">
-          <div className="flex items-center justify-between text-ink-400">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Total Enrolled</span>
-            <Users className="w-3.5 h-3.5 text-brand-700" />
-          </div>
-          <p className="text-2xl font-black text-ink-900 mt-1.5 tnum">{overview.totalEnrolled.toLocaleString()}</p>
-          <p className="text-[10px] text-ink-400 mt-0.5">Contacts entered journey</p>
+      {data?.truncated && (
+        <div className="p-3 bg-amber-50 border border-amber-200 rounded-control text-xs text-amber-800 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Showing the most recent {data.scanned.toLocaleString()} enrolments — there are more than that in
+            this window. Narrow the date range or pick a single campaign for exact figures.
+          </span>
         </div>
+      )}
 
-        {/* Active */}
-        <div className="bg-canvas border border-line rounded-control p-3">
-          <div className="flex items-center justify-between text-blue-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Active</span>
-            <Zap className="w-3.5 h-3.5" />
-          </div>
-          <p className="text-2xl font-black text-blue-600 mt-1.5 tnum">{overview.active.toLocaleString()}</p>
-          <p className="text-[10px] text-ink-400 mt-0.5">
-            {overview.totalEnrolled > 0 ? Math.round((overview.active / overview.totalEnrolled) * 100) : 0}% in progress
-          </p>
-        </div>
-
-        {/* Completed */}
-        <div className="bg-canvas border border-line rounded-control p-3">
-          <div className="flex items-center justify-between text-emerald-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Completed</span>
-            <CircleCheck className="w-3.5 h-3.5" />
-          </div>
-          <p className="text-2xl font-black text-emerald-600 mt-1.5 tnum">{overview.completed.toLocaleString()}</p>
-          <p className="text-[10px] text-emerald-700 font-medium mt-0.5">
-            {overview.completionRate}% completion rate
-          </p>
-        </div>
-
-        {/* Stopped (Replied) */}
-        <div className="bg-canvas border border-line rounded-control p-3">
-          <div className="flex items-center justify-between text-amber-600">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Stopped</span>
-            <Reply className="w-3.5 h-3.5" />
-          </div>
-          <p className="text-2xl font-black text-slate-800 mt-1.5 tnum">{overview.stopped.toLocaleString()}</p>
-          <p className="text-[10px] text-ink-400 mt-0.5" title="Stopped automatically when lead replied or took action">
-            {overview.stoppedRate}% stopped on reply
-          </p>
-        </div>
-
-        {/* Failed */}
-        <div className="bg-canvas border border-line rounded-control p-3">
-          <div className="flex items-center justify-between text-red-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Failed</span>
-            <AlertTriangle className="w-3.5 h-3.5" />
-          </div>
-          <p className="text-2xl font-black text-red-600 mt-1.5 tnum">{overview.failed.toLocaleString()}</p>
-          <p className="text-[10px] text-red-600 font-medium mt-0.5">{overview.failedRate}% delivery errors</p>
-        </div>
-
-        {/* Completion Rate Banner */}
-        <div className="bg-gradient-to-br from-brand-50/80 to-emerald-50/60 border border-brand-200/80 rounded-control p-3 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-brand-800">
-            <span className="text-[10px] font-bold uppercase tracking-wider">Completion</span>
-            <TrendingUp className="w-3.5 h-3.5 text-brand-700" />
-          </div>
+      {/* One number is the hero; the four states are support. A row of six
+          equal cards gave the eye nowhere to land. */}
+      <div className="grid gap-3 lg:grid-cols-12">
+        <div className="lg:col-span-5 bg-canvas border border-line rounded-control p-4 flex flex-col justify-between gap-3">
           <div>
-            <p className="text-2xl font-black text-brand-900 tnum">{overview.completionRate}%</p>
-            <div className="w-full bg-brand-200/60 rounded-full h-1.5 mt-1 overflow-hidden">
-              <div
-                className="bg-brand-700 h-full rounded-full transition-all"
-                style={{ width: `${Math.min(100, Math.max(3, overview.completionRate))}%` }}
-              />
-            </div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-ink-500">
+              Enrolled · {RANGE_LABELS[range] ?? "all time"}
+            </p>
+            <p className="text-[2.5rem] leading-none font-black text-ink-900 mt-1.5 tnum">
+              {overview.totalEnrolled.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-ink-400 mt-1.5">
+              {status === "all"
+                ? `across ${data?.bySequence.length ?? 0} drip${(data?.bySequence.length ?? 0) === 1 ? "" : "s"}`
+                : `${status} only — of ${statusCounts.totalEnrolled.toLocaleString()} enrolled`}
+            </p>
           </div>
-          <p className="text-[10px] text-brand-700 font-semibold">Of finished leads</p>
+          {data && <DripSparkline trend={data.dailyTrend} granularity={data.granularity} />}
+        </div>
+
+        <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {([
+            { key: "active", label: "Active", dot: "bg-blue-500", value: overview.active,
+              note: `${overview.totalEnrolled > 0 ? Math.round((overview.active / overview.totalEnrolled) * 100) : 0}% in progress` },
+            { key: "completed", label: "Completed", dot: "bg-emerald-500", value: overview.completed,
+              note: `${overview.completionRate}% of finished` },
+            { key: "stopped", label: "Stopped", dot: "bg-amber-500", value: overview.stopped,
+              note: `${overview.stoppedRate}% replied or opted out` },
+            { key: "failed", label: "Failed", dot: "bg-red-500", value: overview.failed,
+              note: `${overview.failedRate}% delivery errors` },
+          ] as const).map(c => (
+            <div key={c.key} className="bg-canvas border border-line rounded-lg p-3 flex flex-col justify-between">
+              <div className="flex items-center gap-1.5">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.dot}`} />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">{c.label}</span>
+              </div>
+              {/* Ink, not the status hue. Five saturated numbers competed for
+                  the same attention and none of them won it. */}
+              <p className="text-xl font-black text-ink-900 mt-2 tnum">{c.value.toLocaleString()}</p>
+              <p className="text-[10px] text-ink-400 mt-0.5 tnum">{c.note}</p>
+            </div>
+          ))}
         </div>
       </div>
-
       {/* Main Body: Single Drip Funnel vs Multi-Drip Comparison */}
       {currentSeq ? (
         /* ── Specific Drip Funnel & Details ── */
