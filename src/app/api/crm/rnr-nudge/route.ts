@@ -36,7 +36,7 @@ import {
   setContactAttributes, isOptedOut, getOrCreateConversation,
   appendConvMessage, touchOutbound, recordSequenceSend,
 } from "@/lib/store";
-import { sendTemplateSingle } from "@/lib/whatsapp";
+import { sendTemplateSingle, renderTemplateBody } from "@/lib/whatsapp";
 import { credsFor, displayNumberFor } from "@/lib/channels";
 import { listSequences } from "@/lib/sequences";
 import { pushWaActivity } from "@/lib/leadsquared";
@@ -194,16 +194,20 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     await setContactAttributes(to, { [attrFor(decision.send)]: new Date().toISOString() });
 
     // Visible where a counsellor looks, and matchable by Meta's delivery
-    // callback — the same treatment a drip send gets.
+    // callback — the same treatment a drip send gets. The thread shows the
+    // message the lead received (params already resolved); a render miss
+    // falls back to the template-name label.
+    const rendered = await renderTemplateBody(spec.templateName, "en_US", params, channel);
     const label = `template "${spec.templateName}"`;
+    const threadBody = rendered ?? label;
     try {
       const c = conv ?? (await getOrCreateConversation(to, body.name, channelId));
       if (c?.id) {
         await appendConvMessage({
-          conversationId: c.id, role: "assistant", body: label,
+          conversationId: c.id, role: "assistant", body: threadBody,
           metaId: r.id ?? null, source: "bot", channelId,
         });
-        await touchOutbound(c.id, label);
+        await touchOutbound(c.id, threadBody);
       }
     } catch { /* logging must not undo a delivered message */ }
     await recordSequenceSend({ phone: to, name: contact?.name ?? null, metaMessageId: r.id ?? null });

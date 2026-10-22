@@ -2,6 +2,7 @@ import { insertLog, optoutSet } from "./store";
 import { consentMissing } from "./audience";
 import { db } from "./supabase";
 import { templatePlaceholders, bodyParameters } from "./template-params";
+import { fillBody } from "./templatepreview";
 import { getTrackedUrls, mintLinks } from "./links";
 import { enqueueCrmSyncBatch } from "./leadsquared";
 import type { ChannelCreds } from "./channels";
@@ -1021,6 +1022,61 @@ export async function fetchTemplates(channel?: ChannelCreds): Promise<WaTemplate
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
   return (data.data ?? []) as WaTemplate[];
+}
+
+// ── Rendering a sent template back into its real text ──────────────────────────
+//
+// A template send stores only the template NAME in the conversation, so Live
+// Chat showed `template "rnr_03_about_us"` where the message body should be —
+// the one part of the message the lead never sees was also the only part the
+// counsellor saw. This renders the BODY with the step's params filled, exactly
+// as the composer's own preview does, so the thread shows what was actually
+// delivered.
+//
+// Why memoised: the alternative is one fetchTemplates() per send, and a drip
+// drain or a batch of nudges would fan that into dozens of Graph calls against
+// the same WABA in one tick — straight into the per-WABA rate limit (#80008).
+// A short TTL keyed by WABA collapses a whole drain to one network read, and a
+// template's copy does not change minute to minute. A miss or a failure costs
+// nothing: the caller keeps its existing label.
+const TEMPLATE_CACHE_TTL_MS = 5 * 60_000;
+const templateListCache = new Map<string, { at: number; list: WaTemplate[] }>();
+
+async function cachedTemplates(channel?: ChannelCreds): Promise<WaTemplate[]> {
+  const { wabaId } = wabaCreds(channel);
+  const key = wabaId ?? "env";
+  const hit = templateListCache.get(key);
+  if (hit && Date.now() - hit.at < TEMPLATE_CACHE_TTL_MS) return hit.list;
+  const list = await fetchTemplates(channel);
+  templateListCache.set(key, { at: Date.now(), list });
+  return list;
+}
+
+/**
+ * The BODY of a sent template, with `params` substituted into {{n}} — or null
+ * when the template cannot be found or read. Params must already be resolved
+ * (tokens filled); this does no token resolution of its own.
+ *
+ * Never throws: a logging helper that threw would turn a delivered message into
+ * a failed step. On any error the caller falls back to its own label.
+ */
+export async function renderTemplateBody(
+  templateName: string,
+  languageCode: string | undefined,
+  params: readonly string[],
+  channel?: ChannelCreds,
+): Promise<string | null> {
+  try {
+    const list = await cachedTemplates(channel);
+    const found = list.find(t => t.name === templateName && (!languageCode || t.language === languageCode))
+      ?? list.find(t => t.name === templateName);
+    const body = (found?.components ?? []).find(c => c.type === "BODY") as { text?: string } | undefined;
+    if (!body?.text) return null;
+    const rendered = fillBody(body.text, params, []).trim();
+    return rendered || null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Pre-flight: can this number actually send this template? ───────────────────

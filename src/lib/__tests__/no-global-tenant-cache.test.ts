@@ -38,6 +38,7 @@ const ALLOWED: Record<string, string> = {
   "genai.ts": "keyed by the resolved API key, so a tenant with their own gets their own client",
   "supabase.ts": "the service client — one per process is the point, and it is never tenant-confined",
   "store.ts": "pageAll's column-support probe caches a SCHEMA fact (whether a column exists), identical for every tenant",
+  "whatsapp.ts": "templateListCache holds Meta's approved template definitions (fetched from Graph, not db()), keyed by WABA id — a WABA belongs to exactly one tenant, so the key IS the tenant-confining dimension",
 };
 
 // Module-level MUTABLE state whose name suggests a cache. A `const X = 0.92`

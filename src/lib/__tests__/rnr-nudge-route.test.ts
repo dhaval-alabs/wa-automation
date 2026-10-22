@@ -48,6 +48,10 @@ vi.mock("@/lib/store", () => ({
   recordSequenceSend: async () => undefined,
 }));
 vi.mock("@/lib/whatsapp", () => ({
+  // The route renders the sent template into the thread; returning null here
+  // exercises the fallback-to-label path without a Graph round trip. The
+  // render itself is covered in render-template-body.test.ts.
+  renderTemplateBody: async () => null,
   sendTemplateSingle: async (phone: string, template: string, _lang: string, params: string[]) => {
     h.sentTo.push({ phone, template, params });
     return h.sendResult;
