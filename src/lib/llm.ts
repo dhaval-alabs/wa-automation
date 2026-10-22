@@ -110,6 +110,8 @@ function isLowStakes(text: string): boolean {
 
 // The cheap "lite" model — used for one-shot briefs and the async grounding auditor.
 export const AUDIT_MODEL = BRIEF_MODEL;
+// Ask your data (askdata.ts) — the chat model: it has to pick tools and dates well.
+export const ASK_DATA_MODEL = CHAT_MODEL;
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -405,11 +407,94 @@ export function retrievalQuery(history: { role: "user" | "assistant"; body: stri
   return prev ? `${prev} ${last}`.slice(0, 400) : last;
 }
 
+// ── A follow-up, made to stand on its own ─────────────────────────────────────
+//
+// retrievalQuery() recognises follow-ups by English patterns, so "iski fees
+// kitni hai?" (Hinglish for "what is its fee?") was searched as written — fees
+// of no course in particular — and, as the raw message, keyed the shared answer
+// cache, where one lead's "fees?" could replay another course's fee answer.
+//
+// A cheap model fills the subject in from the earlier turns. It runs only when
+// there IS an earlier turn and the latest message is short or reads as a
+// follow-up; never for an acknowledgement or a yes/no, which a model asked to
+// "complete" will turn into a question nobody asked. Anything unusable falls
+// back to retrievalQuery(), which is exactly what ran before.
+const ACK_RE = /^\s*(?:ok(?:ay)?|ok+|k+|sure|fine|cool|great|nice|perfect|alright|noted|got it|done|yes|yeah|yep|yup|no|nope|nah|haan|han|ha|ji|theek hai|thik hai|th[ie]k h[ae]i|acc?ha|shukriya|dhanyavaa?d|thanks?|thank\s*you|thanku|thx|ty|bye)(?:[\s,!.]+(?:ok(?:ay)?|thanks?|thank\s*you|sir|ma'?am|mam|ji|so much|a lot|bye|great|hai))*[\s!.,🙏👍]*$/iu;
+const SHORT_WORDS = 8;
+const STANDALONE_MAX = 300;
+
+function wantsRewrite(history: { role: "user" | "assistant"; body: string }[]): boolean {
+  const userTurns = history.filter(m => m.role === "user" && m.body?.trim());
+  if (userTurns.length < 2) return false;
+  const last = userTurns[userTurns.length - 1].body.trim();
+  if (isGreeting(last) || isLowStakes(last) || ACK_RE.test(last)) return false;
+  return last.split(/\s+/).length <= SHORT_WORDS || FOLLOWUP_OPENER.test(last) || BARE_ASPECT.test(last);
+}
+
+export async function standaloneQuestion(history: { role: "user" | "assistant"; body: string }[]): Promise<string> {
+  const fallback = retrievalQuery(history);
+  if (!wantsRewrite(history)) return fallback;
+  const transcript = history.filter(m => m.body?.trim()).slice(-6)
+    .map(m => `${m.role === "user" ? "Customer" : "Us"}: ${m.body.trim().slice(0, 400)}`).join("\n");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const call = (await genai()).models.generateContent({
+        model: BRIEF_MODEL,
+        contents: [{ role: "user", parts: [{ text: transcript }] }],
+        config: {
+          systemInstruction: [
+            "Rewrite the customer's LATEST message as ONE standalone question in English, for searching a knowledge base.",
+            "Use the earlier messages only to fill in what the latest message refers to (the course, product or topic). Keep names of courses and products exactly as written.",
+            "If the latest message already stands on its own, return it translated to English if needed, otherwise unchanged.",
+            "Never add a topic the customer did not raise. Output only the question, on one line.",
+          ].join("\n"),
+          maxOutputTokens: 80,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      });
+    call.catch(() => {});   // swallow if it loses the timeout race
+    const res = await Promise.race([
+      call,
+      new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error("standalone question timed out")), 3000); }),
+    ]);
+    const q = (res.text ?? "").trim();
+    if (!q || q.includes("\n") || q.length > STANDALONE_MAX) return fallback;
+    return q;
+  } catch (err) {
+    console.error("[llm] standalone question failed (using pattern query):", err instanceof Error ? err.message : err);
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Retrieval for a reply. Searches with the standalone question; if that comes
+// back weak and the pattern query is different, tries that too and keeps
+// whichever found stronger evidence — a wrong rewrite (a subject taken from the
+// wrong earlier turn) can then never cost an answer the old query would have
+// found. The second search only runs on a weak first one.
+export async function retrieveForReply(
+  history: { role: "user" | "assistant"; body: string }[],
+  primaryKbTag?: string | null,
+  query?: string,
+): Promise<{ content: string; similarity: number }[]> {
+  const q = query ?? await standaloneQuestion(history);
+  const best = (xs: { similarity: number }[]) => xs.reduce((m, c) => Math.max(m, c.similarity), 0);
+  const first = await retrieve(q, 8, primaryKbTag);
+  const pattern = retrievalQuery(history);
+  if (best(first) >= SOLID_SIMILARITY || !pattern || pattern === q) return first;
+  const second = await retrieve(pattern, 8, primaryKbTag).catch(() => []);
+  return best(second) > best(first) ? second : first;
+}
+
 // Generates a grounded reply from conversation history. `history` must end with
 // the user's latest message. `phone` enables function-calling attribute capture.
 // `agentId` pins a specific agent (conversation routing); null → active agent.
 // `primaryKbTag` scopes RAG to a flow's tagged docs first, falling back to the rest.
-export async function generateReply(history: { role: "user" | "assistant"; body: string; mediaUrl?: string | null; mediaType?: string | null }[], phone?: string, agentId?: string | null, primaryKbTag?: string | null, askPhone = false, platform: Platform = "whatsapp"): Promise<ReplyResult> {
+// `query` is the standalone question when the caller has already worked it out
+// (assistant.ts does, to key the router and the cache by it); omitted, it is
+// worked out here.
+export async function generateReply(history: { role: "user" | "assistant"; body: string; mediaUrl?: string | null; mediaType?: string | null }[], phone?: string, agentId?: string | null, primaryKbTag?: string | null, askPhone = false, platform: Platform = "whatsapp", query?: string): Promise<ReplyResult> {
   const lastUser = [...history].reverse().find(m => m.role === "user");
   if (!lastUser) return { reply: null, escalate: true, reason: "no user message", usedChunks: 0 };
 
@@ -442,7 +527,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   // schedule in another) rather than a thin single-chunk summary.
   let chunks: { content: string; similarity: number }[] = [];
   try {
-    chunks = await retrieve(retrievalQuery(history), 8, primaryKbTag);
+    chunks = await retrieveForReply(history, primaryKbTag, query);
   } catch (err) {
     console.error("[llm] retrieve failed:", err);
   }
@@ -645,6 +730,9 @@ export interface SalesBrief {
   objections: string;
   nextStep: string;
   talkingPoints: string[];
+  // What we have already told them — the bot's answers, the drips, the
+  // counsellor's own messages — so the call does not repeat it.
+  alreadyTold: string;
 }
 
 export async function generateSalesBrief(context: string): Promise<SalesBrief> {
@@ -662,7 +750,11 @@ export async function generateSalesBrief(context: string): Promise<SalesBrief> {
     `- "objections": hesitations or blockers they voiced (or "None surfaced").\n` +
     `- "nextStep": the single best next action for the sales rep.\n` +
     `- "talkingPoints": 2-4 short bullet phrases to open or steer the call.\n` +
-    `Return ONLY JSON: {"temperature","summary","interestedIn","intent","objections","nextStep","talkingPoints":[]}.`;
+    `- "alreadyTold": what we have ALREADY told them (fees, dates, links, offers — from our replies and the drips), ` +
+    `in one or two sentences, so the call does not repeat it. "Nothing yet" if we have told them nothing.\n` +
+    `- Use the owner, hand-overs, pipeline/CRM stage and waiting time when choosing the next step — a lead ` +
+    `waiting on us for hours needs a reply before anything else.\n` +
+    `Return ONLY JSON: {"temperature","summary","interestedIn","intent","objections","nextStep","talkingPoints":[],"alreadyTold"}.`;
 
   const res = await generateContentResilient({
     model: BRIEF_MODEL,
@@ -682,6 +774,7 @@ export async function generateSalesBrief(context: string): Promise<SalesBrief> {
     objections: (parsed.objections ?? "").toString().trim() || "None surfaced",
     nextStep: (parsed.nextStep ?? "").toString().trim() || "Reach out and qualify their interest.",
     talkingPoints: Array.isArray(parsed.talkingPoints) ? parsed.talkingPoints.map(t => String(t).trim()).filter(Boolean).slice(0, 4) : [],
+    alreadyTold: (parsed.alreadyTold ?? "").toString().trim() || "Nothing yet",
   };
 }
 

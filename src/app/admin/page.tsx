@@ -268,7 +268,7 @@ export default function Admin() {
           {tab === "aihub" && <AiHubTab goTo={goTo} />}
           {tab === "templates" && <TemplatesTab />}
           {tab === "forms" && <FormsTab goTo={goTo} />}
-          {tab === "analytics" && <AnalyticsTab />}
+          {tab === "analytics" && <AnalyticsTab isAdmin={isAdmin} />}
           {tab === "team" && <TeamProgressTab me={me} goTo={goTo} />}
           {tab === "contacts" && <ContactsTab goTo={goTo} />}
           {tab === "pipeline" && <PipelineTab goTo={goTo} />}
@@ -4835,7 +4835,68 @@ function LeadSourcesPanel({ d }: { d: LeadSourcesData }) {
   );
 }
 
-function AnalyticsTab() {
+// ── Ask your data — a question in plain words, answered from read-only counts ──
+// The model only picks among fixed counting tools (askdata-tools.ts), and every
+// count it used is listed under the answer so the figure can be checked.
+type AskStep = { tool: string; description: string };
+const ASK_EXAMPLES = ["How many new leads came in yesterday?", "How many chats are waiting on PPC SM?", "Leads by city last week"];
+
+function AskDataCard() {
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<{ answer: string; steps: AskStep[] } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function ask(question = q) {
+    if (!question.trim()) return;
+    setQ(question); setBusy(true); setErr(null);
+    try {
+      const d = await fetch("/api/admin/ask-data", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }),
+      }).then(r => r.json());
+      if (d.error) { setErr(d.error); setRes(null); } else setRes(d);
+    } catch { setErr("Connection error."); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div>
+        <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><Sparkles className="w-4 h-4 text-brand-700" /> Ask your data</p>
+        <p className="text-[11px] text-ink-400">Ask about leads, chats, messages, broadcasts or drips. Every answer shows exactly what was counted.</p>
+      </div>
+      <form onSubmit={e => { e.preventDefault(); void ask(); }} className="flex gap-2">
+        <input value={q} onChange={e => setQ(e.target.value)} maxLength={500} placeholder="e.g. How many leads from Noida last week?"
+          className={`${inp} flex-1 text-sm`} />
+        <button type="submit" disabled={busy || !q.trim()}
+          className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />} Ask
+        </button>
+      </form>
+      {!res && !err && !busy && (
+        <div className="flex flex-wrap gap-1.5">
+          {ASK_EXAMPLES.map(x => (
+            <button key={x} onClick={() => void ask(x)} className="px-2.5 py-1 rounded-full border border-line text-[11px] text-ink-500 hover:bg-canvas">{x}</button>
+          ))}
+        </div>
+      )}
+      {err && <p className="text-xs text-red-600">{err}</p>}
+      {res && (
+        <div className="space-y-2">
+          <p className="text-sm text-ink-900">{res.answer}</p>
+          {res.steps.length > 0 && (
+            <div className="text-[11px] text-ink-500 border-t border-line pt-2">
+              <p className="font-bold text-ink-400 uppercase tracking-[0.06em] mb-1">How I counted</p>
+              <ul className="space-y-0.5">{res.steps.map((st, i) => <li key={i}>{st.description}</li>)}</ul>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AnalyticsTab({ isAdmin }: { isAdmin: boolean }) {
   const [range, setRange] = useState<RangeKey>(DEFAULT_RANGE);
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -4924,6 +4985,7 @@ function AnalyticsTab() {
         <RangePicker value={range} onChange={setRange} />
       </div>
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-control px-4 py-3 text-sm text-amber-800">{notice}</div>}
+      {isAdmin && <AskDataCard />}
       {data && (
         <>
           {/* ── CEO executive overview: week-over-week + AI brief ── */}
@@ -5182,7 +5244,7 @@ const LEAD_SOURCES: [string, string][] = [
 ];
 
 // ── Lead profile drawer — everything a sales/marketing person needs on one lead ──
-type SalesBrief = { temperature: "hot" | "warm" | "cold"; summary: string; interestedIn: string; intent: string; objections: string; nextStep: string; talkingPoints: string[] };
+type SalesBrief = { temperature: "hot" | "warm" | "cold"; summary: string; interestedIn: string; intent: string; objections: string; nextStep: string; talkingPoints: string[]; alreadyTold?: string };
 type CrmLead = { id: string; stage: string | null; owner: string | null; score: number | null; source: string | null; fields: { label: string; value: string }[] };
 type LeadProfile = {
   contact: { id: string; phone: string; name: string; email: string | null; tags: string[]; attributes: Record<string, string>; status: string; source: string | null; createdAt: string };
@@ -5339,6 +5401,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
                     <p><span className="font-semibold text-slate-500">Interested in:</span> {brief.interestedIn}</p>
                     <p><span className="font-semibold text-slate-500">Intent:</span> {brief.intent}</p>
                     <p><span className="font-semibold text-slate-500">Objections:</span> {brief.objections}</p>
+                    {brief.alreadyTold && <p><span className="font-semibold text-slate-500">Already told:</span> {brief.alreadyTold}</p>}
                     <p><span className="font-semibold text-brand-700">Next step:</span> {brief.nextStep}</p>
                   </div>
                   {brief.talkingPoints.length > 0 && (
@@ -9548,6 +9611,86 @@ function EscalationSweepCard({ isAdmin }: { isAdmin: boolean }) {
                 : "Never run."}
             </p>
             {s.dueNow === 0 && <p className="text-slate-400">Nothing is old enough yet. If you just applied migration 0068, existing chats are dated from the customer&apos;s last message.</p>}
+          </div>
+          {msg && <p className="text-[11px] font-semibold text-brand-700">{msg}</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
+// ── Daily digest — a morning email of the backlog to this workspace's admins ──
+type DigestStatus = { enabled: boolean; hour: number; recipients: string[]; lastDay: string | null; mailProblem: string | null };
+
+function DailyDigestCard({ isAdmin }: { isAdmin: boolean }) {
+  const [s, setS] = useState<DigestStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/admin/digest").then(r => r.json()).then(d => { if (!d.error) setS(d); }).catch(() => {});
+  }, []);
+
+  async function post(body: Record<string, unknown>) {
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/digest", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      }).then(r => r.json());
+      if (d.error) { setMsg(d.error); return; }
+      if (body.sendNow) {
+        setS(d.status);
+        setMsg(d.sent ? `Sent to ${d.sent} admin${d.sent === 1 ? "" : "s"}.${d.reason ? ` ${d.reason}` : ""}` : (d.reason ?? "Nothing was sent."));
+      } else setS(d);
+    } catch { setMsg("Connection error."); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold text-slate-400 uppercase">Daily digest</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            One email each morning to this workspace&apos;s admins: chats waiting on a reply and which number they sit on,
+            escalations nobody picked up, and yesterday&apos;s leads, AI replies, opt-outs and failed sends — with an AI read when
+            one is available.
+          </p>
+        </div>
+        {s === null ? <Loader2 className="w-4 h-4 animate-spin text-slate-300 shrink-0" /> : isAdmin && (
+          <button onClick={() => post({ enabled: !s.enabled })} disabled={busy}
+            className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 disabled:opacity-60 ${s.enabled ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
+            {s.enabled ? "ON" : "OFF"}
+          </button>
+        )}
+      </div>
+
+      {s && (
+        <>
+          <div className="flex flex-wrap items-end gap-4 pt-1">
+            <label className="text-[11px]">
+              <span className="block font-bold text-slate-400 uppercase mb-1">Send at</span>
+              <select disabled={!isAdmin || busy} value={s.hour} onChange={e => post({ hour: Number(e.target.value) })}
+                className="border border-line rounded-control px-2 py-1 text-xs">
+                {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{`${h % 12 || 12}:00 ${h < 12 ? "AM" : "PM"}`} IST</option>)}
+              </select>
+            </label>
+            {isAdmin && (
+              <button onClick={() => post({ sendNow: true })} disabled={busy || s.recipients.length === 0}
+                className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas disabled:opacity-40">
+                {busy ? "…" : "Send a test now"}
+              </button>
+            )}
+          </div>
+
+          <div className="text-[11px] text-slate-500 border-t border-line pt-2 space-y-0.5">
+            <p>
+              {s.recipients.length
+                ? <>Goes to {s.recipients.join(", ")}</>
+                : <span className="text-amber-700">No admin in this workspace has an email address, so there is nobody to send it to.</span>}
+            </p>
+            <p>{s.lastDay ? `Last sent for ${s.lastDay}.` : "Not sent yet."}</p>
+            {s.mailProblem && <p className="text-amber-700">Email is not set up: {s.mailProblem}</p>}
           </div>
           {msg && <p className="text-[11px] font-semibold text-brand-700">{msg}</p>}
         </>
@@ -15120,6 +15263,8 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </section>
 
       <EscalationSweepCard isAdmin={isAdmin} />
+
+      <DailyDigestCard isAdmin={isAdmin} />
 
       {/* Off-script nudge — what flows say when a typed reply matches no menu option */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">

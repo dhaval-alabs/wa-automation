@@ -15,6 +15,7 @@ import { drainAdsSnapshot } from "@/lib/adsarchive";
 import { drainHealthAlerts } from "@/lib/health";
 import { advanceBilling } from "@/lib/billingsweep";
 import { drainEscalationSweep } from "@/lib/escalations";
+import { drainDailyDigest } from "@/lib/digest";
 import { drainAbandonedCarts } from "@/lib/commerce";
 import { refreshDueUrlDocuments } from "@/lib/kb";
 import { drainIgTokenRefresh } from "@/lib/igtokens";
@@ -201,7 +202,14 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     if (Date.now() < deadlineAt) {
     try { escalationSweep = await drainEscalationSweep(); } catch (e) { console.error("[cron] escalationsweep", e); }
     }
-  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep };
+
+    // Daily digest to this workspace's admins. Off until switched on; sends once
+    // per business day after its hour (digest.ts).
+    let dailyDigest: { sent: number; reason?: string } = { sent: 0 };
+    if (Date.now() < deadlineAt) {
+    try { dailyDigest = await drainDailyDigest(); } catch (e) { console.error("[cron] dailydigest", e); }
+    }
+  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep, dailyDigest };
 }
 
 export async function POST(req: Request) {

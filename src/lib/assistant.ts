@@ -2,7 +2,7 @@ import {
   getConversation, getConvHistory, appendConvMessage, touchOutbound, setConversationStatus,
   claimReply, reflagReply, optoutSet, dailySentCount,
 } from "./store";
-import { generateReply } from "./llm";
+import { generateReply, standaloneQuestion } from "./llm";
 import { isAiEnabled } from "./messaging-settings";
 import { sendText, sendCtaUrl } from "./whatsapp";
 import type { ChannelCreds } from "./channels";
@@ -119,6 +119,14 @@ export async function respondToConversation(conversationId: string): Promise<{ o
       return { outcome: "escalated", detail: "human requested" };
     }
 
+    // The latest message as a question that stands on its own ("iski fees?" →
+    // "What are the fees for the Data Science course?"). Worked out once and
+    // used for agent routing, the FAQ, the shared cache — lookup AND write —
+    // and retrieval, so a follow-up is never answered, or cached, as a bare
+    // "fees?". The raw message still drives the memory layer and the language
+    // of the reply. A file turn skips the text layers, so it is not worked out.
+    const question = lastUserMsg && !lastHasMedia ? await standaloneQuestion(history) : lastUserMsg;
+
     // ── Auto agent routing FIRST — every message, before any answer layer, so
     // FAQ/cache replies also speak in the right persona and the conversation
     // switches the moment the topic changes. One embedding call, reused by the
@@ -132,7 +140,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     let queryEmbedding: number[] | null = null;
     try {
       if (lastUserMsg && await isAutoRouteEnabled()) {
-        queryEmbedding = await embedQuery(lastUserMsg).catch(() => null);
+        queryEmbedding = await embedQuery(question).catch(() => null);
         if (queryEmbedding) {
           const pick = await pickAgentForQuery(queryEmbedding, agentId);
           if (pick && pick.agentId !== agentId) {
@@ -146,7 +154,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
     if (lastUserMsg && !lastHasMedia) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag, platform: conv.platform });
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, lookup: question, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag, platform: conv.platform });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
         const sent = await sendSmart(conv.phone, routed.answer, channel);
@@ -160,7 +168,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── RAG + agent persona + function-calling pipeline ──
     // Resolution: auto-routed/pinned agent → globally active agent.
-    const result = await generateReply(history, conv.phone, agentId, kbTag, false, conv.platform);
+    const result = await generateReply(history, conv.phone, agentId, kbTag, false, conv.platform, lastHasMedia ? undefined : question);
 
     if (result.escalate || !result.reply) {
       await setConversationStatus(conversationId, "escalated");
@@ -199,7 +207,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
         topSim: result.topSim, sanitizerActions: result.groundingActions,
       }).catch(() => null);
       if (!verdict || verdict.shouldCache) {
-        recordRagAnswer({ phone: conv.phone, question: lastUserMsg, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag });
+        recordRagAnswer({ phone: conv.phone, question, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag });
       }
     }
     return { outcome: "sent" };
