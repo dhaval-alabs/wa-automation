@@ -21,6 +21,7 @@ import { listUsers } from "./team";
 import { enforcementEnabled } from "./tenantcontext";
 import {
   cacheIsFresh, isRateLimited, throttleUntil, stillThrottled, prunedThrottles,
+  BACKOFF_MS,
 } from "./healthcache";
 import { missingLegalIdentity } from "./legalidentity";
 import { listChannels } from "./channels";
@@ -359,7 +360,6 @@ export async function runHealthChecks(
     }
   }
   const ran = (await Promise.all(jobs)).flat();
-  checks.push(...ran);
 
   // Record any account that just told us to slow down, so the next load
   // leaves it alone rather than spending more of its allowance.
@@ -371,6 +371,34 @@ export async function runHealthChecks(
     if (hit) { nowThrottled[t.wabaId] = throttleUntil(); changed = true; }
   }
   if (changed) await setSetting(THROTTLE_KEY, nowThrottled).catch(() => undefined);
+
+  // Collapse a rate-limit storm IN THIS RUN, not only on the next one.
+  //
+  // #80008 is Meta saying "you asked too often", not "this number is broken".
+  // Rendered as five or six red FAILING rows per number it reads as a WABA in
+  // meltdown — and because this result is then cached for ten minutes, the
+  // wall of red is what the operator stares at until the cache expires. The
+  // backoff above only spares the NEXT load.
+  //
+  // So every #80008 row is dropped and replaced, per number, with the single
+  // amber "checks paused" row the next load would have shown. A check that
+  // genuinely failed (a wrong phone-number id, a foreign app on the WABA) is
+  // not rate-limited, so it stays exactly as it was.
+  const pausedNumbers = new Set<string>();
+  for (const c of ran) {
+    if (!isRateLimited(c.detail)) { checks.push(c); continue; }
+    const t = targets.find(tg => c.label.startsWith(tg.name));
+    const k = t ? (t.id || t.phoneId) : c.label;
+    if (pausedNumbers.has(k)) continue;       // one row per number, not per check
+    pausedNumbers.add(k);
+    const until = t?.wabaId ? nowThrottled[t.wabaId] : undefined;
+    const mins = Math.max(1, Math.round(((until ? Date.parse(until) : Date.now() + BACKOFF_MS) - Date.now()) / 60_000));
+    checks.push({
+      key: `${k}:throttled`, label: `${t?.name ?? "Number"} — checks paused`,
+      ok: true, warn: true, tenantId: c.tenantId,
+      detail: `WhatsApp is rate-limiting this business account (#80008), so its checks are paused for about ${mins} more minute(s). Calling it again would extend the limit.`,
+    });
+  }
 
   // ── Platform-level checks ───────────────────────────────────────────────────
   //

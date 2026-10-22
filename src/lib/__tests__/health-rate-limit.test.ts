@@ -99,4 +99,40 @@ describe("a WABA Meta is already throttling", () => {
     expect(paused.length, "one row per number, not one per check").toBeLessThanOrEqual(2);
     expect(String(paused[0].detail)).toMatch(/80008/);
   });
+
+});
+
+describe("the FIRST run that hits the limit", () => {
+  // The backoff only spares the NEXT load. On the run that first meets #80008
+  // every check came back red, and that wall of red was cached for ten
+  // minutes — so the operator saw a WABA in meltdown over a transient
+  // throttle. The storm has to be collapsed in the same run.
+  it("shows no red #80008 FAILING rows — a throttle is not a broken number", async () => {
+    h.rateLimited = true;
+    const out = await runHealthChecks("T");
+    const redRateLimited = out.filter(c => c.ok === false && /80008/.test(String(c.detail)));
+    expect(redRateLimited, "a rate-limit storm is still rendered as failures").toEqual([]);
+  });
+
+  it("collapses to one amber paused row per number, right away", async () => {
+    h.rateLimited = true;
+    const out = await runHealthChecks("T");
+    const paused = out.filter(c => /checks paused/i.test(String(c.label)));
+    // c1 (w1) and c2 (w2): two numbers, two rows — not the dozen red ones.
+    expect(paused.length).toBe(2);
+    expect(paused.every(c => c.ok === true && c.warn === true)).toBe(true);
+    expect(String(paused[0].detail)).toMatch(/80008/);
+  });
+
+  it("caches the collapsed answer, so the stare-at-red window is gone too", async () => {
+    h.rateLimited = true;
+    await runHealthChecks("T");
+    // Second load is served from cache (no new Graph calls) and must be the
+    // amber version, not the red one that used to be stored.
+    h.graphCalls = 0;
+    const again = await runHealthChecks("T");
+    expect(h.graphCalls).toBe(0);
+    expect(again.filter(c => c.ok === false && /80008/.test(String(c.detail)))).toEqual([]);
+    expect(again.some(c => /checks paused/i.test(String(c.label)))).toBe(true);
+  });
 });
