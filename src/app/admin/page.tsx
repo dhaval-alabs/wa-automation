@@ -14,6 +14,7 @@ import { useTour } from "@/lib/tour/useTour";
 import { useHoverHelp } from "@/lib/tour/useHoverHelp";
 import type { Role as TourRole } from "@/lib/tour/steps";
 import { audienceFingerprint, describeAudience as describeSeqAudience } from "@/lib/seqaudience";
+import { rnrSendFrom } from "@/lib/rnrsendfrom";
 import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/lib/lanes";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
@@ -11405,24 +11406,24 @@ function SeedRnrPanel({ seqs, onBuilt }: { seqs: SeqRow[]; onBuilt: () => void }
   const ask = useConfirm();
   const channels = useChannelList();
   const live = seqs.find(s => s.name === "RNR follow-up") ?? null;
-  const [channelId, setChannelId] = useState("");
+  const [picked, setPicked] = useState("");
   const [preview, setPreview] = useState<SeedPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Default to the number the journey already goes out from, so a rebuild
-  // cannot silently move it to a different WABA — where the templates are
-  // not approved and every step would fail at send time.
-  useEffect(() => {
-    if (channelId) return;
-    const wa = channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp" && c.active);
-    setChannelId(live?.channelId ?? wa.find(c => c.isDefault)?.id ?? wa[0]?.id ?? "");
-  }, [channels, live, channelId]);
+  // Derived, not latched: channels and sequences load separately, and a
+  // choice made before the drip loaded showed the default number on refresh.
+  const channelId = rnrSendFrom({ picked, liveChannelId: live?.channelId, channels });
 
   useEffect(() => {
     if (!channelId) return;
+    // The number can change as data arrives; drop an earlier number's preview
+    // if it lands after the current one.
+    let gone = false;
     fetch(`/api/admin/sequences/seed-rnr?channelId=${encodeURIComponent(channelId)}`)
-      .then(r => r.json()).then(d => setPreview(d.error ? null : d)).catch(() => setPreview(null));
+      .then(r => r.json()).then(d => { if (!gone) setPreview(d.error ? null : d); })
+      .catch(() => { if (!gone) setPreview(null); });
+    return () => { gone = true; };
   }, [channelId]);
 
   // What is saved versus what the library would build now.
@@ -11506,7 +11507,7 @@ function SeedRnrPanel({ seqs, onBuilt }: { seqs: SeqRow[]; onBuilt: () => void }
 
       <div className="flex items-center gap-2 flex-wrap">
         <label className="text-[11px] text-ink-400">Send from</label>
-        <select className={`${inp} !py-1.5 text-xs`} value={channelId} onChange={e => setChannelId(e.target.value)}>
+        <select className={`${inp} !py-1.5 text-xs`} value={channelId} onChange={e => setPicked(e.target.value)}>
           <option value="">Pick a number…</option>
           {waChannels.map(c => <option key={c.id} value={c.id}>{c.name}{c.id === live?.channelId ? " (current)" : ""}</option>)}
         </select>
