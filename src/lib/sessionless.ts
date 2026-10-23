@@ -27,3 +27,8 @@ export const SESSIONLESS_AUTH_PATHS = new Set([
   "/api/admin/login/forgot",
   "/api/admin/login/forgot/verify",
 ]);
+
+// Not sessionless — middleware still checks its cookie and the cross-site
+// guard — but scoped() must let it run without a LIVE user, or a revoked
+// session could never be cleared.
+export const LOGOUT_PATH = "/api/admin/logout";

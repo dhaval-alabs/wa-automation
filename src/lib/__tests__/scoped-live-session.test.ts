@@ -32,6 +32,10 @@ describe("scoped() and a session that no longer verifies", () => {
     for (const p of SESSIONLESS_AUTH_PATHS) expect(await (await call(p)).text(), p).toBe("ran");
   });
 
+  it("still lets logout clear a dead cookie — otherwise nobody could sign out or back in", async () => {
+    expect(await (await call("/api/admin/logout")).text()).toBe("ran");
+  });
+
   it("runs normally for a live user", async () => {
     h.user = { tenantId: "t1" };
     expect(await (await call("/api/admin/kb")).text()).toBe("ran");

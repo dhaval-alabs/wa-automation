@@ -4,14 +4,34 @@ import { SESSIONLESS_AUTH_PATHS } from "./lib/sessionless";
 
 const COOKIE = "wa_admin_session";
 
+// Signed and unexpired — plus the one rule about WHO that needs no database:
+// a cookie for the owner's address must carry the owner proof and the current
+// owner epoch, exactly as verifySession requires (auth.ts). Without this, an
+// owner cookie the server had stopped accepting still looked valid here, so
+// every panel said "session expired" and /login bounced straight back to the
+// dashboard — nobody could sign out or back in. Live state (deactivated,
+// revoked) is still the server's job; the dashboard clears those itself.
 async function valid(token: string | undefined): Promise<boolean> {
   if (!token) return false;
   try {
-    await jwtVerify(token, new TextEncoder().encode(process.env.ADMIN_JWT_SECRET ?? ""));
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(process.env.ADMIN_JWT_SECRET ?? ""));
+    const owner = process.env.ADMIN_USER?.trim().toLowerCase();
+    if (owner && typeof payload.sub === "string" && payload.sub.toLowerCase() === owner) {
+      const epoch = Number(process.env.ADMIN_TOKEN_EPOCH ?? "0") || 0;
+      const ver = typeof payload.v === "number" ? payload.v : 0;
+      if (payload.own !== 1 || ver !== epoch) return false;
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+// A cookie that is present but no longer a session is removed on the way
+// past, so the browser stops presenting it and sign-in starts clean.
+function dropDeadCookie(res: NextResponse, token: string | undefined, ok: boolean): NextResponse {
+  if (token && !ok) res.cookies.set(COOKIE, "", { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 0 });
+  return res;
 }
 
 // CSRF defense for cookie-authenticated, state-changing requests. Browsers
@@ -56,7 +76,7 @@ export async function middleware(req: NextRequest) {
   // Cookie-authenticated APIs → CSRF check, then auth gate (401 JSON).
   if (isAdminApi || isOwnerApi) {
     if (csrfBlocked(req)) return NextResponse.json({ error: "Cross-site request blocked" }, { status: 403 });
-    if (!ok) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!ok) return dropDeadCookie(NextResponse.json({ error: "Unauthorized" }, { status: 401 }), token, ok);
     return NextResponse.next();
   }
 
@@ -69,7 +89,7 @@ export async function middleware(req: NextRequest) {
       url.pathname = "/admin";
       return noStore(NextResponse.redirect(url));
     }
-    return noStore(NextResponse.next());
+    return dropDeadCookie(noStore(NextResponse.next()), token, ok);
   }
 
   // Admin pages → must be authenticated, and must never be cached so Back/Forward
@@ -78,7 +98,7 @@ export async function middleware(req: NextRequest) {
     if (!ok) {
       const url = req.nextUrl.clone();
       url.pathname = "/login";
-      return noStore(NextResponse.redirect(url));
+      return dropDeadCookie(noStore(NextResponse.redirect(url)), token, ok);
     }
     return noStore(NextResponse.next());
   }

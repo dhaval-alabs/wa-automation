@@ -41,7 +41,7 @@ import { NextResponse } from "next/server";
 import { currentUser } from "./auth";
 import { withTenantIfEnabled } from "./tenantcontext";
 import { callerStore } from "./tenantstore";
-import { SESSIONLESS_AUTH_PATHS } from "./sessionless";
+import { SESSIONLESS_AUTH_PATHS, LOGOUT_PATH } from "./sessionless";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { resolveApiKey, type ApiScope } from "./apikeys";
 import { rateLimit, apiPerKey } from "./ratelimit";
@@ -85,11 +85,13 @@ export function scoped<A extends unknown[], R>(
     // the reads covered every workspace.
     //
     // So a signed-in admin route with no live user stops here. The sign-in
-    // steps are exempt by the same list middleware uses.
+    // steps are exempt by the same list middleware uses, and so is logout:
+    // clearing a dead cookie is exactly what someone with a dead session needs
+    // to do, and refusing it left them unable to sign out or back in.
     if (!tenantId) {
       const req = args.find((a): a is Request => typeof Request !== "undefined" && a instanceof Request);
       const path = req ? new URL(req.url).pathname : "";
-      if (path.startsWith("/api/admin") && !SESSIONLESS_AUTH_PATHS.has(path)) {
+      if (path.startsWith("/api/admin") && !SESSIONLESS_AUTH_PATHS.has(path) && path !== LOGOUT_PATH) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 }) as unknown as R;
       }
     }

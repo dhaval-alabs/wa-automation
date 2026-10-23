@@ -106,7 +106,22 @@ export default function Admin() {
   // The browser has no way to know which account this deployment treats as the
   // owner, and a second copy of that rule is a second thing to get wrong.
   const [isOwner, setIsOwner] = useState(false);
-  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => { setMe(d.user ?? null); setIsOwner(d.isOwner === true); }).catch(() => {}); }, []);
+  useEffect(() => {
+    fetch("/api/admin/me").then(async r => {
+      // A cookie middleware accepts (signed, unexpired) can still be a dead
+      // session — deactivated, signed out elsewhere, or minted before a change
+      // to what a session must carry. Every panel would then show "session
+      // expired" with no way forward, and /login bounces straight back here
+      // while the cookie is set. So clear it and go to sign-in.
+      if (r.status === 401) {
+        await fetch("/api/admin/logout", { method: "POST" }).catch(() => {});
+        router.replace("/login");
+        return;
+      }
+      const d = await r.json();
+      setMe(d.user ?? null); setIsOwner(d.isOwner === true);
+    }).catch(() => {});
+  }, [router]);
 
   // Restricted until proven otherwise. While /me is in flight the role is
   // unknown, and the two guesses are not symmetric: guessing "admin" would
