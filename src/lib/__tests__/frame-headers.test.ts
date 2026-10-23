@@ -28,7 +28,7 @@ async function frameMatcher(): Promise<RegExp> {
   // Both halves must travel together: X-Frame-Options is the old header some
   // browsers still honour, frame-ancestors is the one the modern ones read.
   expect(rule!.headers.find(h => h.key === "Content-Security-Policy")!.value)
-    .toBe("frame-ancestors 'none'");
+    .toMatch(/^frame-ancestors 'none'(;|$)/);
   return pathToRegexp(rule!.source);
 }
 

@@ -13,6 +13,12 @@ const IMAGE_HOSTS = [
   { protocol: "https" as const, hostname: "**.fbcdn.net" },
 ];
 
+// helmet's CSP minus everything that would break Next.js (its script-src
+// 'self' blocks Next's inline bootstrap). Plugins, and an injected <base>
+// rewriting every relative URL, are refused outright. The rest of the policy
+// runs report-only — see CSP_REPORT_ONLY.
+const ENFORCED_CSP = "object-src 'none'; base-uri 'self'";
+
 // Baseline security headers (clickjacking, MIME sniffing, transport pinning,
 // referrer leakage). Frame protection is applied separately so two pages that
 // are MEANT to be embedded still can be — see FRAMEABLE below.
@@ -42,11 +48,47 @@ const BASE_HEADERS = [
   //
   // nofollow is safe here — an internal tool has no link equity to pass.
   { key: "X-Robots-Tag", value: "noindex, nofollow" },
+  // ── helmet()'s defaults ─────────────────────────────────────────────────
+  //
+  // This is Next.js, so there is no Express app to call app.use(helmet()) on;
+  // these are the headers helmet would set, set here instead. HSTS, nosniff,
+  // X-Permitted-Cross-Domain-Policies and the frame headers are above (ours
+  // are stricter than helmet's). Three of helmet's defaults are deliberately
+  // NOT copied as-is — see COOP, CORP and the CSP below.
+  { key: "Origin-Agent-Cluster", value: "?1" },
+  { key: "X-DNS-Prefetch-Control", value: "off" },
+  { key: "X-Download-Options", value: "noopen" },
+  { key: "X-XSS-Protection", value: "0" },   // the old XSS auditor caused leaks; helmet turns it off
+  // The enforced part of helmet's CSP that cannot break a page. The frame
+  // rule below repeats it with frame-ancestors added: Next lets the later
+  // rule's value win for the same header, it does not send both.
+  { key: "Content-Security-Policy", value: ENFORCED_CSP },
 ];
 const FRAME_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
-  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "Content-Security-Policy", value: `frame-ancestors 'none'; ${ENFORCED_CSP}` },
 ];
+
+// helmet sends Cross-Origin-Opener-Policy: same-origin, which would break
+// both popups the portal opens:
+//
+//   • the Facebook SDK (Embedded Signup, Messenger) — same-origin cuts the
+//     popup off from the page that opened it. Meta's own guidance is
+//     same-origin-allow-popups, which is what pages get here;
+//   • the Instagram login popup, whose result page is an /api route that
+//     reports back through window.opener (igpopup.ts). Any COOP on that
+//     response severs window.opener, so /api gets none — COOP only means
+//     something on pages anyway.
+const PAGE_ONLY = "/((?!api/).*)";
+const COOP_HEADERS = [{ key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" }];
+
+// helmet also sends Cross-Origin-Resource-Policy: same-origin on everything.
+// Site-wide that would block the web-chat widget's loader.js, which customer
+// websites load with a plain <script src>. It is set only where it protects
+// something: the signed-in APIs, so no other site can pull their responses
+// into its own page.
+const PRIVATE_API = "/api/(admin|owner)/:path*";
+const CORP_HEADERS = [{ key: "Cross-Origin-Resource-Policy", value: "same-origin" }];
 
 // The two pages that exist to be embedded, and therefore cannot carry frame
 // protection. Everything else does.
@@ -130,6 +172,8 @@ const nextConfig: NextConfig = {
       { source: "/:path*", headers: [...BASE_HEADERS, { key: "Content-Security-Policy-Report-Only", value: CSP_REPORT_ONLY }] },
       // Frame protection everywhere except the pages meant to be embedded.
       { source: FRAME_PROTECTED, headers: FRAME_HEADERS },
+      { source: PAGE_ONLY, headers: COOP_HEADERS },
+      { source: PRIVATE_API, headers: CORP_HEADERS },
     ];
   },
   // Verification builds (`NEXT_DIST_DIR=.next-build npm run build`) write to a
