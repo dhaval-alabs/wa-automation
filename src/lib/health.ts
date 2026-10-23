@@ -306,7 +306,6 @@ export async function runHealthChecks(
   // mount, so twelve numbers made every refresh ~70 calls to Meta — which is
   // what tripped the per-WABA limit on 16 Oct. None of these answers can
   // change between two refreshes. See healthcache.ts.
-  const key = cacheKey(tenantId);
   const cached = await readRun(tenantId);
   // Shape-checked, not just type-asserted. This comes back from jsonb, and a
   // row whose `checks` was not an array threw on .map BEFORE the write below
