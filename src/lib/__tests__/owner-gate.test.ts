@@ -47,11 +47,13 @@ beforeEach(() => {
   h.member = null;
 });
 
-// Signs a real session for `email`, exactly as the login route would.
-async function signIn(email: string, role: "admin" | "lead" | "member" = "admin") {
+// Signs a real session for `email`, exactly as the login route would. `owner`
+// is what the login route sets when checkCredentials passed; pass false for a
+// session that merely carries an address.
+async function signIn(email: string, role: "admin" | "lead" | "member" = "admin", owner = true) {
   const { createSession, isPlatformOwner } = await import("../auth");
   h.member = { role, tokenVersion: 0, team: null, tenantId: "t" };
-  h.token = await createSession({ email, name: "", role, tokenVersion: 0, tenantId: "t" });
+  h.token = await createSession({ email, name: "", role, tokenVersion: 0, tenantId: "t", owner });
   return isPlatformOwner;
 }
 
@@ -59,6 +61,14 @@ describe("isPlatformOwner", () => {
   it("accepts the env owner account", async () => {
     const isPlatformOwner = await signIn(OWNER);
     expect(await isPlatformOwner()).toBe(true);
+  });
+
+  it("REFUSES a session that only carries the owner's address — e.g. a member row planted under it", async () => {
+    // The owner used to be "whoever's email equals ADMIN_USER". A customer
+    // admin could add a member with that address, reset its 2FA, sign in as
+    // it, and be handed the owner console. Owner now has to be PROVEN.
+    const isPlatformOwner = await signIn(OWNER, "member", false);
+    expect(await isPlatformOwner()).toBe(false);
   });
 
   it("REFUSES a tenant admin — same role, real session, different account", async () => {

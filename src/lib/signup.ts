@@ -36,6 +36,7 @@
 // What is NOT optional is the ability to send at all: see signupOpen().
 import { serviceDb } from "./supabase";
 import { hashPassword } from "./team";
+import { isOwnerAddress } from "./owneremail";
 import { createTenant, normaliseSlug, slugProblem } from "./tenantadmin";
 import { verifyOtp } from "./otp";
 import { mailConfigured, mailProblem } from "./mail";
@@ -200,6 +201,9 @@ export function validate(input: Partial<SignupInput>): SignupError | null {
  * tenant's members to answer honestly.
  */
 export async function emailTaken(email: string): Promise<boolean> {
+  // Reserved: the platform owner's address (owneremail.ts). Reported as taken,
+  // like any other, so signup reveals nothing about whose it is.
+  if (isOwnerAddress(email)) return true;
   const { data, error } = await serviceDb()
     .from("wa_users").select("id").eq("email", email.trim().toLowerCase()).maybeSingle();
   if (error) throw new SignupError("Could not check that email just now — try again", undefined, 503);

@@ -75,7 +75,7 @@ describe("challenge sealing", () => {
 // separation is the whole reason keys.ts exists, so it is asserted here rather
 // than left as a comment.
 describe("key separation between signed artefacts", () => {
-  const user = { email: "priyesh@scaletrix.ai", name: "P", role: "admin" as const, tokenVersion: 0, tenantId: COMPANY_TENANT_ID };
+  const user = { email: "priyesh@scaletrix.ai", name: "P", role: "admin" as const, tokenVersion: 0, tenantId: COMPANY_TENANT_ID, owner: true };
   // The owner path is used deliberately: it is the one branch of verifySession
   // that does not read wa_users, so these assertions turn on the signature and
   // not on a mocked database happening to fail.

@@ -33,7 +33,7 @@ export const POST = scoped(async (req: Request) => {
   }
   await clearLoginFailures(key);
 
-  const user = await liveSessionUser(pending.email, pending.name);
+  const user = await liveSessionUser(pending.email, pending.name, pending.owner);
   if (!user) return NextResponse.json({ error: "This account is no longer active." }, { status: 403 });
 
   logActivity(user, "auth.2fa.enrolled", "set up two-factor authentication");

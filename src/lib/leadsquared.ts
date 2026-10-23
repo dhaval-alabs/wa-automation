@@ -15,6 +15,7 @@
 // config needs a human (see flushCrmSessions).
 
 import { errorMessage } from "./errors";
+import { lsqApiHost } from "./lsqhost";
 import { db } from "./supabase";
 import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
@@ -47,7 +48,7 @@ async function cfg() {
     tenantSecret("LSQ_SECRET_KEY"),
     tenantSecret("LSQ_API_HOST"),
   ]);
-  const host = rawHost.replace(/\/+$/, "");
+  const host = lsqApiHost(rawHost);   // anything not LeadSquared reads as unset (lsqhost.ts)
   const activityCode = parseInt(process.env.LSQ_ACTIVITY_CODE ?? "", 10);
   return { accessKey, secretKey, host, activityCode };
 }

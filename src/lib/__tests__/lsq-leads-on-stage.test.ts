@@ -29,7 +29,7 @@ beforeEach(() => {
   sent.length = 0; pages = []; httpOk = true;
   process.env.LSQ_ACCESS_KEY = "ak";
   process.env.LSQ_SECRET_KEY = "sk";
-  process.env.LSQ_API_HOST = "https://api.test";
+  process.env.LSQ_API_HOST = "https://api-test.leadsquared.com";
   process.env.LSQ_ACTIVITY_CODE = "100";
   vi.resetModules();
 });

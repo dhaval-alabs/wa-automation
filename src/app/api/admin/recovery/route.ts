@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { currentUser, requireRoleAdmin } from "@/lib/auth";
+import { currentUser, requireRoleAdmin, mayManageAccount } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { forgetRecovery, recoveryState, startVerification } from "@/lib/recovery";
 import { scoped } from "@/lib/routescope";
@@ -40,6 +40,8 @@ export const DELETE = scoped(async (req: Request) => {
   const target = (body.email ?? "").trim().toLowerCase();
   if (target && target !== user.email.toLowerCase()) {
     if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+    // Only accounts in the caller's own workspace (auth.ts, mayManageAccount).
+    if (!(await mayManageAccount(target))) return NextResponse.json({ error: "No such member in this workspace" }, { status: 404 });
     await forgetRecovery(target);
     logActivity(user, "auth.recovery.cleared", `cleared the recovery number for ${target}`);
     return NextResponse.json({ success: true });

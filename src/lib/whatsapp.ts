@@ -1,4 +1,5 @@
 import { insertLog, optoutSet } from "./store";
+import { platformCredsAllowed } from "./platformcreds";
 import { consentMissing } from "./audience";
 import { db } from "./supabase";
 import { templatePlaceholders, bodyParameters } from "./template-params";
@@ -20,6 +21,8 @@ export function getCreds(channel?: ChannelCreds) {
   if (channel?.token && channel?.phoneId) {
     return { token: channel.token, phoneId: channel.phoneId, wabaId: channel.wabaId, appId: channel.appId ?? process.env.META_WA_APP_ID };
   }
+  // The env number is the company's; another workspace gets nothing (platformcreds.ts).
+  if (!platformCredsAllowed()) return { token: undefined, phoneId: undefined, wabaId: undefined, appId: process.env.META_WA_APP_ID };
   return {
     token: process.env.META_WA_ACCESS_TOKEN,
     phoneId: process.env.META_WA_PHONE_NUMBER_ID,
@@ -63,6 +66,7 @@ export function wabaCreds(
       appId: channel.appId ?? process.env.META_WA_APP_ID,
     };
   }
+  if (!platformCredsAllowed()) return { token: undefined, wabaId: undefined, appId: process.env.META_WA_APP_ID };
   return {
     token: process.env.META_WA_ACCESS_TOKEN,
     wabaId: process.env.META_WA_WABA_ID,

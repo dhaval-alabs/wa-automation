@@ -40,6 +40,8 @@
 import { NextResponse } from "next/server";
 import { currentUser } from "./auth";
 import { withTenantIfEnabled } from "./tenantcontext";
+import { callerStore } from "./tenantstore";
+import { SESSIONLESS_AUTH_PATHS } from "./sessionless";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { resolveApiKey, type ApiScope } from "./apikeys";
 import { rateLimit, apiPerKey } from "./ratelimit";
@@ -72,6 +74,26 @@ export function scoped<A extends unknown[], R>(
       tenantId = null;
     }
 
+    // ── No live session, no admin route ────────────────────────────────────────
+    //
+    // Middleware only checks that the cookie is signed and unexpired. Whether
+    // the person is still active, still in the role, and not signed out by a
+    // password change is verifySession's job — and about twenty routes never
+    // called it, trusting middleware alone. A deactivated member's cookie
+    // (valid for up to seven days) still worked on them, and worse, ran them
+    // UNSCOPED: no user meant no tenant, so db() was the service client and
+    // the reads covered every workspace.
+    //
+    // So a signed-in admin route with no live user stops here. The sign-in
+    // steps are exempt by the same list middleware uses.
+    if (!tenantId) {
+      const req = args.find((a): a is Request => typeof Request !== "undefined" && a instanceof Request);
+      const path = req ? new URL(req.url).pathname : "";
+      if (path.startsWith("/api/admin") && !SESSIONLESS_AUTH_PATHS.has(path)) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 }) as unknown as R;
+      }
+    }
+
     // ── Impersonation is READ-ONLY ─────────────────────────────────────────────
     //
     // A write made while the owner is viewing a customer's workspace lands in
@@ -102,7 +124,10 @@ export function scoped<A extends unknown[], R>(
       }
     }
 
-    return withTenantIfEnabled(tenantId, () => handler(...args));
+    const run = () => withTenantIfEnabled(tenantId, () => handler(...args));
+    // Recorded even when isolation is off, so platformcreds.ts can tell a
+    // tenant's request from the company's. It does not touch db().
+    return tenantId ? callerStore.run(tenantId, run) : run();
   };
 }
 

@@ -3,9 +3,10 @@ import { cookies } from "next/headers";
 import { readImpersonation, applyImpersonation, IMPERSONATION_COOKIE } from "./impersonation";
 import { cache } from "react";
 import { timingSafeEqual } from "crypto";
-import { verifyPassword, getMemberAuthState } from "./team";
+import { verifyPassword, getMemberAuthState, memberTenantId } from "./team";
 import { deriveKey, TICKET_KEY_INFO } from "./keys";
 import { COMPANY_TENANT_ID } from "./tenant";
+import { isOwnerAddress } from "./owneremail";
 // Type-only, so this does NOT create a runtime import cycle with teams.ts
 // (which imports SessionUser from here, also type-only).
 import type { Team, Role } from "./teams";
@@ -44,6 +45,12 @@ export interface SessionUser {
   name: string;
   role: Role;
   tokenVersion?: number;   // revocation epoch embedded in the JWT
+  // Proven to be the platform owner: set ONLY where checkCredentials passed
+  // (or an owner passkey was used), and carried in the JWT as `own`. Owner
+  // identity used to be "the email equals ADMIN_USER", and a team member row
+  // can hold any email — a customer admin could add a member under the owner's
+  // address, reset its 2FA, sign in as it and be handed the owner console.
+  owner?: boolean;
   // Which team's numbers this person works (0073). Deliberately NOT in the JWT:
   // it is re-read from wa_users on every request alongside role, so moving
   // somebody between teams takes effect at once instead of at token expiry.
@@ -78,7 +85,7 @@ function secret(): Uint8Array {
 }
 
 export async function createSession(user: SessionUser): Promise<string> {
-  return new SignJWT({ sub: user.email, n: user.name, r: user.role, v: user.tokenVersion ?? 0 })
+  return new SignJWT({ sub: user.email, n: user.name, r: user.role, v: user.tokenVersion ?? 0, ...(user.owner ? { own: 1 } : {}) })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("7d")
@@ -97,9 +104,13 @@ export async function verifySession(token: string | undefined): Promise<SessionU
     // owner can be force-logged-out by bumping ADMIN_TOKEN_EPOCH.
     if (isOwnerEmail(email)) {
       if (ver !== ownerEpoch()) return null;
+      // The owner's address alone proves nothing (see SessionUser.owner). A
+      // token for it without the claim is refused outright — it is not
+      // treated as a member either, because no member may hold that address.
+      if (payload.own !== 1) return null;
       // The owner is an env account with no wa_users row, so there is nothing to
       // read a tenant from. They are the company's own operator by definition.
-      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver, team: null, tenantId: COMPANY_TENANT_ID };
+      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver, team: null, tenantId: COMPANY_TENANT_ID, owner: true };
     }
 
     // Team member: re-read live auth state so deactivation and role changes
@@ -175,14 +186,14 @@ export type PendingStage = "verify" | "enrol";
 // rather than from the database, so any tenant on it would be a five-minute-old
 // claim that nothing re-checked. Whoever redeems the ticket calls
 // liveSessionUser, which reads the tenant fresh along with the role.
-export interface PendingTicket extends Omit<SessionUser, "tenantId"> { stage: PendingStage }
+export interface PendingTicket extends Omit<SessionUser, "tenantId"> { stage: PendingStage; owner: boolean }
 
 function ticketSecret(): Uint8Array {
   return new Uint8Array(deriveKey(TICKET_KEY_INFO));
 }
 
 export async function createPendingTicket(user: SessionUser, stage: PendingStage): Promise<string> {
-  return new SignJWT({ sub: user.email, n: user.name, r: user.role, v: user.tokenVersion ?? 0, st: stage })
+  return new SignJWT({ sub: user.email, n: user.name, r: user.role, v: user.tokenVersion ?? 0, st: stage, ...(user.owner ? { own: 1 } : {}) })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(TICKET_TTL)
@@ -202,6 +213,7 @@ export async function verifyPendingTicket(token: string | undefined): Promise<Pe
       role: payload.r === "admin" || payload.r === "lead" ? payload.r : "member",
       tokenVersion: typeof payload.v === "number" ? payload.v : 0,
       stage,
+      owner: payload.own === 1,
     };
   } catch {
     return null;
@@ -238,15 +250,38 @@ export async function isPlatformOwner(): Promise<boolean> {
 }
 
 /**
+ * May the signed-in admin reset this account's second factor or recovery number?
+ *
+ * Those resets take an account back down to a password, and they used to
+ * accept any address: an admin of ANY workspace could clear anybody's 2FA,
+ * including the platform owner's, because the tables they touch are platform
+ * tables read through serviceDb() with no tenant on them. Now: the owner may
+ * reset anyone; an admin only a member of their own workspace; and the owner's
+ * address — which has no member row — only the owner.
+ */
+export async function mayManageAccount(email: string): Promise<boolean> {
+  if (await isPlatformOwner()) return true;
+  // The owner's own account — whatever workspace its member row sits in.
+  if (isOwnerAddress(email)) return false;
+  const caller = await currentUser();
+  if (!caller || caller.role !== "admin") return false;
+  const target = await memberTenantId(email);
+  return target !== null && target === caller.tenantId;
+}
+
+/**
  * Rebuild a session user from LIVE state, for the moment a pending ticket is
  * redeemed. The ticket carries a role, but it was minted up to five minutes
  * earlier — long enough for someone to have been demoted, deactivated or had
  * their sessions revoked while they were reaching for their phone. Trusting the
  * claim would let that window hand out a session that should no longer exist.
  */
-export async function liveSessionUser(email: string, name: string): Promise<SessionUser | null> {
+export async function liveSessionUser(email: string, name: string, provenOwner = false): Promise<SessionUser | null> {
   if (isOwnerEmail(email)) {
-    return { email, name: name || "Owner", role: "admin", tokenVersion: ownerEpoch(), team: null, tenantId: COMPANY_TENANT_ID };
+    // Only a ticket minted after checkCredentials (or an owner passkey) may
+    // become the owner. Anything else carrying the address is refused.
+    if (!provenOwner) return null;
+    return { email, name: name || "Owner", role: "admin", tokenVersion: ownerEpoch(), team: null, tenantId: COMPANY_TENANT_ID, owner: true };
   }
   const state = await getMemberAuthState(email);
   if (!state) return null;

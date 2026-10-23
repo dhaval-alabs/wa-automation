@@ -18,11 +18,15 @@ import { join } from "path";
 // gate, which is exactly how it happened the first time.
 
 const ROOT = join(__dirname, "../../..");
+// The list lives in sessionless.ts, shared by middleware and scoped(); the
+// middleware must still be the one importing it.
 const middleware = readFileSync(join(ROOT, "src/middleware.ts"), "utf8");
+const sessionless = readFileSync(join(ROOT, "src/lib/sessionless.ts"), "utf8");
 
 function exemptPaths(): Set<string> {
-  const block = middleware.match(/SESSIONLESS_AUTH_PATHS = new Set\(\[([\s\S]*?)\]\)/);
-  if (!block) throw new Error("SESSIONLESS_AUTH_PATHS not found in middleware.ts");
+  expect(middleware).toMatch(/import \{ SESSIONLESS_AUTH_PATHS \} from "\.\/lib\/sessionless"/);
+  const block = sessionless.match(/SESSIONLESS_AUTH_PATHS = new Set\(\[([\s\S]*?)\]\)/);
+  if (!block) throw new Error("SESSIONLESS_AUTH_PATHS not found in sessionless.ts");
   return new Set([...block[1].matchAll(/"([^"]+)"/g)].map(m => m[1]));
 }
 

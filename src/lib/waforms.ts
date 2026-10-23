@@ -7,6 +7,7 @@
 
 import { getCreds } from "./whatsapp";
 import type { ChannelCreds } from "./channels";
+import { isGraphId } from "./platformcreds";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 
@@ -227,6 +228,8 @@ export async function createWaForm(name: string, flowJson: Record<string, unknow
 
 // Publish a draft — makes it live immediately (Meta validates, no review queue).
 export async function publishWaForm(id: string, channel?: ChannelCreds): Promise<{ success: boolean; error?: string }> {
+  // Form ids are numeric; anything else would be a different Graph path on our token.
+  if (!isGraphId(id)) return { success: false, error: "Invalid form id" };
   const { token } = getCreds(channel);
   if (!token) return { success: false, error: "Missing META_WA_ACCESS_TOKEN" };
   try {
@@ -242,6 +245,7 @@ export async function publishWaForm(id: string, channel?: ChannelCreds): Promise
 // Reads an existing form's fields back from Meta (downloads its Flow JSON asset)
 // so it can be re-opened in the builder. Read-only — safe on any form.
 export async function getWaFormDef(id: string, channel?: ChannelCreds): Promise<{ title: string; fields: WaFormField[]; error?: string }> {
+  if (!isGraphId(id)) return { title: "", fields: [], error: "Invalid form id" };
   const { token } = getCreds(channel);
   if (!token) return { title: "", fields: [], error: "Missing META_WA_ACCESS_TOKEN" };
   try {
@@ -261,6 +265,7 @@ export async function getWaFormDef(id: string, channel?: ChannelCreds): Promise<
 // Renames a form. Meta allows updating a Flow's NAME (metadata) in any status,
 // even published — only its content is locked once published.
 export async function renameWaForm(id: string, name: string, channel?: ChannelCreds): Promise<{ success: boolean; error?: string }> {
+  if (!isGraphId(id)) return { success: false, error: "Invalid form id" };
   const { token } = getCreds(channel);
   if (!token) return { success: false, error: "Missing META_WA_ACCESS_TOKEN" };
   if (!name.trim()) return { success: false, error: "name required" };
@@ -280,6 +285,7 @@ export async function renameWaForm(id: string, name: string, channel?: ChannelCr
 // Replaces a DRAFT form's content with new Flow JSON (Meta allows editing only
 // while a Flow is in draft — published Flows are immutable, so clone instead).
 export async function updateWaFormJson(id: string, flowJson: Record<string, unknown>, channel?: ChannelCreds): Promise<{ validationErrors?: string[]; error?: string }> {
+  if (!isGraphId(id)) return { error: "Invalid form id" };
   const { token } = getCreds(channel);
   if (!token) return { error: "Missing META_WA_ACCESS_TOKEN" };
   const up = await uploadFlowJson(token, id, flowJson);
@@ -309,6 +315,7 @@ export async function listWaForms(channel?: ChannelCreds): Promise<WaForm[]> {
 
 // Drafts can be deleted outright; published forms can only be deprecated.
 export async function deleteWaForm(id: string, channel?: ChannelCreds): Promise<{ success: boolean; deprecated?: boolean; error?: string }> {
+  if (!isGraphId(id)) return { success: false, error: "Invalid form id" };
   const { token } = getCreds(channel);
   if (!token) return { success: false, error: "Missing META_WA_ACCESS_TOKEN" };
   try {

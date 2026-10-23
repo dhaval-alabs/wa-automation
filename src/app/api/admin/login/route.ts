@@ -7,6 +7,7 @@ import { loginKey, loginThrottle, recordLoginFailure, clearLoginFailures } from 
 import { twoFactorStatus } from "@/lib/twofactor";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { scoped } from "@/lib/routescope";
+import { isOwnerAddress } from "@/lib/owneremail";
 
 export const POST = scoped(async (req: Request) => {
   let body: { user?: string; password?: string };
@@ -27,10 +28,12 @@ export const POST = scoped(async (req: Request) => {
   // Owner account (env) first, then team members (wa_users).
   let user: SessionUser | null = null;
   if (checkCredentials(login, password)) {
-    user = { email: login, name: "Owner", role: "admin", tokenVersion: Number(process.env.ADMIN_TOKEN_EPOCH ?? "0") || 0, tenantId: COMPANY_TENANT_ID };
+    user = { email: login, name: "Owner", role: "admin", tokenVersion: Number(process.env.ADMIN_TOKEN_EPOCH ?? "0") || 0, tenantId: COMPANY_TENANT_ID, owner: true };
   } else {
     const member = await verifyTeamLogin(login, password);
-    if (member) user = { email: member.email, name: member.name || member.email, role: member.role, tokenVersion: member.tokenVersion, tenantId: member.tenantId };
+    // The owner's own company member row signs in as the owner, as it always
+    // has (verifyTeamLogin refuses that address in any other workspace).
+    if (member) user = { email: member.email, name: member.name || member.email, role: member.role, tokenVersion: member.tokenVersion, tenantId: member.tenantId, owner: isOwnerAddress(member.email) && member.tenantId === COMPANY_TENANT_ID };
   }
   if (!user) {
     await recordLoginFailure(key);

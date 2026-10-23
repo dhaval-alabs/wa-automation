@@ -71,7 +71,10 @@ export const POST = scoped(async (req: Request) => {
   }
   await clearLoginFailures(key);
 
-  const user = await liveSessionUser(stored.email, stored.email);
+  // A passkey is registered from a signed-in session for that same address,
+  // and only a proven owner session can carry the owner's — so a verified
+  // passkey stored under it is the owner's (auth.ts, SessionUser.owner).
+  const user = await liveSessionUser(stored.email, stored.email, true);
   if (!user) return NextResponse.json({ error: "This account is no longer active." }, { status: 403 });
 
   // Synced passkeys legitimately never advance their counter, so this is

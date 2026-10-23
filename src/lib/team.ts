@@ -4,8 +4,9 @@
 
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { db } from "./supabase";
-import { asTenantId } from "./tenant";
+import { asTenantId, COMPANY_TENANT_ID } from "./tenant";
 import { asTeam, asRole, type Team, type Role } from "./teams";
+import { isOwnerAddress } from "./owneremail";
 
 export interface TeamUser {
   id: string;
@@ -84,6 +85,30 @@ export async function getMemberAuthState(email: string): Promise<MemberAuthState
   }
 }
 
+/** A member row's address and workspace, by id; null when there is none. */
+export async function memberById(id: string): Promise<{ email: string; tenantId: string } | null> {
+  const { data, error } = await db().from("wa_users").select("*").eq("id", id).maybeSingle();
+  if (error || !data) return null;
+  return { email: String(data.email ?? ""), tenantId: asTenantId(data.tenant_id) };
+}
+
+/**
+ * Which workspace a member row belongs to, active or not; null when there is
+ * no such member. For deciding who may manage an account (auth.ts,
+ * mayManageAccount) — unlike getMemberAuthState, a deactivated member still
+ * counts, so an admin can reset their 2FA before reactivating them.
+ */
+export async function memberTenantId(email: string): Promise<string | null> {
+  const key = email.trim().toLowerCase();
+  let { data, error } = await db().from("wa_users").select("tenant_id").eq("email", key).maybeSingle();
+  // 0083 not applied: every row is the company's (asTenantId).
+  if (error && (error.code === "42703" || error.code === "PGRST204")) {
+    ({ data, error } = await db().from("wa_users").select("id").eq("email", key).maybeSingle());
+  }
+  if (error || !data) return null;
+  return asTenantId((data as Record<string, unknown>).tenant_id);
+}
+
 // ── Passwords (scrypt, no external deps) ──────────────────────────────────────
 export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
@@ -108,12 +133,16 @@ export async function listUsers(): Promise<TeamUser[]> {
   } catch { return []; }     // table missing → owner-only mode
 }
 
-export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: Role; password?: string; active?: boolean; team?: Team | null; channelId?: string | null }): Promise<TeamUser> {
+export async function saveUser(input: { id?: string; email: string; name: string; title?: string; role: Role; password?: string; active?: boolean; team?: Team | null; channelId?: string | null; tenantId?: string }): Promise<TeamUser> {
   // A lead is scoped through their team, so a lead without one comes back
   // UNRESTRICTED from visibleChannelIds — the whole inbox, which is the exact
   // opposite of what the role means. Refused here as well as by 0076's
   // constraint, because the constraint may not be applied yet.
   if (input.role === "lead" && !input.team) throw new Error("A team lead must be pinned to a team — pick one above.");
+  // No NEW member may take the owner's address (owneremail.ts). The owner's
+  // own existing row is edited through the team route, which lets only the
+  // platform owner touch it.
+  if (!input.id && isOwnerAddress(input.email)) throw new Error("That email address is reserved. Use a different one.");
   const row: Record<string, unknown> = {
     email: input.email.trim().toLowerCase(),
     name: input.name.trim(),
@@ -124,6 +153,10 @@ export async function saveUser(input: { id?: string; email: string; name: string
     // keeps saving members instead of 500ing on an unknown column.
     ...(input.team !== undefined ? { team: input.team } : {}),
     ...(input.channelId !== undefined ? { channel_id: input.channelId || null } : {}),
+    // A new member joins the adder's workspace. Left to the column default it
+    // would be the company whenever isolation is off (the default is
+    // coalesce(current_tenant(), company), and the service client has none).
+    ...(!input.id && input.tenantId ? { tenant_id: input.tenantId } : {}),
   };
   if (input.password?.trim()) row.password_hash = hashPassword(input.password.trim());
   if (!input.id && !row.password_hash) throw new Error("Password is required for a new member");
@@ -174,6 +207,9 @@ export async function verifyTeamLogin(email: string, password: string): Promise<
   try {
     const { data } = await db().from("wa_users").select("*").eq("email", email.trim().toLowerCase()).maybeSingle();
     if (!data || !(data.active as boolean)) return null;
+    // The owner's own member row lives in the company workspace and keeps
+    // working. A row under the owner's address anywhere else is refused.
+    if (isOwnerAddress(email) && asTenantId(data.tenant_id) !== COMPANY_TENANT_ID) return null;
     if (!verifyPassword(password, data.password_hash as string)) return null;
     await db().from("wa_users").update({ last_login_at: new Date().toISOString() }).eq("id", data.id);
     return mapUser(data as Record<string, unknown>);

@@ -19,14 +19,14 @@ beforeEach(() => {
 
 describe("JWT session (owner path)", () => {
   it("round-trips a valid owner session", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID, owner: true });
     const u = await verifySession(token);
     expect(u?.email).toBe(OWNER);
     expect(u?.role).toBe("admin");
   });
 
   it("rejects a tampered token", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID, owner: true });
     expect(await verifySession(token + "x")).toBeNull();
   });
 
@@ -36,13 +36,13 @@ describe("JWT session (owner path)", () => {
   });
 
   it("revokes the owner when the token epoch is stale", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID, owner: true });
     process.env.ADMIN_TOKEN_EPOCH = "3";        // bump epoch → old token (v=0) invalid
     expect(await verifySession(token)).toBeNull();
   });
 
   it("rejects a token signed with a different secret", async () => {
-    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID });
+    const token = await createSession({ email: OWNER, name: "Owner", role: "admin", tokenVersion: 0, tenantId: COMPANY_TENANT_ID, owner: true });
     process.env.ADMIN_JWT_SECRET = "y".repeat(40);
     expect(await verifySession(token)).toBeNull();
   });

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { requireRoleAdmin, currentUser } from "@/lib/auth";
-import { listUsers, saveUser, deleteUser, logActivity } from "@/lib/team";
+import { requireRoleAdmin, currentUser, isPlatformOwner, mayManageAccount } from "@/lib/auth";
+import { listUsers, saveUser, deleteUser, logActivity, memberById } from "@/lib/team";
+import { isOwnerAddress } from "@/lib/owneremail";
+import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { asTeam, asRole } from "@/lib/teams";
 import { errorMessage } from "@/lib/errors";
 import { claimForAccount } from "@/lib/recovery";
@@ -12,7 +14,13 @@ export const dynamic = "force-dynamic";
 export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
-    return NextResponse.json({ users: await listUsers(), owner: process.env.ADMIN_USER ?? null });
+    // Each workspace's admins see their own team. The platform owner still
+    // sees everyone, as before. listUsers itself stays unscoped: background
+    // jobs (health, handover, digests) read it across workspaces.
+    const me = await currentUser();
+    const all = await listUsers();
+    const users = (await isPlatformOwner()) ? all : all.filter(u => u.tenantId === me?.tenantId);
+    return NextResponse.json({ users, owner: (await isPlatformOwner()) || me?.tenantId === COMPANY_TENANT_ID ? process.env.ADMIN_USER ?? null : null });
   } catch (err) {
     return NextResponse.json({ users: [], notice: errorMessage(err) });
   }
@@ -24,9 +32,19 @@ export const POST = scoped(async (req: Request) => {
   let body: { id?: string; email?: string; name?: string; title?: string; role?: string; password?: string; active?: boolean; team?: string | null; channelId?: string | null; phone?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.email?.trim()) return NextResponse.json({ error: "email required" }, { status: 400 });
+  // Editing by id: only a member of the caller's own workspace, and the
+  // owner's own row only by the owner (auth.ts, mayManageAccount). Nor may an
+  // edit move another member onto the owner's address.
+  if (body.id) {
+    const target = await memberById(body.id);
+    if (!target || !(await mayManageAccount(target.email))) return NextResponse.json({ error: "No such member in this workspace" }, { status: 404 });
+    if (isOwnerAddress(body.email) && !isOwnerAddress(target.email)) return NextResponse.json({ error: "That email address is reserved. Use a different one." }, { status: 400 });
+  }
+  const me = await currentUser();
   try {
     const user = await saveUser({
       id: body.id,
+      tenantId: me?.tenantId,
       email: body.email,
       name: body.name ?? "",
       title: body.title ?? "",
@@ -53,7 +71,7 @@ export const POST = scoped(async (req: Request) => {
     // Our own validation messages are already written for the person editing
     // the team; the schema hint below would only confuse them.
     const msg = errorMessage(err);
-    if (/must be pinned to a team|migration 0076/i.test(msg)) return NextResponse.json({ error: msg }, { status: 400 });
+    if (/must be pinned to a team|migration 0076|reserved/i.test(msg)) return NextResponse.json({ error: msg }, { status: 400 });
     return NextResponse.json({ error: `${msg} — is migration 0014_team.sql applied?` }, { status: 500 });
   }
 });
@@ -63,6 +81,8 @@ export const DELETE = scoped(async (req: Request) => {
   let body: { id?: string; email?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
+  const target = await memberById(body.id);
+  if (!target || !(await mayManageAccount(target.email))) return NextResponse.json({ error: "No such member in this workspace" }, { status: 404 });
   try {
     await deleteUser(body.id);
     logActivity(await currentUser(), "team.remove", body.email ?? body.id);

@@ -8,19 +8,24 @@
 import { getSetting, setSetting } from "./store";
 import { db } from "./supabase";
 import { extFetch } from "./extfetch";
+import { platformCredsAllowed, isGraphId } from "./platformcreds";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 
 export async function getAdsAccountId(): Promise<string> {
   const saved = await getSetting<{ accountId?: string }>("ads_account", {});
-  return (saved.accountId ?? process.env.META_AD_ACCOUNT_ID ?? "").replace(/^act_/, "").trim();
+  // The env account is the company's; another workspace only ever sees its own (platformcreds.ts).
+  return (saved.accountId ?? (platformCredsAllowed() ? process.env.META_AD_ACCOUNT_ID : undefined) ?? "").replace(/^act_/, "").trim();
 }
 
 export async function setAdsAccountId(accountId: string): Promise<void> {
   await setSetting("ads_account", { accountId: accountId.replace(/^act_/, "").trim() });
 }
 
+// The company's token. Another workspace gets none, so its Ads tab reads "not
+// configured" instead of driving the company's ad account (platformcreds.ts).
 function adsToken(): string | undefined {
+  if (!platformCredsAllowed()) return undefined;
   return process.env.META_ADS_ACCESS_TOKEN || process.env.META_WA_ACCESS_TOKEN;
 }
 
@@ -341,19 +346,25 @@ export async function campaignStatuses(accountId: string): Promise<Map<string, {
 }
 
 export async function setCampaignStatus(campaignId: string, status: "ACTIVE" | "PAUSED"): Promise<{ ok: boolean; error?: string }> {
+  // These four write to whatever node id they are handed, with real money
+  // behind it. Digits only, so a request cannot point them at another path.
+  if (!isGraphId(campaignId)) return { ok: false, error: "Invalid id" };
   return graphPost(campaignId, { status });
 }
 
 export async function setCampaignDailyBudget(campaignId: string, dailyBudgetMajor: number): Promise<{ ok: boolean; error?: string }> {
+  if (!isGraphId(campaignId)) return { ok: false, error: "Invalid id" };
   return graphPost(campaignId, { daily_budget: String(Math.round(dailyBudgetMajor * 100)) });
 }
 
 // Campaigns, ad sets, and ads all accept the same field updates — one helper.
 export async function renameNode(nodeId: string, name: string): Promise<{ ok: boolean; error?: string }> {
+  if (!isGraphId(nodeId)) return { ok: false, error: "Invalid id" };
   return graphPost(nodeId, { name });
 }
 
 export async function duplicateCampaign(campaignId: string): Promise<{ ok: boolean; error?: string }> {
+  if (!isGraphId(campaignId)) return { ok: false, error: "Invalid id" };
   return graphPost(`${campaignId}/copies`, { deep_copy: "true", status_option: "PAUSED" });
 }
 

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdmin, currentUser } from "@/lib/auth";
+import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { listUsers } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 
@@ -10,15 +11,17 @@ export const dynamic = "force-dynamic";
 // never password hashes or login history.
 export const GET = scoped(async () => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // The assignee picker lists the caller's own workspace only.
+  const me = await currentUser();
   const users = await listUsers();
   const members = users
-    .filter(u => u.active)
+    .filter(u => u.active && u.tenantId === me?.tenantId)
     // channelId so the numbers list can name the person who works each line.
     // Safe to expose to any signed-in user: it is internal directory
     // information, the same class as the name and title already here.
     .map(u => ({ name: u.name || u.email, email: u.email, title: u.title, role: u.role, channelId: u.channelId }));
   const owner = process.env.ADMIN_USER;
-  if (owner && !members.some(m => m.email === owner)) {
+  if (owner && me?.tenantId === COMPANY_TENANT_ID && !members.some(m => m.email === owner)) {
     members.unshift({ name: owner, email: owner, title: "Owner", role: "admin", channelId: null });
   }
   return NextResponse.json({ members });

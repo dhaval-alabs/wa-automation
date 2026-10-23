@@ -32,6 +32,28 @@ export function currentTenantId(): string | null {
 }
 
 /**
+ * Who is ASKING, separate from which client db() uses.
+ *
+ * tenantStore only exists while isolation is switched on (MINDBIRD_TENANT_DB),
+ * so with it off a trial tenant's request looks exactly like the company's: no
+ * tenant at all. That was fine for reading rows — db() is the same client
+ * either way — but not for deciding whose Meta account a call may use. With no
+ * tenant visible, any signed-in member of any workspace fell through to the
+ * company's env token and could list, rename and delete the company's forms,
+ * templates and ad campaigns.
+ *
+ * scoped() records the session's tenant here whatever the switch says. It
+ * changes nothing about the database; it only answers "who is this request
+ * for?" — see platformcreds.ts.
+ */
+export const callerStore = new AsyncLocalStorage<string>();
+
+/** The signed-in caller's tenant, whether or not isolation is switched on; null outside a request. */
+export function callerTenantId(): string | null {
+  return tenantStore.getStore()?.tenantId ?? callerStore.getStore() ?? null;
+}
+
+/**
  * Run `fn` with NO tenant context, so db() returns the service client.
  *
  * For work that is legitimately cross-tenant from inside a tenant-scoped call —

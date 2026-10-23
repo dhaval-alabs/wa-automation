@@ -53,7 +53,7 @@ function stub(calls: Call[], opts: {
 
 const ENV = { ...process.env };
 beforeEach(() => {
-  process.env = { ...ENV, LSQ_ACCESS_KEY: "ak", LSQ_SECRET_KEY: "sk", LSQ_API_HOST: "https://lsq.test", LSQ_ACTIVITY_CODE: "210" };
+  process.env = { ...ENV, LSQ_ACCESS_KEY: "ak", LSQ_SECRET_KEY: "sk", LSQ_API_HOST: "https://api-test.leadsquared.com", LSQ_ACTIVITY_CODE: "210" };
   delete process.env.LSQ_AUTOCREATE_LEADS;   // defaults ON
 });
 afterEach(() => { vi.unstubAllGlobals(); process.env = { ...ENV }; });

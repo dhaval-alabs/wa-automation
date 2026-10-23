@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { currentUser, requireRoleAdmin } from "@/lib/auth";
+import { currentUser, requireRoleAdmin, mayManageAccount, isPlatformOwner } from "@/lib/auth";
+import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { listUsers, logActivity } from "@/lib/team";
 import { enrolledEmails, resetTwoFactor, twoFactorStatus } from "@/lib/twofactor";
 import { recoveryDirectory } from "@/lib/recovery";
@@ -29,9 +30,14 @@ export const GET = scoped(async () => {
   const rec = (email: string) => recovery.get(email) ?? null;
   const pk = (email: string) => passkeys.get(email) ?? 0;
 
+  // Admins see their own workspace's coverage; the platform owner, everyone.
+  const me = await currentUser();
+  const seeAll = await isPlatformOwner();
+  const visible = seeAll ? members : members.filter(m => m.tenantId === me?.tenantId);
+  const showOwner = !!owner && (seeAll || me?.tenantId === COMPANY_TENANT_ID);
   const rows = [
-    ...(owner ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner), recovery: rec(owner), passkeys: pk(owner) }] : []),
-    ...members.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email), recovery: rec(m.email), passkeys: pk(m.email) })),
+    ...(showOwner && !visible.some(m => m.email.toLowerCase() === owner) ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner), recovery: rec(owner), passkeys: pk(owner) }] : []),
+    ...visible.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email), recovery: rec(m.email), passkeys: pk(m.email) })),
   ];
   return NextResponse.json({
     available: ownerStatus.available,
@@ -50,6 +56,8 @@ export const DELETE = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const email = (body.email ?? "").trim().toLowerCase();
   if (!email) return NextResponse.json({ error: "Which account?" }, { status: 400 });
+  // Only accounts in the caller's own workspace (auth.ts, mayManageAccount).
+  if (!(await mayManageAccount(email))) return NextResponse.json({ error: "No such member in this workspace" }, { status: 404 });
 
   try {
     await resetTwoFactor(email);
