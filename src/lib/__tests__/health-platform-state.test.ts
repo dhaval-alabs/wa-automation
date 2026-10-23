@@ -107,3 +107,40 @@ describe("the owner console", () => {
     expect(h.graphCalls).toBe(0);
   });
 });
+
+// ── Meta's own usage figure ──────────────────────────────────────────────────
+//
+// The block on 23 Oct followed a week at 60–95% that nothing in the portal
+// showed. The reading metausage.ts keeps is now a health check — so the hourly
+// alert fires on it — and at the pause line the per-number checks stop, since
+// they are exactly the background traffic that filled the meter.
+describe("Meta app rate limit", () => {
+  const usage = (pct: number) => { h.platform.meta_app_usage = { pct, at: new Date().toISOString() }; };
+
+  it("is a health check that fails at the pause line", async () => {
+    usage(91);
+    const checks = await runHealthChecks();
+    const row = checks.find(c => c.key === "meta_app_usage");
+    expect(row?.ok).toBe(false);
+    expect(row?.detail).toContain("91%");
+  });
+
+  it("warns, but passes, in between", async () => {
+    usage(70);
+    const row = (await runHealthChecks()).find(c => c.key === "meta_app_usage");
+    expect(row).toMatchObject({ ok: true, warn: true });
+  });
+
+  it("pauses the per-number checks at the pause line, with one row per number saying so", async () => {
+    usage(91);
+    const checks = await runHealthChecks();
+    expect(h.graphCalls).toBe(0);
+    expect(checks.filter(c => /checks paused/.test(c.label))).toHaveLength(2);
+  });
+
+  it("runs the per-number checks normally below it", async () => {
+    usage(40);
+    await runHealthChecks();
+    expect(h.graphCalls).toBeGreaterThan(0);
+  });
+});

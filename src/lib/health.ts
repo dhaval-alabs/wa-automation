@@ -11,6 +11,7 @@
 
 import { getSetting, setSetting } from "./store";
 import { getPlatformSetting, setPlatformSetting } from "./platformsettings";
+import { metaAppUsage, PAUSE_AT, WARN_AT } from "./metausage";
 import { COMPANY_TENANT_ID, listTenants } from "./tenant";
 import { checkStageDrip } from "./rnrhealth";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
@@ -350,9 +351,23 @@ export async function runHealthChecks(
   // A WABA Meta is throttling is throttled for every caller, so the record is
   // platform state like the unscoped cache above.
   const throttled = prunedThrottles(await getPlatformSetting<Record<string, string>>(THROTTLE_KEY, {}));
+  // Meta's application-level limit nearly spent (metausage.ts): these checks
+  // are background work nobody is waiting on, and on 23 Oct they were the
+  // traffic that filled the limit and got the app — every workspace on it —
+  // blocked. They wait, with one row per number saying why.
+  const usage = await metaAppUsage();
+  const metaPaused = !!usage && usage.pct >= PAUSE_AT;
 
   for (const t of targets) {
     if (!t.phoneId || !t.token) continue;
+    if (metaPaused) {
+      checks.push({
+        key: `${t.id || t.phoneId}:meta-paused`, label: `${t.name} — checks paused`,
+        ok: true, warn: true, tenantId: t.tenantId,
+        detail: `Meta's app-wide rate limit is at ${usage!.pct}%, so number checks are paused until it drops below ${PAUSE_AT}%. Messages to customers are unaffected.`,
+      });
+      continue;
+    }
     if (t.wabaId && stillThrottled(throttled[t.wabaId])) {
       // One row for the number, not six identical red ones.
       const mins = Math.max(1, Math.round((Date.parse(throttled[t.wabaId]) - Date.now()) / 60_000));
@@ -425,10 +440,24 @@ export async function runHealthChecks(
   // disclosure of platform internals they cannot act on.
   if (!platformInScope(tenantId)) return storeRun(tenantId, checks);
 
+  // Meta's application-level rate limit — one allowance for the whole app, so
+  // every workspace on it. Read from Meta's own header, no call of its own.
+  // Platform-level: a customer can neither see nor act on it.
+  checks.push(usage
+    ? {
+        key: "meta_app_usage", label: "Meta app rate limit",
+        ok: usage.pct < PAUSE_AT, warn: usage.pct >= WARN_AT,
+        detail: `${usage.pct}% of the app's hourly Meta allowance used (${sinceWords(usage.at)}). At 100% Meta blocks the app's calls (#4); number health checks pause at ${PAUSE_AT}%. See docs/meta-rate-limits.md.`,
+        tenantId: COMPANY_TENANT_ID,
+      }
+    : { key: "meta_app_usage", label: "Meta app rate limit", ok: true, detail: "no counted Meta call in the last hour — usage is low", tenantId: COMPANY_TENANT_ID });
+
   // Cron liveness — process-queue stamps this every tick (per-minute Vercel
   // cron + the */5 GitHub pinger). Stale >10 min = nothing is draining
   // (campaigns, sequences, follow-ups, flow reminders, CRM sync all stopped).
-  const tick = await getSetting<string>("cron_last_tick", "");
+  // Written by the cron as a platform setting; read the same way, or it would
+  // depend on which workspace's row happened to exist (platformsettings.ts).
+  const tick = await getPlatformSetting<string>("cron_last_tick", "");
   checks.push(!tick
     ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: "no tick recorded yet — cron never ran on this deployment", tenantId: COMPANY_TENANT_ID }
     : { key: "cron", label: "Cron (queues & follow-ups)", ok: ago(tick) <= 10, detail: `route invoked ${ago(tick)} min ago (heartbeat — individual drains can still error; see cron logs)`, tenantId: COMPANY_TENANT_ID });
