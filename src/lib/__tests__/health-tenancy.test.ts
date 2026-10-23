@@ -24,6 +24,10 @@ vi.mock("../store", () => ({
   getSetting: async (_k: string, d: unknown) => d,
   setSetting: async () => {},
 }));
+vi.mock("../platformsettings", () => ({
+  getPlatformSetting: async (_k: string, d: unknown) => d,
+  setPlatformSetting: async () => {},
+}));
 vi.mock("../leadsquared", () => ({
   crmSyncStats: async () => ({ pending: 0, dead: 0, broken: "" }),
   lsqHealthCheck: async () => ({ ok: true, detail: "fine" }),

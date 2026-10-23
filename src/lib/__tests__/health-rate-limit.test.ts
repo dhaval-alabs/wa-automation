@@ -22,6 +22,12 @@ vi.mock("../store", () => ({
   getSetting: async (k: string, fb: unknown) => (k in h.settings ? h.settings[k] : fb),
   setSetting: async (k: string, v: unknown) => { h.settings[k] = v; },
 }));
+// The unscoped cache, the WABA throttle record and the hourly stamp are
+// platform state (platformsettings.ts); same backing map as the store here.
+vi.mock("../platformsettings", () => ({
+  getPlatformSetting: async (k: string, fb: unknown) => (k in h.settings ? h.settings[k] : fb),
+  setPlatformSetting: async (k: string, v: unknown) => { h.settings[k] = v; },
+}));
 // health.ts calls the GLOBAL fetch, not extFetch — mocking the wrong one
 // made an earlier version of this test pass while counting nothing.
 const realFetch = globalThis.fetch;

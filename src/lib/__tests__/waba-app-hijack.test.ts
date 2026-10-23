@@ -25,6 +25,12 @@ vi.mock("../store", () => ({
   getSetting: async (k: string, d: unknown) => (k === "waba_allowed_app_ids" ? h.allowedAppIds : d),
   setSetting: async () => {},
 }));
+// Hourly alerting reads the COMPANY's alert phone and its own state as
+// platform settings (platformsettings.ts).
+vi.mock("../platformsettings", () => ({
+  getPlatformSetting: async (k: string, d: unknown) => (k === "alert_phone" ? "919999999999" : k === "health_alert_state" ? {} : d),
+  setPlatformSetting: async () => {},
+}));
 vi.mock("../channels", () => ({
   listChannels: async () => [{
     name: "Organic", kind: "whatsapp", active: true,

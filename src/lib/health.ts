@@ -10,6 +10,7 @@
 // card says so. Failures are also always visible in the card and cron logs.
 
 import { getSetting, setSetting } from "./store";
+import { getPlatformSetting, setPlatformSetting } from "./platformsettings";
 import { COMPANY_TENANT_ID, listTenants } from "./tenant";
 import { checkStageDrip } from "./rnrhealth";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
@@ -272,8 +273,19 @@ type CachedRun = { at: string; checks: HealthCheck[] };
  *
  * Best-effort: a cache that cannot be written is slower, not wrong.
  */
+// The unscoped (every-number) run is PLATFORM state, so it is stored once, on
+// the company row (platformsettings.ts) — not in whichever workspace's cron
+// pass happened to write it. Stored per workspace, the key existed twice, the
+// owner console's unscoped read hit two rows, maybeSingle() errored, and every
+// owner screen re-ran every number live: on 23 Oct that, with the hourly run
+// below firing once per workspace, filled Meta's application-level rate limit.
+// A workspace's own run stays in its own settings.
+const readRun = (tenantId: string | undefined) =>
+  tenantId === undefined ? getPlatformSetting<CachedRun | null>(cacheKey(tenantId), null) : getSetting<CachedRun | null>(cacheKey(tenantId), null);
+
 async function storeRun(tenantId: string | undefined, checks: HealthCheck[]): Promise<HealthCheck[]> {
-  await setSetting(cacheKey(tenantId), { at: new Date().toISOString(), checks } satisfies CachedRun)
+  const run = { at: new Date().toISOString(), checks } satisfies CachedRun;
+  await (tenantId === undefined ? setPlatformSetting(cacheKey(tenantId), run) : setSetting(cacheKey(tenantId), run))
     .catch(() => undefined);
   return checks;
 }
@@ -295,7 +307,7 @@ export async function runHealthChecks(
   // what tripped the per-WABA limit on 16 Oct. None of these answers can
   // change between two refreshes. See healthcache.ts.
   const key = cacheKey(tenantId);
-  const cached = await getSetting<CachedRun | null>(key, null);
+  const cached = await readRun(tenantId);
   // Shape-checked, not just type-asserted. This comes back from jsonb, and a
   // row whose `checks` was not an array threw on .map BEFORE the write below
   // could replace it — so the Settings card, settings_health and the hourly
@@ -336,7 +348,9 @@ export async function runHealthChecks(
   // Accounts Meta told us to back off from, and when they may be called
   // again. Calling a throttled WABA still counts against it, so retrying on
   // the next page load is what turns a short throttle into a long one.
-  const throttled = prunedThrottles(await getSetting<Record<string, string>>(THROTTLE_KEY, {}));
+  // A WABA Meta is throttling is throttled for every caller, so the record is
+  // platform state like the unscoped cache above.
+  const throttled = prunedThrottles(await getPlatformSetting<Record<string, string>>(THROTTLE_KEY, {}));
 
   for (const t of targets) {
     if (!t.phoneId || !t.token) continue;
@@ -364,13 +378,13 @@ export async function runHealthChecks(
   // Record any account that just told us to slow down, so the next load
   // leaves it alone rather than spending more of its allowance.
   const nowThrottled: Record<string, string> = { ...throttled };
-  let changed = Object.keys(nowThrottled).length !== Object.keys(await getSetting<Record<string, string>>(THROTTLE_KEY, {})).length;
+  let changed = Object.keys(nowThrottled).length !== Object.keys(await getPlatformSetting<Record<string, string>>(THROTTLE_KEY, {})).length;
   for (const t of targets) {
     if (!t.wabaId || stillThrottled(nowThrottled[t.wabaId])) continue;
     const hit = ran.some(c => c.label.startsWith(t.name) && isRateLimited(String(c.detail)));
     if (hit) { nowThrottled[t.wabaId] = throttleUntil(); changed = true; }
   }
-  if (changed) await setSetting(THROTTLE_KEY, nowThrottled).catch(() => undefined);
+  if (changed) await setPlatformSetting(THROTTLE_KEY, nowThrottled).catch(() => undefined);
 
   // Collapse a rate-limit storm IN THIS RUN, not only on the next one.
   //
@@ -749,10 +763,16 @@ export async function runHealthChecks(
 // State transitions only: alert when a check STARTS failing, re-alert if it's
 // still failing 6h later, and send one "recovered" note when it heals. The
 // alert phone is a setting (Settings → System health); unset = card-only.
+//
+// Its stamp, its alert state and the alert phone are PLATFORM settings. The
+// cron opens one pass per workspace, and read through the workspace-scoped
+// getSetting the stamp was per workspace — so this every-number check ran once
+// per workspace per hour. The alert phone is the company's (Settings → System
+// health), which a customer workspace's pass could not see.
 export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: number; failing: number }> {
-  const last = await getSetting<string>("health_last_check", "");
+  const last = await getPlatformSetting<string>("health_last_check", "");
   if (last && Date.now() - new Date(last).getTime() < 55 * 60_000) return { checked: false, alerts: 0, failing: 0 };
-  await setSetting("health_last_check", new Date().toISOString());
+  await setPlatformSetting("health_last_check", new Date().toISOString());
 
   // Unscoped ON PURPOSE — every tenant's numbers. This runs from the cron, not
   // from a request, so there is no caller whose tenant it could belong to, and
@@ -764,8 +784,8 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
   // on up-to-ten-minute-old state — and against a stuck cache it would have
   // alerted on frozen data for ever, or stayed silent for ever.
   const checks = await runHealthChecks(undefined, { force: true });
-  const state = await getSetting<Record<string, { failing: boolean; lastAlertAt?: string }>>("health_alert_state", {});
-  const alertPhone = ((await getSetting<string>("alert_phone", "")) || "").replace(/\D/g, "");
+  const state = await getPlatformSetting<Record<string, { failing: boolean; lastAlertAt?: string }>>("health_alert_state", {});
+  const alertPhone = ((await getPlatformSetting<string>("alert_phone", "")) || "").replace(/\D/g, "");
   let alerts = 0;
 
   // Chicken-and-egg guard: if the PRIMARY token is the thing that died, the
@@ -805,7 +825,7 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
   // Prune state for checks that no longer exist (deleted channels) so a
   // re-added number can't inherit a stale failing flag.
   for (const key of Object.keys(state)) if (!checks.some(c => c.key === key)) delete state[key];
-  await setSetting("health_alert_state", state);
+  await setPlatformSetting("health_alert_state", state);
 
   const failing = checks.filter(c => !c.ok);
   if (failing.length) console.error(`[health] failing: ${failing.map(c => `${c.key} (${c.detail})`).join(" | ")}`);
