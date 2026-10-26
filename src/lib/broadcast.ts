@@ -10,7 +10,8 @@ export interface BroadcastInput {
   mode: BroadcastMode;
   campaignId?: string;
   audience?: { mode: "all" | "tag" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string };
-  recipients?: { phone?: string; name?: string }[];
+  /** `variables`: this recipient's own template values, overriding `variables` below for them. */
+  recipients?: { phone?: string; name?: string; variables?: string[] }[];
   name?: string;
   templateName?: string;
   languageCode?: string;
@@ -42,6 +43,12 @@ export class BroadcastError extends Error {
 }
 function assert(c: unknown, m: string): asserts c { if (!c) throw new BroadcastError(m); }
 
+// Meta caps a template body at 1024 characters; no template has 30 variables.
+const MAX_VARS = 30, MAX_VAR_LEN = 1024;
+function validVariables(v: unknown): v is string[] {
+  return Array.isArray(v) && v.length <= MAX_VARS && v.every(x => typeof x === "string" && x.length <= MAX_VAR_LEN);
+}
+
 export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResult> {
   assert(input && typeof input === "object", "Body must be a JSON object.");
   assert(["campaign", "audience", "recipients"].includes(input.mode), 'mode must be "campaign", "audience", or "recipients".');
@@ -62,7 +69,7 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
   const languageCode = input.languageCode?.trim() || "en_US";
   const variables = Array.isArray(input.variables) ? input.variables : [];
 
-  let recipients: { phone: string; fullName: string }[];
+  let recipients: { phone: string; fullName: string; variables?: string[] }[];
   let audience: Campaign["audience"];
 
   if (input.mode === "audience") {
@@ -76,7 +83,14 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
     assert(Array.isArray(input.recipients) && input.recipients.length > 0, "recipients must be a non-empty array.");
     assert(!input.scheduledFor, "scheduledFor is not supported with explicit recipients — use mode 'audience'.");
     audience = { mode: "recipients" };
-    recipients = input.recipients!.filter(r => r.phone?.trim()).map(r => ({ phone: r.phone!.trim(), fullName: (r.name ?? "").trim() }));
+    // Checked before anything is created: a bad shape is a 400 the caller can
+    // fix, never a campaign that half-sent.
+    for (const r of input.recipients!) {
+      assert(r.variables === undefined || validVariables(r.variables), `recipients[].variables must be a list of at most ${MAX_VARS} texts, each at most ${MAX_VAR_LEN} characters.`);
+    }
+    recipients = input.recipients!.filter(r => r.phone?.trim()).map(r => ({
+      phone: r.phone!.trim(), fullName: (r.name ?? "").trim(), ...(r.variables ? { variables: r.variables } : {}),
+    }));
   }
 
   assert(recipients.length > 0, "No recipients matched.");

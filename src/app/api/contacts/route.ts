@@ -5,7 +5,9 @@ import { keyScoped } from "@/lib/routescope";
 import { apiFailure } from "@/lib/apierror";
 
 // POST /api/contacts — push contacts in (server-to-server).
-// Body: { contacts: [{ phone, name?, email?, tags? }] }
+// Body: { contacts: [{ phone, name?, email?, tags?, attributes? }], overwriteAttributes? }
+// `attributes` is text → text. An existing contact keeps the attributes it has
+// unless `overwriteAttributes` is true (the sender's values then win).
 // Newly-added contacts fire the 'contact_added' auto-send (if configured).
 
 // One request, one batch. Without a cap the array is whatever the caller sends,
@@ -21,8 +23,16 @@ import { apiFailure } from "@/lib/apierror";
 // a batch that behaves predictably everywhere downstream.
 const MAX_BATCH = 1000;
 
+const MAX_ATTRS = 30, MAX_ATTR_LEN = 500;
+function validAttributes(a: unknown): a is Record<string, string> {
+  if (!a || typeof a !== "object" || Array.isArray(a)) return false;
+  const entries = Object.entries(a as Record<string, unknown>);
+  return entries.length <= MAX_ATTRS
+    && entries.every(([k, v]) => k.length > 0 && k.length <= 100 && typeof v === "string" && v.length <= MAX_ATTR_LEN);
+}
+
 export const POST = keyScoped("contacts", async (req: Request) => {
-  let body: { contacts?: { phone: string; name?: string; email?: string; tags?: string[] }[] };
+  let body: { contacts?: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[]; overwriteAttributes?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const rows = Array.isArray(body.contacts) ? body.contacts : [];
   if (rows.length === 0) return NextResponse.json({ error: "contacts[] required" }, { status: 400 });
@@ -36,8 +46,18 @@ export const POST = keyScoped("contacts", async (req: Request) => {
     );
   }
 
+  // Checked before anything is written: one bad row is a 400 the caller can
+  // fix, not a batch that landed halfway.
+  const bad = rows.findIndex(r => r.attributes !== undefined && !validAttributes(r.attributes));
+  if (bad >= 0) {
+    return NextResponse.json(
+      { error: `contacts[${bad}].attributes must be text values (at most ${MAX_ATTRS} keys, ${MAX_ATTR_LEN} characters each).` },
+      { status: 400 },
+    );
+  }
+
   try {
-    const result = await upsertContacts(rows, "api");
+    const result = await upsertContacts(rows, "api", undefined, { overwriteAttributes: body.overwriteAttributes === true });
 
     // Fire 'contact_added' for the newly inserted contacts — AFTER the response.
     //

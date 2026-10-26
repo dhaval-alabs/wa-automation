@@ -179,7 +179,7 @@ export async function sendCampaign(params: {
   templateName: string;
   languageCode: string;
   variables: string[];
-  recipients: { phone: string; fullName: string }[];
+  recipients: { phone: string; fullName: string; variables?: string[] }[];
   headerImageUrl?: string | null;
   channel?: ChannelCreds;
 }): Promise<SendResult> {
@@ -237,8 +237,9 @@ export async function sendCampaign(params: {
       continue;
     }
 
-    // Substitute {name} per recipient.
-    const vars = params.variables.map(v => v.replace(/\{name\}/gi, firstName(r.fullName)));
+    // A recipient's own values (one broadcast, each student's amount) win over
+    // the campaign's; {name} is swapped per recipient either way.
+    const vars = (r.variables ?? params.variables).map(v => v.replace(/\{name\}/gi, firstName(r.fullName)));
     const components: unknown[] = [];
     if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
     // NAMED templates need each value tagged with its placeholder name; sending

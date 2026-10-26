@@ -1,5 +1,5 @@
 import {
-  getCampaign, updateCampaign, enqueue, claimPending, markQueue, countPending, countQueueTotal,
+  getCampaign, updateCampaign, enqueue, claimPending, queueVariables, markQueue, countPending, countQueueTotal,
   logCounts, dailySentCount, recipientsForAudience, getDueScheduledSends, markScheduled, armFlow,
   phonesAlreadySent,
   type Campaign,
@@ -47,12 +47,15 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
       await markQueue(dupes.map(c => c.id), "sent");
     }
     if (chunk.length > 0) {
+      // Recipients with their own values (fee reminders) carry them; the rest
+      // get the campaign's inside sendCampaign.
+      const own = await queueVariables(chunk.map(c => c.id));
       const r = await sendCampaign({
         campaignId,
         templateName: campaign.templateName,
         languageCode: campaign.languageCode,
         variables: campaign.variables,
-        recipients: chunk.map(c => ({ phone: c.phone, fullName: c.fullName })),
+        recipients: chunk.map(c => ({ phone: c.phone, fullName: c.fullName, variables: own.get(c.id) })),
         headerImageUrl: campaign.headerImageUrl,
         channel: (await credsFor(campaign.channelId)) ?? (await explicitDefaultChannel()),
       });
@@ -104,7 +107,7 @@ export interface StartResult {
   failed: number; skipped: number; reason: string | null;
 }
 
-export async function startSend(campaign: Campaign, recipients: { phone: string; fullName: string }[]): Promise<StartResult> {
+export async function startSend(campaign: Campaign, recipients: { phone: string; fullName: string; variables?: string[] }[]): Promise<StartResult> {
   const { token, phoneId } = getCreds((await credsFor(campaign.channelId)) ?? (await explicitDefaultChannel()));
   if (!token || !phoneId) {
     const why = "WhatsApp credentials not configured for this number.";

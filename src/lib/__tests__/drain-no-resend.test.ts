@@ -21,6 +21,7 @@ vi.mock("../store", () => ({
     status: "sending", sentAt: null,
   }),
   claimPending: async () => h.claimed,
+  queueVariables: async () => new Map<string, string[]>(),   // ordinary broadcast: no per-recipient values
   phonesAlreadySent: async () => h.alreadySent,
   markQueue: async (ids: string[], status: string) => { h.marked.push({ ids, status }); },
   logCounts: async () => ({ sent: h.sendResult?.sentCount ?? h.sentTo.length, failed: h.sendResult?.failedCount ?? 0, delivered: 0, read: 0 }),

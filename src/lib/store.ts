@@ -102,6 +102,10 @@ export async function upsertContacts(
   rows: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[],
   source = "import",
   channelId?: string | null,
+  // The caller's attribute values win over a contact's existing ones (keys it
+  // does not send are kept). Off by default: an import fills, it does not
+  // overwrite. The fee-reminder sheet sets it — a corrected amount must land.
+  opts: { overwriteAttributes?: boolean } = {},
 ): Promise<{ inserted: number; skipped: number }> {
   // channelId = first-touch attribution: stamped on NEW contacts only (updates
   // never touch it), recording which number/account produced the lead.
@@ -145,7 +149,9 @@ export async function upsertContacts(
       const cluster = candidates.filter(c => samePerson(digits(c.phone), digits(primary.phone)));
       const phone = [r.phone, ...cluster.map(c => digits(c.phone))].sort((a, b) => b.length - a.length)[0];
       const tags = [...new Set([...cluster.flatMap(c => c.tags ?? []), ...r.tags])];
-      const attributes = Object.assign({}, r.attributes, ...cluster.map(c => c.attributes ?? {}));
+      const attributes = opts.overwriteAttributes
+        ? Object.assign({}, ...cluster.map(c => c.attributes ?? {}), r.attributes)
+        : Object.assign({}, r.attributes, ...cluster.map(c => c.attributes ?? {}));
       await db().from("contacts").update({ phone, tags, attributes, name: primary.name || r.name, email: primary.email || r.email }).eq("id", primary.id);
       for (const dup of cluster.filter(c => c.id !== primary.id)) {
         try {
@@ -552,15 +558,31 @@ export async function disableAutomation(id: string): Promise<void> {
 }
 
 // ── Queue ─────────────────────────────────────────────────────────────────────
-export async function enqueue(campaignId: string, recipients: { phone: string; fullName: string }[]): Promise<number> {
+export async function enqueue(campaignId: string, recipients: { phone: string; fullName: string; variables?: string[] }[]): Promise<number> {
   const seen = new Set<string>();
   const rows = recipients
     .filter(r => { const k = last10(r.phone); if (!k || seen.has(k)) return false; seen.add(k); return digits(r.phone).length >= 10; })
-    .map(r => ({ campaign_id: campaignId, phone: digits(r.phone), recipient_name: r.fullName ?? "", status: "pending" }));
+    // `variables` only when the recipient has its own (0112). An ordinary
+    // broadcast writes no such column, so it works before that migration; a
+    // per-recipient one fails here instead of going out with the wrong values.
+    .map(r => ({ campaign_id: campaignId, phone: digits(r.phone), recipient_name: r.fullName ?? "", status: "pending", ...(r.variables ? { variables: r.variables } : {}) }));
   if (rows.length === 0) return 0;
   const { data, error } = await db().from("wa_send_queue").upsert(rows, { onConflict: "campaign_id,phone", ignoreDuplicates: true }).select("id");
   if (error) throw error;
   return data?.length ?? 0;
+}
+
+/** Each claimed row's own template values (0112), keyed by queue row id. Rows without any are absent. */
+export async function queueVariables(ids: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!ids.length) return out;
+  const { data, error } = await db().from("wa_send_queue").select("id, variables").in("id", ids);
+  // Before 0112 the column does not exist, and nothing can have stored values.
+  if (error) return out;
+  for (const r of (data ?? []) as { id: string; variables: unknown }[]) {
+    if (Array.isArray(r.variables)) out.set(r.id, r.variables.map(String));
+  }
+  return out;
 }
 
 // How long a claim is honoured before another drain may take the row back. A
