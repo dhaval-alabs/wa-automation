@@ -1,0 +1,212 @@
+/**
+ * Fee reminders: Google Sheet → Mindbird WhatsApp broadcast.
+ *
+ * Paste this into the defaulters sheet (Extensions → Apps Script), then run
+ * `setupFeeReminders` once. Every 15 minutes it:
+ *
+ *   1. finds rows with all six columns filled that have not been messaged for
+ *      their current amount and due date (a new row, or one the team updated);
+ *   2. adds / updates those students in Mindbird Contacts, tagged
+ *      "Fee Defaulter", with their fee details as attributes;
+ *   3. sends ONE Mindbird broadcast with each student's own amount,
+ *      Installment ID and due date — it shows in Mindbird → History, where
+ *      every student's delivery status can be followed;
+ *   4. writes "WA Status", "WA Sent At" and "WA Sent For" back to the row, so
+ *      nobody is messaged twice for the same amount and due date.
+ *
+ * Settings live in this script's properties (Project Settings → Script
+ * properties): MINDBIRD_URL, TEMPLATE_NAME, TEMPLATE_LANGUAGE, and optionally
+ * CHANNEL_ID (which WhatsApp number sends) and SHEET_NAME. The Mindbird API key
+ * is NOT stored there — script properties are readable by everyone who can edit
+ * this sheet. `saveMindbirdKey` keeps it in the installing person's own
+ * properties, which only they (and the trigger running as them) can read.
+ */
+
+var COLUMNS = {
+  name: 'Student Name',
+  phone: 'Mobile Number',
+  email: 'Email Address',
+  due: 'Installment Due Date',
+  amount: 'Installment Amount',
+  id: 'Installment ID',
+};
+var OUT = { status: 'WA Status', sentAt: 'WA Sent At', sentFor: 'WA Sent For' };
+var TAG = 'Fee Defaulter';
+
+/** Run once: asks for the Mindbird key and starts the 15-minute schedule. */
+function setupFeeReminders() {
+  saveMindbirdKey();
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'sendFeeReminders') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('sendFeeReminders').timeBased().everyMinutes(15).create();
+  SpreadsheetApp.getUi().alert('Fee reminders will run every 15 minutes. Run sendFeeReminders to send now.');
+}
+
+/** Stores the Mindbird API key in YOUR user properties (not visible to other editors). */
+function saveMindbirdKey() {
+  var ui = SpreadsheetApp.getUi();
+  var r = ui.prompt('Mindbird API key', 'Paste the key from Mindbird → API keys (scopes: Broadcasts, Contacts).', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK || !r.getResponseText().trim()) return;
+  PropertiesService.getUserProperties().setProperty('MINDBIRD_API_KEY', r.getResponseText().trim());
+}
+
+/** The 15-minute job. Safe to run by hand. */
+function sendFeeReminders() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;   // a previous run is still going
+  try {
+    run_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function run_() {
+  var props = PropertiesService.getScriptProperties();
+  var base = (props.getProperty('MINDBIRD_URL') || '').replace(/\/+$/, '');
+  var key = PropertiesService.getUserProperties().getProperty('MINDBIRD_API_KEY');
+  var template = props.getProperty('TEMPLATE_NAME') || 'fee_installment_reminder';
+  var language = props.getProperty('TEMPLATE_LANGUAGE') || 'en';
+  var channelId = props.getProperty('CHANNEL_ID') || null;
+  if (!base || !key) throw new Error('Set MINDBIRD_URL in Script properties and run setupFeeReminders.');
+
+  var ss = SpreadsheetApp.getActive();
+  var sheet = props.getProperty('SHEET_NAME') ? ss.getSheetByName(props.getProperty('SHEET_NAME')) : ss.getSheets()[0];
+  var values = sheet.getDataRange().getDisplayValues();   // as the team sees them
+  if (values.length < 2) return;
+
+  var col = columnsOf_(sheet, values[0]);
+  var due = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var s = {
+      sheetRow: r + 1,
+      name: clean_(row[col.name]),
+      phoneRaw: clean_(row[col.phone]),
+      email: clean_(row[col.email]),
+      due: clean_(row[col.due]),
+      amount: clean_(row[col.amount]),
+      id: clean_(row[col.id]),
+    };
+    if (!s.name || !s.phoneRaw || !s.due || !s.amount || !s.id) continue;   // still being typed
+    var fingerprint = [s.id, s.amount, s.due, s.phoneRaw].join('|');
+    if (row[col.sentFor] === fingerprint) continue;                     // already messaged for this
+    s.fingerprint = fingerprint;
+    s.phone = waNumber_(s.phoneRaw);
+    var amount = indianAmount_(s.amount);
+    if (!s.phone) { mark_(sheet, col, s.sheetRow, 'Not sent: "' + s.phoneRaw + '" is not a 10-digit mobile number', '', ''); continue; }
+    if (!amount) { mark_(sheet, col, s.sheetRow, 'Not sent: "' + s.amount + '" is not an amount', '', ''); continue; }
+    s.variables = [firstName_(s.name), amount, s.id, s.due.replace(/,/g, '')];
+    due.push(s);
+  }
+  if (!due.length) return;
+
+  // 1) Contacts — so every student is visible in Mindbird, tagged.
+  var contacts = call_(base + '/api/contacts', key, {
+    contacts: due.map(function (s) {
+      return {
+        phone: s.phone, name: s.name, email: s.email || undefined, tags: [TAG],
+        attributes: { fee_installment_id: s.id, fee_amount: s.variables[1], fee_due_date: s.variables[3] },
+      };
+    }),
+    overwriteAttributes: true,
+  });
+  if (!contacts.ok) {
+    due.forEach(function (s) { mark_(sheet, col, s.sheetRow, 'Not sent: Mindbird contacts — ' + contacts.error, '', ''); });
+    return;   // nothing stamped as sent: the next run retries
+  }
+
+  // 2) One broadcast, each student's own values.
+  var stamp = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'dd MMM yyyy, h:mm a');
+  var body = {
+    mode: 'recipients',
+    name: 'Fee reminders · ' + stamp,
+    templateName: template,
+    languageCode: language,
+    recipients: due.map(function (s) { return { phone: s.phone, name: s.name, variables: s.variables }; }),
+  };
+  if (channelId) body.channelId = channelId;
+  var res = call_(base + '/api/broadcast', key, body);
+
+  if (!res.ok && !res.data.campaignId) {
+    // Refused before anything was sent (bad key, template not approved…):
+    // nothing is stamped, so the next run tries again once it is fixed.
+    due.forEach(function (s) { mark_(sheet, col, s.sheetRow, 'Not sent: ' + res.error, '', ''); });
+    return;
+  }
+  // Accepted: Mindbird now owns delivery. Per-student status is in History.
+  var note = 'Sent to Mindbird · ' + (res.data.message || res.data.error || 'see History') + ' · broadcast ' + res.data.campaignId;
+  due.forEach(function (s) { mark_(sheet, col, s.sheetRow, note, stamp, s.fingerprint); });
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+function columnsOf_(sheet, header) {
+  var norm = header.map(function (h) { return String(h).trim().toLowerCase(); });
+  var col = {};
+  Object.keys(COLUMNS).forEach(function (k) {
+    var i = norm.indexOf(COLUMNS[k].toLowerCase());
+    if (i < 0) throw new Error('Missing column "' + COLUMNS[k] + '"');
+    col[k] = i;
+  });
+  // Add Mindbird's columns at the end, once.
+  Object.keys(OUT).forEach(function (k) {
+    var i = norm.indexOf(OUT[k].toLowerCase());
+    if (i < 0) {
+      i = sheet.getLastColumn();
+      sheet.getRange(1, i + 1).setValue(OUT[k]);
+      norm.push(OUT[k].toLowerCase());
+    }
+    col[k] = i;
+  });
+  return col;
+}
+
+function mark_(sheet, col, sheetRow, status, sentAt, sentFor) {
+  sheet.getRange(sheetRow, col.status + 1).setValue(status);
+  sheet.getRange(sheetRow, col.sentAt + 1).setValue(sentAt);
+  sheet.getRange(sheetRow, col.sentFor + 1).setValue(sentFor);
+}
+
+function call_(url, key, payload) {
+  var resp = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + key },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true,
+  });
+  var data = {};
+  try { data = JSON.parse(resp.getContentText()); } catch (e) { data = {}; }
+  var ok = resp.getResponseCode() < 300 && data.success !== false;
+  return { ok: ok, data: data, error: data.error || data.message || ('HTTP ' + resp.getResponseCode()) };
+}
+
+function clean_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+
+/** "9876500001" / "09876500001" / "+91 98765 00001" → "919876500001"; "" if not an Indian mobile. */
+function waNumber_(raw) {
+  var d = raw.replace(/\D/g, '');
+  if (d.length === 11 && d.charAt(0) === '0') d = d.slice(1);
+  if (d.length === 10) d = '91' + d;
+  return /^91[6-9]\d{9}$/.test(d) ? d : '';
+}
+
+/** "TANVI SHAH" → "Tanvi". */
+function firstName_(name) {
+  var w = name.split(' ')[0];
+  return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+}
+
+/** "19080" / "19,080" / "₹19080" → "19,080" (Indian grouping); "" if not a positive amount. */
+function indianAmount_(raw) {
+  var s = raw.replace(/[₹,\s]/g, '').replace(/^rs\.?/i, '');
+  var m = s.match(/^(\d+)(\.\d{1,2})?$/);
+  if (!m || Number(s) <= 0) return '';
+  var whole = m[1].replace(/^0+(?=\d)/, '');
+  var last3 = whole.slice(-3);
+  var rest = whole.slice(0, -3);
+  var grouped = rest ? rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + last3 : last3;
+  return grouped + (m[2] || '');
+}
