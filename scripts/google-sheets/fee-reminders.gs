@@ -8,8 +8,8 @@
  *      their current amount and due date (a new row, or one the team updated);
  *   2. adds / updates those students in Mindbird Contacts, tagged
  *      "Fee Defaulter", with their fee details as attributes;
- *   3. sends ONE Mindbird broadcast with each student's own amount,
- *      Installment ID and due date — it shows in Mindbird → History, where
+ *   3. sends ONE Mindbird broadcast with each student's own name, amount and
+ *      due date — it shows in Mindbird → History, where
  *      every student's delivery status can be followed;
  *   4. writes "WA Status", "WA Sent At" and "WA Sent For" back to the row, so
  *      nobody is messaged twice for the same amount and due date.
@@ -67,7 +67,7 @@ function run_() {
   var base = (props.getProperty('MINDBIRD_URL') || '').replace(/\/+$/, '');
   var key = PropertiesService.getUserProperties().getProperty('MINDBIRD_API_KEY');
   var template = props.getProperty('TEMPLATE_NAME') || 'fee_installment_reminder';
-  var language = props.getProperty('TEMPLATE_LANGUAGE') || 'en';
+  var language = props.getProperty('TEMPLATE_LANGUAGE') || 'en_US';
   var channelId = props.getProperty('CHANNEL_ID') || null;
   if (!base || !key) throw new Error('Set MINDBIRD_URL in Script properties and run setupFeeReminders.');
 
@@ -97,7 +97,9 @@ function run_() {
     var amount = indianAmount_(s.amount);
     if (!s.phone) { mark_(sheet, col, s.sheetRow, 'Not sent: "' + s.phoneRaw + '" is not a 10-digit mobile number', '', ''); continue; }
     if (!amount) { mark_(sheet, col, s.sheetRow, 'Not sent: "' + s.amount + '" is not an amount', '', ''); continue; }
-    s.variables = [firstName_(s.name), amount, s.id, s.due.replace(/,/g, '')];
+    // The approved template (en_US) has three: {{1}} first name, {{2}} amount, {{3}} due date.
+    // Its variable count must match exactly, or Meta refuses every send (#132000).
+    s.variables = [firstName_(s.name), amount, s.due.replace(/,/g, '')];
     due.push(s);
   }
   if (!due.length) return;
@@ -107,7 +109,7 @@ function run_() {
     contacts: due.map(function (s) {
       return {
         phone: s.phone, name: s.name, email: s.email || undefined, tags: [TAG],
-        attributes: { fee_installment_id: s.id, fee_amount: s.variables[1], fee_due_date: s.variables[3] },
+        attributes: { fee_installment_id: s.id, fee_amount: s.variables[1], fee_due_date: s.variables[2] },
       };
     }),
     overwriteAttributes: true,
