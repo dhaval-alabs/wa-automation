@@ -2,7 +2,9 @@
  * Fee reminders: Google Sheet → Mindbird WhatsApp broadcast.
  *
  * Paste this into the defaulters sheet (Extensions → Apps Script), then run
- * `setupFeeReminders` once. Every 15 minutes it:
+ * `setupFeeReminders` once. On a sheet that already has students in it, run
+ * `markExistingAsSent` first if they should NOT all be messaged on the first
+ * run. Every 15 minutes it:
  *
  *   1. finds rows with all six columns filled that have not been messaged for
  *      their current amount and due date (a new row, or one the team updated);
@@ -51,6 +53,49 @@ function saveMindbirdKey() {
   PropertiesService.getUserProperties().setProperty('MINDBIRD_API_KEY', r.getResponseText().trim());
 }
 
+/**
+ * Optional, once, BEFORE setupFeeReminders, on a sheet that already has
+ * students in it. Marks every complete row as handled without sending
+ * anything, so reminders go only to rows added or changed from now on.
+ * Skip it if everyone already in the sheet should get a reminder on the
+ * first run.
+ */
+function markExistingAsSent() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    var sheet = sheet_();
+    var values = sheet.getDataRange().getDisplayValues();
+    if (values.length < 2) return;
+    var col = columnsOf_(sheet, values[0]);
+    // One write per column, not three per row: a big sheet would otherwise
+    // run into Apps Script's 6-minute limit.
+    var status = [], sentAt = [], sentFor = [], marked = 0;
+    for (var r = 1; r < values.length; r++) {
+      var row = values[r];
+      var s = studentAt_(row, col);
+      var fingerprint = s ? [s.id, s.amount, s.due, s.phoneRaw].join('|') : '';
+      var already = row[col.sentFor] || '';
+      if (s && already !== fingerprint) {
+        status.push(['Not sent: already in the sheet when reminders started']);
+        sentAt.push(['']);
+        sentFor.push([fingerprint]);
+        marked++;
+      } else {
+        status.push([row[col.status] || '']);
+        sentAt.push([row[col.sentAt] || '']);
+        sentFor.push([already]);
+      }
+    }
+    sheet.getRange(2, col.status + 1, status.length, 1).setValues(status);
+    sheet.getRange(2, col.sentAt + 1, sentAt.length, 1).setValues(sentAt);
+    sheet.getRange(2, col.sentFor + 1, sentFor.length, 1).setValues(sentFor);
+    SpreadsheetApp.getUi().alert(marked + ' existing rows marked as handled. Only rows added or changed from now on will get a reminder.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** The 15-minute job. Safe to run by hand. */
 function sendFeeReminders() {
   var lock = LockService.getScriptLock();
@@ -71,8 +116,7 @@ function run_() {
   var channelId = props.getProperty('CHANNEL_ID') || null;
   if (!base || !key) throw new Error('Set MINDBIRD_URL in Script properties and run setupFeeReminders.');
 
-  var ss = SpreadsheetApp.getActive();
-  var sheet = props.getProperty('SHEET_NAME') ? ss.getSheetByName(props.getProperty('SHEET_NAME')) : ss.getSheets()[0];
+  var sheet = sheet_();
   var values = sheet.getDataRange().getDisplayValues();   // as the team sees them
   if (values.length < 2) return;
 
@@ -80,16 +124,9 @@ function run_() {
   var due = [];
   for (var r = 1; r < values.length; r++) {
     var row = values[r];
-    var s = {
-      sheetRow: r + 1,
-      name: clean_(row[col.name]),
-      phoneRaw: clean_(row[col.phone]),
-      email: clean_(row[col.email]),
-      due: clean_(row[col.due]),
-      amount: clean_(row[col.amount]),
-      id: clean_(row[col.id]),
-    };
-    if (!s.name || !s.phoneRaw || !s.due || !s.amount || !s.id) continue;   // still being typed
+    var s = studentAt_(row, col);
+    if (!s) continue;   // still being typed
+    s.sheetRow = r + 1;
     var fingerprint = [s.id, s.amount, s.due, s.phoneRaw].join('|');
     if (row[col.sentFor] === fingerprint) continue;                     // already messaged for this
     s.fingerprint = fingerprint;
@@ -143,6 +180,28 @@ function run_() {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/** The tab named in SHEET_NAME, or the first tab. */
+function sheet_() {
+  var name = PropertiesService.getScriptProperties().getProperty('SHEET_NAME');
+  var ss = SpreadsheetApp.getActive();
+  var sheet = name ? ss.getSheetByName(name) : ss.getSheets()[0];
+  if (!sheet) throw new Error('No tab named "' + name + '" (check SHEET_NAME in Script properties).');
+  return sheet;
+}
+
+/** A row's student, or null while any of the six columns is still empty. */
+function studentAt_(row, col) {
+  var s = {
+    name: clean_(row[col.name]),
+    phoneRaw: clean_(row[col.phone]),
+    email: clean_(row[col.email]),
+    due: clean_(row[col.due]),
+    amount: clean_(row[col.amount]),
+    id: clean_(row[col.id]),
+  };
+  return s.name && s.phoneRaw && s.due && s.amount && s.id ? s : null;
+}
 
 function columnsOf_(sheet, header) {
   var norm = header.map(function (h) { return String(h).trim().toLowerCase(); });
