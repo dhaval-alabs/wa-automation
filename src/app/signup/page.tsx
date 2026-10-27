@@ -6,7 +6,7 @@
 // a working form in front of a closed API.
 
 import Link from "next/link";
-import { MessageSquare } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
 import { signupOpen } from "@/lib/signup";
 import { SignupForm } from "./_form";
 
@@ -25,9 +25,7 @@ export default function SignupPage() {
   return (
     <main className="min-h-screen flex items-center justify-center px-4 bg-canvas">
       <div className="w-full max-w-sm text-center space-y-4">
-        <div className="w-12 h-12 mx-auto rounded-control bg-gradient-to-br from-brand-600 to-brand-900 flex items-center justify-center">
-          <MessageSquare className="w-6 h-6 text-white" />
-        </div>
+        <BrandMark size={48} className="mx-auto" />
         <div>
           <h1 className="text-xl font-bold text-ink-900">Mindbird isn&apos;t open for signups yet</h1>
           <p className="text-sm text-ink-600 mt-1">

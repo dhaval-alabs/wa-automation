@@ -13,7 +13,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { Activity, ArrowLeft, CornerDownLeft, CreditCard, LayoutDashboard, Loader2, Search, ShieldCheck, SlidersHorizontal, Users, TrendingUp, Mail } from "lucide-react";
+import { Activity, ArrowLeft, CornerDownLeft, CreditCard, LayoutDashboard, Loader2, Search, SlidersHorizontal, Users, TrendingUp, Mail } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
 import { Badge, STATUS_TONE } from "./_ui";
 
 // Only sections that exist. A nav item leading to a page that says "coming
@@ -50,7 +51,7 @@ export function OwnerShell({ children }: { children: ReactNode }) {
       <div className="mx-auto max-w-[1400px] flex flex-col md:flex-row md:gap-6 p-4 md:p-6">
         <aside className="md:w-52 shrink-0 md:sticky md:top-6 md:self-start">
           <div className="flex items-center gap-2 px-1 mb-3">
-            <ShieldCheck className="w-5 h-5 text-brand-700" />
+            <BrandMark size={24} />
             <span className="text-sm font-bold text-ink-900">Mindbird</span>
           </div>
 

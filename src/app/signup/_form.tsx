@@ -15,7 +15,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Loader2, MessageSquare, ArrowLeft, ShieldCheck } from "lucide-react";
+import { Loader2, ArrowLeft, ShieldCheck } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
 
 type Step = "details" | "code";
 
@@ -67,9 +68,7 @@ export function SignupForm() {
     <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-canvas">
       <div className="w-full max-w-md space-y-4">
         <div className="flex flex-col items-center text-center gap-3">
-          <div className="w-12 h-12 rounded-control bg-gradient-to-br from-brand-600 to-brand-900 flex items-center justify-center">
-            <MessageSquare className="w-6 h-6 text-white" aria-hidden="true" />
-          </div>
+          <BrandMark size={48} />
           <div>
             <h1 className="text-xl font-bold text-ink-900">Start on Mindbird</h1>
             <p className="text-sm text-ink-600">

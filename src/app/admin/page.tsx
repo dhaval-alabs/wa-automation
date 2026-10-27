@@ -25,6 +25,7 @@ import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
+import { BrandMark } from "@/components/brand-mark";
 
 
 
@@ -161,9 +162,7 @@ export default function Admin() {
       <aside className="w-64 shrink-0 bg-white border-r border-line flex flex-col h-screen sticky top-0">
         {/* Logo block */}
         <div className="px-5 py-5 flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-control bg-gradient-to-br from-brand-600 to-brand-900 flex items-center justify-center shrink-0">
-            <MessageSquare className="w-[18px] h-[18px] text-white" />
-          </div>
+          <BrandMark size={36} />
           <div className="min-w-0">
             <p className="text-[15px] font-bold text-ink-900 leading-tight truncate">Mindbird</p>
             <p className="text-[11px] text-ink-400 leading-tight">WhatsApp Platform</p>

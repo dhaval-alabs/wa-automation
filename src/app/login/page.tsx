@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { startAuthentication, browserSupportsWebAuthn } from "@simplewebauthn/browser";
-import { Loader2, MessageSquare, ShieldCheck, Copy, Check, KeyRound } from "lucide-react";
+import { Loader2, ShieldCheck, Copy, Check, KeyRound } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
 
 type Stage = "password" | "verify" | "enrol" | "codes" | "forgot" | "reset";
 
@@ -147,9 +148,11 @@ export default function LoginPage() {
     <main className="min-h-screen flex items-center justify-center px-4 bg-canvas">
       <div className="w-full max-w-sm bg-white rounded-card border border-line p-7 space-y-5">
         <div className="flex flex-col items-center text-center gap-3">
-          <div className="w-12 h-12 rounded-control bg-gradient-to-br from-brand-600 to-brand-900 flex items-center justify-center">
-            {stage === "password" ? <MessageSquare className="w-6 h-6 text-white" /> : <ShieldCheck className="w-6 h-6 text-white" />}
-          </div>
+          {stage === "password" ? <BrandMark size={48} /> : (
+            <div className="w-12 h-12 rounded-control bg-gradient-to-br from-brand-600 to-brand-900 flex items-center justify-center">
+              <ShieldCheck className="w-6 h-6 text-white" />
+            </div>
+          )}
           <div>
             <h1 className="text-xl font-bold text-ink-900">Mindbird</h1>
             <p className="text-sm text-ink-600">
