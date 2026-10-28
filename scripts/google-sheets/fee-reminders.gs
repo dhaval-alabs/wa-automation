@@ -4,7 +4,7 @@
  * Paste this into the defaulters sheet (Extensions → Apps Script), then run
  * `setupFeeReminders` once. On a sheet that already has students in it, run
  * `markExistingAsSent` first if they should NOT all be messaged on the first
- * run. Every 15 minutes it:
+ * run. Once a day at 12:30 PM India time (SEND_TIME) it:
  *
  *   1. finds rows with all six columns filled that have not been messaged for
  *      their current amount and due date (a new row, or one the team updated);
@@ -16,9 +16,13 @@
  *   4. writes "WA Status", "WA Sent At" and "WA Sent For" back to the row, so
  *      nobody is messaged twice for the same amount and due date.
  *
+ * A row added after the day's send waits for the next day's. To send at once
+ * (a first test, a catch-up), run `sendFeeRemindersNow`.
+ *
  * Settings live in this script's properties (Project Settings → Script
  * properties): MINDBIRD_URL, TEMPLATE_NAME, TEMPLATE_LANGUAGE, and optionally
- * CHANNEL_ID (which WhatsApp number sends) and SHEET_NAME. The Mindbird API key
+ * CHANNEL_ID (which WhatsApp number sends), SHEET_NAME and SEND_TIME (24-hour
+ * India time, e.g. 16:00; 12:30 when unset). The Mindbird API key
  * is NOT stored there — script properties are readable by everyone who can edit
  * this sheet. `saveMindbirdKey` keeps it in the installing person's own
  * properties, which only they (and the trigger running as them) can read.
@@ -34,15 +38,25 @@ var COLUMNS = {
 };
 var OUT = { status: 'WA Status', sentAt: 'WA Sent At', sentFor: 'WA Sent For' };
 var TAG = 'Fee Defaulter';
+var DEFAULT_SEND_TIME = '12:30';   // India time; SEND_TIME in Script properties overrides it
+var TRIES_PER_DAY = 6;             // a refused or failed daily send retries every 5 minutes, this many times
 
-/** Run once: asks for the Mindbird key and starts the 15-minute schedule. */
+/**
+ * Run once (and again after pasting a new version of this script): asks for
+ * the Mindbird key the first time, and starts the daily schedule.
+ *
+ * Google's own "every day at" trigger fires anywhere in a 30-minute window,
+ * so a light check runs every 5 minutes instead and sends on the first one at
+ * or after the send time — 12:30 to 12:35. Before that, and once the day's
+ * send has gone, the check returns without opening the sheet.
+ */
 function setupFeeReminders() {
-  saveMindbirdKey();
+  if (!PropertiesService.getUserProperties().getProperty('MINDBIRD_API_KEY')) saveMindbirdKey();
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'sendFeeReminders') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('sendFeeReminders').timeBased().everyMinutes(15).create();
-  SpreadsheetApp.getUi().alert('Fee reminders will run every 15 minutes. Run sendFeeReminders to send now.');
+  ScriptApp.newTrigger('sendFeeReminders').timeBased().everyMinutes(5).create();
+  SpreadsheetApp.getUi().alert('Fee reminders will go out once a day at ' + sendTime_() + ' (India time), to rows added or changed since the last send. Run sendFeeRemindersNow to send straight away.');
 }
 
 /** Stores the Mindbird API key in YOUR user properties (not visible to other editors). */
@@ -96,10 +110,24 @@ function markExistingAsSent() {
   }
 }
 
-/** The 15-minute job. Safe to run by hand. */
+/** The scheduled job: does nothing until the day's send time, then sends once. */
 function sendFeeReminders() {
+  if (!dailySendDue_()) return;           // the common case, and cheap: no lock, no sheet
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) return;   // a previous run is still going
+  if (!lock.tryLock(30000)) return;       // a previous run is still going
+  try {
+    if (!dailySendDue_()) return;         // it sent while this one waited
+    var done = false;
+    try { done = run_(); } finally { recordDailySend_(done); }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Sends to new and changed rows now, whatever the time. The daily send still runs. */
+function sendFeeRemindersNow() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
   try {
     run_();
   } finally {
@@ -107,6 +135,34 @@ function sendFeeReminders() {
   }
 }
 
+/** True from the send time until today's send has gone (or has failed TRIES_PER_DAY times). */
+function dailySendDue_() {
+  var now = new Date();
+  if (Utilities.formatDate(now, 'Asia/Kolkata', 'HH:mm') < sendTime_()) return false;
+  var state = (PropertiesService.getScriptProperties().getProperty('DAILY_SEND') || '').split('|');
+  if (state[0] !== Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy-MM-dd')) return true;
+  return state[1] !== 'done' && (Number(state[1]) || 0) < TRIES_PER_DAY;
+}
+
+/** Today's send: "2026-10-29|done", or "2026-10-29|2" after two failed tries. */
+function recordDailySend_(done) {
+  var props = PropertiesService.getScriptProperties();
+  var today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
+  var state = (props.getProperty('DAILY_SEND') || '').split('|');
+  var tries = state[0] === today ? (Number(state[1]) || 0) : 0;
+  props.setProperty('DAILY_SEND', today + '|' + (done ? 'done' : String(tries + 1)));
+}
+
+/** SEND_TIME from Script properties if it is a valid HH:mm, else 12:30. */
+function sendTime_() {
+  var t = (PropertiesService.getScriptProperties().getProperty('SEND_TIME') || '').trim();
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : DEFAULT_SEND_TIME;
+}
+
+/**
+ * One pass over the sheet. True when it is done for the day — sent, or
+ * nothing to send; false when Mindbird refused, so the daily job tries again.
+ */
 function run_() {
   var props = PropertiesService.getScriptProperties();
   var base = (props.getProperty('MINDBIRD_URL') || '').replace(/\/+$/, '');
@@ -118,7 +174,7 @@ function run_() {
 
   var sheet = sheet_();
   var values = sheet.getDataRange().getDisplayValues();   // as the team sees them
-  if (values.length < 2) return;
+  if (values.length < 2) return true;
 
   var col = columnsOf_(sheet, values[0]);
   var due = [];
@@ -139,7 +195,7 @@ function run_() {
     s.variables = [firstName_(s.name), amount, s.due.replace(/,/g, '')];
     due.push(s);
   }
-  if (!due.length) return;
+  if (!due.length) return true;
 
   // 1) Contacts — so every student is visible in Mindbird, tagged.
   var contacts = call_(base + '/api/contacts', key, {
@@ -153,7 +209,7 @@ function run_() {
   });
   if (!contacts.ok) {
     due.forEach(function (s) { mark_(sheet, col, s.sheetRow, 'Not sent: Mindbird contacts — ' + contacts.error, '', ''); });
-    return;   // nothing stamped as sent: the next run retries
+    return false;   // nothing stamped as sent: the next run retries
   }
 
   // 2) One broadcast, each student's own values. Every run shares the series
@@ -174,11 +230,12 @@ function run_() {
     // Refused before anything was sent (bad key, template not approved…):
     // nothing is stamped, so the next run tries again once it is fixed.
     due.forEach(function (s) { mark_(sheet, col, s.sheetRow, 'Not sent: ' + res.error, '', ''); });
-    return;
+    return false;
   }
   // Accepted: Mindbird now owns delivery. Per-student status is in History.
   var note = 'Sent to Mindbird · ' + (res.data.message || res.data.error || 'see History') + ' · broadcast ' + res.data.campaignId;
   due.forEach(function (s) { mark_(sheet, col, s.sheetRow, note, stamp, s.fingerprint); });
+  return true;
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
