@@ -315,7 +315,12 @@ export async function grantConsent(p: ConsentInput): Promise<void> {
   const phone = digits(p.phone);
   if (!phone) throw new Error("phone required");
   const now = new Date().toISOString();
-  const { data } = await db().from("contacts").select("id").eq("phone", phone).maybeSingle();
+  let { data } = await db().from("contacts").select("id").eq("phone", phone).maybeSingle();
+  // WhatsApp reports the country-coded number; a contact saved as the bare 10
+  // digits is the same person, and the send gate already matches them so.
+  if (!data?.id && phone.length >= 10) {
+    ({ data } = await db().from("contacts").select("id").like("phone", `%${last10(phone)}`).limit(1).maybeSingle());
+  }
   if (data?.id) {
     const { error } = await db().from("contacts").update({
       optin_at: now, optin_source: p.source, optin_method: p.method, optin_evidence: p.evidence ?? null,
@@ -326,6 +331,41 @@ export async function grantConsent(p: ConsentInput): Promise<void> {
     contact_id: data?.id ?? null, phone, event: "granted",
     source: p.source, method: p.method, evidence: p.evidence ?? null, actor: p.actor ?? "system",
   });
+}
+
+/**
+ * What a contact sends to say "yes, message me": the "Opt-In" quick reply on a
+ * template, or the same words typed. The whole message, never a substring —
+ * "how do I opt in?" is a question, not consent.
+ */
+export const OPTIN_REPLY_RE = /^\s*(opt[\s-]?in|subscribe)\s*$/i;
+
+/**
+ * Consent given on WhatsApp itself. A MARKETING template only goes to someone
+ * with an opt-in on record, and that record used to come only from an import
+ * with the consent box ticked — a student who tapped "Opt-In" was still
+ * skipped by every marketing broadcast. The message they sent is the evidence.
+ *
+ * Never throws: it runs inside the inbound webhook, where an error would turn
+ * a delivered message into a redelivered one.
+ */
+export async function grantConsentFromReply(p: {
+  phone: string; text: string; messageId: string; repliedTo?: string | null; tapped: boolean;
+}): Promise<boolean> {
+  const said = p.text.trim();
+  try {
+    await grantConsent({
+      phone: p.phone,
+      source: "inbound_message",
+      method: p.tapped ? `Tapped "${said}" on a WhatsApp message` : `Replied "${said}" on WhatsApp`,
+      evidence: `WhatsApp message ${p.messageId}${p.repliedTo ? `, replying to ${p.repliedTo}` : ""}`,
+      actor: "contact",
+    });
+    return true;
+  } catch (e) {
+    console.error(JSON.stringify({ tag: "consent_from_reply_failed", phone: digits(p.phone).slice(-4), error: String(e) }));
+    return false;
+  }
 }
 
 // Bulk consent for an import. One declaration covers every row in the file,

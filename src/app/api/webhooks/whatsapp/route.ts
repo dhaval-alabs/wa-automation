@@ -33,6 +33,7 @@ import { resolveFlowIdForAd } from "@/lib/adflow";
 import { revertDroppedNudge } from "@/lib/rnrdelivery";
 import { utmAttributes, deriveOrigin } from "@/lib/attribution";
 import { courseFromLabel } from "@/lib/leadtokens";
+import { grantConsentFromReply, OPTIN_REPLY_RE } from "@/lib/audience";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
@@ -238,14 +239,39 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     await sendText(from, "You've been unsubscribed and won't receive further messages. Reply START to opt back in.", channel);
     return;
   }
+  // An "Opt-In" tap (or the words typed) is consent for marketing, recorded
+  // with this message as the evidence. START is not: it only undoes a STOP.
+  const optInReply = () => grantConsentFromReply({
+    phone: from, text, messageId: id,
+    repliedTo: (m.context as Record<string, unknown> | undefined)?.id as string | undefined,
+    tapped: m.type === "button" || m.type === "interactive",
+  });
   // Opt back in — the STOP confirmation promises "Reply START to opt back in".
   if (OPTIN_RE.test(text) && (await optoutSet()).has(last10(from))) {
     await removeOptout(from);
+    if (OPTIN_REPLY_RE.test(text)) await optInReply();
     await sendText(from, "Welcome back! You're subscribed again and will receive our updates. Reply STOP anytime to opt out.", channel);
     return;
   }
   // Already opted out — ignore inbound entirely.
   if ((await optoutSet()).has(last10(from))) return;
+
+  // ── Opted in: the "Opt-In" button on a template, or the words typed ─────────
+  //
+  // Mindbird sends a MARKETING template only to someone with an opt-in on
+  // record, so a tap that recorded nothing left the student skipped by every
+  // marketing broadcast after it. Recorded, thanked in one line, then stored
+  // and shown in Live Chat like any message; the bot stays out of it below,
+  // because "Opt-In" is not a question. A counselor line records it but, as
+  // always, sends nothing automatically.
+  let optedIn = false;
+  if (OPTIN_REPLY_RE.test(text)) {
+    await landCapturedLead(from, from, "whatsapp");   // consent sits on the contact, so make sure there is one
+    optedIn = await optInReply();
+    if (optedIn && !manual) {
+      await sendText(from, "Thank you! You're subscribed and will receive our updates on WhatsApp. Reply STOP anytime to opt out.", channel);
+    }
+  }
 
   // ── A lead who was being nurtured has answered ───────────────────────────
   //
@@ -584,6 +610,8 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // shown in Live Chat, logged to the CRM, and identity-captured above, but no
     // welcome/away, flow, sequence, AI, or follow-up ever fires.
     if (manual) return;
+    // Opted in above and already thanked: there is nothing for the bot to answer.
+    if (optedIn) return;
     // A human owns the chat → the bot stays silent on every path (welcome, away,
     // flow AND ai), matching IG/Messenger/web-chat. bot_enabled is flipped off only
     // by a human (inbox reply / CRM / manual toggle); "escalated" is NOT silenced.
