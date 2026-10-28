@@ -1,5 +1,5 @@
 import { db, serviceDb } from "./supabase";
-import { pageAll } from "./pagedselect";
+import { pageAll, idChunks } from "./pagedselect";
 import { UNDELETABLE_STATUSES } from "./series";
 import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
@@ -865,7 +865,16 @@ export async function insertLog(entries: { campaignId: string; phone: string; re
   })));
 }
 
-// Furthest status each PERSON reached in one campaign, keyed by last-10 digits.
+/**
+ * What a campaign dashboard reads: one campaign, or every run of a series,
+ * which History shows as one entry with one dashboard.
+ */
+export type CampaignIds = string | string[];
+export const campaignIdList = (c: CampaignIds): string[] => (Array.isArray(c) ? c : [c]);
+
+// Furthest status each PERSON reached in each campaign, keyed by campaign and
+// last-10 digits — so a series counts a student's two reminders as two sends,
+// while a retry inside one run still counts once.
 //
 // Both of this function's jobs used to be wrong at scale. It read the log with
 // an unbounded select, which PostgREST silently caps at 1000 rows — so a
@@ -875,22 +884,24 @@ export async function insertLog(entries: { campaignId: string; phone: string; re
 // every caller has to reduce to one row per person or it counts messages and
 // calls them people. Paging here fixes the first; returning this map is what
 // lets logCounts and campaignFunnel agree on the second.
-async function bestStatusPerPhone(campaignId: string): Promise<Map<string, string>> {
+async function bestStatusPerPhone(campaignIds: CampaignIds): Promise<Map<string, string>> {
   const rank: Record<string, number> = { read: 4, delivered: 3, sent: 2, failed: 1, skipped: 0 };
   const best = new Map<string, string>();
   const PAGE = 1000;
-  // order() is required for range() to page deterministically.
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await db().from("wa_send_log")
-      .select("phone, status").eq("campaign_id", campaignId)
-      .order("id").range(from, from + PAGE - 1);
-    if (error) break;
-    for (const r of data ?? []) {
-      const k = last10(r.phone as string), st = r.status as string;
-      const cur = best.get(k);
-      if (cur === undefined || (rank[st] ?? -1) > (rank[cur] ?? -1)) best.set(k, st);
+  for (const part of idChunks(campaignIdList(campaignIds))) {
+    // order() is required for range() to page deterministically.
+    for (let from = 0; ; from += PAGE) {
+      const q = db().from("wa_send_log").select("campaign_id, phone, status");
+      const { data, error } = await (part.length === 1 ? q.eq("campaign_id", part[0]) : q.in("campaign_id", part))
+        .order("id").range(from, from + PAGE - 1);
+      if (error) break;
+      for (const r of data ?? []) {
+        const k = `${r.campaign_id as string}|${last10(r.phone as string)}`, st = r.status as string;
+        const cur = best.get(k);
+        if (cur === undefined || (rank[st] ?? -1) > (rank[cur] ?? -1)) best.set(k, st);
+      }
+      if ((data?.length ?? 0) < PAGE) break;
     }
-    if ((data?.length ?? 0) < PAGE) break;
   }
   return best;
 }
@@ -2194,9 +2205,9 @@ const SEGMENT_STATUS: Record<RetargetSegment, string> = {
 // 1,223 contacts, and disagreed with its own stored sent_count and recipient
 // total. Reducing to one row per person makes the funnel, logCounts and
 // total_recipients three views of the same number.
-export async function campaignFunnel(campaignId: string): Promise<CampaignFunnel> {
+export async function campaignFunnel(campaignIds: CampaignIds): Promise<CampaignFunnel> {
   const f: CampaignFunnel = { total: 0, sent: 0, delivered: 0, read: 0, failed: 0, skipped: 0 };
-  for (const s of (await bestStatusPerPhone(campaignId)).values()) {
+  for (const s of (await bestStatusPerPhone(campaignIds)).values()) {
     if (s === "sent" || s === "delivered" || s === "read" || s === "failed" || s === "skipped") f[s]++;
   }
   // Callers roll sent/delivered/read up cumulatively, so total must stay the
@@ -2257,27 +2268,38 @@ export async function batchDeliveryStats(campaignIds: string[]): Promise<Map<str
 
 // Why a campaign's sends failed, worst first. error_detail has been written on
 // every failure since day one but never read — this is what surfaces it.
-export async function campaignFailureReasons(campaignId: string, limit = 20): Promise<{ reason: string; count: number }[]> {
-  const { data, error } = await db().from("wa_campaign_failure_reasons")
-    .select("reason, count")
-    .eq("campaign_id", campaignId)
-    .order("count", { ascending: false })
-    .limit(limit);
-  if (error) return [];   // view missing (0069 not applied)
-  return ((data ?? []) as Record<string, unknown>[]).map(r => ({
-    reason: (r.reason as string) ?? "Unknown", count: Number(r.count ?? 0),
-  }));
+export async function campaignFailureReasons(campaignIds: CampaignIds, limit = 20): Promise<{ reason: string; count: number }[]> {
+  // Per campaign in the view; a series adds each reason up across its runs.
+  const byReason = new Map<string, number>();
+  for (const part of idChunks(campaignIdList(campaignIds))) {
+    const q = db().from("wa_campaign_failure_reasons").select("reason, count");
+    const { data, error } = await (part.length === 1 ? q.eq("campaign_id", part[0]) : q.in("campaign_id", part))
+      .order("count", { ascending: false })
+      .limit(1000);
+    if (error) return [];   // view missing (0069 not applied)
+    for (const r of (data ?? []) as Record<string, unknown>[]) {
+      const reason = (r.reason as string) ?? "Unknown";
+      byReason.set(reason, (byReason.get(reason) ?? 0) + Number(r.count ?? 0));
+    }
+  }
+  return [...byReason].map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count).slice(0, limit);
 }
 
 // Recipients for a behavioral retarget — excludes anyone who has opted out since.
-export async function retargetRecipients(campaignId: string, segment: RetargetSegment): Promise<{ phone: string; fullName: string }[]> {
-  const { data, error } = await db().from("wa_send_log").select("phone, recipient_name")
-    .eq("campaign_id", campaignId).eq("status", SEGMENT_STATUS[segment]).limit(10000);
-  if (error) throw error;
+export async function retargetRecipients(campaignIds: CampaignIds, segment: RetargetSegment): Promise<{ phone: string; fullName: string }[]> {
+  const data: Record<string, unknown>[] = [];
+  for (const part of idChunks(campaignIdList(campaignIds))) {
+    data.push(...await pageAll<Record<string, unknown>>(() => {
+      const q = db().from("wa_send_log").select("phone, recipient_name");
+      return (part.length === 1 ? q.eq("campaign_id", part[0]) : q.in("campaign_id", part))
+        .eq("status", SEGMENT_STATUS[segment]).order("id");
+    }, { label: "retarget_recipients" }));
+  }
   const optedOut = await optoutSet();
   const seen = new Set<string>();
   const out: { phone: string; fullName: string }[] = [];
-  for (const r of data ?? []) {
+  for (const r of data) {
     const phone = (r.phone as string) ?? "";
     if (seen.has(phone) || optedOut.has(last10(phone))) continue;
     seen.add(phone);

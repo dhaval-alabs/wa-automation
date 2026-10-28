@@ -6444,7 +6444,8 @@ type DayPoint = { date: string; sent: number; delivered: number; read: number; c
 type CampaignStats = {
   funnel: Funnel; clicked: number; replied: number; perDay: DayPoint[];
   failureReasons?: { reason: string; count: number }[];
-  info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; ctaUrl: string | null; clickTracking: boolean };
+  // series: one History entry for every send of a recurring sender (fee reminders).
+  info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; ctaUrl: string | null; clickTracking: boolean; series?: boolean };
 };
 
 // A batch row plus its live delivery rollup (view 0069). The rollup fields are
@@ -6533,9 +6534,6 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
   const [detailId, setDetailId] = useState<string | null>(null);
   const [stats, setStats] = useState<CampaignStats | null>(null);
   const [retargeting, setRetargeting] = useState(false);
-  const [seriesKey, setSeriesKey] = useState<string | null>(null);
-  const [seriesData, setSeriesData] = useState<{ series: BatchRow; runs: BatchRow[] } & PageInfo | null>(null);
-  const [seriesPage, setSeriesPage] = useState(1);
   // Ticked batches, kept across pages so a clean-up can span them.
   const [selected, setSelected] = useState<Map<string, BatchRow>>(new Map());
   const [deleting, setDeleting] = useState(false);
@@ -6554,26 +6552,6 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
       .catch(() => {});
     return () => { stale = true; };
   }, [listPage.page, reloadKey]);
-  // A series refreshes while open: its sender may add a run at any moment.
-  useEffect(() => {
-    if (!seriesKey) return;
-    let stale = false;
-    const load = () => fetch(`/api/admin/campaigns/series/${encodeURIComponent(seriesKey)}?page=${seriesPage}`)
-      .then(r => {
-        // Every run deleted: the series is gone, so is its view.
-        if (r.status === 404) { if (!stale) { setSeriesKey(null); setReloadKey(k => k + 1); } return null; }
-        return r.json();
-      })
-      .then(d => {
-        if (stale || !d?.series) return;
-        if (!d.runs?.length && seriesPage > 1) { setSeriesPage(Math.max(1, Math.ceil((d.total ?? 0) / (d.pageSize ?? 20)))); return; }
-        setSeriesData({ series: d.series, runs: d.runs ?? [], page: d.page ?? 1, pageSize: d.pageSize ?? 20, total: d.total ?? 0 });
-      }).catch(() => {});
-    load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, 15000);
-    return () => { stale = true; clearInterval(t); };
-  }, [seriesKey, seriesPage, reloadKey]);
-
   function toggleSelected(rows: BatchRow[], on: boolean) {
     setSelected(prev => {
       const next = new Map(prev);
@@ -6581,11 +6559,6 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
       return next;
     });
   }
-  function showView(series: string | null) {
-    setSelected(new Map()); setNotice(null);
-    setSeriesData(null); setSeriesPage(1); setSeriesKey(series);
-  }
-
   // Delete the ticked batches from History. Hidden, not erased (0114): the
   // messages were really sent, so their records stay and totals don't move.
   async function deleteSelected() {
@@ -6632,15 +6605,13 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
   function openDetail(id: string) {
     setDetailId(id); setStats(null);
   }
-  // A series row opens its list of runs; a run (or any other batch) opens its
-  // dashboard, and Back from there returns to the series.
+  // A series (fee reminders) opens ONE dashboard covering every send it made.
   function openRow(c: BatchRow) {
-    if (c.runs !== undefined && c.series) showView(c.series);
-    else openDetail(c.id);
+    openDetail(c.runs !== undefined && c.series ? `series:${c.series}` : c.id);
   }
 
-  // Shown above the table in the list and in a series: what the last delete
-  // did, and the delete bar while anything is ticked.
+  // Shown above the table: what the last delete did, and the delete bar while
+  // anything is ticked.
   const selection = (
     <>
       {notice && (
@@ -6716,7 +6687,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
             <div className="grid md:grid-cols-[1fr_200px] gap-5">
               <div className="bg-white rounded-card border border-line p-5 grid grid-cols-2 gap-x-6 gap-y-4">
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">Campaign name</p><p className="text-sm font-semibold text-brand-dark font-mono">{stats.info.templateName}</p></div>
-                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Sent on</p><p className="text-sm font-semibold text-brand-dark">{new Date(stats.info.sentOn).toLocaleString()}</p></div>
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">{stats.info.series ? "Last sent" : "Sent on"}</p><p className="text-sm font-semibold text-brand-dark">{new Date(stats.info.sentOn).toLocaleString()}</p></div>
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">CTA (URL)</p><p className="text-sm font-semibold text-brand-dark truncate">{stats.info.ctaUrl ?? "—"}</p></div>
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">Recipients</p><p className="text-sm font-semibold text-brand-dark">{stats.info.totalRecipients.toLocaleString()} · {stats.info.status}</p></div>
                 {!stats.info.clickTracking && <p className="col-span-2 text-[11px] text-slate-400">Click data appears for templates submitted with click tracking enabled.</p>}
@@ -6778,45 +6749,6 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
     );
   }
 
-  // ── Series view: one recurring sender, every run ──
-  if (seriesKey) {
-    const sr = seriesData?.series;
-    const live = sr?.attempted !== undefined;
-    const base = sr ? (live ? (sr.attempted ?? 0) : sr.totalRecipients) : 0;
-    const totals: { label: string; n: number }[] = sr ? [
-      { label: "Sends", n: sr.runs ?? 0 },
-      { label: "Messages sent", n: live ? (sr.accepted ?? 0) : sr.sentCount },
-      ...(live ? [{ label: "Delivered", n: sr.delivered ?? 0 }, { label: "Read", n: sr.read ?? 0 }] : []),
-      { label: "Failed", n: live ? (sr.failed ?? 0) : sr.failedCount },
-    ] : [];
-    return (
-      <div className="max-w-3xl space-y-4">
-        <div className="flex items-center gap-3">
-          <button onClick={() => showView(null)} className="p-2 rounded-lg hover:bg-slate-100"><ArrowLeft className="w-5 h-5 text-slate-500" /></button>
-          <div>
-            <h2 className="text-xl font-extrabold text-brand-dark">{sr?.name ?? "Series"}</h2>
-            <p className="text-sm text-slate-500">One entry for every send from this sender. New sends are added here as they go out.</p>
-          </div>
-        </div>
-        {!sr ? <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-slate-300" /></div> : (
-          <>
-            <div className="bg-white rounded-card border border-line px-2 py-3 flex flex-wrap">
-              {totals.map(t => (
-                <div key={t.label} className="px-4 py-1.5 text-center">
-                  <p className="text-sm font-extrabold text-brand-dark">{t.n.toLocaleString()}{t.label !== "Sends" && base > 0 ? <span className="font-normal text-slate-400 text-xs"> ({rate(t.n, base)}%)</span> : null}</p>
-                  <p className="text-[11px] font-semibold text-slate-400">{t.label}</p>
-                </div>
-              ))}
-            </div>
-            {selection}
-            <BatchTable rows={seriesData!.runs} onOpen={c => openDetail(c.id)} empty="No sends yet." {...selectProps}
-              footer={<HistoryPager info={seriesData!} onPage={setSeriesPage} />} />
-          </>
-        )}
-      </div>
-    );
-  }
-
   // ── List view ──
   return (
     <div className="max-w-3xl space-y-4">
@@ -6861,7 +6793,7 @@ function HistoryPager({ info, onPage }: { info: PageInfo; onPage: (page: number)
   );
 }
 
-// History's batch table: the list, and the runs inside a series. Rates are
+// History's batch table. Rates are
 // over ATTEMPTED (audience minus opt-out skips); delivered and read are
 // receipt-based, so they lag a fresh send by minutes.
 // With onSelect (admins), finished batches get a checkbox for deleting; a
@@ -6912,10 +6844,7 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer }: {
                 )}
                 <td className="px-4 py-3">
                   {isSeries ? (
-                    <p className="flex items-center gap-2 text-[13px] font-semibold text-brand-dark">
-                      {c.name}
-                      <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-bold text-brand-700">{c.runs} send{c.runs === 1 ? "" : "s"}</span>
-                    </p>
+                    <p className="text-[13px] font-semibold text-brand-dark">{c.name}</p>
                   ) : (
                     <p className="font-mono text-[13px] font-semibold text-brand-dark">{c.templateName}</p>
                   )}

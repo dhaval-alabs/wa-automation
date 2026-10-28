@@ -1,5 +1,7 @@
 import { randomBytes } from "crypto";
 import { db } from "./supabase";
+import { idChunks, pageAll } from "./pagedselect";
+import { campaignIdList, type CampaignIds } from "./store";
 
 // ── Click tracking (AiSensy-style) ───────────────────────────────────────────
 // Templates submitted with click tracking get their URL buttons rewritten to
@@ -160,19 +162,36 @@ export async function registerClick(code: string): Promise<string | null> {
 export interface CampaignDayPoint { date: string; sent: number; delivered: number; read: number; clicked: number }
 export interface CampaignClickStats { clicked: number; trackedRecipients: number; ctaUrl: string | null; perDayClicks: Record<string, number> }
 
-export async function campaignClickStats(campaignId: string): Promise<CampaignClickStats> {
+// Rows of a per-campaign log for one campaign or every run of a series, read
+// past PostgREST's 1,000-row ceiling.
+async function campaignRows(table: "wa_links" | "wa_send_log", select: string, campaignIds: CampaignIds): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  for (const part of idChunks(campaignIdList(campaignIds))) {
+    const rows = await pageAll(() => {
+      const q = db().from(table).select(select);
+      return (part.length === 1 ? q.eq("campaign_id", part[0]) : q.in("campaign_id", part)).order("id");
+    }, { label: `${table}_for_campaigns` });
+    // A select list built at runtime types its rows as an error; they are rows.
+    out.push(...(rows as unknown as Record<string, unknown>[]));
+  }
+  return out;
+}
+
+export async function campaignClickStats(campaignIds: CampaignIds): Promise<CampaignClickStats> {
   const empty: CampaignClickStats = { clicked: 0, trackedRecipients: 0, ctaUrl: null, perDayClicks: {} };
   try {
-    const { data } = await db().from("wa_links")
-      .select("phone, target_url, first_clicked_at").eq("campaign_id", campaignId).limit(20000);
-    if (!data?.length) return empty;
+    const data = await campaignRows("wa_links", "campaign_id, phone, target_url, first_clicked_at", campaignIds);
+    if (!data.length) return empty;
+    // Per person per campaign, as the funnel counts: in a series, a student
+    // who clicked two reminders clicked twice.
     const clickedPhones = new Set<string>();
     const allPhones = new Set<string>();
     const perDay: Record<string, number> = {};
     for (const r of data) {
-      allPhones.add(r.phone as string);
+      const who = `${r.campaign_id as string}|${r.phone as string}`;
+      allPhones.add(who);
       if (r.first_clicked_at) {
-        clickedPhones.add(r.phone as string);
+        clickedPhones.add(who);
         const day = (r.first_clicked_at as string).slice(0, 10);
         perDay[day] = (perDay[day] ?? 0) + 1;
       }
@@ -183,11 +202,12 @@ export async function campaignClickStats(campaignId: string): Promise<CampaignCl
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
-// Recipients who sent an inbound message after the campaign went out.
-export async function campaignRepliedCount(campaignId: string, sentAt: string | null): Promise<number> {
+// Recipients who sent an inbound message after the campaign went out. For a
+// series, `sentAt` is its first run, and each person counts once.
+export async function campaignRepliedCount(campaignIds: CampaignIds, sentAt: string | null): Promise<number> {
   try {
-    const { data: logs } = await db().from("wa_send_log").select("phone").eq("campaign_id", campaignId).limit(20000);
-    if (!logs?.length) return 0;
+    const logs = await campaignRows("wa_send_log", "phone", campaignIds);
+    if (!logs.length) return 0;
     const recipients = new Set(logs.map(r => last10(r.phone as string)));
     const since = sentAt ?? "1970-01-01";
     const { data: convs } = await db().from("wa_conversations")
@@ -203,7 +223,7 @@ export async function campaignRepliedCount(campaignId: string, sentAt: string | 
 }
 
 // Per-day delivery series from the send log (sent/delivered/read by date).
-export async function campaignPerDay(campaignId: string, perDayClicks: Record<string, number>): Promise<CampaignDayPoint[]> {
+export async function campaignPerDay(campaignIds: CampaignIds, perDayClicks: Record<string, number>): Promise<CampaignDayPoint[]> {
   const days: Record<string, CampaignDayPoint> = {};
   const touch = (ts: string | null, key: "sent" | "delivered" | "read") => {
     if (!ts) return;
@@ -212,9 +232,7 @@ export async function campaignPerDay(campaignId: string, perDayClicks: Record<st
     days[date][key]++;
   };
   try {
-    const { data } = await db().from("wa_send_log")
-      .select("sent_at, delivered_at, read_at").eq("campaign_id", campaignId).limit(20000);
-    for (const r of data ?? []) {
+    for (const r of await campaignRows("wa_send_log", "sent_at, delivered_at, read_at", campaignIds)) {
       touch(r.sent_at as string | null, "sent");
       touch(r.delivered_at as string | null, "delivered");
       touch(r.read_at as string | null, "read");

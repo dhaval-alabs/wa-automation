@@ -51,3 +51,13 @@ export async function pageAll<T>(
   console.warn(JSON.stringify({ tag: "paged_select_capped", cap, label: opts.label ?? "unknown" }));
   return out;
 }
+
+/**
+ * An .in() filter's ids travel in the URL, so a long list — every run of a
+ * series, which grows with each send — is asked for a chunk at a time.
+ */
+export function idChunks(ids: string[], size = 100): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
+  return out;
+}

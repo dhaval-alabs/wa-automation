@@ -4,7 +4,8 @@
 // every time students are added or changed — used to put a new row in History
 // for each, burying everything else under it. Such broadcasts carry a `series`
 // key; History folds every run of a series into one row whose numbers are the
-// sum of its runs, and opening it lists the runs.
+// sum of its runs, and opening it shows ONE dashboard over all of them
+// (campaigns/series:<key>/funnel). The runs themselves are never listed.
 //
 // Each run stays its own campaign on purpose. The send queue holds a phone at
 // most once per campaign (unique (campaign_id, phone), plus phonesAlreadySent
@@ -101,7 +102,7 @@ export function summariseSeries(runs: HistoryRow[]): SeriesRow[] {
  */
 export const UNDELETABLE_STATUSES: readonly string[] = ["scheduled", "sending"];
 
-/** Rows per page of History (and of a series' runs). */
+/** Rows per page of History. */
 export const HISTORY_PAGE_SIZE = 20;
 
 export type HistorySlot<P, S> = { plain: P } | { series: S };
