@@ -32,9 +32,13 @@ const { default: SetupLayout } = await import("../../app/admin/setup/layout");
 beforeEach(() => { h.owner = false; h.lsqCalls = 0; });
 
 describe("a business admin", () => {
-  it("still gets the Home tab's counts", async () => {
+  it("still gets everything the Home tab reads: the counts and the router", async () => {
+    // Leaving `router` out crashed /admin for every non-owner on 28 Oct.
     const body = await (await status.GET()).json();
-    expect(body).toEqual({ counts: { contacts: 12, kbDocuments: 1, conversations: 2, needsAttention: 1 } });
+    expect(body).toEqual({
+      counts: { contacts: 12, kbDocuments: 1, conversations: 2, needsAttention: 1 },
+      router: { enabled: true, faqEntries: 3 },
+    });
   });
 
   it("never gets the platform checklist, its env-variable names, or its CRM probe", async () => {

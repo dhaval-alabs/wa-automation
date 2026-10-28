@@ -31,7 +31,11 @@ export const GET = scoped(async () => {
     conversations: convs.length,
     needsAttention: convs.filter(c => c.status === "escalated").length,
   };
-  if (!owner || !lsq) return NextResponse.json({ counts });
+  // The Home tab reads `router` as well as `counts`, for everyone. Leaving it
+  // out of this answer took the whole portal down for every non-owner (28 Oct):
+  // what Home reads is part of this response's contract, owner or not.
+  const router = { enabled: routerEnabled(), faqEntries: faqCount() };
+  if (!owner || !lsq) return NextResponse.json({ counts, router });
 
   const readyDocs = kbDocs.filter(d => d.status === "ready");
   const steps = {
@@ -77,7 +81,7 @@ export const GET = scoped(async () => {
     completed: required.filter(s => s.ok).length,
     totalRequired: required.length,
     live: required.every(s => s.ok),
-    router: { enabled: routerEnabled(), faqEntries: faqCount() },
+    router,
     counts,
   });
 });
