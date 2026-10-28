@@ -1,0 +1,139 @@
+// Broadcasts that belong together, shown in History as ONE entry.
+//
+// A sender that fires many small broadcasts — the fee-reminder sheet sends one
+// every time students are added or changed — used to put a new row in History
+// for each, burying everything else under it. Such broadcasts carry a `series`
+// key; History folds every run of a series into one row whose numbers are the
+// sum of its runs, and opening it lists the runs.
+//
+// Each run stays its own campaign on purpose. The send queue holds a phone at
+// most once per campaign (unique (campaign_id, phone), plus phonesAlreadySent
+// before every chunk) — the guard against the August duplicate sends. Folding
+// runs into one campaign would make a student's second reminder (new amount,
+// new due date) a "duplicate" and silently drop it.
+
+import type { BatchDeliveryStats, Campaign } from "./store";
+
+export const SERIES_KEY = /^[a-z0-9][a-z0-9-]{0,59}$/;
+
+export function isSeriesKey(v: unknown): v is string {
+  return typeof v === "string" && SERIES_KEY.test(v);
+}
+
+/** What History shows for one campaign (stored counts, plus live receipts when the view exists). */
+export interface HistoryRow {
+  id: string;
+  name: string | null;
+  templateName: string;
+  status: string;
+  totalRecipients: number;
+  sentCount: number;
+  failedCount: number;
+  createdAt: string;
+  series?: string | null;
+  attempted?: number; accepted?: number; delivered?: number; read?: number; failed?: number; skipped?: number;
+}
+
+/** A campaign as History shows it: stored counts, plus live receipts when the view exists. */
+export function historyRow(c: Campaign, s: BatchDeliveryStats | undefined): HistoryRow {
+  const row: HistoryRow = {
+    id: c.id, name: c.name, templateName: c.templateName, status: c.status,
+    totalRecipients: c.totalRecipients, sentCount: c.sentCount, failedCount: c.failedCount,
+    createdAt: c.createdAt, series: c.series,
+  };
+  return s
+    ? { ...row, attempted: s.attempted, accepted: s.accepted, delivered: s.delivered, read: s.read, failed: s.failed, skipped: s.skipped }
+    : row;
+}
+
+export interface SeriesRow extends HistoryRow {
+  series: string;
+  runs: number;
+}
+
+/** "Fee reminders · 28 Oct 2026, 10:20 AM" → "Fee reminders": a run's name without its timestamp. */
+export function seriesDisplayName(runName: string | null, key: string): string {
+  const base = (runName ?? "").split(" · ")[0].trim();
+  return base || key.replace(/-/g, " ").replace(/^./, c => c.toUpperCase());
+}
+
+const LIVE = ["attempted", "accepted", "delivered", "read", "failed", "skipped"] as const;
+
+/**
+ * One row per series: counts summed over every run, dated by the latest run.
+ * Live delivery numbers are summed only when every run has them, so a partial
+ * sum is never passed off as the whole.
+ */
+export function summariseSeries(runs: HistoryRow[]): SeriesRow[] {
+  const groups = new Map<string, HistoryRow[]>();
+  for (const r of runs) {
+    if (!r.series) continue;
+    groups.set(r.series, [...(groups.get(r.series) ?? []), r]);
+  }
+  const out: SeriesRow[] = [];
+  for (const [key, group] of groups) {
+    const sorted = [...group].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const latest = sorted[0];
+    const live = sorted.every(r => r.attempted !== undefined);
+    const sum = (k: keyof HistoryRow) => sorted.reduce((n, r) => n + (Number(r[k]) || 0), 0);
+    out.push({
+      id: `series:${key}`,
+      series: key,
+      name: seriesDisplayName(latest.name, key),
+      templateName: latest.templateName,
+      // Still going out if any run is; otherwise however the latest run ended.
+      status: sorted.some(r => r.status === "sending") ? "sending" : latest.status,
+      totalRecipients: sum("totalRecipients"),
+      sentCount: sum("sentCount"),
+      failedCount: sum("failedCount"),
+      createdAt: latest.createdAt,
+      runs: sorted.length,
+      ...(live ? Object.fromEntries(LIVE.map(k => [k, sum(k)])) : {}),
+    });
+  }
+  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/**
+ * A campaign with recipients still in the queue can't be deleted from History:
+ * hiding it would hide a send that is going out. Shared by the delete and the
+ * screen, which offers no checkbox for one.
+ */
+export const UNDELETABLE_STATUSES: readonly string[] = ["scheduled", "sending"];
+
+/** Rows per page of History (and of a series' runs). */
+export const HISTORY_PAGE_SIZE = 20;
+
+export type HistorySlot<P, S> = { plain: P } | { series: S };
+
+/**
+ * One page of History, with series rows placed among ordinary broadcasts by date.
+ *
+ * Ordinary broadcasts are paged in the database; series rows are few and are
+ * summarised in full. Each series knows `plainNewer`, how many ordinary
+ * broadcasts are newer than its latest run, which fixes its place: series j
+ * (newest first) sits at j + plainNewer, and ordinary broadcast i sits at
+ * i + (series that are newer than it). So the page needs ordinary broadcasts
+ * from index max(0, offset - series.length) only, never the whole history.
+ *
+ * `plain` are the ordinary broadcasts from index `plainStart` on, newest first.
+ */
+export function historyPage<P, S>(
+  plain: P[], plainStart: number,
+  series: { item: S; plainNewer: number }[],
+  offset: number, limit: number,
+): HistorySlot<P, S>[] {
+  const placed: { at: number; slot: HistorySlot<P, S> }[] = [];
+  series.forEach((s, j) => placed.push({ at: j + s.plainNewer, slot: { series: s.item } }));
+  plain.forEach((p, k) => {
+    const i = plainStart + k;
+    placed.push({ at: i + series.filter(s => s.plainNewer <= i).length, slot: { plain: p } });
+  });
+  return placed.filter(p => p.at >= offset && p.at < offset + limit).sort((a, b) => a.at - b.at).map(p => p.slot);
+}
+
+/** The page asked for in `?page=`, as a whole number from 1. */
+export function pageParam(raw: string | null): number {
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+}

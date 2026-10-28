@@ -1,28 +1,74 @@
 import { NextResponse } from "next/server";
-import { listCampaigns, batchDeliveryStats } from "@/lib/store";
+import { listCampaignPage, countCampaignsNewerThan, listSeriesRuns, batchDeliveryStats, deleteCampaigns } from "@/lib/store";
+import { historyRow, summariseSeries, historyPage, pageParam, HISTORY_PAGE_SIZE } from "@/lib/series";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
-// GET — every batch plus its live delivery rollup, so the batch view can show
-// delivery/read/failure RATES without opening each campaign. Stats come from one
-// aggregate query (view 0069); pre-migration they're absent and the UI falls
-// back to the campaign row's own stored counts.
-export const GET = scoped(async () => {
+// GET ?page=N — one page of batches plus their live delivery rollup, so the
+// batch view can show delivery/read/failure RATES without opening each
+// campaign. Stats come from one aggregate query (view 0069); pre-migration
+// they're absent and the UI falls back to the campaign row's own stored counts.
+//
+// Runs of a series (e.g. the fee-reminder sheet) come back as ONE row each,
+// summed across runs (src/lib/series.ts), placed among the batches by the date
+// of their latest run.
+export const GET = scoped(async (req: Request) => {
   try {
-    const campaigns = await listCampaigns();
-    const stats = await batchDeliveryStats(campaigns.map(c => c.id));
+    const page = pageParam(new URL(req.url).searchParams.get("page"));
+    const offset = (page - 1) * HISTORY_PAGE_SIZE;
+
+    const runs = await listSeriesRuns();
+    const series = summariseSeries(runs.map(c => historyRow(c, undefined)));
+    const plainNewer = await Promise.all(series.map(s => countCampaignsNewerThan(s.createdAt)));
+    const plainStart = Math.max(0, offset - series.length);
+    const { rows: plain, total } = await listCampaignPage(plainStart, offset + HISTORY_PAGE_SIZE - plainStart);
+    const slots = historyPage(plain, plainStart, series.map((s, j) => ({ item: s, plainNewer: plainNewer[j] })), offset, HISTORY_PAGE_SIZE);
+
+    // Live numbers only for what is on this page — for a series, all its runs.
+    const shownSeries = new Set(slots.flatMap(s => ("series" in s ? [s.series.series] : [])));
+    const shownRuns = runs.filter(r => r.series && shownSeries.has(r.series));
+    const stats = await batchDeliveryStats([...slots.flatMap(s => ("plain" in s ? [s.plain.id] : [])), ...shownRuns.map(r => r.id)]);
+    const rows = slots.map(s => ("plain" in s
+      ? historyRow(s.plain, stats.get(s.plain.id))
+      : summariseSeries(shownRuns.filter(r => r.series === s.series.series).map(r => historyRow(r, stats.get(r.id))))[0]));
+
     return NextResponse.json({
-      campaigns: campaigns.map(c => {
-        const s = stats.get(c.id);
-        return s
-          ? { ...c, attempted: s.attempted, accepted: s.accepted, delivered: s.delivered, read: s.read, failed: s.failed, skipped: s.skipped }
-          : c;
-      }),
+      campaigns: rows,
+      page,
+      pageSize: HISTORY_PAGE_SIZE,
+      total: total + series.length,
       // Tells the UI whether rates are trustworthy or it's showing stored counts.
       hasDeliveryStats: stats.size > 0,
     });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
+  }
+});
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_DELETE = 100;
+
+// DELETE { ids } — remove batches from History (admins only). Hidden, not
+// erased: the send log and links stay, so delivery totals and contact
+// timelines are unchanged (0114). A batch still scheduled or sending is
+// refused, and says why.
+export const DELETE = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can delete campaigns." }, { status: 403 });
+  let ids: unknown;
+  try { ids = ((await req.json()) as { ids?: unknown }).ids; } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_DELETE || !ids.every(id => typeof id === "string" && UUID.test(id))) {
+    return NextResponse.json({ error: `ids must be 1–${MAX_DELETE} campaign ids.` }, { status: 400 });
+  }
+  try {
+    const result = await deleteCampaigns([...new Set(ids as string[])]);
+    if (result.deleted.length) {
+      logActivity(await currentUser(), "campaigns.delete", `${result.deleted.length} from History: ${result.deleted.map(d => d.label).join(", ")}`);
+    }
+    return NextResponse.json(result);
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
 });

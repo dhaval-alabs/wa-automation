@@ -38,6 +38,7 @@ vi.mock("../supabase", () => ({
       const b: Record<string, unknown> = {
         select: (_cols?: string, opts?: { head?: boolean }) => { head = !!opts?.head; return b; },
         eq: () => b,
+        is: () => b,
         gte: (k: string, v: string) => {
           if (name === "wa_send_log") h.gtes.push(`${k}>=${v}`);
           filters.push(r => String(r[k]) >= v);

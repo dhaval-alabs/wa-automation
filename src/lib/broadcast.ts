@@ -3,6 +3,7 @@ import { checkTemplateSendable } from "./whatsapp";
 import { credsFor, explicitDefaultChannel } from "./channels";
 import { errorMessage } from "./errors";
 import { startSend } from "./campaign";
+import { isSeriesKey } from "./series";
 
 export type BroadcastMode = "campaign" | "audience" | "recipients";
 
@@ -20,6 +21,8 @@ export interface BroadcastInput {
   scheduledFor?: string | null;
   channelId?: string | null;     // which WhatsApp number to send from
   replyFlowId?: string | null;   // flow to start when a recipient replies
+  /** Groups repeated broadcasts from one sender into a single History entry, e.g. "fee-reminders". */
+  series?: string | null;
 }
 
 export interface BroadcastResult {
@@ -66,6 +69,8 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
   }
 
   assert(input.templateName?.trim(), "templateName is required.");
+  assert(input.series == null || isSeriesKey(input.series), "series must be lowercase letters, digits and dashes, at most 60 characters (e.g. \"fee-reminders\").");
+  const series = input.series ?? null;
   const languageCode = input.languageCode?.trim() || "en_US";
   const variables = Array.isArray(input.variables) ? input.variables : [];
 
@@ -123,7 +128,7 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
       name: input.name, templateName: input.templateName!.trim(), languageCode, variables,
       headerImageUrl: input.headerImageUrl ?? null, audience, status: "scheduled",
       totalRecipients: recipients.length, scheduledFor: when.toISOString(),
-      channelId: input.channelId ?? null, replyFlowId: input.replyFlowId ?? null,
+      channelId: input.channelId ?? null, replyFlowId: input.replyFlowId ?? null, series,
     });
     return { success: true, campaignId: campaign.id, status: "scheduled", totalRecipients: recipients.length, message: `Scheduled ${recipients.length} for ${when.toISOString()}.` };
   }
@@ -131,7 +136,7 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
   const campaign = await createCampaign({
     name: input.name, templateName: input.templateName!.trim(), languageCode, variables,
     headerImageUrl: input.headerImageUrl ?? null, audience, status: "sending", totalRecipients: recipients.length,
-    channelId: input.channelId ?? null, replyFlowId: input.replyFlowId ?? null,
+    channelId: input.channelId ?? null, replyFlowId: input.replyFlowId ?? null, series,
   });
   const r = await startSend(campaign, recipients);
   // A broadcast that reached NOBODY is not a success, whatever the HTTP status.

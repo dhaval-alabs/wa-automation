@@ -156,11 +156,13 @@ function run_() {
     return;   // nothing stamped as sent: the next run retries
   }
 
-  // 2) One broadcast, each student's own values.
+  // 2) One broadcast, each student's own values. Every run shares the series
+  //    "fee-reminders", so History shows them as one entry, not one per run.
   var stamp = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'dd MMM yyyy, h:mm a');
   var body = {
     mode: 'recipients',
     name: 'Fee reminders · ' + stamp,
+    series: 'fee-reminders',
     templateName: template,
     languageCode: language,
     recipients: due.map(function (s) { return { phone: s.phone, name: s.name, variables: s.variables }; }),

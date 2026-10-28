@@ -1,5 +1,6 @@
 import { db, serviceDb } from "./supabase";
 import { pageAll } from "./pagedselect";
+import { UNDELETABLE_STATUSES } from "./series";
 import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
 import { pgILikeContains } from "./pgfilter";
@@ -45,6 +46,7 @@ export interface Campaign {
   sentAt: string | null;
   channelId: string | null;     // which WhatsApp number this campaign sends from
   replyFlowId: string | null;   // flow to start when a recipient replies ("bot on broadcast")
+  series: string | null;        // runs of one recurring sender, one History entry (0113)
 }
 
 const digits = (p: string) => (p || "").replace(/\D/g, "");
@@ -74,6 +76,7 @@ function mapCampaign(r: Record<string, unknown>): Campaign {
     sentAt: (r.sent_at as string | null) ?? null,
     channelId: (r.channel_id as string | null) ?? null,
     replyFlowId: (r.reply_flow_id as string | null) ?? null,
+    series: (r.series as string | null) ?? null,
   };
 }
 
@@ -489,6 +492,20 @@ export async function isOptedOut(phone: string): Promise<boolean> {
 
 // ── Campaigns ─────────────────────────────────────────────────────────────────
 export async function createCampaign(p: Partial<Campaign> & { templateName: string }): Promise<Campaign> {
+  try {
+    return await insertCampaign(p);
+  } catch (err) {
+    // Before migration 0113 there is no series column. The send matters more
+    // than the grouping: create the campaign without it, and say so.
+    if (p.series && /series/.test(String((err as { message?: string })?.message ?? err))) {
+      console.warn(JSON.stringify({ tag: "campaign_series_unavailable", series: p.series, hint: "apply 0113_campaign_series.sql" }));
+      return insertCampaign({ ...p, series: null });
+    }
+    throw err;
+  }
+}
+
+async function insertCampaign(p: Partial<Campaign> & { templateName: string }): Promise<Campaign> {
   const { data, error } = await db().from("wa_campaigns").insert({
     name: p.name ?? null,
     template_name: p.templateName,
@@ -506,6 +523,7 @@ export async function createCampaign(p: Partial<Campaign> & { templateName: stri
     delay_unit: p.delayUnit ?? "minutes",
     ...(p.channelId ? { channel_id: p.channelId } : {}),
     ...(p.replyFlowId ? { reply_flow_id: p.replyFlowId } : {}),
+    ...(p.series ? { series: p.series } : {}),
   }).select().single();
   if (error) throw error;
   return mapCampaign(data as Record<string, unknown>);
@@ -516,10 +534,124 @@ export async function getCampaign(id: string): Promise<Campaign | null> {
   return data ? mapCampaign(data as Record<string, unknown>) : null;
 }
 
-export async function listCampaigns(): Promise<Campaign[]> {
-  const { data, error } = await db().from("wa_campaigns").select("*").eq("auto_send_enabled", false).order("created_at", { ascending: false }).limit(50);
+// ── History ──────────────────────────────────────────────────────────────────
+//
+// History lists ordinary broadcasts. It leaves out runs of a series (folded
+// into one row each by listSeriesRuns + summariseSeries) and deleted campaigns.
+// Both columns arrive by migration — series in 0113, deleted_at in 0114 — and a
+// filter on a column that does not exist is an error that would empty the
+// screen. So ask which exist and filter only on those. A column once seen is
+// remembered; a missing one is asked about again, so applying the migration
+// takes effect without a redeploy.
+const seenCampaignColumns = new Set<string>();
+async function hasCampaignColumn(col: "series" | "deleted_at"): Promise<boolean> {
+  if (seenCampaignColumns.has(col)) return true;
+  const { error } = await db().from("wa_campaigns").select(col).limit(0);
+  if (!error) seenCampaignColumns.add(col);
+  return !error;
+}
+
+type HistoryColumns = { series: boolean; deletedAt: boolean };
+async function historyColumns(): Promise<HistoryColumns> {
+  const [series, deletedAt] = await Promise.all([hasCampaignColumn("series"), hasCampaignColumn("deleted_at")]);
+  return { series, deletedAt };
+}
+
+function ordinaryCampaigns(cols: HistoryColumns, select: string, opts?: { count: "exact"; head?: boolean }) {
+  let q = db().from("wa_campaigns").select(select, opts).eq("auto_send_enabled", false);
+  if (cols.series) q = q.is("series", null);
+  if (cols.deletedAt) q = q.is("deleted_at", null);
+  return q;
+}
+
+/** One page of History's ordinary broadcasts, newest first, and how many there are in all. */
+export async function listCampaignPage(offset: number, limit: number): Promise<{ rows: Campaign[]; total: number }> {
+  const cols = await historyColumns();
+  const { data, error, count } = await ordinaryCampaigns(cols, "*", { count: "exact" })
+    .order("created_at", { ascending: false }).order("id").range(offset, offset + limit - 1);
+  if (!error) return { rows: ((data ?? []) as unknown as Record<string, unknown>[]).map(mapCampaign), total: count ?? 0 };
+  // PostgREST refuses a range that starts past the last row (PGRST103) rather
+  // than returning nothing: a page beyond the end, e.g. after deleting the last
+  // campaigns on it.
+  if ((error as { code?: string }).code !== "PGRST103") throw error;
+  const head = await ordinaryCampaigns(cols, "id", { count: "exact", head: true });
+  if (head.error) throw head.error;
+  return { rows: [], total: head.count ?? 0 };
+}
+
+/** How many ordinary broadcasts are newer than `iso`: where a series row sits among them. */
+export async function countCampaignsNewerThan(iso: string): Promise<number> {
+  const { count, error } = await ordinaryCampaigns(await historyColumns(), "id", { count: "exact", head: true }).gt("created_at", iso);
   if (error) throw error;
-  return (data ?? []).map(r => mapCampaign(r as Record<string, unknown>));
+  return count ?? 0;
+}
+
+/** Every run of every series (or of one), newest first. Empty before 0113. */
+export async function listSeriesRuns(series?: string): Promise<Campaign[]> {
+  const cols = await historyColumns();
+  if (!cols.series) return [];
+  try {
+    const rows = await pageAll<Record<string, unknown>>(() => {
+      let q = db().from("wa_campaigns").select("*").eq("auto_send_enabled", false);
+      q = series ? q.eq("series", series) : q.not("series", "is", null);
+      if (cols.deletedAt) q = q.is("deleted_at", null);
+      return q.order("created_at", { ascending: false }).order("id");
+    }, { label: "series_runs" });
+    return rows.map(mapCampaign);
+  } catch {
+    return [];
+  }
+}
+
+export interface DeleteCampaignsResult {
+  deleted: { id: string; label: string }[];
+  refused: { id: string; reason: string }[];
+}
+
+/**
+ * Delete campaigns from History. A soft delete (0114): the row stays, hidden,
+ * because its send log and links are the record of what was sent.
+ *
+ * Only a finished broadcast can go. One still scheduled or sending has
+ * recipients waiting in the queue, and an automation is not a History row at
+ * all. The status test is repeated inside the UPDATE, so a scheduled send the
+ * cron picks up between the read and the write is not hidden mid-send.
+ */
+export async function deleteCampaigns(ids: string[]): Promise<DeleteCampaignsResult> {
+  if (!(await hasCampaignColumn("deleted_at"))) {
+    throw new Error("Deleting campaigns needs migration 0114_campaign_soft_delete.sql — apply it in Supabase, then try again.");
+  }
+  const { data, error } = await db().from("wa_campaigns")
+    .select("id, name, template_name, status, auto_send_enabled, deleted_at").in("id", ids);
+  if (error) throw error;
+  const found = new Map(((data ?? []) as Record<string, unknown>[]).map(r => [r.id as string, r]));
+  const refused: DeleteCampaignsResult["refused"] = [];
+  const allowed: string[] = [];
+  for (const id of ids) {
+    const r = found.get(id);
+    if (!r) refused.push({ id, reason: "not found" });
+    else if (r.auto_send_enabled) refused.push({ id, reason: "an automation, not a broadcast" });
+    else if (UNDELETABLE_STATUSES.includes(r.status as string)) refused.push({ id, reason: `still ${r.status} — wait until it finishes` });
+    else allowed.push(id);
+  }
+  const deleted: DeleteCampaignsResult["deleted"] = [];
+  if (allowed.length) {
+    const { data: hidden, error: upErr } = await db().from("wa_campaigns")
+      .update({ deleted_at: new Date().toISOString() })
+      .in("id", allowed).is("deleted_at", null).eq("auto_send_enabled", false)
+      .not("status", "in", `(${UNDELETABLE_STATUSES.join(",")})`)
+      .select("id");
+    if (upErr) throw upErr;
+    const changed = new Set(((hidden ?? []) as { id: string }[]).map(r => r.id));
+    for (const id of allowed) {
+      const r = found.get(id)!;
+      const label = `${(r.name as string | null) || (r.template_name as string)}`;
+      // Already deleted counts as deleted: pressing it twice is not an error.
+      if (changed.has(id) || r.deleted_at) deleted.push({ id, label });
+      else refused.push({ id, reason: "started sending — wait until it finishes" });
+    }
+  }
+  return { deleted, refused };
 }
 
 export async function updateCampaign(id: string, p: Partial<{ status: CampaignStatus; sentCount: number; failedCount: number; errorSummary: string | null; sentAt: string | null; totalRecipients: number; scheduledFor: string | null }>): Promise<void> {
@@ -1784,6 +1916,15 @@ async function countWhere(table: string, filters: Record<string, unknown> = {}):
   return count ?? 0;
 }
 
+// Broadcasts the dashboard counts: deleted ones (0114) are gone from History, so
+// they leave this number too. Every series run counts — each was a real send.
+async function countLiveBroadcasts(): Promise<number> {
+  let q = db().from("wa_campaigns").select("*", { count: "exact", head: true }).eq("auto_send_enabled", false);
+  if (await hasCampaignColumn("deleted_at")) q = q.is("deleted_at", null);
+  const { count } = await q;
+  return count ?? 0;
+}
+
 export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<Analytics> {
   const now = new Date();
   // null for "all time" — every gte() below becomes unbounded rather than being
@@ -1795,7 +1936,7 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
   const [active, optedOut, campaignsTotal, automations, convTotal, convActive, convEscalated, convNeedsReply, kbTotal, kbReady] = await Promise.all([
     countWhere("contacts", { status: "active" }),
     countWhere("wa_optouts"),
-    countWhere("wa_campaigns", { auto_send_enabled: false }),
+    countLiveBroadcasts(),
     countWhere("wa_campaigns", { auto_send_enabled: true }),
     countWhere("wa_conversations"),
     countWhere("wa_conversations", { status: "active" }),
@@ -1888,9 +2029,11 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
     countSince("wa_conv_messages", { source: "bot" }),
     countSince("contacts"),
   ]);
-  const { data: campRows } = await db().from("wa_campaigns")
+  let recent = db().from("wa_campaigns")
     .select("name, template_name, sent_count, total_recipients, status")
-    .eq("auto_send_enabled", false).order("created_at", { ascending: false }).limit(5);
+    .eq("auto_send_enabled", false);
+  if (await hasCampaignColumn("deleted_at")) recent = recent.is("deleted_at", null);
+  const { data: campRows } = await recent.order("created_at", { ascending: false }).limit(5);
   const recentCampaigns = (campRows ?? []).map(c => ({
     name: (c.name as string) || (c.template_name as string) || "Campaign",
     sent: (c.sent_count as number) ?? 0, total: (c.total_recipients as number) ?? 0, status: c.status as string,
@@ -2091,11 +2234,17 @@ export interface BatchDeliveryStats {
 export async function batchDeliveryStats(campaignIds: string[]): Promise<Map<string, BatchDeliveryStats>> {
   const out = new Map<string, BatchDeliveryStats>();
   if (!campaignIds.length) return out;
-  const { data, error } = await db().from("wa_campaign_delivery_stats")
-    .select("campaign_id, attempted, accepted, delivered, read, failed, skipped")
-    .in("campaign_id", campaignIds);
-  if (error) return out;   // view missing (0069 not applied) → caller falls back
-  for (const r of (data ?? []) as Record<string, unknown>[]) {
+  // Ids travel in the URL (.in), and a long-running series has hundreds of
+  // runs: ask in chunks so the request stays well under URL length limits.
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < campaignIds.length; i += 150) {
+    const { data, error } = await db().from("wa_campaign_delivery_stats")
+      .select("campaign_id, attempted, accepted, delivered, read, failed, skipped")
+      .in("campaign_id", campaignIds.slice(i, i + 150));
+    if (error) return out;   // view missing (0069 not applied) → caller falls back
+    rows.push(...((data ?? []) as Record<string, unknown>[]));
+  }
+  for (const r of rows) {
     out.set(r.campaign_id as string, {
       campaignId: r.campaign_id as string,
       attempted: Number(r.attempted ?? 0), accepted: Number(r.accepted ?? 0),

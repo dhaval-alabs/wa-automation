@@ -8,6 +8,7 @@ import { areaChoices } from "@/lib/kblibrary";
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
+import { UNDELETABLE_STATUSES } from "@/lib/series";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
 import { KNOWN_SCORES } from "@/lib/scoredrips";
 import { useTour } from "@/lib/tour/useTour";
@@ -286,7 +287,7 @@ export default function Admin() {
           {tab === "team" && <TeamProgressTab me={me} goTo={goTo} />}
           {tab === "contacts" && <ContactsTab goTo={goTo} />}
           {tab === "pipeline" && <PipelineTab goTo={goTo} />}
-          {tab === "campaigns" && <CampaignsTab goTo={goTo} />}
+          {tab === "campaigns" && <CampaignsTab goTo={goTo} isAdmin={isAdmin} />}
           {tab === "security" && <SecurityTab />}
           {tab === "optouts" && <OptoutsTab />}
           {tab === "settings" && <SettingsTab goTo={goTo} />}
@@ -6453,6 +6454,9 @@ type BatchRow = {
   id: string; templateName: string; status: string; totalRecipients: number;
   sentCount: number; failedCount: number; createdAt: string;
   attempted?: number; accepted?: number; delivered?: number; read?: number; failed?: number; skipped?: number;
+  // A series (e.g. the fee-reminder sheet) arrives as one row summed over its
+  // runs; `runs` is set only on that summary row (src/lib/series.ts).
+  name?: string | null; series?: string | null; runs?: number;
 };
 
 // Rate helper — always over what we actually ATTEMPTED, never over the audience
@@ -6521,18 +6525,98 @@ function PerDayChart({ days }: { days: DayPoint[] }) {
   );
 }
 
-function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
+function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: boolean }) {
+  const ask = useConfirm();
   const [campaigns, setCampaigns] = useState<BatchRow[]>([]);
+  const [listPage, setListPage] = useState<PageInfo>({ page: 1, pageSize: 20, total: 0 });
   const [hasDeliveryStats, setHasDeliveryStats] = useState(true);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [stats, setStats] = useState<CampaignStats | null>(null);
   const [retargeting, setRetargeting] = useState(false);
+  const [seriesKey, setSeriesKey] = useState<string | null>(null);
+  const [seriesData, setSeriesData] = useState<{ series: BatchRow; runs: BatchRow[] } & PageInfo | null>(null);
+  const [seriesPage, setSeriesPage] = useState(1);
+  // Ticked batches, kept across pages so a clean-up can span them.
+  const [selected, setSelected] = useState<Map<string, BatchRow>>(new Map());
+  const [deleting, setDeleting] = useState(false);
+  const [notice, setNotice] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
-    fetch("/api/admin/campaigns").then(r => r.json())
-      .then(d => { setCampaigns(d.campaigns ?? []); setHasDeliveryStats(d.hasDeliveryStats !== false); })
+    let stale = false;
+    fetch(`/api/admin/campaigns?page=${listPage.page}`).then(r => r.json())
+      .then(d => {
+        if (stale || !Array.isArray(d.campaigns)) return;
+        const info = { page: d.page ?? 1, pageSize: d.pageSize ?? 20, total: d.total ?? 0 };
+        // Deleting the last rows of the last page leaves it empty: step back.
+        if (!d.campaigns.length && info.page > 1 && info.total > 0) { setListPage({ ...info, page: Math.ceil(info.total / info.pageSize) }); return; }
+        setCampaigns(d.campaigns); setListPage(info); setHasDeliveryStats(d.hasDeliveryStats !== false);
+      })
       .catch(() => {});
-  }, []);
+    return () => { stale = true; };
+  }, [listPage.page, reloadKey]);
+  // A series refreshes while open: its sender may add a run at any moment.
+  useEffect(() => {
+    if (!seriesKey) return;
+    let stale = false;
+    const load = () => fetch(`/api/admin/campaigns/series/${encodeURIComponent(seriesKey)}?page=${seriesPage}`)
+      .then(r => {
+        // Every run deleted: the series is gone, so is its view.
+        if (r.status === 404) { if (!stale) { setSeriesKey(null); setReloadKey(k => k + 1); } return null; }
+        return r.json();
+      })
+      .then(d => {
+        if (stale || !d?.series) return;
+        if (!d.runs?.length && seriesPage > 1) { setSeriesPage(Math.max(1, Math.ceil((d.total ?? 0) / (d.pageSize ?? 20)))); return; }
+        setSeriesData({ series: d.series, runs: d.runs ?? [], page: d.page ?? 1, pageSize: d.pageSize ?? 20, total: d.total ?? 0 });
+      }).catch(() => {});
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 15000);
+    return () => { stale = true; clearInterval(t); };
+  }, [seriesKey, seriesPage, reloadKey]);
 
+  function toggleSelected(rows: BatchRow[], on: boolean) {
+    setSelected(prev => {
+      const next = new Map(prev);
+      for (const r of rows) { if (on) next.set(r.id, r); else next.delete(r.id); }
+      return next;
+    });
+  }
+  function showView(series: string | null) {
+    setSelected(new Map()); setNotice(null);
+    setSeriesData(null); setSeriesPage(1); setSeriesKey(series);
+  }
+
+  // Delete the ticked batches from History. Hidden, not erased (0114): the
+  // messages were really sent, so their records stay and totals don't move.
+  async function deleteSelected() {
+    const rows = [...selected.values()];
+    if (!rows.length) return;
+    const shown = rows.slice(0, 6);
+    const ok = await ask({
+      title: rows.length === 1 ? "Delete this campaign from History?" : `Delete ${rows.length} campaigns from History?`,
+      message: "They disappear from History and the dashboard. Every message record and delivery receipt is kept, so totals and each contact's timeline stay the same.",
+      facts: [
+        ...shown.map(c => ({ label: new Date(c.createdAt).toLocaleDateString(), value: `${c.name || c.templateName} · ${c.totalRecipients.toLocaleString()} recipient${c.totalRecipients === 1 ? "" : "s"}` })),
+        ...(rows.length > shown.length ? [{ label: "And", value: `${rows.length - shown.length} more` }] : []),
+      ],
+      tone: "danger",
+      confirmLabel: rows.length === 1 ? "Delete campaign" : `Delete ${rows.length} campaigns`,
+      ...(rows.length >= 5 ? { typeToConfirm: "DELETE" } : {}),
+    });
+    if (!ok) return;
+    setDeleting(true); setNotice(null);
+    try {
+      const r = await postJson<{ deleted: { id: string }[]; refused: { id: string; reason: string }[] }>("/api/admin/campaigns", { ids: rows.map(c => c.id) }, { method: "DELETE" });
+      const kept = r.refused.map(x => `${selected.get(x.id)?.templateName ?? "a campaign"} (${x.reason})`);
+      setNotice(kept.length
+        ? { tone: "warn", text: `Deleted ${r.deleted.length}. Not deleted: ${kept.join("; ")}.` }
+        : { tone: "ok", text: `Deleted ${r.deleted.length} campaign${r.deleted.length === 1 ? "" : "s"} from History.` });
+      setSelected(new Map(r.refused.flatMap(x => (selected.has(x.id) ? [[x.id, selected.get(x.id)!] as const] : []))));
+      setReloadKey(k => k + 1);
+    } catch (e) {
+      setNotice({ tone: "warn", text: apiErrorText(e) });
+    } finally { setDeleting(false); }
+  }
   const loadStats = useCallback((id: string) => {
     fetch(`/api/admin/campaigns/${id}/funnel`).then(r => r.json()).then(d => { if (d.funnel) setStats(d as CampaignStats); }).catch(() => {});
   }, []);
@@ -6548,6 +6632,34 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
   function openDetail(id: string) {
     setDetailId(id); setStats(null);
   }
+  // A series row opens its list of runs; a run (or any other batch) opens its
+  // dashboard, and Back from there returns to the series.
+  function openRow(c: BatchRow) {
+    if (c.runs !== undefined && c.series) showView(c.series);
+    else openDetail(c.id);
+  }
+
+  // Shown above the table in the list and in a series: what the last delete
+  // did, and the delete bar while anything is ticked.
+  const selection = (
+    <>
+      {notice && (
+        <p className={`text-xs font-semibold rounded-control px-3 py-2 border ${notice.tone === "ok" ? "text-brand-700 bg-brand-50 border-brand-200" : "text-amber-700 bg-amber-50 border-amber-200"}`}>{notice.text}</p>
+      )}
+      {isAdmin && selected.size > 0 && (
+        <div className="flex items-center justify-between gap-3 bg-white rounded-card border border-line px-4 py-2.5">
+          <span className="text-xs font-semibold text-slate-600">{selected.size} selected</span>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setSelected(new Map())} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:bg-slate-100">Clear</button>
+            <button onClick={deleteSelected} disabled={deleting} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50">
+              {deleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />} Delete
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+  const selectProps = isAdmin ? { selected, onSelect: toggleSelected } : {};
 
   // Pull the segment's recipients and jump to Broadcast prefilled (AiSensy-style retargeting).
   async function retarget(campaignId: string, segment: string, label: string) {
@@ -6666,6 +6778,45 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
     );
   }
 
+  // ── Series view: one recurring sender, every run ──
+  if (seriesKey) {
+    const sr = seriesData?.series;
+    const live = sr?.attempted !== undefined;
+    const base = sr ? (live ? (sr.attempted ?? 0) : sr.totalRecipients) : 0;
+    const totals: { label: string; n: number }[] = sr ? [
+      { label: "Sends", n: sr.runs ?? 0 },
+      { label: "Messages sent", n: live ? (sr.accepted ?? 0) : sr.sentCount },
+      ...(live ? [{ label: "Delivered", n: sr.delivered ?? 0 }, { label: "Read", n: sr.read ?? 0 }] : []),
+      { label: "Failed", n: live ? (sr.failed ?? 0) : sr.failedCount },
+    ] : [];
+    return (
+      <div className="max-w-3xl space-y-4">
+        <div className="flex items-center gap-3">
+          <button onClick={() => showView(null)} className="p-2 rounded-lg hover:bg-slate-100"><ArrowLeft className="w-5 h-5 text-slate-500" /></button>
+          <div>
+            <h2 className="text-xl font-extrabold text-brand-dark">{sr?.name ?? "Series"}</h2>
+            <p className="text-sm text-slate-500">One entry for every send from this sender. New sends are added here as they go out.</p>
+          </div>
+        </div>
+        {!sr ? <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-slate-300" /></div> : (
+          <>
+            <div className="bg-white rounded-card border border-line px-2 py-3 flex flex-wrap">
+              {totals.map(t => (
+                <div key={t.label} className="px-4 py-1.5 text-center">
+                  <p className="text-sm font-extrabold text-brand-dark">{t.n.toLocaleString()}{t.label !== "Sends" && base > 0 ? <span className="font-normal text-slate-400 text-xs"> ({rate(t.n, base)}%)</span> : null}</p>
+                  <p className="text-[11px] font-semibold text-slate-400">{t.label}</p>
+                </div>
+              ))}
+            </div>
+            {selection}
+            <BatchTable rows={seriesData!.runs} onOpen={c => openDetail(c.id)} empty="No sends yet." {...selectProps}
+              footer={<HistoryPager info={seriesData!} onPage={setSeriesPage} />} />
+          </>
+        )}
+      </div>
+    );
+  }
+
   // ── List view ──
   return (
     <div className="max-w-3xl space-y-4">
@@ -6682,46 +6833,112 @@ function CampaignsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       {/* Rates are over ATTEMPTED (audience minus opt-out skips). Delivered and
           read are receipt-based, so they lag a fresh send by minutes. */}
-      <div className="bg-white rounded-card border border-line overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="text-left text-[10px] font-bold text-slate-400 uppercase border-b border-line">
-              <th className="px-4 py-2.5">Batch</th>
-              <th className="px-3 py-2.5 text-right">Sent</th>
-              <th className="px-3 py-2.5 text-right">Delivered</th>
-              <th className="px-3 py-2.5 text-right">Read</th>
-              <th className="px-3 py-2.5 text-right">Failed</th>
-              <th className="px-2 py-2.5" />
-            </tr>
-          </thead>
-          <tbody>
-            {campaigns.map(c => {
-              const live = c.attempted !== undefined;
-              const base = live ? (c.attempted ?? 0) : c.totalRecipients;
-              const accepted = live ? (c.accepted ?? 0) : c.sentCount;
-              const failed = live ? (c.failed ?? 0) : c.failedCount;
-              const failPct = rate(failed, base);
-              return (
-                <tr key={c.id} onClick={() => openDetail(c.id)} className="border-b border-line last:border-0 hover:bg-canvas cursor-pointer">
-                  <td className="px-4 py-3">
+      {selection}
+      <BatchTable rows={campaigns} onOpen={openRow} empty="No campaigns yet." {...selectProps}
+        footer={<HistoryPager info={listPage} onPage={p => setListPage(i => ({ ...i, page: p }))} />} />
+    </div>
+  );
+}
+
+type PageInfo = { page: number; pageSize: number; total: number };
+
+function HistoryPager({ info, onPage }: { info: PageInfo; onPage: (page: number) => void }) {
+  const { page, pageSize, total } = info;
+  if (total === 0) return null;
+  const lastPage = Math.max(1, Math.ceil(total / pageSize));
+  const from = (page - 1) * pageSize;
+  return (
+    <div className="flex items-center justify-between px-4 py-2.5 border-t border-line text-xs text-slate-500">
+      <span>{from + 1}–{Math.min(from + pageSize, total)} of {total.toLocaleString()}</span>
+      {lastPage > 1 && (
+        <div className="flex items-center gap-3">
+          <button onClick={() => onPage(page - 1)} disabled={page <= 1} aria-label="Previous page" className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronLeft className="w-4 h-4" /></button>
+          <span className="font-semibold">{page}/{lastPage}</span>
+          <button onClick={() => onPage(page + 1)} disabled={page >= lastPage} aria-label="Next page" className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronRight className="w-4 h-4" /></button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// History's batch table: the list, and the runs inside a series. Rates are
+// over ATTEMPTED (audience minus opt-out skips); delivered and read are
+// receipt-based, so they lag a fresh send by minutes.
+// With onSelect (admins), finished batches get a checkbox for deleting; a
+// series row and a send still going out do not.
+function BatchTable({ rows, onOpen, empty, selected, onSelect, footer }: {
+  rows: BatchRow[]; onOpen: (c: BatchRow) => void; empty: string;
+  selected?: Map<string, BatchRow>; onSelect?: (rows: BatchRow[], on: boolean) => void; footer?: React.ReactNode;
+}) {
+  const deletable = (c: BatchRow) => c.runs === undefined && !UNDELETABLE_STATUSES.includes(c.status);
+  const pick = onSelect ? rows.filter(deletable) : [];
+  const allPicked = pick.length > 0 && pick.every(c => selected?.has(c.id));
+  return (
+    <div className="bg-white rounded-card border border-line overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="text-left text-[10px] font-bold text-slate-400 uppercase border-b border-line">
+            {onSelect && (
+              <th className="pl-4 py-2.5 w-4">
+                <input type="checkbox" aria-label="Select every batch on this page" checked={allPicked} disabled={!pick.length}
+                  onChange={e => onSelect(pick, e.target.checked)} className="accent-brand-600" />
+              </th>
+            )}
+            <th className="px-4 py-2.5">Batch</th>
+            <th className="px-3 py-2.5 text-right">Sent</th>
+            <th className="px-3 py-2.5 text-right">Delivered</th>
+            <th className="px-3 py-2.5 text-right">Read</th>
+            <th className="px-3 py-2.5 text-right">Failed</th>
+            <th className="px-2 py-2.5" />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(c => {
+            const live = c.attempted !== undefined;
+            const base = live ? (c.attempted ?? 0) : c.totalRecipients;
+            const accepted = live ? (c.accepted ?? 0) : c.sentCount;
+            const failed = live ? (c.failed ?? 0) : c.failedCount;
+            const failPct = rate(failed, base);
+            const isSeries = c.runs !== undefined;
+            return (
+              <tr key={c.id} onClick={() => onOpen(c)} className="border-b border-line last:border-0 hover:bg-canvas cursor-pointer">
+                {onSelect && (
+                  <td className="pl-4 py-3 w-4" onClick={e => e.stopPropagation()}>
+                    {deletable(c) && (
+                      <input type="checkbox" aria-label={`Select ${c.templateName}`} checked={!!selected?.has(c.id)}
+                        onChange={e => onSelect([c], e.target.checked)} className="accent-brand-600" />
+                    )}
+                  </td>
+                )}
+                <td className="px-4 py-3">
+                  {isSeries ? (
+                    <p className="flex items-center gap-2 text-[13px] font-semibold text-brand-dark">
+                      {c.name}
+                      <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-bold text-brand-700">{c.runs} send{c.runs === 1 ? "" : "s"}</span>
+                    </p>
+                  ) : (
                     <p className="font-mono text-[13px] font-semibold text-brand-dark">{c.templateName}</p>
-                    <p className="text-[11px] text-slate-400">{new Date(c.createdAt).toLocaleString()} · {c.status} · {base.toLocaleString()} recipients{c.skipped ? ` · ${c.skipped} skipped` : ""}</p>
-                  </td>
-                  <td className="px-3 py-3 text-right font-semibold text-slate-600">{rate(accepted, base)}%<span className="block text-[10px] font-normal text-slate-400">{accepted.toLocaleString()}</span></td>
-                  <td className="px-3 py-3 text-right font-semibold text-slate-600">{live ? <>{rate(c.delivered ?? 0, base)}%<span className="block text-[10px] font-normal text-slate-400">{(c.delivered ?? 0).toLocaleString()}</span></> : <span className="text-slate-300">—</span>}</td>
-                  <td className="px-3 py-3 text-right font-semibold text-slate-600">{live ? <>{rate(c.read ?? 0, base)}%<span className="block text-[10px] font-normal text-slate-400">{(c.read ?? 0).toLocaleString()}</span></> : <span className="text-slate-300">—</span>}</td>
-                  <td className="px-3 py-3 text-right">
-                    <span className={`inline-block px-1.5 py-0.5 rounded border font-bold ${failTone(failPct)}`}>{failPct}%</span>
-                    <span className="block text-[10px] text-slate-400 mt-0.5">{failed.toLocaleString()}</span>
-                  </td>
-                  <td className="px-2 py-3"><ChevronRight className="w-4 h-4 text-slate-300" /></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {campaigns.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No campaigns yet.</p>}
-      </div>
+                  )}
+                  <p className="text-[11px] text-slate-400">
+                    {isSeries ? <>Last sent {new Date(c.createdAt).toLocaleString()} · <span className="font-mono">{c.templateName}</span></> : new Date(c.createdAt).toLocaleString()}
+                    {" "}· {c.status} · {base.toLocaleString()} recipients{c.skipped ? ` · ${c.skipped} skipped` : ""}
+                  </p>
+                </td>
+                <td className="px-3 py-3 text-right font-semibold text-slate-600">{rate(accepted, base)}%<span className="block text-[10px] font-normal text-slate-400">{accepted.toLocaleString()}</span></td>
+                <td className="px-3 py-3 text-right font-semibold text-slate-600">{live ? <>{rate(c.delivered ?? 0, base)}%<span className="block text-[10px] font-normal text-slate-400">{(c.delivered ?? 0).toLocaleString()}</span></> : <span className="text-slate-300">—</span>}</td>
+                <td className="px-3 py-3 text-right font-semibold text-slate-600">{live ? <>{rate(c.read ?? 0, base)}%<span className="block text-[10px] font-normal text-slate-400">{(c.read ?? 0).toLocaleString()}</span></> : <span className="text-slate-300">—</span>}</td>
+                <td className="px-3 py-3 text-right">
+                  <span className={`inline-block px-1.5 py-0.5 rounded border font-bold ${failTone(failPct)}`}>{failPct}%</span>
+                  <span className="block text-[10px] text-slate-400 mt-0.5">{failed.toLocaleString()}</span>
+                </td>
+                <td className="px-2 py-3"><ChevronRight className="w-4 h-4 text-slate-300" /></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {rows.length === 0 && <p className="text-center text-slate-400 text-sm py-8">{empty}</p>}
+      {footer}
     </div>
   );
 }
