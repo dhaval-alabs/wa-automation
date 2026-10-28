@@ -5,8 +5,8 @@ import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
 import { areaChoices } from "@/lib/kblibrary";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass} from "lucide-react";
-import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil} from "lucide-react";
+import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
 import { UNDELETABLE_STATUSES } from "@/lib/series";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
@@ -3836,6 +3836,9 @@ function TestAssistantBox() {
 // ── Templates ─────────────────────────────────────────────────────────────────
 type WaTplComponent = {
   type: string; format?: string; text?: string;
+  // Meta's sample values: body_text: [["Asha", …]], body_text_named_params,
+  // header_text: ["…"] — read back when a template is opened for editing.
+  example?: { body_text?: string[][]; body_text_named_params?: { param_name: string; example: string }[]; header_text?: string[] };
   buttons?: { type: string; text?: string; url?: string; phone_number?: string; example?: unknown }[];
   cards?: { components?: WaTplComponent[] }[];
 };
@@ -3846,6 +3849,8 @@ type WaTemplateRow = {
 };
 
 type TplBtnType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
+// Meta lets a template be edited only in these states (whatsapp.ts EDITABLE_TEMPLATE_STATUSES).
+const EDITABLE_TPL_STATUSES = ["APPROVED", "REJECTED", "PAUSED"];
 type TplButton = { type: TplBtnType; text: string; url: string; phoneNumber: string; example: string };
 type TplCard = { headerFormat: "IMAGE" | "VIDEO"; headerHandle: string; fileName: string; previewUrl: string; bodyText: string; buttons: TplButton[]; uploading: boolean };
 type TplHeaderType = "NONE" | "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT";
@@ -3858,7 +3863,9 @@ const newTplCard = (): TplCard =>
 function serializeTplButtons(btns: TplButton[]) {
   return btns.map(b =>
     b.type === "QUICK_REPLY" ? { type: b.type, text: b.text }
-    : b.type === "URL" ? { type: b.type, text: b.text, url: b.url }
+    // A link ending in {{1}} (a tracked /r/{{1}} link) needs its sample kept,
+    // or Meta refuses the template.
+    : b.type === "URL" ? { type: b.type, text: b.text, url: b.url, ...(/\{\{1\}\}/.test(b.url) && b.example ? { example: b.example } : {}) }
     : b.type === "PHONE_NUMBER" ? { type: b.type, text: b.text, phoneNumber: b.phoneNumber }
     : { type: b.type, example: b.example });
 }
@@ -4002,6 +4009,8 @@ function TemplatesTab() {
   const [statusTab, setStatusTab] = useState<"ALL" | "PENDING" | "APPROVED" | "ACTION">("ALL");
   const [favs, setFavs] = useState<string[]>([]);
   const [channelId, setChannelId] = useState<string | null>(null);   // which number's WABA
+  // The template being edited in place; null while building a new one.
+  const [editing, setEditing] = useState<WaTemplateRow | null>(null);
 
   useEffect(() => { try { setFavs(JSON.parse(localStorage.getItem("wa_tpl_favs") || "[]")); } catch { /* fresh */ } }, []);
   const toggleFav = (n: string) => setFavs(f => {
@@ -4011,18 +4020,21 @@ function TemplatesTab() {
   });
 
   // Prefill the builder from an existing template (media samples must be re-uploaded).
-  function copyTemplate(t: WaTemplateRow) {
+  // As a copy it gets a new name; to edit, it keeps its own and its samples.
+  function copyTemplate(t: WaTemplateRow, asEdit = false) {
     const comps = t.components ?? [];
     const fromMetaButtons = (bs: NonNullable<WaTplComponent["buttons"]>): TplButton[] => bs.map(b => ({
       ...newTplButton(b.type as TplBtnType), text: b.text ?? "", url: b.url ?? "", phoneNumber: b.phone_number ?? "",
       example: typeof b.example === "string" ? b.example : Array.isArray(b.example) ? String(b.example[0] ?? "") : "",
     }));
-    setName(`${t.name}_copy`); setLanguage(t.language);
+    setName(asEdit ? t.name : `${t.name}_copy`); setLanguage(t.language);
     setCategory(t.category === "UTILITY" ? "UTILITY" : "MARKETING");
+    setEditing(asEdit ? t : null);
     const body = comps.find(c => c.type === "BODY");
     setBodyText(body?.text ?? "");
     setFooterText(comps.find(c => c.type === "FOOTER")?.text ?? "");
-    setExamples("");
+    const sample = body?.example;
+    setExamples(asEdit ? (sample?.body_text?.[0] ?? sample?.body_text_named_params?.map(p => p.example) ?? []).join("\n") : "");
     const carousel = comps.find(c => c.type === "CAROUSEL");
     if (carousel?.cards?.length) {
       setMode("carousel");
@@ -4039,11 +4051,16 @@ function TemplatesTab() {
       const h = comps.find(c => c.type === "HEADER");
       setHeaderType((h?.format as TplHeaderType) ?? "NONE");
       setHeaderText(h?.format === "TEXT" ? h.text ?? "" : "");
+      setHeaderExample(asEdit ? h?.example?.header_text?.[0] ?? "" : "");
       setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl("");
       setButtons(fromMetaButtons(comps.find(c => c.type === "BUTTONS")?.buttons ?? []));
       setCards([newTplCard(), newTplCard()]);
     }
-    setMsg(`Copied "${t.name}" — media samples need a fresh upload before submitting.`);
+    setClickTracking(false);
+    const media = comps.some(c => c.type === "CAROUSEL" || (c.type === "HEADER" && c.format && c.format !== "TEXT"));
+    setMsg(asEdit
+      ? `Editing "${t.name}".${media ? " Upload the media sample again before submitting." : ""}`
+      : `Copied "${t.name}" — media samples need a fresh upload before submitting.`);
     setShowBuilder(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -4081,11 +4098,21 @@ function TemplatesTab() {
   const setCard = (i: number, patch: Partial<TplCard>) => setCards(cs => cs.map((c, j) => (j === i ? { ...c, ...patch } : c)));
   const exampleList = examples.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
 
+  // Back to an empty "new template" form.
+  function resetBuilder() {
+    setEditing(null); setName(""); setLanguage("en_US"); setCategory("MARKETING"); setMode("standard");
+    setBodyText(""); setFooterText(""); setExamples(""); setButtons([]); setClickTracking(false);
+    setHeaderType("NONE"); setHeaderText(""); setHeaderExample(""); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl("");
+    setCards([newTplCard(), newTplCard()]);
+  }
+
   async function create() {
     setMsg(null);
     if (!name.trim() || !bodyText.trim()) { setMsg("Name and body are required."); return; }
-    const bodyVarCount = Math.max(0, ...[...bodyText.matchAll(/\{\{(\d+)\}\}/g)].map(m => Number(m[1])));
-    if (bodyVarCount > 0 && exampleList.length < bodyVarCount) { setMsg(`Body uses {{${bodyVarCount}}} — provide ${bodyVarCount} example value(s), one per line.`); return; }
+    const varError = bodyVariableError(bodyText);
+    if (varError) { setMsg(varError); return; }
+    const bodyVarCount = paramCount(templatePlaceholders(bodyText));
+    if (bodyVarCount > 0 && exampleList.length < bodyVarCount) { setMsg(`Body has ${bodyVarCount} variable${bodyVarCount === 1 ? "" : "s"} — provide ${bodyVarCount} sample value${bodyVarCount === 1 ? "" : "s"}, one per line.`); return; }
     const payload: Record<string, unknown> = {
       name: name.trim(), language: language.trim() || "en_US", category,
       bodyText, footerText: footerText.trim() || undefined, exampleValues: exampleList,
@@ -4112,18 +4139,38 @@ function TemplatesTab() {
       if (buttons.some(b => b.type !== "COPY_CODE" && !b.text.trim())) { setMsg("Every button needs text."); return; }
       if (buttons.some(b => b.type === "URL" && !b.url.trim())) { setMsg("URL buttons need a link."); return; }
       if (buttons.length) payload.buttons = serializeTplButtons(buttons);
-      if (clickTracking && buttons.some(b => b.type === "URL")) payload.clickTracking = true;
+      if (clickTracking && !editing && buttons.some(b => b.type === "URL")) payload.clickTracking = true;
     }
+
+    // An edit replaces the live template, so say exactly what that costs.
+    if (editing) {
+      const before = paramCount(templatePlaceholders(editing.components?.find(c => c.type === "BODY")?.text));
+      const facts = [
+        { label: "Template", value: `${editing.name} · ${editing.language}` },
+        { label: "Status now", value: editing.status },
+        ...(editing.status === "APPROVED" ? [{ label: "Edit limit", value: "1 a day, 10 in 30 days" }] : []),
+        ...(before !== bodyVarCount ? [{ label: "Variables", value: `${before} → ${bodyVarCount} — every broadcast, flow or sheet that fills them must change too` }] : []),
+      ];
+      const ok = await ask({
+        title: "Send these changes to Meta?",
+        message: "Meta replaces the whole template with this version and reviews it again, usually within minutes. Until it is approved again, sends that use it may be refused.",
+        facts, tone: "caution", confirmLabel: "Submit changes",
+      });
+      if (!ok) return;
+      payload.id = editing.id;
+      delete payload.name; delete payload.language;
+    }
+
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/templates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const res = await fetch("/api/admin/templates", { method: editing ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Failed to submit");
       else {
-        setMsg(`Submitted — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Refresh to check.`);
-        setName(""); setBodyText(""); setFooterText(""); setExamples(""); setButtons([]); setClickTracking(false);
-        setHeaderType("NONE"); setHeaderText(""); setHeaderExample(""); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl("");
-        setCards([newTplCard(), newTplCard()]);
+        setMsg(editing
+          ? `Changes sent — Meta is re-reviewing "${editing.name}" (usually minutes). Hit Sync Status to check.`
+          : `Submitted — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Refresh to check.`);
+        resetBuilder();
         load();
       }
     } finally { setBusy(false); }
@@ -4172,7 +4219,7 @@ function TemplatesTab() {
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync Status
           </button>
-          <button onClick={() => setShowBuilder(v => !v)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
+          <button onClick={() => { if (showBuilder && editing) resetBuilder(); setShowBuilder(v => !v); }} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
             {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {showBuilder ? "Close" : "New"}
           </button>
         </div>
@@ -4183,17 +4230,23 @@ function TemplatesTab() {
       {showBuilder && <div className="grid lg:grid-cols-[1fr_310px] gap-5 items-start">
         <section className="bg-white rounded-card border border-line p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-bold text-slate-400 uppercase">New template</p>
+            {editing ? (
+              <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2">
+                Editing template
+                <span className="normal-case font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">{editing.status.toLowerCase()} · name and language can&apos;t change{editing.status === "APPROVED" ? ", nor the category" : ""}</span>
+              </p>
+            ) : <p className="text-xs font-bold text-slate-400 uppercase">New template</p>}
             <div className="flex gap-1.5">
-              <button className={segBtn(mode === "standard")} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />Standard</button>
-              <button className={segBtn(mode === "carousel")} onClick={() => setMode("carousel")}><GalleryHorizontalEnd className="w-3.5 h-3.5 inline mr-1" />Carousel</button>
+              {editing && <button className={segBtn(false)} onClick={() => { resetBuilder(); setMsg(null); }}>Cancel edit</button>}
+              <button className={segBtn(mode === "standard")} disabled={!!editing} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />Standard</button>
+              <button className={segBtn(mode === "carousel")} disabled={!!editing} onClick={() => setMode("carousel")}><GalleryHorizontalEnd className="w-3.5 h-3.5 inline mr-1" />Carousel</button>
             </div>
           </div>
 
           <div className="grid grid-cols-[1fr_7rem_8rem] gap-2">
-            <input className={inp} placeholder="name (lowercase_underscores)" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
-            <input className={inp} placeholder="en_US" value={language} onChange={e => setLanguage(e.target.value)} />
-            <select className={inp} value={category} onChange={e => setCategory(e.target.value as "MARKETING" | "UTILITY")}>
+            <input className={`${inp} disabled:bg-slate-50 disabled:text-slate-500`} disabled={!!editing} placeholder="name (lowercase_underscores)" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
+            <input className={`${inp} disabled:bg-slate-50 disabled:text-slate-500`} disabled={!!editing} placeholder="en_US" value={language} onChange={e => setLanguage(e.target.value)} />
+            <select className={`${inp} disabled:bg-slate-50 disabled:text-slate-500`} disabled={editing?.status === "APPROVED"} value={category} onChange={e => setCategory(e.target.value as "MARKETING" | "UTILITY")}>
               <option value="MARKETING">Marketing</option>
               <option value="UTILITY">Utility</option>
             </select>
@@ -4232,9 +4285,9 @@ function TemplatesTab() {
               <p className="text-[11px] text-slate-500">The main text your customer reads. Put <span className="font-mono text-slate-600">{"{{1}}"}</span>, <span className="font-mono text-slate-600">{"{{2}}"}</span> where you want fill-in-the-blanks (like a name or date) that you set each time you send.</p>
               <textarea className={`${inp} w-full`} rows={4} maxLength={1024} placeholder={"e.g. Hi {{1}}, your {{2}} class starts tomorrow at 7 PM — see you there!"} value={bodyText} onChange={e => setBodyText(e.target.value)} />
             </div>
-            {/\{\{\d+\}\}/.test(bodyText) && (
+            {templatePlaceholders(bodyText).length > 0 && (
               <div className="space-y-1">
-                <p className="text-[11px] font-bold text-slate-600">Sample values <span className="font-normal text-slate-400">— one per line, in order ({"{{1}}"} first). Meta reviews these; your customers never see them.</span></p>
+                <p className="text-[11px] font-bold text-slate-600">Sample values <span className="font-normal text-slate-400">— one per line, in order ({isNamedFormat(templatePlaceholders(bodyText)) ? templatePlaceholders(bodyText).join(", ") : "{{1}} first"}). Meta reviews these; your customers never see them.</span></p>
                 <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Asha\ntomorrow 7 PM"} value={examples} onChange={e => setExamples(e.target.value)} />
               </div>
             )}
@@ -4251,7 +4304,7 @@ function TemplatesTab() {
             <div className="space-y-2">
               <p className="text-xs font-bold text-slate-400 uppercase">Buttons <span className="font-normal normal-case">(up to 10 — max 2 URL, 1 phone)</span></p>
               <TplButtonEditor btns={buttons} max={10} onChange={setButtons} />
-              {buttons.some(b => b.type === "URL") && (
+              {!editing && buttons.some(b => b.type === "URL") && (
                 <div className="flex items-start gap-3 bg-brand-50 border border-brand-100 rounded-lg px-3 py-2.5">
                   <label className="flex items-center gap-2 shrink-0 cursor-pointer pt-0.5">
                     <input type="checkbox" checked={clickTracking} onChange={e => setClickTracking(e.target.checked)} className="accent-brand-700" />
@@ -4303,7 +4356,7 @@ function TemplatesTab() {
 
           <div className="flex items-center gap-3 pt-1">
             <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Submit to Meta for approval
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : editing ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {editing ? "Submit changes to Meta" : "Submit to Meta for approval"}
             </button>
             {msg && <span className="text-xs text-slate-500">{msg}</span>}
           </div>
@@ -4348,6 +4401,9 @@ function TemplatesTab() {
               <button onClick={() => toggleFav(t.name)} title="Favourite" className={`p-1.5 rounded-lg hover:bg-slate-100 ${favs.includes(t.name) ? "text-amber-400" : "text-slate-300 hover:text-slate-500"}`}>
                 <Star className="w-4 h-4" fill={favs.includes(t.name) ? "currentColor" : "none"} />
               </button>
+              {t.id && EDITABLE_TPL_STATUSES.includes(t.status) && (
+                <button onClick={() => copyTemplate(t, true)} title="Edit this template" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Pencil className="w-4 h-4" /></button>
+              )}
               <button onClick={() => copyTemplate(t)} title="Duplicate into builder" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
               <button onClick={() => remove(t.name)} title="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
             </div>
