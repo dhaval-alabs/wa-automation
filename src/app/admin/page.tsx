@@ -3838,7 +3838,7 @@ type WaTplComponent = {
   type: string; format?: string; text?: string;
   // Meta's sample values: body_text: [["Asha", …]], body_text_named_params,
   // header_text: ["…"] — read back when a template is opened for editing.
-  example?: { body_text?: string[][]; body_text_named_params?: { param_name: string; example: string }[]; header_text?: string[] };
+  example?: { body_text?: string[][]; body_text_named_params?: { param_name: string; example: string }[]; header_text?: string[]; header_handle?: string[] };
   buttons?: { type: string; text?: string; url?: string; phone_number?: string; example?: unknown }[];
   cards?: { components?: WaTplComponent[] }[];
 };
@@ -3881,8 +3881,21 @@ async function uploadTplSample(file: File, channelId?: string | null): Promise<{
   } catch { return { error: "Could not reach the server" }; }
 }
 
-const fillTplVars = (text: string, ex: string[]) =>
-  text.replace(/\{\{(\d+)\}\}/g, (_m, n) => ex[Number(n) - 1]?.trim() || `{{${n}}}`);
+// Fills {{1}}, {{2}}… by number, or {{named}} ones in order of first use —
+// the order their sample values are kept in.
+const fillTplVars = (text: string, ex: string[]) => {
+  const names = templatePlaceholders(text);
+  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, v: string) =>
+    (/^\d+$/.test(v) ? ex[Number(v) - 1] : ex[names.indexOf(v)])?.trim() || m);
+};
+
+// A template's buttons and samples as Meta returns them, in the builder's shape.
+const buttonsFromMeta = (bs: NonNullable<WaTplComponent["buttons"]>): TplButton[] => bs.map(b => ({
+  ...newTplButton(b.type as TplBtnType), text: b.text ?? "", url: b.url ?? "", phoneNumber: b.phone_number ?? "",
+  example: typeof b.example === "string" ? b.example : Array.isArray(b.example) ? String(b.example[0] ?? "") : "",
+}));
+const samplesFromMeta = (c: WaTplComponent | undefined): string[] =>
+  c?.example?.body_text?.[0] ?? c?.example?.body_text_named_params?.map(p => p.example) ?? [];
 
 function SamplePicker({ accept, fileName, uploading, previewUrl, hint, onFile }: {
   accept: string; fileName: string; uploading: boolean; previewUrl: string; hint: string; onFile: (f: File) => void;
@@ -3930,10 +3943,10 @@ function TplButtonEditor({ btns, max, onChange }: { btns: TplButton[]; max: numb
 }
 
 // WhatsApp-style live preview of the template being built.
-function TplPreview({ mode, headerType, headerText, headerExample, headerPreviewUrl, headerFileName, bodyText, footerText, examples, buttons, cards }: {
+function TplPreview({ mode, headerType, headerText, headerExample, headerPreviewUrl, headerFileName, bodyText, footerText, examples, buttons, cards, label = "Live preview" }: {
   mode: "standard" | "carousel"; headerType: TplHeaderType; headerText: string; headerExample: string;
   headerPreviewUrl: string; headerFileName: string; bodyText: string; footerText: string; examples: string[];
-  buttons: TplButton[]; cards: TplCard[];
+  buttons: TplButton[]; cards: TplCard[]; label?: string;
 }) {
   const btnRow = (b: TplButton, i: number) => (
     <div key={i} className="border-t border-slate-100 py-1.5 text-center text-[12px] font-semibold text-sky-600 flex items-center justify-center gap-1">
@@ -3953,7 +3966,7 @@ function TplPreview({ mode, headerType, headerText, headerExample, headerPreview
   );
   return (
     <div className="bg-[#e5ddd5] rounded-card p-4 sticky top-4">
-      <p className="text-[10px] font-bold text-slate-600 uppercase mb-2">Live preview</p>
+      <p className="text-[10px] font-bold text-slate-600 uppercase mb-2">{label}</p>
       <div className="bg-white rounded-lg shadow-sm overflow-hidden max-w-[270px]">
         {mode === "standard" && headerType !== "NONE" && (
           headerType === "TEXT"
@@ -4011,6 +4024,8 @@ function TemplatesTab() {
   const [channelId, setChannelId] = useState<string | null>(null);   // which number's WABA
   // The template being edited in place; null while building a new one.
   const [editing, setEditing] = useState<WaTemplateRow | null>(null);
+  // The template open in the read-only viewer.
+  const [viewing, setViewing] = useState<WaTemplateRow | null>(null);
 
   useEffect(() => { try { setFavs(JSON.parse(localStorage.getItem("wa_tpl_favs") || "[]")); } catch { /* fresh */ } }, []);
   const toggleFav = (n: string) => setFavs(f => {
@@ -4023,18 +4038,13 @@ function TemplatesTab() {
   // As a copy it gets a new name; to edit, it keeps its own and its samples.
   function copyTemplate(t: WaTemplateRow, asEdit = false) {
     const comps = t.components ?? [];
-    const fromMetaButtons = (bs: NonNullable<WaTplComponent["buttons"]>): TplButton[] => bs.map(b => ({
-      ...newTplButton(b.type as TplBtnType), text: b.text ?? "", url: b.url ?? "", phoneNumber: b.phone_number ?? "",
-      example: typeof b.example === "string" ? b.example : Array.isArray(b.example) ? String(b.example[0] ?? "") : "",
-    }));
     setName(asEdit ? t.name : `${t.name}_copy`); setLanguage(t.language);
     setCategory(t.category === "UTILITY" ? "UTILITY" : "MARKETING");
     setEditing(asEdit ? t : null);
     const body = comps.find(c => c.type === "BODY");
     setBodyText(body?.text ?? "");
     setFooterText(comps.find(c => c.type === "FOOTER")?.text ?? "");
-    const sample = body?.example;
-    setExamples(asEdit ? (sample?.body_text?.[0] ?? sample?.body_text_named_params?.map(p => p.example) ?? []).join("\n") : "");
+    setExamples(asEdit ? samplesFromMeta(body).join("\n") : "");
     const carousel = comps.find(c => c.type === "CAROUSEL");
     if (carousel?.cards?.length) {
       setMode("carousel");
@@ -4043,7 +4053,7 @@ function TemplatesTab() {
         return { ...newTplCard(),
           headerFormat: (cc.find(x => x.type === "HEADER")?.format === "VIDEO" ? "VIDEO" : "IMAGE") as "IMAGE" | "VIDEO",
           bodyText: cc.find(x => x.type === "BODY")?.text ?? "",
-          buttons: fromMetaButtons(cc.find(x => x.type === "BUTTONS")?.buttons ?? []),
+          buttons: buttonsFromMeta(cc.find(x => x.type === "BUTTONS")?.buttons ?? []),
         };
       }));
     } else {
@@ -4053,7 +4063,7 @@ function TemplatesTab() {
       setHeaderText(h?.format === "TEXT" ? h.text ?? "" : "");
       setHeaderExample(asEdit ? h?.example?.header_text?.[0] ?? "" : "");
       setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl("");
-      setButtons(fromMetaButtons(comps.find(c => c.type === "BUTTONS")?.buttons ?? []));
+      setButtons(buttonsFromMeta(comps.find(c => c.type === "BUTTONS")?.buttons ?? []));
       setCards([newTplCard(), newTplCard()]);
     }
     setClickTracking(false);
@@ -4388,9 +4398,10 @@ function TemplatesTab() {
         </div>
         <div className="divide-y divide-slate-100">
           {visibleTemplates.map(t => (
-            <div key={`${t.name}-${t.language}`} className="px-4 py-3 flex items-center gap-4 hover:bg-slate-50">
+            <div key={`${t.name}-${t.language}`} onClick={() => setViewing(t)} title="View template"
+              className="px-4 py-3 flex items-center gap-4 hover:bg-slate-50 cursor-pointer">
               <div className="w-52 min-w-0 shrink-0">
-                <p className="font-mono text-xs font-semibold text-brand-dark truncate">{t.name}</p>
+                <p className="font-mono text-xs font-semibold text-brand-dark truncate hover:underline">{t.name}</p>
                 {t.status === "REJECTED" && t.rejected_reason && <p className="text-[11px] text-red-500 truncate">Rejected: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}</p>}
               </div>
               <span className="w-24 shrink-0 text-[11px] font-bold text-slate-400 uppercase">{t.category}</span>
@@ -4398,6 +4409,7 @@ function TemplatesTab() {
               <span className="w-20 shrink-0 text-[11px] font-bold text-slate-500 uppercase">{tplType(t)}</span>
               <span className="w-16 shrink-0 text-[11px] text-slate-400">{t.language}</span>
               <div className="flex-1" />
+              <div className="flex items-center" onClick={e => e.stopPropagation()}>
               <button onClick={() => toggleFav(t.name)} title="Favourite" className={`p-1.5 rounded-lg hover:bg-slate-100 ${favs.includes(t.name) ? "text-amber-400" : "text-slate-300 hover:text-slate-500"}`}>
                 <Star className="w-4 h-4" fill={favs.includes(t.name) ? "currentColor" : "none"} />
               </button>
@@ -4406,6 +4418,7 @@ function TemplatesTab() {
               )}
               <button onClick={() => copyTemplate(t)} title="Duplicate into builder" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
               <button onClick={() => remove(t.name)} title="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+              </div>
             </div>
           ))}
           {visibleTemplates.length === 0 && (
@@ -4415,7 +4428,119 @@ function TemplatesTab() {
           )}
         </div>
       </div>
+
+      {viewing && (
+        <TemplateViewer t={viewing} type={tplType(viewing)} onClose={() => setViewing(null)}
+          onEdit={EDITABLE_TPL_STATUSES.includes(viewing.status) && viewing.id ? () => { copyTemplate(viewing, true); setViewing(null); } : undefined}
+          onCopy={() => { copyTemplate(viewing); setViewing(null); }} />
+      )}
     </div>
+  );
+}
+
+// Read-only view of one template: how it looks in WhatsApp, and the details
+// the list row has no room for — variables with their samples, where each
+// button goes, why Meta rejected it.
+function TemplateViewer({ t, type, onClose, onEdit, onCopy }: {
+  t: WaTemplateRow; type: string; onClose: () => void; onEdit?: () => void; onCopy: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const comps = t.components ?? [];
+  const body = comps.find(c => c.type === "BODY");
+  const header = comps.find(c => c.type === "HEADER");
+  const carousel = comps.find(c => c.type === "CAROUSEL");
+  const buttons = buttonsFromMeta(comps.find(c => c.type === "BUTTONS")?.buttons ?? []);
+  const samples = samplesFromMeta(body);
+  const tokens = templatePlaceholders(body?.text);
+  const cards: TplCard[] = (carousel?.cards ?? []).map(card => {
+    const cc = card.components ?? [];
+    const h = cc.find(x => x.type === "HEADER");
+    return { ...newTplCard(),
+      headerFormat: h?.format === "VIDEO" ? "VIDEO" : "IMAGE",
+      previewUrl: h?.example?.header_handle?.[0] ?? "",
+      bodyText: cc.find(x => x.type === "BODY")?.text ?? "",
+      buttons: buttonsFromMeta(cc.find(x => x.type === "BUTTONS")?.buttons ?? []),
+    };
+  });
+  const status = t.status === "APPROVED" ? "bg-brand-50 text-brand-700 border-brand-200"
+    : ["REJECTED", "PAUSED", "DISABLED", "IN_APPEAL"].includes(t.status) ? "bg-red-50 text-red-600 border-red-200"
+    : "bg-amber-50 text-amber-700 border-amber-200";
+  const chip = "text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border";
+  const sectionTitle = "text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]";
+
+  return (
+    <>
+      <div className="fixed inset-0 bg-ink-950/20 z-40" onClick={onClose} />
+      <aside role="dialog" aria-label={`Template ${t.name}`} className="fixed inset-y-0 right-0 w-[440px] max-w-full bg-white border-l border-line shadow-2xl z-50 overflow-y-auto">
+        <div className="p-5 space-y-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1.5">
+              <p className="font-mono text-sm font-bold text-brand-dark break-all">{t.name}</p>
+              <div className="flex flex-wrap gap-1.5">
+                <span className={`${chip} ${status}`}>{t.status.toLowerCase()}</span>
+                <span className={`${chip} border-line text-slate-500`}>{t.category.toLowerCase()}</span>
+                <span className={`${chip} border-line text-slate-500`}>{type}</span>
+                <span className={`${chip} border-line text-slate-500 normal-case`}>{t.language}</span>
+              </div>
+            </div>
+            <button onClick={onClose} aria-label="Close" className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"><X className="w-4 h-4" /></button>
+          </div>
+
+          {t.status === "REJECTED" && t.rejected_reason && (
+            <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-2">
+              Rejected by Meta: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}
+            </p>
+          )}
+
+          <TplPreview label="Preview"
+            mode={carousel ? "carousel" : "standard"}
+            headerType={(header?.format as TplHeaderType) ?? "NONE"} headerText={header?.format === "TEXT" ? header.text ?? "" : ""}
+            headerExample={header?.example?.header_text?.[0] ?? ""}
+            headerPreviewUrl={header?.example?.header_handle?.[0] ?? ""} headerFileName=""
+            bodyText={body?.text ?? ""} footerText={comps.find(c => c.type === "FOOTER")?.text ?? ""}
+            examples={samples} buttons={buttons} cards={cards} />
+
+          {tokens.length > 0 && (
+            <div className="space-y-1.5">
+              <p className={sectionTitle}>Variables</p>
+              {tokens.map((v, i) => (
+                <div key={v} className="flex items-baseline gap-2 text-xs">
+                  <span className="font-mono font-semibold text-brand-dark shrink-0">{`{{${v}}}`}</span>
+                  <span className="text-slate-400">sample:</span>
+                  <span className="text-slate-600 break-words">{samples[/^\d+$/.test(v) ? Number(v) - 1 : i] || "—"}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {buttons.length > 0 && (
+            <div className="space-y-1.5">
+              <p className={sectionTitle}>Buttons</p>
+              {buttons.map((b, i) => (
+                <div key={i} className="text-xs flex items-baseline gap-2">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase w-20 shrink-0">{b.type === "QUICK_REPLY" ? "Quick reply" : b.type === "URL" ? "Link" : b.type === "PHONE_NUMBER" ? "Call" : "Copy code"}</span>
+                  <span className="font-semibold text-slate-700 shrink-0">{b.type === "COPY_CODE" ? "Copy code" : b.text}</span>
+                  {(b.type === "URL" || b.type === "PHONE_NUMBER") && <span className="text-slate-400 break-all">{b.type === "URL" ? b.url : b.phoneNumber}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            {onEdit && (
+              <button onClick={onEdit} className="px-3 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold flex items-center gap-1.5"><Pencil className="w-3.5 h-3.5" /> Edit</button>
+            )}
+            <button onClick={onCopy} className="px-3 py-2 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas flex items-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Duplicate</button>
+            {t.id && <span className="ml-auto text-[10px] text-slate-400 font-mono">ID {t.id}</span>}
+          </div>
+        </div>
+      </aside>
+    </>
   );
 }
 
