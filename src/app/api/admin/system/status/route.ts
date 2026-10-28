@@ -4,21 +4,34 @@ import { lsqHealthCheck } from "@/lib/leadsquared";
 import { routerEnabled } from "@/lib/router";
 import { faqCount } from "@/lib/router/faq";
 import { scoped } from "@/lib/routescope";
+import { isPlatformOwner } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 const isReal = (v: string | undefined) => Boolean(v && v !== "test" && v !== "test-verify" && v !== "test-secret");
 
-// GET — single source of truth for "is the platform set up?". Drives the
-// Home tab checklist so a new user can see exactly what works and what's left.
+// GET — the Home tab's counts for everyone, and for the platform owner alone
+// the "is the platform set up?" checklist on /admin/setup.
+//
+// The checklist is about Mindbird's own configuration: its environment
+// variables by name, its Supabase keys, its Meta credentials. Every business
+// on the platform was being shown it, so it is now sent only to the owner.
 export const GET = scoped(async () => {
+  const owner = await isPlatformOwner().catch(() => false);
   // Light health probes — each independent, none may throw the whole route.
   const [dbOk, kbDocs, convs, lsq] = await Promise.all([
     countContacts().then(n => ({ ok: true, contacts: n })).catch(() => ({ ok: false, contacts: 0 })),
     listDocuments().catch(() => []),
     listConversations({ limit: 200 }).catch(() => []),
-    lsqHealthCheck().catch(() => ({ ok: false, detail: "LeadSquared health check failed." })),
+    owner ? lsqHealthCheck().catch(() => ({ ok: false, detail: "LeadSquared health check failed." })) : null,
   ]);
+  const counts = {
+    contacts: dbOk.contacts,
+    kbDocuments: kbDocs.length,
+    conversations: convs.length,
+    needsAttention: convs.filter(c => c.status === "escalated").length,
+  };
+  if (!owner || !lsq) return NextResponse.json({ counts });
 
   const readyDocs = kbDocs.filter(d => d.status === "ready");
   const steps = {
@@ -65,11 +78,6 @@ export const GET = scoped(async () => {
     totalRequired: required.length,
     live: required.every(s => s.ok),
     router: { enabled: routerEnabled(), faqEntries: faqCount() },
-    counts: {
-      contacts: dbOk.contacts,
-      kbDocuments: kbDocs.length,
-      conversations: convs.length,
-      needsAttention: convs.filter(c => c.status === "escalated").length,
-    },
+    counts,
   });
 });

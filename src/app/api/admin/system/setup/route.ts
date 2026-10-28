@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
-import { requireRoleAdmin } from "@/lib/auth";
+import { isPlatformOwner } from "@/lib/auth";
 import { db } from "@/lib/supabase";
 import { getAdsAccountId, getAdsPageId, getAdAccount } from "@/lib/ads";
 import { scoped } from "@/lib/routescope";
@@ -38,8 +38,13 @@ function readSql(file: string): string {
 
 // GET — guided-setup diagnostics: which migrations are unapplied (+ their SQL),
 // which env vars are missing/malformed, and live Meta connectivity. Read-only.
+//
+// The platform owner's alone. This is how MINDBIRD is run — its migrations,
+// its environment variable names, its Supabase project — and a business on the
+// platform has no use for it and no business seeing it. It was gated on the
+// admin role, which every customer's own admin holds.
 export const GET = scoped(async () => {
-  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  if (!(await isPlatformOwner())) return NextResponse.json({ error: "Owner only" }, { status: 403 });
 
   // Deep link straight to this project's Supabase SQL editor.
   const ref = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").match(/https:\/\/([a-z0-9]+)\.supabase\.co/)?.[1];
