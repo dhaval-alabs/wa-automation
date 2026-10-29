@@ -41,6 +41,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    block above disables both. */
 @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
 @keyframes popIn  { from { opacity: 0; transform: translateY(6px) scale(.985) } to { opacity: 1; transform: none } }
+/* Side panels (src/components/overlay.tsx): in from the right, where they sit. */
+@keyframes slideIn { from { opacity: 0; transform: translateX(24px) } to { opacity: 1; transform: none } }
 
 /* ── Product tour & contextual help ──────────────────────────────────────── */
 /*
