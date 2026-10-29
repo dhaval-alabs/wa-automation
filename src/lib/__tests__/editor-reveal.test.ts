@@ -1,81 +1,82 @@
-// Opening an edit panel has to move the page to it.
+// Editors open as overlays, never inline.
 //
-// Every editor in admin/page.tsx renders where it sits in the layout, which is
-// routinely far below the button that opens it. The Sequences editor sat under
-// five configuration panels, so clicking Edit on the first row looked like
-// nothing happened — the form was open and off-screen, and the only clue was a
-// scrollbar that had got longer.
+// Every editor in admin/page.tsx used to render where it sat in the layout —
+// often far below the button that opened it — and opening a second one stacked
+// it on the first. People could not tell what was open or where they had
+// clicked. A scroll-into-view hook papered over the first half; it could not
+// fix the stacking. So editors now open in a side panel (Drawer) or a pop-up
+// (Modal) from src/components/overlay.tsx: above the page, titled, one at a
+// time.
 //
-// The behaviour lives in a React hook, which this suite cannot run. What it
-// CAN do is hold the invariant that made the bug possible in the first place:
-// a panel that opens and is never revealed. Every `{x && (` editor block must
-// carry the ref, and a new one added without it fails here rather than being
-// found by somebody clicking Edit in production.
+// The behaviour lives in React, which this suite cannot run. What it CAN hold
+// is the convention: an editor's open state is a variable called `form` or
+// `editing`, and the element it opens must be the child of an overlay — so an
+// editor copied into the page flow fails here instead of in somebody's hands.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 
 const SRC = readFileSync("src/app/admin/page.tsx", "utf8");
 const LINES = SRC.split("\n");
+const OVERLAY = readFileSync("src/components/overlay.tsx", "utf8");
 
-/**
- * The edit panels, found by the convention this file actually follows: the
- * open/closed state is held in a variable called `form` or `editing`, and the
- * panel is the element directly inside the conditional.
- *
- * Deliberately narrow. A first attempt matched every `{x && (` wrapping a div
- * and caught thirty-odd ordinary conditional sections — a banner, an empty
- * state, a closed-window notice — none of which anybody opens, and none of
- * which should scroll the page.
- *
- * What this cannot catch: a twelfth editor whose state is called something
- * else. That is a real hole and it is worth naming rather than papering over.
- * It catches the regression that is actually likely, which is a new panel
- * copied from one of these eleven.
- */
-function editorPanels(): { line: number; cond: string; el: string }[] {
-  const out: { line: number; cond: string; el: string }[] = [];
-  LINES.forEach((l, i) => {
-    const m = /^\s*\{(form|editing) && \($/.exec(l);
-    if (!m) return;
-    const next = LINES[i + 1] ?? "";
-    if (!/^\s*<(div|section)\s/.test(next)) return;
-    out.push({ line: i + 1, cond: m[1], el: next });
-  });
-  return out;
-}
-
-describe("edit panels reveal themselves", () => {
-  it("finds the editor panels at all — the scan is not silently matching nothing", () => {
-    expect(editorPanels().length).toBeGreaterThanOrEqual(11);
+describe("editors open as overlays", () => {
+  it("finds the editor overlays at all — the scan is not silently matching nothing", () => {
+    const overlays = LINES.filter(l => /^\s*<Drawer open=\{!!(form|editing)\}/.test(l));
+    expect(overlays.length).toBeGreaterThanOrEqual(11);
   });
 
-  it("every one carries the reveal ref", () => {
-    const missing = editorPanels().filter(p => !p.el.includes("ref={editorRef}"));
-    expect(
-      missing.map(p => `line ${p.line}: {${p.cond} && (`),
-      "an edit panel that opens without scrolling into view is invisible to the person who opened it",
-    ).toEqual([]);
+  it("no editor renders inline in the page flow", () => {
+    // `{form && (` followed by a <div>/<section> on the next line is the old
+    // inline shape. Inside an overlay the guard sits on the same line as the
+    // element ({form && (<div …), directly under the <Drawer>/<Modal>.
+    const inline = LINES.flatMap((l, i) => {
+      if (!/^\s*\{(form|editing) && \($/.test(l)) return [];
+      if (!/^\s*<(div|section)\s/.test(LINES[i + 1] ?? "")) return [];
+      return [`line ${i + 1}: ${l.trim()}`];
+    });
+    expect(inline, "an editor that opens inline pushes the page around and stacks on other editors").toEqual([]);
   });
 
-  it("the hook only fires on the transition into open", () => {
-    // Reacting to every render would drag the page back to the top of the form
-    // on each keystroke, which is worse than the bug it fixes.
-    const hook = SRC.slice(SRC.indexOf("function useRevealOnOpen"), SRC.indexOf("function useRevealOnOpen") + 900);
-    expect(hook).toMatch(/wasOpen\.current/);
-    expect(hook).toMatch(/open && !wasOpen\.current/);
+  it("every editor element sits directly inside its overlay", () => {
+    const orphans = LINES.flatMap((l, i) => {
+      if (!/^\s*\{(form|editing) && \(<(div|section) /.test(l)) return [];
+      return /<(Drawer|Modal)\b/.test(LINES[i - 1] ?? "") || /^\s*(title|subtitle|footer|width|size)=/.test(LINES[i - 1] ?? "") ? [] : [`line ${i + 1}`];
+    });
+    expect(orphans).toEqual([]);
   });
 
-  it("honours a reduced-motion preference", () => {
-    const hook = SRC.slice(SRC.indexOf("function useRevealOnOpen"), SRC.indexOf("function useRevealOnOpen") + 900);
-    expect(hook).toMatch(/prefers-reduced-motion/);
+  it("the old scroll-into-view workaround is gone", () => {
+    expect(SRC).not.toMatch(/useRevealOnOpen/);
+  });
+});
+
+describe("the overlays themselves", () => {
+  it("close on Escape, and on the backdrop", () => {
+    expect(OVERLAY).toMatch(/e\.key === "Escape"\) onClose\(\)/);
+    expect((OVERLAY.match(/onClick=\{onClose\}/g) ?? []).length).toBeGreaterThanOrEqual(4);   // backdrop + ✕, for each of the two
+  });
+
+  it("hold the page behind still while open, and give it back after", () => {
+    expect(OVERLAY).toMatch(/document\.body\.style\.overflow = "hidden"/);
+    expect(OVERLAY).toMatch(/document\.body\.style\.overflow = prev/);
+  });
+
+  it("are announced as dialogs with their title", () => {
+    expect((OVERLAY.match(/role="dialog" aria-modal="true" aria-labelledby=\{titleId\}/g) ?? []).length).toBe(2);
+  });
+});
+
+describe("Contacts opens one thing at a time, above the table", () => {
+  it("Batches, Add and Import are overlays; only the filter stays with the table", () => {
+    expect(SRC).toMatch(/<Drawer open=\{showBatches\}/);
+    expect(SRC).toMatch(/<Modal open=\{showAdd\}/);
+    expect(SRC).toMatch(/<Drawer open=\{showImport\}/);
+    expect(SRC).toMatch(/\{panel === "filter" && \(/);
   });
 });
 
 describe("the sequence editor sits with the list it edits", () => {
   it("renders before the configuration panels, not after them", () => {
-    // Scrolling fixes the invisibility; ordering fixes where you are left
-    // standing after Save or Cancel. Under five panels, that was the bottom of
-    // the page with the list out of sight.
     const editor = LINES.findIndex(l => l.includes("No sequences yet."));
     const coverage = LINES.findIndex(l => l.includes("<FunnelCoverage seqs="));
     const lsq = LINES.findIndex(l => l.includes("<LsqDripPanel seqs="));

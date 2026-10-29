@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
 import { areaChoices } from "@/lib/kblibrary";
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil} from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
 import { UNDELETABLE_STATUSES } from "@/lib/series";
@@ -24,6 +24,8 @@ import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTea
 import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
 import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
+import IntegrationsTab from "@/components/integrations-tab";
+import { Drawer, Modal } from "@/components/overlay";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 import { BrandMark } from "@/components/brand-mark";
@@ -76,6 +78,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   {
     group: "General",
     items: [
+      { key: "integrations", label: "Integrations", icon: <Plug className="w-[18px] h-[18px]" /> },
       { key: "security", label: "Sign-in security", icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
       { key: "optouts", label: "Opt-outs", icon: <Ban className="w-[18px] h-[18px]" /> },
       { key: "settings", label: "Settings", icon: <Settings className="w-[18px] h-[18px]" /> },
@@ -86,7 +89,7 @@ const TAB_TITLES: Record<Tab, string> = {
   home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
-  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security",
+  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security", integrations: "Integrations",
 };
 
 export default function Admin() {
@@ -292,6 +295,7 @@ export default function Admin() {
           {tab === "security" && <SecurityTab />}
           {tab === "optouts" && <OptoutsTab />}
           {tab === "settings" && <SettingsTab goTo={goTo} />}
+          {tab === "integrations" && <IntegrationsTab />}
           </>)}
         </main>
       </div>
@@ -485,21 +489,6 @@ function closeIfDeleted<T extends { id?: string }>(
   deletedId: string,
 ) {
   set(f => (f && f.id === deletedId ? null : f));
-}
-
-function useRevealOnOpen<T extends HTMLElement = HTMLDivElement>(open: boolean) {
-  const ref = useRef<T | null>(null);
-  const wasOpen = useRef(false);
-  useEffect(() => {
-    // Only on the transition into open. Reacting to every render would drag
-    // the page back to the top of the form on every keystroke.
-    if (open && !wasOpen.current && ref.current) {
-      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      ref.current.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
-    }
-    wasOpen.current = open;
-  }, [open]);
-  return ref;
 }
 const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-60";
 
@@ -4027,6 +4016,8 @@ function TemplatesTab() {
   const [channelId, setChannelId] = useState<string | null>(null);   // which number's WABA
   // The template being edited in place; null while building a new one.
   const [editing, setEditing] = useState<WaTemplateRow | null>(null);
+  // What the last submit did, said on the page once the panel has closed.
+  const [flash, setFlash] = useState<string | null>(null);
   // The template open in the read-only viewer.
   const [viewing, setViewing] = useState<WaTemplateRow | null>(null);
 
@@ -4075,7 +4066,6 @@ function TemplatesTab() {
       ? `Editing "${t.name}".${media ? " Upload the media sample again before submitting." : ""}`
       : `Copied "${t.name}" — media samples need a fresh upload before submitting.`);
     setShowBuilder(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   const load = useCallback(async () => {
@@ -4180,10 +4170,12 @@ function TemplatesTab() {
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Failed to submit");
       else {
-        setMsg(editing
+        // The panel closes and the outcome is said on the page, where the
+        // template now appears in the list.
+        setFlash(editing
           ? `Changes sent — Meta is re-reviewing "${editing.name}" (usually minutes). Hit Sync Status to check.`
-          : `Submitted — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Refresh to check.`);
-        resetBuilder();
+          : `Submitted "${name.trim()}" — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Sync Status to check.`);
+        closeBuilder();
         load();
       }
     } finally { setBusy(false); }
@@ -4200,6 +4192,9 @@ function TemplatesTab() {
   }
 
   const ACTIONABLE = ["REJECTED", "PAUSED", "DISABLED", "IN_APPEAL"];
+
+  function openNewBuilder() { resetBuilder(); setMsg(null); setShowBuilder(true); }
+  function closeBuilder() { setShowBuilder(false); resetBuilder(); setMsg(null); }
 
   const tplType = (t: WaTemplateRow) => {
     const comps = t.components ?? [];
@@ -4232,25 +4227,36 @@ function TemplatesTab() {
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync Status
           </button>
-          <button onClick={() => { if (showBuilder && editing) resetBuilder(); setShowBuilder(v => !v); }} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
-            {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {showBuilder ? "Close" : "New"}
+          <button onClick={openNewBuilder} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
+            <Plus className="w-4 h-4" /> New template
           </button>
         </div>
       </div>
 
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
+      {flash && (
+        <div className="bg-brand-50 border border-brand-200 rounded-lg px-4 py-3 text-sm text-brand-700 flex items-start justify-between gap-3">
+          <span>{flash}</span>
+          <button onClick={() => setFlash(null)} aria-label="Dismiss" className="text-brand-700/60 hover:text-brand-700"><X className="w-4 h-4" /></button>
+        </div>
+      )}
 
-      {showBuilder && <div className="grid lg:grid-cols-[1fr_310px] gap-5 items-start">
-        <section className="bg-white rounded-card border border-line p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            {editing ? (
-              <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2">
-                Editing template
-                <span className="normal-case font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">{editing.status.toLowerCase()} · name and language can&apos;t change{editing.status === "APPROVED" ? ", nor the category" : ""}</span>
-              </p>
-            ) : <p className="text-xs font-bold text-slate-400 uppercase">New template</p>}
+      <Drawer open={showBuilder} onClose={closeBuilder} width="xl"
+        title={editing ? `Edit ${editing.name}` : "New template"}
+        subtitle={editing
+          ? `${editing.status.toLowerCase()} · name and language can't change${editing.status === "APPROVED" ? ", nor the category" : ""}. Meta reviews the edit again.`
+          : "Build it, check the preview on the right, then submit it to Meta for approval."}
+        footer={<>
+          <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : editing ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {editing ? "Submit changes to Meta" : "Submit to Meta for approval"}
+          </button>
+          <button onClick={closeBuilder} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+          {msg && <span className="text-xs text-amber-700 font-semibold min-w-0">{msg}</span>}
+        </>}>
+      <div className="grid lg:grid-cols-[1fr_300px] gap-5 items-start">
+        <section className="space-y-4">
+          <div className="flex items-center justify-end">
             <div className="flex gap-1.5">
-              {editing && <button className={segBtn(false)} onClick={() => { resetBuilder(); setMsg(null); }}>Cancel edit</button>}
               <button className={segBtn(mode === "standard")} disabled={!!editing} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />Standard</button>
               <button className={segBtn(mode === "carousel")} disabled={!!editing} onClick={() => setMode("carousel")}><GalleryHorizontalEnd className="w-3.5 h-3.5 inline mr-1" />Carousel</button>
             </div>
@@ -4367,12 +4373,6 @@ function TemplatesTab() {
             </div>
           )}
 
-          <div className="flex items-center gap-3 pt-1">
-            <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : editing ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {editing ? "Submit changes to Meta" : "Submit to Meta for approval"}
-            </button>
-            {msg && <span className="text-xs text-slate-500">{msg}</span>}
-          </div>
         </section>
 
         <TplPreview
@@ -4380,7 +4380,8 @@ function TemplatesTab() {
           headerPreviewUrl={headerPreviewUrl} headerFileName={headerFileName}
           bodyText={bodyText} footerText={footerText} examples={exampleList} buttons={buttons} cards={cards}
         />
-      </div>}
+      </div>
+      </Drawer>
 
       <div className="bg-white rounded-card border border-line overflow-hidden">
         <div className="px-4 pt-4 space-y-3">
@@ -4651,7 +4652,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
       if (d.validationErrors?.length) setMsg(`Saved as draft, but Meta flagged: ${d.validationErrors.join(" · ")}`);
       else if (d.publishError) setMsg(`Saved — publishing failed: ${d.publishError}`);
       else setMsg(d.status === "PUBLISHED" ? "Updated & published ✓" : "Draft updated ✓");
-      resetBuilder();
+      resetBuilder(); setShowBuilder(false);
       load();
     } finally { setBusy(null); }
   }
@@ -4698,7 +4699,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
       if (d.validationErrors?.length) setMsg(`Created as draft, but Meta flagged: ${d.validationErrors.join(" · ")}`);
       else if (d.publishError) setMsg(`Created as draft — publishing failed: ${d.publishError}`);
       else setMsg(d.status === "PUBLISHED" ? "Published — the form is live. Use it from the WhatsApp form block in your chatbot flows." : "Draft created — publish when ready.");
-      resetBuilder();
+      resetBuilder(); setShowBuilder(false);
       load();
     } finally { setBusy(null); }
   }
@@ -4765,8 +4766,8 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-control border border-brand-700 text-brand-700 text-[13px] font-semibold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-50">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync
           </button>
-          <button onClick={() => { resetBuilder(); setShowBuilder(v => !v); }} className={btnPrimary}>
-            {showBuilder ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {showBuilder ? "Close" : "New form"}
+          <button onClick={() => { resetBuilder(); setMsg(null); setShowBuilder(true); }} className={btnPrimary}>
+            <Plus className="w-4 h-4" /> New form
           </button>
         </div>
       </div>
@@ -4776,10 +4777,20 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-control px-4 py-3 text-sm text-amber-800">{notice}</div>}
       {msg && <div className="bg-brand-50 border border-brand-100 rounded-control px-4 py-3 text-sm text-brand-900">{msg}</div>}
 
-      {showBuilder && (
+      <Drawer open={showBuilder} onClose={() => { setShowBuilder(false); resetBuilder(); }} width="xl"
+        title={editingId ? "Edit form" : cloneNote ? "Edit a copy" : "New form"}
+        subtitle="Forms publish instantly — Meta validates them, there is no review queue."
+        footer={<>
+          <button onClick={() => (editingId ? update(true) : create(true))} disabled={!!busy} className={btnPrimary}>
+            {busy === "publish" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} {editingId ? "Update & publish" : "Create & publish"}
+          </button>
+          <button onClick={() => (editingId ? update(false) : create(false))} disabled={!!busy} className="px-4 py-2 rounded-control border border-line text-ink-600 text-[13px] font-semibold flex items-center gap-2 hover:bg-canvas disabled:opacity-60">
+            {busy === "draft" ? <Loader2 className="w-4 h-4 animate-spin" /> : null} {editingId ? "Save draft" : "Save as draft"}
+          </button>
+          {msg && <span className="text-xs text-amber-700 font-semibold min-w-0">{msg}</span>}
+        </>}>
         <div className="grid lg:grid-cols-[1fr_290px] gap-4 items-start">
-          <section className="bg-white rounded-card border border-line p-5 space-y-4">
-            <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">{editingId ? "Edit form" : cloneNote ? "Edit a copy" : "New form"}</p>
+          <section className="space-y-4">
             {cloneNote && <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-control px-3 py-2">Editing a copy of <b>{cloneNote}</b>. Published forms can&apos;t be changed on WhatsApp, so this saves as a <b>new</b> form.</p>}
             <div className="grid grid-cols-2 gap-2">
               <input className={inp} placeholder="Form name (internal)" value={name} onChange={e => setName(e.target.value)} />
@@ -4806,15 +4817,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 </button>
               )}
             </div>
-            <div className="flex gap-2 pt-1">
-              <button onClick={() => (editingId ? update(true) : create(true))} disabled={!!busy} className={btnPrimary}>
-                {busy === "publish" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} {editingId ? "Update & publish" : "Create & publish"}
-              </button>
-              <button onClick={() => (editingId ? update(false) : create(false))} disabled={!!busy} className="px-4 py-2 rounded-control border border-line text-ink-600 text-[13px] font-semibold flex items-center gap-2 hover:bg-canvas disabled:opacity-60">
-                {busy === "draft" ? <Loader2 className="w-4 h-4 animate-spin" /> : null} {editingId ? "Save draft" : "Save as draft"}
-              </button>
-            </div>
-            <p className="text-[11px] text-ink-400">Forms publish instantly (Meta validates — no review queue). Answers land on the contact as attributes named after each field.</p>
+            <p className="text-[11px] text-ink-400">Answers land on the contact as attributes named after each field.</p>
           </section>
 
           {/* Phone-style preview */}
@@ -4843,7 +4846,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
             </div>
           </div>
         </div>
-      )}
+      </Drawer>
 
       <div className="bg-white rounded-card border border-line divide-y divide-line">
         {forms.map(f => (
@@ -6107,7 +6110,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // opens off-screen reads as a button that did nothing.
   const panelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (panel) panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (panel === "filter") panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [panel]);
   // Escape closes it, like every other dismissable surface in the app.
   useEffect(() => {
@@ -6164,7 +6167,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         <button onClick={exportCsv} className={toolbarBtn} title="Export selected (or current view) as CSV"><Download className="w-4 h-4" /> Export</button>
       </div>
 
-      {panel && (
+      {panel === "filter" && (
         <div ref={panelRef} className="space-y-2">
           <div className="flex items-center justify-between gap-3 px-1">
             <p className="text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]">{PANEL_TITLES[panel] ?? ""}</p>
@@ -6174,8 +6177,107 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             </button>
           </div>
 
-      {showBatches && (
-        <div className="bg-white rounded-card border border-line p-5 space-y-4">
+
+      {showFilter && (() => {
+        const chip = "px-2.5 py-1.5 rounded-lg border border-line text-xs font-semibold text-slate-500 hover:bg-slate-50";
+        const dateVal = (s: string) => (s ? s.slice(0, 10) : "");
+        const endOfDay = (d: string) => (d ? `${d}T23:59:59` : "");
+        return (
+          <div className="bg-white rounded-card border border-line p-5 space-y-4">
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
+                Last Seen
+                {(adv.seenFrom || adv.seenTo) && <button onClick={() => setAdvField({ seenFrom: "", seenTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button className={chip} onClick={() => setAdvField({ seenFrom: isoDaysAgo(1), seenTo: "" })}>In 24hr</button>
+                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("week"), seenTo: "" })}>This Week</button>
+                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("month"), seenTo: "" })}>This Month</button>
+                <input type="date" className={inp} value={dateVal(adv.seenFrom)} onChange={e => setAdvField({ seenFrom: e.target.value })} />
+                <input type="date" className={inp} value={dateVal(adv.seenTo)} onChange={e => setAdvField({ seenTo: endOfDay(e.target.value) })} />
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
+                Lead Source
+                {adv.source && <button onClick={() => setAdvField({ source: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                {LEAD_SOURCES.map(([v, label]) => (
+                  <button key={v} onClick={() => setAdvField({ source: adv.source === v ? "" : v })}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${adv.source === v ? "border-brand-dark text-brand-dark bg-brand-50" : "border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
+                Created At
+                {(adv.createdFrom || adv.createdTo) && <button onClick={() => setAdvField({ createdFrom: "", createdTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("day"), createdTo: "" })}>Today</button>
+                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("week"), createdTo: "" })}>This Week</button>
+                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("month"), createdTo: "" })}>This Month</button>
+                <input type="date" className={inp} value={dateVal(adv.createdFrom)} onChange={e => setAdvField({ createdFrom: e.target.value })} />
+                <input type="date" className={inp} value={dateVal(adv.createdTo)} onChange={e => setAdvField({ createdTo: endOfDay(e.target.value) })} />
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5">Attributes</p>
+              <div className="space-y-2">
+                {adv.attrs.map((a, i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <input className={`${inp} w-44`} placeholder="attribute, e.g. course" value={a.key} onChange={e => setAttr(i, { key: e.target.value })} />
+                    <select className={`${inp} w-28`} value={a.op} onChange={e => setAttr(i, { op: e.target.value as AttrFilter["op"] })}>
+                      <option value="is">is</option>
+                      <option value="is_not">is not</option>
+                      <option value="contains">contains</option>
+                    </select>
+                    <input className={`${inp} flex-1 max-w-xs`} placeholder="value, e.g. Data Analytics" value={a.value} onChange={e => setAttr(i, { value: e.target.value })} />
+                    {i < adv.attrs.length - 1 && <span className="text-xs text-slate-400 font-semibold">and</span>}
+                    <button onClick={() => setAdv(x => ({ ...x, attrs: x.attrs.filter((_, j) => j !== i) }))} className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
+                  </div>
+                ))}
+                <button onClick={() => setAdv(x => ({ ...x, attrs: [...x.attrs, { key: "", op: "is", value: "" }] }))} className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline">
+                  <Plus className="w-3.5 h-3.5" /> Add condition
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-end gap-3 flex-wrap pt-1 border-t border-slate-100">
+              <div className="pt-3">
+                <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tag</p>
+                <input className={inp} placeholder="e.g. leads" value={tagFilter} onChange={e => setTagFilter(e.target.value)} />
+              </div>
+              <div className="pt-3">
+                <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Status</p>
+                <select className={inp} value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
+                  <option value="all">All</option>
+                  <option value="active">Active</option>
+                  <option value="optedout">Opted out</option>
+                </select>
+              </div>
+              <div className="flex-1" />
+              <button onClick={() => setApplied(adv)} className="px-5 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Apply</button>
+              <button onClick={() => { setAdv(EMPTY_ADV); setApplied(EMPTY_ADV); setTagFilter(""); setStatusFilter("all"); }}
+                className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-red-500">Clear All</button>
+            </div>
+          </div>
+        );
+      })()}
+
+
+        </div>
+      )}
+
+      {/* Batches, Add and Import open as overlays, one at a time: the contact
+          table stays where it is instead of being pushed down the page. */}
+      <Drawer open={showBatches} onClose={() => setPanel(null)} width="xl" title="Batches"
+        subtitle="Named audiences you can pick in Broadcast.">
+        <div className="space-y-4">
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div>
               <p className="text-sm font-bold text-brand-dark">Batches</p>
@@ -6350,113 +6452,21 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             );
           })()}
         </div>
-      )}
-
-      {showFilter && (() => {
-        const chip = "px-2.5 py-1.5 rounded-lg border border-line text-xs font-semibold text-slate-500 hover:bg-slate-50";
-        const dateVal = (s: string) => (s ? s.slice(0, 10) : "");
-        const endOfDay = (d: string) => (d ? `${d}T23:59:59` : "");
-        return (
-          <div className="bg-white rounded-card border border-line p-5 space-y-4">
-            <div>
-              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
-                Last Seen
-                {(adv.seenFrom || adv.seenTo) && <button onClick={() => setAdvField({ seenFrom: "", seenTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
-              </p>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button className={chip} onClick={() => setAdvField({ seenFrom: isoDaysAgo(1), seenTo: "" })}>In 24hr</button>
-                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("week"), seenTo: "" })}>This Week</button>
-                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("month"), seenTo: "" })}>This Month</button>
-                <input type="date" className={inp} value={dateVal(adv.seenFrom)} onChange={e => setAdvField({ seenFrom: e.target.value })} />
-                <input type="date" className={inp} value={dateVal(adv.seenTo)} onChange={e => setAdvField({ seenTo: endOfDay(e.target.value) })} />
-              </div>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
-                Lead Source
-                {adv.source && <button onClick={() => setAdvField({ source: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
-              </p>
-              <div className="flex items-center gap-2 flex-wrap">
-                {LEAD_SOURCES.map(([v, label]) => (
-                  <button key={v} onClick={() => setAdvField({ source: adv.source === v ? "" : v })}
-                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${adv.source === v ? "border-brand-dark text-brand-dark bg-brand-50" : "border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
-                Created At
-                {(adv.createdFrom || adv.createdTo) && <button onClick={() => setAdvField({ createdFrom: "", createdTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
-              </p>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("day"), createdTo: "" })}>Today</button>
-                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("week"), createdTo: "" })}>This Week</button>
-                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("month"), createdTo: "" })}>This Month</button>
-                <input type="date" className={inp} value={dateVal(adv.createdFrom)} onChange={e => setAdvField({ createdFrom: e.target.value })} />
-                <input type="date" className={inp} value={dateVal(adv.createdTo)} onChange={e => setAdvField({ createdTo: endOfDay(e.target.value) })} />
-              </div>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold text-slate-500 mb-1.5">Attributes</p>
-              <div className="space-y-2">
-                {adv.attrs.map((a, i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    <input className={`${inp} w-44`} placeholder="attribute, e.g. course" value={a.key} onChange={e => setAttr(i, { key: e.target.value })} />
-                    <select className={`${inp} w-28`} value={a.op} onChange={e => setAttr(i, { op: e.target.value as AttrFilter["op"] })}>
-                      <option value="is">is</option>
-                      <option value="is_not">is not</option>
-                      <option value="contains">contains</option>
-                    </select>
-                    <input className={`${inp} flex-1 max-w-xs`} placeholder="value, e.g. Data Analytics" value={a.value} onChange={e => setAttr(i, { value: e.target.value })} />
-                    {i < adv.attrs.length - 1 && <span className="text-xs text-slate-400 font-semibold">and</span>}
-                    <button onClick={() => setAdv(x => ({ ...x, attrs: x.attrs.filter((_, j) => j !== i) }))} className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
-                  </div>
-                ))}
-                <button onClick={() => setAdv(x => ({ ...x, attrs: [...x.attrs, { key: "", op: "is", value: "" }] }))} className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline">
-                  <Plus className="w-3.5 h-3.5" /> Add condition
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-end gap-3 flex-wrap pt-1 border-t border-slate-100">
-              <div className="pt-3">
-                <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tag</p>
-                <input className={inp} placeholder="e.g. leads" value={tagFilter} onChange={e => setTagFilter(e.target.value)} />
-              </div>
-              <div className="pt-3">
-                <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Status</p>
-                <select className={inp} value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
-                  <option value="all">All</option>
-                  <option value="active">Active</option>
-                  <option value="optedout">Opted out</option>
-                </select>
-              </div>
-              <div className="flex-1" />
-              <button onClick={() => setApplied(adv)} className="px-5 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Apply</button>
-              <button onClick={() => { setAdv(EMPTY_ADV); setApplied(EMPTY_ADV); setTagFilter(""); setStatusFilter("all"); }}
-                className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-red-500">Clear All</button>
-            </div>
-          </div>
-        );
-      })()}
-
-      {showAdd && (
-        <div className="bg-white rounded-card border border-line p-4 flex items-end gap-2 flex-wrap">
-          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Mobile *</p><input className={inp} placeholder="919876543210" value={addPhone} onChange={e => setAddPhone(e.target.value)} /></div>
-          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Name</p><input className={inp} placeholder="Asha Verma" value={addName} onChange={e => setAddName(e.target.value)} /></div>
-          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tags</p><input className={inp} placeholder="leads; webinar-june" value={addTags} onChange={e => setAddTags(e.target.value)} /></div>
+      </Drawer>
+      <Modal open={showAdd} onClose={() => setPanel(null)} size="sm" title="Add a contact">
+        <div className="space-y-3">
+          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Mobile *</p><input className={`${inp} w-full`} placeholder="919876543210" value={addPhone} onChange={e => setAddPhone(e.target.value)} /></div>
+          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Name</p><input className={`${inp} w-full`} placeholder="Asha Verma" value={addName} onChange={e => setAddName(e.target.value)} /></div>
+          <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Tags</p><input className={`${inp} w-full`} placeholder="leads; webinar-june" value={addTags} onChange={e => setAddTags(e.target.value)} /></div>
           <button onClick={addContact} disabled={importing} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
             {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save
           </button>
         </div>
-      )}
-
-      {showImport && (
-        <div className="bg-white rounded-card border border-line p-4 space-y-3">
-          <p className="text-[11px] font-bold text-slate-400 uppercase">Bulk import — Excel or CSV, columns are mapped automatically</p>
+        {msg && <p className="text-xs font-semibold text-amber-700 mt-3">{msg}</p>}
+      </Modal>
+      <Drawer open={showImport} onClose={() => setPanel(null)} width="lg" title="Import contacts"
+        subtitle="Excel or CSV — columns are mapped automatically.">
+        <div className="space-y-3">
           {!csvPreview ? (
             <>
               <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-card py-8 cursor-pointer hover:border-brand-dark/50 hover:bg-slate-50"
@@ -6562,9 +6572,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             </div>
           )}
         </div>
-      )}
-        </div>
-      )}
+        {msg && <p className="text-xs font-semibold text-amber-700 mt-3">{msg}</p>}
+      </Drawer>
 
       {msg && <p className="text-xs text-slate-500">{msg}</p>}
 
@@ -7165,7 +7174,6 @@ function ApiBroadcasting() {
 
   const hourOpts = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
-  const editorRef = useRevealOnOpen<HTMLElement>(!!editing);
   return (
     <div className="max-w-4xl space-y-5">
       <div className="flex items-start justify-between gap-4">
@@ -7192,9 +7200,8 @@ function ApiBroadcasting() {
         </p>
       </section>
 
-      {editing && (
-        <section ref={editorRef} className="bg-white rounded-card border-2 border-brand-dark/30 p-5 space-y-4">
-          <p className="text-xs font-bold text-slate-400 uppercase">{editing.id ? "Edit rule" : "New rule"}</p>
+      <Drawer open={!!editing} onClose={() => setEditing(null)} width="lg" title={editing?.id ? "Edit rule" : "New rule"}>
+        {editing && (<section className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Rule name, e.g. Demo booked → confirmation" value={editing.name} onChange={e => setEd({ name: e.target.value })} />
             <input className={inp} placeholder="event key, e.g. demo_booked" value={editing.eventKey} onChange={e => setEd({ eventKey: e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, "_") })} />
@@ -7281,8 +7288,8 @@ function ApiBroadcasting() {
             </div>
           </div>
           {msg && <p className="text-xs text-red-500">{msg}</p>}
-        </section>
-      )}
+        </section>)}
+      </Drawer>
 
       <div className="space-y-2">
         {rules.map(r => (
@@ -9780,7 +9787,6 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
   const sentence = (r: AdRuleRow) =>
     `${r.action === "pause" ? "Pause" : "Alert"} ${r.scopeCampaignId ? (campaigns.find(c => c.id === r.scopeCampaignId)?.name ?? "one campaign") : "any campaign"} when ${metricLabel(r.metric).toLowerCase()} ${RULE_WINDOWS.find(w => w[0] === r.windowPreset)?.[1]} ${r.op === "gt" ? ">" : "<"} ${r.threshold}`;
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between">
@@ -9806,8 +9812,8 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
       ))}
       {rules !== null && rules.length === 0 && !form && <p className="text-xs text-slate-400">No rules yet — try: <i>pause any campaign when cost per lead today &gt; 500</i>.</p>}
 
-      {form && (
-        <div ref={editorRef} className="border-t border-slate-100 pt-3 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="md" title="New ad rule">
+        {form && (<div className="space-y-3">
           <input className={`${inp} w-full`} placeholder="Rule name — e.g. CPL guard" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
           <div className="grid grid-cols-2 gap-2">
             <select className={inp} value={form.action} onChange={e => setForm({ ...form, action: e.target.value })}>
@@ -9835,8 +9841,8 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
             <button onClick={() => setForm(null)} className="text-xs text-slate-400 font-bold">cancel</button>
           </div>
           {msg && <p className="text-xs text-red-500">{msg}</p>}
-        </div>
-      )}
+        </div>)}
+      </Drawer>
     </section>
   );
 }
@@ -10351,7 +10357,6 @@ function TeamManager() {
     load();
   }
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between">
@@ -10397,8 +10402,8 @@ function TeamManager() {
         </div>
       ))}
 
-      {form && (
-        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="md" title={form?.id ? "Edit team member" : "Add team member"}>
+        {form && (<div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="email@company.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} disabled={!!form.id} />
             <input className={inp} placeholder="Full name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
@@ -10465,8 +10470,8 @@ function TeamManager() {
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
           {msg && <p className="text-xs text-red-500">{msg}</p>}
-        </div>
-      )}
+        </div>)}
+      </Drawer>
       {!users.length && !form && !notice && <p className="text-xs text-ink-400">No members yet — only the owner account can log in.</p>}
     </section>
   );
@@ -10643,7 +10648,6 @@ function ChannelsManager() {
     load();
   }
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
@@ -10737,8 +10741,8 @@ function ChannelsManager() {
 
       {profileFor && <BusinessProfileEditor key={profileFor.id} channelId={profileFor.id} name={profileFor.name} onClose={() => setProfileFor(null)} />}
 
-      {form && (
-        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="lg" title={form?.id ? "Edit WhatsApp number" : "Connect a WhatsApp number"}>
+        {form && (<div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. Sales India" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Phone Number ID (Meta → API Setup)" value={form.phoneId} onChange={e => setForm({ ...form, phoneId: e.target.value.trim() })} />
@@ -10775,8 +10779,8 @@ function ChannelsManager() {
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
           {msg && <p className="text-xs text-red-500">{msg}</p>}
-        </div>
-      )}
+        </div>)}
+      </Drawer>
       {!channels.length && !form && !envMode && <p className="text-xs text-ink-400">No numbers connected yet.</p>}
     </section>
   );
@@ -10981,7 +10985,6 @@ function CannedTemplatesCard() {
   // Above the early return: a hook that only runs once the list has loaded is
   // called in a different order on the first render than on the second, which
   // is the one thing React's hook model cannot tolerate.
-  const editorRef = useRevealOnOpen(!!form);
   if (list === null) return null;
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
@@ -11006,8 +11009,8 @@ function CannedTemplatesCard() {
       ))}
       {!list.length && !form && <p className="text-xs text-ink-400">None yet — add “RNR” and “Post-call follow-up” to give counselors one-click sends.</p>}
 
-      {form && (
-        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="md" title="Quick-reply template">
+        {form && (<div className="space-y-3">
           {channels.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide shrink-0">Browse templates on</span>
@@ -11044,8 +11047,9 @@ function CannedTemplatesCard() {
             <button onClick={submitForm} disabled={busy || !form.templateName} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "…" : form.id ? "Save changes" : "Add canned template"}</button>
             <button onClick={() => { setForm(null); setMsg(null); }} className="px-3 py-2 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Cancel</button>
           </div>
-        </div>
-      )}
+        </div>)}
+        {msg && <p className="text-xs font-semibold text-amber-700 mt-3">{msg}</p>}
+      </Drawer>
       {msg && <p className="text-xs text-red-500">{msg}</p>}
     </section>
   );
@@ -13330,7 +13334,6 @@ function SequencesTab() {
   const setStep = (i: number, patch: Partial<StepDraft>) => setForm(f => f ? { ...f, steps: f.steps.map((s, j) => j === i ? { ...s, ...patch } : s) } : f);
   const setStepAction = (i: number, patch: Partial<StepDraft["action"]>) => setForm(f => f ? { ...f, steps: f.steps.map((s, j) => j === i ? { ...s, action: { ...s.action, ...patch } } : s) } : f);
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
@@ -13363,8 +13366,8 @@ function SequencesTab() {
       ))}
       {!seqs.length && !form && <p className="text-xs text-ink-400">No sequences yet.</p>}
 
-      {form && (
-        <div ref={editorRef} className="bg-white rounded-card border-2 border-brand-700/30 p-4 flex flex-col xl:flex-row gap-5">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="xl" title={form?.id ? "Edit sequence" : "New sequence"}>
+        {form && (<div className="flex flex-col xl:flex-row gap-5">
           <div className="flex-1 min-w-0 space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <SeqField label="Name it" hint="Only you see this.">
@@ -13507,8 +13510,8 @@ function SequencesTab() {
           </div>
           </div>
           <SequencePreview platform={form.platform} steps={form.steps} channelId={form.channelId} />
-        </div>
-      )}
+        </div>)}
+      </Drawer>
 
       <FunnelCoverage seqs={seqs} />
       <SeqAnalyticsPanel
@@ -13589,7 +13592,6 @@ function CatalogTab() {
     load();
   }
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
@@ -13618,8 +13620,8 @@ function CatalogTab() {
       ))}
       {!products.length && !form && <p className="text-xs text-ink-400">No products yet.</p>}
 
-      {form && (
-        <div ref={editorRef} className="bg-white rounded-card border-2 border-brand-700/30 p-4 flex flex-col xl:flex-row gap-5">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="xl" title={form?.id ? "Edit product" : "Add product"}>
+        {form && (<div className="flex flex-col xl:flex-row gap-5">
           <div className="flex-1 space-y-2 min-w-0">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Product name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
@@ -13667,8 +13669,8 @@ function CatalogTab() {
                 : <>Native catalog card shows WhatsApp’s own “View” button. Add a button link above to send a custom card with your label instead.</>}
             </p>
           </div>
-        </div>
-      )}
+        </div>)}
+      </Drawer>
     </div>
   );
 }
@@ -13911,7 +13913,6 @@ function GrowthTab() {
     load();
   }
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <div className="max-w-3xl space-y-5">
       <div className="flex items-center justify-between">
@@ -13949,8 +13950,8 @@ function GrowthTab() {
       })}
       {!tools.length && !form && <p className="text-xs text-ink-400">No growth tools yet.</p>}
 
-      {form && (
-        <div ref={editorRef} className="bg-white rounded-card border-2 border-brand-700/30 p-4 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="lg" title={form?.id ? "Edit growth tool" : "New growth tool"}>
+        {form && (<div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <select className={inp} value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>{GROWTH_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
@@ -13991,8 +13992,8 @@ function GrowthTab() {
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
           {msg && <p className="text-xs text-red-500">{msg}</p>}
-        </div>
-      )}
+        </div>)}
+      </Drawer>
     </div>
   );
 }
@@ -14411,7 +14412,6 @@ function InstagramManager() {
     window.addEventListener("message", onMessage);
   }
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between">
@@ -14454,8 +14454,8 @@ function InstagramManager() {
         </div>
       ))}
 
-      {form && (
-        <div ref={editorRef} className="border-2 border-pink-500/30 rounded-control p-3 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="md" title={form?.id ? "Edit Instagram account" : "Connect an Instagram account"}>
+        {form && (<div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. @analytixlabs" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Instagram account id (IG professional id)" value={form.igUserId} onChange={e => setForm({ ...form, igUserId: e.target.value.trim() })} />
@@ -14479,8 +14479,9 @@ function InstagramManager() {
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
           <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-3 py-2">Needs an IG <b>professional</b> account and an Instagram user token carrying <code className="font-mono">instagram_business_manage_messages</code> — the Instagram-Login family, not the Facebook-Login <code className="font-mono">instagram_*</code> one, which this app cannot use. <b>Connect with Instagram</b> gets all of this right on its own; paste by hand only if that flow isn&apos;t available to you.</p>
-        </div>
-      )}
+        </div>)}
+        {msg && <p className="text-xs font-semibold text-amber-700 mt-3">{msg}</p>}
+      </Drawer>
       {!channels.length && !form && <p className="text-xs text-ink-400">No Instagram accounts connected yet.</p>}
 
       {/* Comment-to-DM automation (ManyChat-style: multiple rules + per-post targeting) */}
@@ -14749,7 +14750,6 @@ function MessengerCard() {
     } finally { setConnecting(false); }
   }
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -14813,8 +14813,8 @@ function MessengerCard() {
         </div>
       ))}
 
-      {form && (
-        <div ref={editorRef} className="border-2 border-blue-500/30 rounded-control p-3 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="md" title={form?.id ? "Edit Facebook Page" : "Connect a Facebook Page"}>
+        {form && (<div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. Main Page" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Facebook Page ID" value={form.pageId} onChange={e => setForm({ ...form, pageId: e.target.value.trim() })} />
@@ -14838,8 +14838,9 @@ function MessengerCard() {
             <button onClick={save} disabled={busy} className="px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save Page"}</button>
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
-        </div>
-      )}
+        </div>)}
+        {msg && <p className="text-xs font-semibold text-amber-700 mt-3">{msg}</p>}
+      </Drawer>
       {!pages.length && !form && <p className="text-xs text-ink-400">No Facebook Pages connected yet. Subscribe your Page to the <code className="font-mono">messenger</code> webhook at <code className="font-mono">/api/webhooks/messenger</code>.</p>}
 
       {/* Comment-to-DM automation (ManyChat-style: multiple rules + per-post targeting) */}
@@ -15012,7 +15013,6 @@ function WebchatCard() {
     load();
   }
 
-  const editorRef = useRevealOnOpen(!!form);
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -15045,8 +15045,8 @@ function WebchatCard() {
         </div>
       ))}
 
-      {form && (
-        <div ref={editorRef} className="border-2 border-brand-700/30 rounded-control p-3 space-y-2">
+      <Drawer open={!!form} onClose={() => setForm(null)} width="xl" title={form?.id ? "Edit web chat widget" : "New web chat widget"}>
+        {form && (<div className="space-y-3">
           <input className={`${inp} w-full`} placeholder="Widget name, e.g. Marketing site" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
           <div>
             <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Allowed website origins (one per line — blank = allow anywhere)</p>
@@ -15180,8 +15180,8 @@ function WebchatCard() {
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
           </div>
           {msg && <p className="text-xs text-red-500">{msg}</p>}
-        </div>
-      )}
+        </div>)}
+      </Drawer>
       {!list.length && !form && <p className="text-xs text-ink-400">No web-chat widget yet. Create one to get a copy-paste embed snippet.</p>}
     </section>
   );

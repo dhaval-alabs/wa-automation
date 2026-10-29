@@ -22,7 +22,7 @@ export type Tab =
   | "home" | "livechat" | "broadcast" | "ads" | "instagram" | "facebook" | "webchat"
   | "assistant" | "flows" | "sequences" | "catalog" | "growth" | "handlehub" | "aihub"
   | "templates" | "forms" | "analytics" | "contacts" | "pipeline" | "campaigns"
-  | "team" | "optouts" | "settings" | "security";
+  | "team" | "optouts" | "settings" | "security" | "integrations";
 
 // Handling a lead end to end — every member gets these.
 // "security" is  everyone's own account — their passkeys, their second factor,
