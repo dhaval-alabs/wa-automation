@@ -34,6 +34,7 @@ import { revertDroppedNudge } from "@/lib/rnrdelivery";
 import { utmAttributes, deriveOrigin } from "@/lib/attribution";
 import { courseFromLabel } from "@/lib/leadtokens";
 import { grantConsentFromReply, OPTIN_REPLY_RE } from "@/lib/audience";
+import { emitOutbound, conversationEvent } from "@/lib/integrations/outbound";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
@@ -473,6 +474,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // there. It used to run here, and that is what cost lead 487960ac its
   // attribution.
   let conv = await getOrCreateConversation(from, profileName, channel?.id ?? null);
+  const isNewChat = conv.isNew === true;
   // A customer writing to a counsellor's own line hands them the lead. Placed on
   // the INBOUND path only — the coexistence echo path (handleEcho) must not move
   // ownership, or a counsellor forwarding something from their phone app would
@@ -480,6 +482,8 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   conv = await autoHandoverToCounselorLine(conv, channel ?? null);
   const savedInbound = await appendConvMessage({ conversationId: conv.id, role: "user", body: text, metaId: id, source: "inbound", channelId: channel?.id ?? null, mediaUrl, mediaType });
   await touchInbound(conv.id, text);
+  // Someone new: tell the business's Slack / CRM (after the response).
+  if (isNewChat) emitOutbound(conversationEvent("lead.created", conv, { text }));
 
   // Form submission → record it (sent→submitted) for the Responses view + chat.
   if (answers && Object.keys(answers).length) {

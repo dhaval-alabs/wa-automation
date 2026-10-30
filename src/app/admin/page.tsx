@@ -16,7 +16,7 @@ import { useHoverHelp } from "@/lib/tour/useHoverHelp";
 import type { Role as TourRole } from "@/lib/tour/steps";
 import { audienceFingerprint, describeAudience as describeSeqAudience } from "@/lib/seqaudience";
 import { rnrSendFrom } from "@/lib/rnrsendfrom";
-import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/lib/lanes";
+import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/lib/lane-names";
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";

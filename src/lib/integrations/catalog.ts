@@ -1,5 +1,6 @@
 // The Integrations catalogue: every tool a business can connect to Mindbird,
-// what it does for them, how they connect it, and what it sends us.
+// what it does for them, how they connect it, and what it sends us — or, for
+// Slack and the CRMs, what Mindbird tells it.
 //
 // Pure data, imported by the portal and the server alike, so the screen a
 // business sees and the checks the server applies come from one list. A tool
@@ -40,6 +41,18 @@ export interface CatalogEvent {
   fields: EventField[];
 }
 
+/**
+ * What happens in Mindbird that a tool can be TOLD about — the other direction
+ * from CatalogEvent. Slack posts it; a CRM files the person and a note.
+ */
+export type OutboundEventKey = "lead.created" | "chat.escalated" | "contact.opted_out";
+
+export const OUTBOUND_EVENTS: { key: OutboundEventKey; label: string; hint: string }[] = [
+  { key: "lead.created", label: "A new lead arrives", hint: "Their first message on any channel, or a Facebook / Instagram lead form" },
+  { key: "chat.escalated", label: "A chat needs a person", hint: "The assistant hands the conversation to your team" },
+  { key: "contact.opted_out", label: "Someone opts out", hint: "They reply STOP, or are opted out in Mindbird" },
+];
+
 export interface CatalogEntry {
   id: string;
   name: string;
@@ -66,6 +79,12 @@ export interface CatalogEntry {
   /** Where in the tool the URL and secret go, step by step. */
   steps?: string[];
   events?: CatalogEvent[];
+  /**
+   * Set on tools Mindbird SENDS to (Slack, CRMs): the events it can tell them
+   * about. They have no webhook URL and no messages to set up — the business
+   * ticks which of these go out (config.events).
+   */
+  sends?: OutboundEventKey[];
 }
 
 const COUNTRY_FIELD: IntegrationField = {
@@ -301,16 +320,35 @@ export const CATALOG: CatalogEntry[] = [
     pending: "Zoho requires Mindbird to register an OAuth app (self-serve, no review). Next wave.",
   },
   {
-    id: "pipedrive", name: "Pipedrive", category: "crm", color: "#1A1A1A", logo: "/integrations/pipedrive.png", availability: "next",
-    blurb: "WhatsApp leads as Pipedrive persons, with conversation notes.",
-    gives: ["Persons created or updated by phone", "Conversation notes"],
-    pending: "Works with a pasted API token. Next wave, alongside the other CRMs.",
+    id: "pipedrive", name: "Pipedrive", category: "crm", color: "#1A1A1A", logo: "/integrations/pipedrive.png", availability: "available",
+    blurb: "Every new lead as a Pipedrive person, with a note when a chat needs your team.",
+    gives: [
+      "New leads added as persons — found by phone first, so nobody is added twice",
+      "A note on the person when the assistant hands a chat to your team, or they opt out",
+      "WhatsApp and lead-form leads always; Instagram, Messenger and website chats when the person has shared a phone number",
+    ],
+    docsUrl: "https://pipedrive.readme.io/docs/how-to-find-the-api-token",
+    showsWebhookUrl: false,
+    sends: ["lead.created", "chat.escalated", "contact.opted_out"],
+    fields: [
+      { key: "apiToken", label: "API token", secret: true, required: true, hint: "Pipedrive → your profile picture → Personal preferences → API → copy your personal API token." },
+    ],
   },
   {
-    id: "freshsales", name: "Freshsales", category: "crm", color: "#FF5A2C", logo: "/integrations/freshsales.png", availability: "next",
-    blurb: "WhatsApp leads as Freshsales contacts, with conversation notes.",
-    gives: ["Contacts upserted by mobile number", "Conversation notes"],
-    pending: "Works with a pasted API key. Next wave, alongside the other CRMs.",
+    id: "freshsales", name: "Freshsales", category: "crm", color: "#FF5A2C", logo: "/integrations/freshsales.png", availability: "available",
+    blurb: "Every new lead as a Freshsales contact, with a note when a chat needs your team.",
+    gives: [
+      "New leads added as contacts, matched on mobile number",
+      "A note on the contact when the assistant hands a chat to your team, or they opt out",
+      "WhatsApp and lead-form leads always; Instagram, Messenger and website chats when the person has shared a phone number",
+    ],
+    docsUrl: "https://developers.freshworks.com/crm/api/#authentication",
+    showsWebhookUrl: false,
+    sends: ["lead.created", "chat.escalated", "contact.opted_out"],
+    fields: [
+      { key: "domain", label: "Bundle alias", required: true, placeholder: "yourcompany.myfreshworks.com", hint: "Freshsales → your profile picture → Settings → API Settings → Bundle alias." },
+      { key: "apiKey", label: "API key", secret: true, required: true, hint: "Same page, under \"Your API key\"." },
+    ],
   },
 
   // ── Automation tools ──────────────────────────────────────────────────────
@@ -337,10 +375,19 @@ export const CATALOG: CatalogEntry[] = [
 
   // ── Team alerts ───────────────────────────────────────────────────────────
   {
-    id: "slack", name: "Slack", category: "team", color: "#4A154B", logo: "/integrations/slack.svg", availability: "next",
-    blurb: "Alert your team in Slack when a chat needs a human or a hot lead arrives.",
-    gives: ["Escalated chats posted to a channel", "New high-intent leads posted with a link to the chat"],
-    pending: "Needs Mindbird to send events out as well as receive them. Next wave.",
+    id: "slack", name: "Slack", category: "team", color: "#4A154B", logo: "/integrations/slack.svg", availability: "available",
+    blurb: "Alert your team in Slack when a new lead arrives, a chat needs a person, or someone opts out.",
+    gives: [
+      "A message in your channel for every new lead, with their first message",
+      "An alert the moment the assistant hands a chat to your team",
+      "Each alert links straight back to Mindbird",
+    ],
+    docsUrl: "https://api.slack.com/messaging/webhooks",
+    showsWebhookUrl: false,
+    sends: ["lead.created", "chat.escalated", "contact.opted_out"],
+    fields: [
+      { key: "webhookUrl", label: "Slack webhook URL", secret: true, required: true, placeholder: "https://hooks.slack.com/services/…", hint: "In Slack: create an app at api.slack.com/apps → Incoming Webhooks → Add New Webhook → pick the channel → copy the URL." },
+    ],
   },
 ];
 

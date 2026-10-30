@@ -180,6 +180,25 @@ export async function claimEvent(i: Integration, e: { externalId: string | null;
   return (data as { id: string }).id;
 }
 
+// ── The outbound path: an event in Mindbird, told to the business's tools ───
+
+/**
+ * This business's live (not paused) connections to `kinds`, with their
+ * credentials. Service client with the tenant named: it runs after the
+ * response, where no session vouches for anyone. Empty before 0115, or when a
+ * row cannot be decrypted, rather than an error that could reach a webhook.
+ */
+export async function connectedWithSecrets(tenantId: string, kinds: string[]): Promise<{ row: Integration; secrets: IntegrationSecrets }[]> {
+  if (!kinds.length) return [];
+  const { data, error } = await serviceDb().from("wa_integrations")
+    .select(`${PUBLIC_COLUMNS},secret_enc`).eq("tenant_id", tenantId).in("kind", kinds).eq("status", "connected");
+  if (error) return [];
+  return ((data ?? []) as Record<string, unknown>[]).flatMap(r => {
+    try { return [{ row: mapRow(r), secrets: JSON.parse(decryptValue(r.secret_enc as string)) as IntegrationSecrets }]; }
+    catch { return []; }
+  });
+}
+
 export async function settleEvent(eventId: string, outcome: IntegrationEvent["outcome"], detail: string): Promise<void> {
   await serviceDb().from("wa_integration_events").update({ outcome, detail: detail.slice(0, 500) }).eq("id", eventId);
 }

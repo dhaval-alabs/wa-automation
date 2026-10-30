@@ -8,6 +8,7 @@ import { handleFlowMessage, type WebchatOut } from "@/lib/flowengine";
 import { pushChatActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { corsHeaders, originAllowed, webchatConvId, validVisitorId } from "@/lib/webchat";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
+import { emitOutbound, conversationEvent } from "@/lib/integrations/outbound";
 import { rateLimitAll, clientIp, WIDGET_MSG_PER_IP, widgetMsgPerSite } from "@/lib/ratelimit";
 
 const CLOSING_MSG = "Thanks! Our team will follow up with you shortly. 🙌";
@@ -99,6 +100,7 @@ export async function POST(req: Request) {
 
     const id = webchatConvId(visitorId);
     let conv = await getOrCreateConversation(id, (body.name ?? "").trim() || "Website visitor", channel.id, "webchat");
+    const isNewChat = conv.isNew === true;
     await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound", channelId: channel.id });
     await touchInbound(conv.id, text.slice(0, 200));
     // Capture a phone the visitor types (web chat is anonymous) so the chat can be
@@ -124,6 +126,8 @@ export async function POST(req: Request) {
         }
       }
     }
+    // Someone new — with a number if their first message had one.
+    if (isNewChat) emitOutbound(conversationEvent("lead.created", conv, { text: text.slice(0, 500) }));
     after(() => syncWebToLsq(channel, conv, text, "inbound", "lead", visitSource));   // mirror to LeadSquared timeline
 
     // Human has taken over (bot off) or cap reached → no AI; the agent replies from

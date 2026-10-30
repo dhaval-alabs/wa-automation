@@ -3,6 +3,7 @@ import { pageAll, idChunks } from "./pagedselect";
 import { UNDELETABLE_STATUSES } from "./series";
 import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
+import { announce, conversationEvent, phoneDigits } from "./integrations/delivery";
 import { pgILikeContains } from "./pgfilter";
 import { DEFAULT_RANGE, bucketKey, bucketKeys, granularityFor, rangeLabel, rangeShort, rangeStart, type Granularity, type RangeKey } from "./analytics-range";
 
@@ -445,8 +446,25 @@ export async function countAutomatedSends(conversationId: string, fromIso: strin
 
 // ── Opt-outs ──────────────────────────────────────────────────────────────────
 export async function addOptout(phone: string, reason?: string): Promise<void> {
+  const { data: before } = await db().from("wa_optouts").select("phone").eq("phone", last10(phone)).limit(1);
   await db().from("wa_optouts").upsert({ phone: last10(phone), reason: reason ?? null }, { onConflict: "tenant_id,phone" });
   await db().from("contacts").update({ status: "optedout" }).eq("phone", digits(phone));
+  // Told to the business's tools once, when it happens — not again for a
+  // second STOP from someone already opted out.
+  if (!(before ?? []).length) void announceOptout(phone, reason).catch(() => undefined);
+}
+
+// "inbound STOP" / "ig stop" are log words; the team reads the reason.
+const optoutReason = (reason?: string) => (!reason ? "opted out in Mindbird" : /\bstop\b/i.test(reason) ? "replied STOP" : reason);
+
+async function announceOptout(phone: string, reason?: string): Promise<void> {
+  // The chat it came from: Instagram and Messenger ids are stored verbatim,
+  // WhatsApp numbers as digits.
+  const { data } = await db().from("wa_conversations").select("*").in("phone", [...new Set([phone.trim(), digits(phone)])]).limit(1);
+  const row = (data ?? [])[0] as Record<string, unknown> | undefined;
+  announce(row
+    ? conversationEvent("contact.opted_out", mapConversation(row), { reason: optoutReason(reason), text: undefined })
+    : { key: "contact.opted_out", channelId: null, platform: "whatsapp", phone: phoneDigits(phone), name: "", reason: optoutReason(reason) });
 }
 
 export async function removeOptout(phone: string): Promise<void> {
@@ -1031,6 +1049,7 @@ export interface Conversation {
   leadPhone: string | null;     // a real phone the lead shared (IG has no phone) — for CRM matching
   handle: string | null;        // WhatsApp @username (lowercased, no @) when the number is hidden
   createdAt: string;
+  isNew?: boolean;              // set only by the getOrCreateConversation call that created it — never stored
 }
 
 export interface ConvMessage {
@@ -1097,6 +1116,9 @@ export async function incAiReplies(conversationId: string, current: number): Pro
 
 // Hand a conversation off to a human: escalate, flag for reply, stop the bot.
 export async function escalateConversation(conversationId: string): Promise<void> {
+  // Read first, so the business's tools hear about a hand-off once — the
+  // guard escalates on every message of a chat that is already escalated.
+  const { data: before } = await db().from("wa_conversations").select("*").eq("id", conversationId).maybeSingle();
   // Flag the chat for a human (status + needs_reply) but DO NOT turn the bot off.
   // Per the rule "only a human turns the bot off", auto-disabling here was the
   // recurring "bot keeps going silent" regression: it fired on the AI reply cap and
@@ -1109,6 +1131,14 @@ export async function escalateConversation(conversationId: string): Promise<void
     .eq("id", conversationId);
   if (error && (error.code === "42703" || error.code === "PGRST204")) {
     await db().from("wa_conversations").update({ status: "escalated", needs_reply: true }).eq("id", conversationId).then(() => {}, () => {});
+  }
+  if (before && (before as Record<string, unknown>).status !== "escalated") {
+    // Their own last words, not last_message: our replies write that column
+    // too, and Instagram/Messenger send a closing line just before escalating.
+    const { data: said } = await db().from("wa_conv_messages").select("body")
+      .eq("conversation_id", conversationId).eq("role", "user").order("created_at", { ascending: false }).limit(1);
+    const text = ((said ?? [])[0] as { body?: string } | undefined)?.body;
+    announce(conversationEvent("chat.escalated", mapConversation(before as Record<string, unknown>), { text: text || undefined }));
   }
 }
 
@@ -1157,7 +1187,10 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
   // Open the ownership trail with the first-touch number, so the detail panel
   // can always say where the lead came from.
   if (created.channelId) void logOwnerChange(created.id, created.channelId, "system", "First contact");
-  return created;
+  // isNew lets an INBOUND caller announce a new lead (emitOutbound). It is not
+  // announced here: this also runs when Mindbird writes first — a CRM send, a
+  // sequence, a nudge — and those are not new leads.
+  return { ...created, isNew: true };
 }
 
 export interface OwnerHistoryEntry {

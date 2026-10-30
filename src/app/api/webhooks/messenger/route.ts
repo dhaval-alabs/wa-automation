@@ -13,6 +13,7 @@ import { sendFbMessage, getFbProfile, sendTypingOn, sendFbPrivateReply, replyToF
 import { matchCommentRule, claimComment, bumpRuleMatch } from "@/lib/fbcomments";
 import { handleFlowMessage } from "@/lib/flowengine";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
+import { emitOutbound, conversationEvent, phoneDigits } from "@/lib/integrations/outbound";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const AI_REPLY_CAP = 6;   // safety cap before escalating a runaway thread to a human
@@ -124,6 +125,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   if ((await optoutSet()).has(senderId.slice(-10))) return;
 
   let conv = await getOrCreateConversation(senderId, "", channel.id, "messenger");
+  const isNewChat = conv.isNew === true;
   // Webhooks only carry the PSID — resolve the display name + avatar once.
   if (!conv.name || !conv.avatarUrl) {
     const prof = await getFbProfile(credsOf(channel), senderId);
@@ -144,6 +146,8 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
       await landCapturedLead(conv.phone, shared, "messenger");
     }
   }
+  // Someone new — named, and with a number if their first message had one.
+  if (isNewChat) emitOutbound(conversationEvent("lead.created", conv, { text: text || "📷 Photo" }));
   if (text.trim()) after(() => syncFbToLsq(channel, conv, text, "inbound", "lead"));   // mirror to LeadSquared timeline
 
   // A media-only message is stored + shown in Live Chat; don't run the bot on
@@ -174,6 +178,11 @@ async function handleLeadgen(channel: Channel, value: Record<string, unknown>) {
   if (value?.ad_id) attributes.ad_id = String(value.ad_id);
   if (lead.city) attributes.city = lead.city;
   await upsertContacts([{ phone: lead.phone, name: lead.fullName || undefined, email: lead.email || undefined, tags: ["meta-lead-ad"], attributes }], "meta_lead_ad").catch(() => {});
+  // A new lead with no chat yet — once, since the leadgen id was claimed above.
+  emitOutbound({
+    key: "lead.created", channelId: channel.id, platform: "messenger", leadForm: true,
+    phone: phoneDigits(lead.phone), name: lead.fullName || "", email: lead.email || undefined,
+  });
   await createOrUpdateLead({
     phone: lead.phone, name: lead.fullName || undefined, source: "Meta Lead Ad",
     fields: [

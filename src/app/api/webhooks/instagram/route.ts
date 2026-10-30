@@ -16,6 +16,7 @@ import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequen
 import { handleFlowMessage } from "@/lib/flowengine";
 import { matchCommentRule, claimComment, bumpRuleMatch, getCommentRule, setFollowGate, getFollowGate, clearFollowGate, type IgCommentRule } from "@/lib/igcomments";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
+import { emitOutbound, conversationEvent } from "@/lib/integrations/outbound";
 
 const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 // A user replying to a follow-gate prompt to confirm they followed.
@@ -155,6 +156,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   if ((await optoutSet()).has(senderId.slice(-10))) return;
 
   let conv = await getOrCreateConversation(senderId, "", channel.id, "instagram");
+  const isNewChat = conv.isNew === true;
   // Webhooks only carry the IGSID. Resolve the @handle once (while still
   // unnamed) so Live Chat shows a real profile instead of the raw id.
   if (!conv.name || !conv.avatarUrl) {
@@ -178,6 +180,8 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
       await landCapturedLead(conv.phone, shared, "instagram");
     }
   }
+  // Someone new — named, and with a number if their first message had one.
+  if (isNewChat) emitOutbound(conversationEvent("lead.created", conv, { text: text || "📷 Photo" }));
   after(() => syncIgToLsq(channel, conv, text, "inbound", "lead"));   // mirror to LeadSquared timeline
 
   // Follow-gate: if this user is waiting to unlock a reward, a confirmation
