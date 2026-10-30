@@ -13,6 +13,7 @@ import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/li
 import { KNOWN_SCORES } from "@/lib/scoredrips";
 import { useTour } from "@/lib/tour/useTour";
 import { useHoverHelp } from "@/lib/tour/useHoverHelp";
+import { useSlidingPill, useScrolled } from "@/lib/use-nav-motion";
 import type { Role as TourRole } from "@/lib/tour/steps";
 import { audienceFingerprint, describeAudience as describeSeqAudience } from "@/lib/seqaudience";
 import { rnrSendFrom } from "@/lib/rnrsendfrom";
@@ -160,6 +161,12 @@ export default function Admin() {
     router.push("/login");
   }
 
+  // The sidebar's active pill glides to the section picked; the top bar's
+  // edge shows once the page scrolls under it (lib/use-nav-motion.ts).
+  const navList = useRef<HTMLDivElement>(null);
+  const pill = useSlidingPill(navList, tab, [navGroups.length, navGroups.map(g => g.items.length).join(",")]);
+  const scrolled = useScrolled();
+
   return (
     <ConfirmProvider>
     <div className="min-h-screen flex bg-canvas">
@@ -175,6 +182,8 @@ export default function Admin() {
 
         {/* Grouped nav */}
         <nav className="flex-1 px-3 py-2 overflow-y-auto">
+          <div ref={navList} className="relative">
+          <span aria-hidden className="nav-pill absolute left-0 right-0 top-0 rounded-full bg-ink-950" style={pill.style} data-ready={pill.ready || undefined} />
           {navGroups.map(g => (
             <div key={g.group} className="mb-4">
               <p className="px-3 mb-1.5 text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">{g.group}</p>
@@ -183,8 +192,8 @@ export default function Admin() {
                   const active = tab === n.key;
                   return (
                     <button key={n.key} onClick={() => goTo(n.key)}
-                      data-tour={`nav-${n.key}`}
-                      className={`w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left transition-colors ${active ? "bg-ink-950 text-white" : "text-ink-600 hover:bg-canvas"}`}>
+                      data-tour={`nav-${n.key}`} data-nav-key={n.key} aria-current={active ? "page" : undefined}
+                      className={`nav-item relative w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left ${active ? "text-white" : "text-ink-600 hover:bg-canvas"}`}>
                       {n.icon}{n.label}
                     </button>
                   );
@@ -192,6 +201,7 @@ export default function Admin() {
               </div>
             </div>
           ))}
+          </div>
         </nav>
 
         <div className="p-3 border-t border-line space-y-1">
@@ -232,7 +242,7 @@ export default function Admin() {
 
       <div className="flex-1 flex flex-col min-w-0">
         {/* Topbar */}
-        <header className="h-16 shrink-0 bg-white border-b border-line flex items-center justify-between px-6 sticky top-0 z-10">
+        <header className="glass-bar h-16 shrink-0 border-b flex items-center justify-between px-6 sticky top-0 z-10" data-scrolled={scrolled || undefined}>
           <p className="text-[13px] text-ink-400">
             Mindbird <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
           </p>
