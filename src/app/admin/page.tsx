@@ -14,6 +14,9 @@ import { KNOWN_SCORES } from "@/lib/scoredrips";
 import { useTour } from "@/lib/tour/useTour";
 import { useHoverHelp } from "@/lib/tour/useHoverHelp";
 import { useSlidingPill, useScrolled } from "@/lib/use-nav-motion";
+import { useInboxAlerts } from "@/lib/use-inbox-alerts";
+import { AlertsBell } from "@/components/alerts-bell";
+import { ChatNotes } from "@/components/chat-notes";
 import type { Role as TourRole } from "@/lib/tour/steps";
 import { audienceFingerprint, describeAudience as describeSeqAudience } from "@/lib/seqaudience";
 import { rnrSendFrom } from "@/lib/rnrsendfrom";
@@ -166,6 +169,9 @@ export default function Admin() {
   const navList = useRef<HTMLDivElement>(null);
   const pill = useSlidingPill(navList, tab, [navGroups.length, navGroups.map(g => g.items.length).join(",")]);
   const scrolled = useScrolled();
+  // Chats waiting for a person: the bell, the tab title, a chime and desktop
+  // notifications, on every screen (lib/use-inbox-alerts.ts).
+  const alerts = useInboxAlerts(chat => goTo("livechat", { openPhone: chat.phone }));
 
   return (
     <ConfirmProvider>
@@ -195,6 +201,9 @@ export default function Admin() {
                       data-tour={`nav-${n.key}`} data-nav-key={n.key} aria-current={active ? "page" : undefined}
                       className={`nav-item relative w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left ${active ? "text-white" : "text-ink-600 hover:bg-canvas"}`}>
                       {n.icon}{n.label}
+                      {n.key === "livechat" && alerts.count > 0 && (
+                        <span aria-label={`${alerts.count} waiting`} className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-5 text-center tabular-nums">{alerts.count > 99 ? "99+" : alerts.count}</span>
+                      )}
                     </button>
                   );
                 })}
@@ -247,6 +256,7 @@ export default function Admin() {
             Mindbird <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
           </p>
           <div className="flex items-center gap-2">
+            <AlertsBell alerts={alerts} onOpen={chat => goTo("livechat", { openPhone: chat.phone })} />
             {/* Replay. Labelled, never icon-only, and the label survives on a
                 phone — a tour nobody can find again is a tour that only ever
                 runs when it is least wanted. */}
@@ -3039,6 +3049,8 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                   />
                 </div>
               </div>
+
+              <ChatNotes conversationId={conv.id} />
 
               <div>
                 <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5 flex items-center gap-1.5"><UserCheck className="w-3.5 h-3.5" /> Assigned to</p>

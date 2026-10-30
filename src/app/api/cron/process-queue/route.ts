@@ -20,6 +20,7 @@ import { drainAbandonedCarts } from "@/lib/commerce";
 import { refreshDueUrlDocuments } from "@/lib/kb";
 import { drainIgTokenRefresh } from "@/lib/igtokens";
 import { respondToConversation } from "@/lib/assistant";
+import { answerUnanswered, SETTLE_MS } from "@/lib/replybackstop";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { setPlatformSetting } from "@/lib/platformsettings";
 import { mergePasses, sendingTenants } from "@/lib/cronpasses";
@@ -111,13 +112,25 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // re-claim it (the live claim already cleared needs_reply on the stuck ones).
     let aiReplies = 0;
     if (process.env.LLM_BOT_ENABLED !== "false") {
-    for (const c of await conversationsAwaitingReply(20)) {
+    for (const c of await conversationsAwaitingReply(20, 120_000, { platforms: ["whatsapp"] })) {
       if (Date.now() > deadlineAt) break;
       try {
         await reflagReply(c.id);
         const r = await respondToConversation(c.id);
         if (r.outcome === "sent" || r.outcome === "escalated") aiReplies++;
       } catch (e) { console.error("[cron] aiReply", c.id, e); }
+    }
+    // The same safety net for Instagram, Messenger and the website chat, which
+    // answer inline and had none: a failed inline reply left the lead in
+    // silence. Only once the inline attempt is certainly over (SETTLE_MS), one
+    // attempt per unanswered message (src/lib/replybackstop.ts).
+    for (const c of await conversationsAwaitingReply(20, SETTLE_MS, { platforms: ["instagram", "messenger", "webchat"], newestFirst: true, excludeComments: true })) {
+      if (Date.now() > deadlineAt) break;
+      try {
+        const r = await answerUnanswered(c.id);
+        if (r.outcome === "sent" || r.outcome === "escalated") aiReplies++;
+        if (r.outcome === "failed") console.error("[cron] backstop", c.platform, c.id, r.detail);
+      } catch (e) { console.error("[cron] backstop", c.id, e); }
     }
     }
 
