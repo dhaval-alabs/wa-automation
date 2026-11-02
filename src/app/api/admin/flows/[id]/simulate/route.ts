@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { handleFlowMessage, endSession, drySender, getFlow, type SimOutput } from "@/lib/flowengine";
 import { matchFaq } from "@/lib/router/faq";
 import { cacheLookup } from "@/lib/router/cache";
+import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
 import { routerEnabled } from "@/lib/router";
 import { generateReply, applyPersonaTone } from "@/lib/llm";
 import { resolveAgent } from "@/lib/aihub";
@@ -39,11 +40,12 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
     // Flow didn't consume it — answer like production would.
     try {
       if (routerEnabled()) {
-        const faqHit = matchFaq(message);
+        const tenantId = aiTenantId();
+        const faqHit = isCompanyTenant(tenantId) ? matchFaq(message) : null;
         if (faqHit) {
           return NextResponse.json({ outputs: [{ kind: "ai", body: await applyPersonaTone(faqHit.faq.detailedAnswer, message) }], handled: false, note: "Answered by the FAQ router (persona-toned)" });
         }
-        const { hit } = await cacheLookup(message).catch(() => ({ hit: null }));
+        const { hit } = await cacheLookup(message, null, null, tenantId).catch(() => ({ hit: null }));
         if (hit) {
           return NextResponse.json({ outputs: [{ kind: "ai", body: await applyPersonaTone(hit.answer, message) }], handled: false, note: "Answered from the semantic cache (persona-toned)" });
         }

@@ -20,10 +20,15 @@ export function logRouterEvent(p: {
   score?: number;
   latencyMs?: number;
 }): void {
-  console.log(JSON.stringify({ tag: "router", ts: new Date().toISOString(), ...p }));
+  // Logs carry no personal data: the number is cut to its last four digits and
+  // the customer's words are left out (only their length). The question is
+  // kept in the events table, which only admins can read, because the KB
+  // evaluation harness (kbeval.ts) replays real questions.
+  const phone = p.phone ? `…${p.phone.replace(/\D/g, "").slice(-4)}` : null;
+  console.log(JSON.stringify({ tag: "router", ts: new Date().toISOString(), event: p.event, phone, ref: p.ref, score: p.score, latencyMs: p.latencyMs, qLen: p.question?.length ?? 0 }));
   void db().from("wa_router_events").insert({
     event: p.event,
-    phone: p.phone ?? null,
+    phone,
     question: (p.question ?? "").slice(0, 500),
     ref: p.ref ?? null,
     score: p.score ?? null,

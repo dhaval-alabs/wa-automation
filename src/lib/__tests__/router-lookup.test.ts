@@ -27,19 +27,20 @@ vi.mock("../router/memory", () => ({
 vi.mock("../router/metrics", () => ({ logRouterEvent: () => undefined }));
 
 const { routeMessage } = await import("../router");
+const COMPANY = "00000000-0000-0000-0000-000000000001";
 
 beforeEach(() => { h.faq = []; h.cache = []; h.memory = []; });
 
 describe("routeMessage lookup", () => {
   it("matches the FAQ and the cache on the standalone question, memory on the raw words", async () => {
-    await routeMessage({ conversationId: "c1", phone: "91900", message: "iski fees?", lookup: "What are the fees for the Data Science course?" });
+    await routeMessage({ conversationId: "c1", phone: "91900", message: "iski fees?", lookup: "What are the fees for the Data Science course?", tenantId: COMPANY });
     expect(h.faq).toEqual(["What are the fees for the Data Science course?"]);
     expect(h.cache).toEqual(["What are the fees for the Data Science course?"]);
     expect(h.memory).toEqual(["iski fees?"]);
   });
 
   it("uses the message for everything when no lookup is given", async () => {
-    await routeMessage({ conversationId: "c1", phone: "91900", message: "fees?" });
+    await routeMessage({ conversationId: "c1", phone: "91900", message: "fees?", tenantId: COMPANY });
     expect(h.faq).toEqual(["fees?"]);
     expect(h.cache).toEqual(["fees?"]);
   });

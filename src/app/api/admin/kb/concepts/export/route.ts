@@ -1,3 +1,4 @@
+import { NextResponse } from "next/server";
 // Download the library as an OKF bundle.
 //
 // The point of a vendor-neutral format is that the knowledge can leave, so
@@ -7,10 +8,12 @@
 import { exportBundle } from "@/lib/okfbundle";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { requireRoleAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export const GET = scoped(async () => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const tar = await exportBundle();
     const stamp = new Date().toISOString().slice(0, 10);

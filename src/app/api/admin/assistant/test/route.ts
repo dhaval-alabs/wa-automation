@@ -1,11 +1,13 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
-import { generateReply, FALLBACK_REPLY, applyPersonaTone } from "@/lib/llm";
+import { generateReply, applyPersonaTone } from "@/lib/llm";
 import { retrieve } from "@/lib/kb";
 import { matchFaq } from "@/lib/router/faq";
-import { cacheLookup, cacheStore } from "@/lib/router/cache";
+import { cacheLookup } from "@/lib/router/cache";
 import { routerEnabled } from "@/lib/router";
 import { scoped } from "@/lib/routescope";
+import { requireRoleAdmin } from "@/lib/auth";
+import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
 
 export const dynamic = "force-dynamic";
 
@@ -13,17 +15,21 @@ export const dynamic = "force-dynamic";
 // Walks the same path as production: FAQ router → semantic cache → RAG fallback.
 // Body: { question, skipRouter?, agentId? } — skipRouter forces the raw RAG
 // path; agentId tests a specific AI Hub agent persona.
+//
+// Admins only: it spends model calls and reads the whole knowledge base. It
+// never WRITES the live answer cache — a test answer is not audited, and the
+// cache serves real customers.
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  const tenantId = aiTenantId();
   let body: { question?: string; skipRouter?: boolean; agentId?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const question = body.question?.trim();
   if (!question) return NextResponse.json({ error: "question required" }, { status: 400 });
 
   try {
-    let queryEmbedding: number[] | null = null;
-
     if (routerEnabled() && !body.skipRouter && !body.agentId) {
-      const faqHit = matchFaq(question);
+      const faqHit = isCompanyTenant(tenantId) ? matchFaq(question) : null;
       if (faqHit) {
         return NextResponse.json({
           reply: await applyPersonaTone(faqHit.faq.detailedAnswer, question), escalate: false, reason: null, usedChunks: 0,
@@ -31,8 +37,7 @@ export const POST = scoped(async (req: Request) => {
           confidence: Number(faqHit.confidence.toFixed(3)), tier: faqHit.tier, retrieved: [],
         });
       }
-      const { hit, embedding } = await cacheLookup(question).catch(() => ({ hit: null, embedding: null }));
-      queryEmbedding = embedding;
+      const { hit } = await cacheLookup(question, null, null, tenantId).catch(() => ({ hit: null }));
       if (hit) {
         return NextResponse.json({
           reply: await applyPersonaTone(hit.answer, question), escalate: false, reason: null, usedChunks: 0,
@@ -44,9 +49,6 @@ export const POST = scoped(async (req: Request) => {
     // RAG fallback — surface the retrieval picture alongside the answer.
     const chunks = await retrieve(question, 6).catch(() => []);
     const result = await generateReply([{ role: "user", body: question }], undefined, body.agentId ?? null);
-    if (!result.escalate && result.reply && result.reply.trim() !== FALLBACK_REPLY) {
-      void cacheStore(question, result.reply, queryEmbedding, "rag");
-    }
     return NextResponse.json({
       reply: result.reply,
       escalate: result.escalate,

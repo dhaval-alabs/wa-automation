@@ -14,6 +14,7 @@ import { cacheLookup, cacheStore } from "./cache";
 import { loadMemory, saveMemory, resolveFollowUp, type ConvMemory } from "./memory";
 import { logRouterEvent } from "./metrics";
 import type { Platform } from "@/lib/channel-label";
+import { isCompanyTenant } from "@/lib/ai-tenant";
 
 // A canned answer that withholds the specifics and redirects to a human
 // ("contact our admissions team", "speak to a counsellor", "we'll get back to
@@ -43,29 +44,40 @@ export function routerEnabled(): boolean {
 // cannot match another course's cached answer. `message` stays the raw words:
 // the memory layer recognises "tell me more", and the reply matches its language.
 // `queryEmbedding`, when given, must be the embedding of the lookup.
-export async function routeMessage(p: { conversationId: string; phone: string; message: string; lookup?: string; agentId?: string | null; queryEmbedding?: number[] | null; contactName?: string | null; primaryKbTag?: string | null; platform?: Platform }): Promise<RouteResult> {
+//
+// `tenantId` is the business this answer is for (ai-tenant.ts), never a value
+// from the request or the model. Null — no business can be established —
+// routes nothing: the caller's RAG path then also searches nothing.
+//
+// The FAQ and memory layers are the COMPANY's: faq.json is AnalytixLabs'
+// hand-written FAQ, bundled into the app. Before the 2026-11 audit it answered
+// every business's customers — another business's lead asking "what are the
+// fees?" got AnalytixLabs' fees and phone numbers. They run for the company
+// only; every other business starts at its own answer cache.
+export async function routeMessage(p: { conversationId: string; phone: string; message: string; lookup?: string; agentId?: string | null; queryEmbedding?: number[] | null; contactName?: string | null; primaryKbTag?: string | null; platform?: Platform; tenantId: string | null }): Promise<RouteResult> {
   const t0 = Date.now();
   const lookup = p.lookup?.trim() || p.message;
   const miss: RouteResult = { answer: null, source: null, queryEmbedding: null };
-  if (!routerEnabled()) return miss;
+  if (!routerEnabled() || !p.tenantId) return miss;
+  const companyFaq = isCompanyTenant(p.tenantId);
 
   // FAQ/cache answers are rewritten in the agent's persona voice before sending
   // (cheap one-shot call, falls back to the raw answer on any failure).
   const toned = (answer: string) => applyPersonaTone(answer, p.message, p.agentId ?? null, p.platform ?? "whatsapp");
 
   let mem: ConvMemory = {};
-  try { mem = await loadMemory(p.conversationId); } catch { /* memory is best-effort */ }
+  if (companyFaq) { try { mem = await loadMemory(p.conversationId); } catch { /* memory is best-effort */ } }
 
-  // Layer 1 — conversation memory (follow-ups like "tell me more")
-  const followUp = resolveFollowUp(p.message, mem);
+  // Layer 1 — conversation memory (follow-ups like "tell me more" on a FAQ)
+  const followUp = companyFaq ? resolveFollowUp(p.message, mem) : null;
   if (followUp) {
     logRouterEvent({ event: "MEMORY_HIT", phone: p.phone, question: p.message, ref: `faq:${followUp.id}`, latencyMs: Date.now() - t0 });
     return { answer: await toned(followUp.detailedAnswer), source: "memory", faqId: followUp.id, confidence: 1, queryEmbedding: null };
   }
   logRouterEvent({ event: "MEMORY_MISS", phone: p.phone, question: p.message, latencyMs: Date.now() - t0 });
 
-  // Layer 2 — FAQ index (in-memory, no network)
-  const faqHit = matchFaq(lookup, mem.lastCategory);
+  // Layer 2 — FAQ index (in-memory, no network). The company's only.
+  const faqHit = companyFaq ? matchFaq(lookup, mem.lastCategory) : null;
   if (faqHit) {
     // A deflecting FAQ answer (e.g. the "fees" entry that says "contact admissions")
     // must not shadow real KB content. If the KB covers this question, fall through
@@ -94,7 +106,7 @@ export async function routeMessage(p: { conversationId: string; phone: string; m
 
   // Layer 3 — global semantic cache (one embedding call, no generation)
   try {
-    const { hit, embedding } = await cacheLookup(lookup, p.queryEmbedding, p.contactName);
+    const { hit, embedding } = await cacheLookup(lookup, p.queryEmbedding, p.contactName, p.tenantId);
     if (hit) {
       // Same guard as the FAQ layer: a previously-cached deflection must not
       // shadow KB content that now answers the question. Reuses the lookup's
@@ -123,12 +135,12 @@ export async function routeMessage(p: { conversationId: string; phone: string; m
 // empty/ambiguous input) must never be cached — they would permanently shadow the
 // real answer for that question. `contactName` lets cacheStore refuse a
 // name-personalised answer so it can't bleed into another customer's chat.
-export function recordRagAnswer(p: { phone: string; question: string; answer: string; queryEmbedding: number[] | null; contactName?: string | null; primaryKbTag?: string | null }): void {
+export function recordRagAnswer(p: { phone: string; question: string; answer: string; queryEmbedding: number[] | null; contactName?: string | null; primaryKbTag?: string | null; tenantId: string | null }): void {
   logRouterEvent({ event: "RAG_USED", phone: p.phone, question: p.question });
   const a = p.answer.trim();
   if (a === FALLBACK_REPLY || a === SOFT_FALLBACK || a === CLARIFY_REPLY) return;
   // A course-scoped answer is specific to that course — never write it to the
   // shared cache, or a different course's lead could be served it.
   if (p.primaryKbTag) return;
-  void cacheStore(p.question, p.answer, p.queryEmbedding, "rag", p.contactName);
+  void cacheStore(p.question, p.answer, p.queryEmbedding, "rag", p.contactName, p.tenantId);
 }

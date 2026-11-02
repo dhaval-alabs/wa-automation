@@ -1,10 +1,11 @@
 export const maxDuration = 300;
 import { NextResponse, after } from "next/server";
 import { createDocument, listDocuments, deleteDocument, setDocStatus, setDocTag, type KbSourceType } from "@/lib/store";
-import { ingestDocument, jsonToText, syncUrlDocument, reingestDocument } from "@/lib/kb";
+import { ingestDocument, jsonToText, syncUrlDocument, reingestDocument, knowledgeChanged, KB_MAX_UPLOAD_BYTES, KB_MAX_TEXT_CHARS } from "@/lib/kb";
 import { isAiEnabled } from "@/lib/messaging-settings";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { requireRoleAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,7 @@ async function botEnabled(): Promise<boolean> {
 
 // GET — list KB documents + bot status (drives the AI Assistant tab).
 export const GET = scoped(async () => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const documents = await listDocuments();
     return NextResponse.json({ documents, botEnabled: await botEnabled() });
@@ -34,12 +36,14 @@ function extToSourceType(name: string): KbSourceType | null {
 // POST — add a document. Either multipart/form-data (file) or JSON (text/url).
 // Ingestion runs after the response via after().
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   const ctype = req.headers.get("content-type") ?? "";
   try {
     if (ctype.includes("multipart/form-data")) {
       const form = await req.formData();
       const file = form.get("file");
       if (!(file instanceof File)) return NextResponse.json({ error: "file required" }, { status: 400 });
+      if (file.size > KB_MAX_UPLOAD_BYTES) return NextResponse.json({ error: `File too large — the limit is ${KB_MAX_UPLOAD_BYTES / 1024 / 1024} MB` }, { status: 413 });
       const sourceType = extToSourceType(file.name);
       if (!sourceType) return NextResponse.json({ error: "Unsupported file type (use PDF, DOC/DOCX, TXT, MD, JSON)" }, { status: 400 });
       const title = (form.get("title") as string)?.trim() || file.name;
@@ -84,6 +88,7 @@ export const POST = scoped(async (req: Request) => {
     if (sourceType === "text") {
       const content = (body.content as string)?.trim();
       if (!content) return NextResponse.json({ error: "content required" }, { status: 400 });
+      if (content.length > KB_MAX_TEXT_CHARS) return NextResponse.json({ error: "Text too long — split it into smaller documents" }, { status: 413 });
       const doc = await createDocument({ title: (body.title as string)?.trim() || "Pasted text", sourceType: "text", tag: (body.tag as string)?.trim() || null });
       after(() => ingestDocument(doc.id, "text", { text: content }));
       return NextResponse.json({ document: doc });
@@ -107,11 +112,13 @@ export const POST = scoped(async (req: Request) => {
 
 // DELETE — remove a document (chunks cascade). Body: { id }
 export const DELETE = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   try {
     await deleteDocument(body.id);
+    await knowledgeChanged();
     return NextResponse.json({ success: true });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });

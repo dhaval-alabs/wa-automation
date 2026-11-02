@@ -267,8 +267,8 @@ export async function addContactTag(phone: string, tag: string): Promise<void> {
 }
 
 // Merge attributes into an existing contact (does not overwrite unrelated keys).
-export async function setContactAttributes(phone: string, attributes: Record<string, string>): Promise<void> {
-  const c = await getContactByPhone(phone);
+export async function setContactAttributes(phone: string, attributes: Record<string, string>, tenantId?: string | null): Promise<void> {
+  const c = await getContactByPhone(phone, tenantId);
   if (!c) return;
   await db().from("contacts").update({ attributes: { ...c.attributes, ...attributes } }).eq("id", c.id);
 }
@@ -299,8 +299,8 @@ export async function clearContactAttributes(phone: string, keys: string[]): Pro
 }
 
 // Partial profile edit from the contact drawer — only the provided fields change.
-export async function updateContactProfile(phone: string, patch: { name?: string; email?: string | null; tags?: string[]; attributes?: Record<string, string> }): Promise<void> {
-  const c = await getContactByPhone(phone);
+export async function updateContactProfile(phone: string, patch: { name?: string; email?: string | null; tags?: string[]; attributes?: Record<string, string> }, tenantId?: string | null): Promise<void> {
+  const c = await getContactByPhone(phone, tenantId);
   if (!c) return;
   const row: Record<string, unknown> = {};
   if (patch.name !== undefined) row.name = patch.name;
@@ -310,8 +310,13 @@ export async function updateContactProfile(phone: string, patch: { name?: string
   if (Object.keys(row).length) await db().from("contacts").update(row).eq("id", c.id);
 }
 
-export async function getContactByPhone(phone: string): Promise<Contact | null> {
-  const { data } = await db().from("contacts").select("*").eq("phone", digits(phone)).maybeSingle();
+// `tenantId`, when given, filters EXPLICITLY — the AI path always passes it,
+// because the company runs on the unconfined client where a bare phone match
+// could return (and the AI then write to) another business's contact.
+export async function getContactByPhone(phone: string, tenantId?: string | null): Promise<Contact | null> {
+  let q = db().from("contacts").select("*").eq("phone", digits(phone));
+  if (tenantId) q = q.eq("tenant_id", tenantId);
+  const { data } = await q.maybeSingle();
   return data ? mapContact(data as Record<string, unknown>) : null;
 }
 
@@ -1049,6 +1054,7 @@ export interface Conversation {
   leadPhone: string | null;     // a real phone the lead shared (IG has no phone) — for CRM matching
   handle: string | null;        // WhatsApp @username (lowercased, no @) when the number is hidden
   createdAt: string;
+  tenantId?: string | null;     // the business that owns this chat (read-only; never set from input)
   isNew?: boolean;              // set only by the getOrCreateConversation call that created it — never stored
 }
 
@@ -1089,6 +1095,7 @@ function mapConversation(r: Record<string, unknown>): Conversation {
     leadPhone: (r.lead_phone as string | null) ?? null,
     handle: (r.handle as string | null) ?? null,
     createdAt: r.created_at as string,
+    tenantId: (r.tenant_id as string | null) ?? null,
   };
 }
 
@@ -1931,9 +1938,15 @@ export async function listSyncableUrlDocs(olderThanMs: number, max: number): Pro
 
 // Replace a document's chunks (delete-then-insert) so re-ingest doesn't duplicate.
 export async function replaceChunks(documentId: string, chunks: { content: string; embedding: number[] }[]): Promise<number> {
+  // Chunks carry their DOCUMENT's business, read from the document row, rather
+  // than the column default — retrieval (0117) requires the two to agree.
+  const { data: doc, error: docErr } = await db().from("kb_documents").select("tenant_id").eq("id", documentId).maybeSingle();
+  if (docErr) throw docErr;
+  if (!doc) throw new Error("Document not found");
+  const tenantId = (doc as { tenant_id: string | null }).tenant_id;
   await db().from("kb_chunks").delete().eq("document_id", documentId);
   if (chunks.length === 0) return 0;
-  const rows = chunks.map((c, i) => ({ document_id: documentId, chunk_index: i, content: c.content, embedding: c.embedding }));
+  const rows = chunks.map((c, i) => ({ document_id: documentId, chunk_index: i, content: c.content, embedding: c.embedding, ...(tenantId ? { tenant_id: tenantId } : {}) }));
   // Insert in batches to stay under request-size limits.
   for (let i = 0; i < rows.length; i += 100) {
     const { error } = await db().from("kb_chunks").insert(rows.slice(i, i + 100));
@@ -1942,54 +1955,105 @@ export async function replaceChunks(documentId: string, chunks: { content: strin
   return rows.length;
 }
 
-export async function matchChunks(queryEmbedding: number[], k = 6): Promise<{ content: string; documentId: string; similarity: number }[]> {
-  const { data, error } = await db().rpc("match_kb_chunks", { query_embedding: queryEmbedding, match_count: k });
-  if (error) throw error;
-  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, similarity: r.similarity as number }));
+// ── Knowledge-base search, filtered by business (0117) ────────────────────────
+//
+// Every search names the business it is for, and filters by it INSIDE the
+// query. RLS alone is not enough: the company runs on the unconfined service
+// client, so the old tenant-less functions searched every business's
+// knowledge base for the company bot (2026-11 AI security audit). A null
+// tenant returns nothing — fail closed.
+//
+// Until 0117 is applied the new functions do not exist. Rather than serving
+// nothing, the old function is asked for a larger pool and every hit is then
+// checked against its document's (or concept's) owner and status, dropping
+// anything not this business's and not 'ready'/'active'. Recall can suffer in
+// that mode (another business's chunks may fill the pool); isolation cannot.
+
+type ChunkHit = { content: string; documentId: string; conceptId?: string | null };
+type VecHit = ChunkHit & { similarity: number };
+type TextHit = ChunkHit & { rank: number };
+
+/** PostgREST / Postgres "no such function" — the migration is not applied yet. */
+export function isMissingFunction(e: { code?: string; message?: string } | null | undefined): boolean {
+  if (!e) return false;
+  return e.code === "PGRST202" || e.code === "42883" || /could not find the function/i.test(e.message ?? "");
+}
+
+const LEGACY_POOL = 4;   // over-fetch factor for the post-filtered fallback
+
+async function keepOwned<T extends ChunkHit>(tenantId: string, hits: T[], by: "documents" | "concepts"): Promise<T[]> {
+  const ids = [...new Set(hits.map(h => (by === "documents" ? h.documentId : h.conceptId) ?? "").filter(Boolean))];
+  if (!ids.length) return [];
+  const q = by === "documents"
+    ? db().from("kb_documents").select("id").in("id", ids).eq("tenant_id", tenantId).eq("status", "ready")
+    : db().from("kb_concepts").select("id").in("id", ids).eq("tenant_id", tenantId).eq("status", "active");
+  const { data, error } = await q;
+  if (error) throw error;   // cannot prove ownership → serve nothing
+  const owned = new Set((data ?? []).map((r: { id: string }) => r.id));
+  return hits.filter(h => owned.has(((by === "documents" ? h.documentId : h.conceptId) ?? "") as string));
+}
+
+async function scopedSearch<T extends ChunkHit>(o: {
+  tenantId: string | null | undefined;
+  k: number;
+  rpc: string; args: Record<string, unknown>;
+  legacyRpc: string; legacyArgs: (pool: number) => Record<string, unknown>;
+  owner: "documents" | "concepts";
+  map: (r: Record<string, unknown>) => T;
+  onError: "throw" | "empty";
+}): Promise<T[]> {
+  if (!o.tenantId) return [];
+  const fail = (e: unknown): T[] => { if (o.onError === "throw") throw e; return []; };
+  const { data, error } = await db().rpc(o.rpc, { p_tenant: o.tenantId, ...o.args, match_count: o.k });
+  if (!error) return ((data ?? []) as Record<string, unknown>[]).map(o.map);
+  if (!isMissingFunction(error)) return fail(error);
+  const legacy = await db().rpc(o.legacyRpc, o.legacyArgs(o.k * LEGACY_POOL));
+  if (legacy.error) return fail(legacy.error);
+  try {
+    return (await keepOwned(o.tenantId, ((legacy.data ?? []) as Record<string, unknown>[]).map(o.map), o.owner)).slice(0, o.k);
+  } catch (e) { return fail(e); }
+}
+
+const vecRow = (r: Record<string, unknown>): VecHit => ({ content: r.content as string, documentId: (r.document_id as string) ?? "", conceptId: (r.concept_id as string | null) ?? null, similarity: r.similarity as number });
+const textRow = (r: Record<string, unknown>): TextHit => ({ content: r.content as string, documentId: (r.document_id as string) ?? "", conceptId: (r.concept_id as string | null) ?? null, rank: r.rank as number });
+
+export async function matchChunks(queryEmbedding: number[], k: number, tenantId: string | null | undefined): Promise<VecHit[]> {
+  return scopedSearch({ tenantId, k, rpc: "kb_match_chunks", args: { query_embedding: queryEmbedding, doc_tag: null },
+    legacyRpc: "match_kb_chunks", legacyArgs: n => ({ query_embedding: queryEmbedding, match_count: n }),
+    owner: "documents", map: vecRow, onError: "throw" });
 }
 
 // Vector search restricted to documents with a given tag (a flow's primary topic).
-// Returns [] if the 0034 function isn't applied yet (feature degrades to global KB).
-export async function matchChunksByTag(queryEmbedding: number[], k: number, tag: string): Promise<{ content: string; documentId: string; similarity: number }[]> {
-  const { data, error } = await db().rpc("match_kb_chunks_by_tag", { query_embedding: queryEmbedding, match_count: k, doc_tag: tag });
-  if (error) return [];
-  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, similarity: r.similarity as number }));
+export async function matchChunksByTag(queryEmbedding: number[], k: number, tag: string, tenantId: string | null | undefined): Promise<VecHit[]> {
+  return scopedSearch({ tenantId, k, rpc: "kb_match_chunks", args: { query_embedding: queryEmbedding, doc_tag: tag },
+    legacyRpc: "match_kb_chunks_by_tag", legacyArgs: n => ({ query_embedding: queryEmbedding, match_count: n, doc_tag: tag }),
+    owner: "documents", map: vecRow, onError: "empty" });
 }
 
-// Keyword (full-text) search over chunks. Returns [] if the 0047 function isn't
-// applied yet — retrieval then degrades cleanly to vector-only.
-export async function matchChunksText(queryText: string, k = 6): Promise<{ content: string; documentId: string; rank: number }[]> {
-  const { data, error } = await db().rpc("match_kb_chunks_text", { query_text: queryText, match_count: k });
-  if (error) return [];
-  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, rank: r.rank as number }));
+// Keyword (full-text) search. [] on error — retrieval degrades to vector-only.
+export async function matchChunksText(queryText: string, k: number, tenantId: string | null | undefined): Promise<TextHit[]> {
+  return scopedSearch({ tenantId, k, rpc: "kb_match_chunks_text", args: { query_text: queryText, doc_tag: null },
+    legacyRpc: "match_kb_chunks_text", legacyArgs: n => ({ query_text: queryText, match_count: n }),
+    owner: "documents", map: textRow, onError: "empty" });
 }
 
-// Tag-scoped keyword search (mirror of matchChunksByTag). [] if 0047 not applied.
-export async function matchChunksTextByTag(queryText: string, k: number, tag: string): Promise<{ content: string; documentId: string; rank: number }[]> {
-  const { data, error } = await db().rpc("match_kb_chunks_text_by_tag", { query_text: queryText, match_count: k, doc_tag: tag });
-  if (error) return [];
-  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: r.document_id as string, rank: r.rank as number }));
+export async function matchChunksTextByTag(queryText: string, k: number, tag: string, tenantId: string | null | undefined): Promise<TextHit[]> {
+  return scopedSearch({ tenantId, k, rpc: "kb_match_chunks_text", args: { query_text: queryText, doc_tag: tag },
+    legacyRpc: "match_kb_chunks_text_by_tag", legacyArgs: n => ({ query_text: queryText, match_count: n, doc_tag: tag }),
+    owner: "documents", map: textRow, onError: "empty" });
 }
 
-// ── OKF library search (0106) ────────────────────────────────────────────────
-// Mirrors of the four above, scoped to concept-backed chunks. Separate rather
-// than parameterised so the document functions stay untouched: switching the
-// library on is an env flag, and switching back is the same flag with no
-// migration and no re-embed.
-//
-// Both return [] when 0106 is not applied, the same degradation the tag-scoped
-// document search already uses — the caller falls back rather than throwing.
-
-export async function matchConceptChunks(queryEmbedding: number[], k = 6, tag?: string | null): Promise<{ content: string; documentId: string; similarity: number }[]> {
-  const { data, error } = await db().rpc("match_kb_concept_chunks", { query_embedding: queryEmbedding, match_count: k, concept_tag: tag ?? null });
-  if (error) return [];
-  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: (r.document_id as string) ?? "", similarity: r.similarity as number }));
+// OKF library search (0106 concepts). [] on error, as before.
+export async function matchConceptChunks(queryEmbedding: number[], k: number, tag: string | null | undefined, tenantId: string | null | undefined): Promise<VecHit[]> {
+  return scopedSearch({ tenantId, k, rpc: "kb_match_concept_chunks", args: { query_embedding: queryEmbedding, concept_tag: tag ?? null },
+    legacyRpc: "match_kb_concept_chunks", legacyArgs: n => ({ query_embedding: queryEmbedding, match_count: n, concept_tag: tag ?? null }),
+    owner: "concepts", map: vecRow, onError: "empty" });
 }
 
-export async function matchConceptChunksText(queryText: string, k = 6, tag?: string | null): Promise<{ content: string; documentId: string; rank: number }[]> {
-  const { data, error } = await db().rpc("match_kb_concept_chunks_text", { query_text: queryText, match_count: k, concept_tag: tag ?? null });
-  if (error) return [];
-  return (data ?? []).map((r: Record<string, unknown>) => ({ content: r.content as string, documentId: (r.document_id as string) ?? "", rank: r.rank as number }));
+export async function matchConceptChunksText(queryText: string, k: number, tag: string | null | undefined, tenantId: string | null | undefined): Promise<TextHit[]> {
+  return scopedSearch({ tenantId, k, rpc: "kb_match_concept_chunks_text", args: { query_text: queryText, concept_tag: tag ?? null },
+    legacyRpc: "match_kb_concept_chunks_text", legacyArgs: n => ({ query_text: queryText, match_count: n, concept_tag: tag ?? null }),
+    owner: "concepts", map: textRow, onError: "empty" });
 }
 
 // ── Analytics ─────────────────────────────────────────────────────────────────

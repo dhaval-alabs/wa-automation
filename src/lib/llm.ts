@@ -9,6 +9,9 @@ import { syncLeadProfile } from "./leadsquared";
 import { sanitizeOutbound, PUBLIC_CONTACT_EMAIL, type GroundingAction } from "./guard/sanitize";
 import { channelLabel, supportsAsteriskBold, identityIsPhone, type Platform } from "./channel-label";
 import { genai } from "./genai";
+import { aiTenantId, isCompanyTenant } from "./ai-tenant";
+import { fenceData } from "./guard/fence";
+import { RUNTIME_POLICY, RUNTIME_POLICY_VERSION } from "./prompts/runtime-policy";
 export { genai };
 // Persona/email scrubbers now live in the shared guard module; re-exported so
 // existing importers (and tests) keep resolving them from "@/lib/llm".
@@ -60,6 +63,23 @@ function coverageBand(sims: number[]): CoverageBand {
 // include it. Internal defaults from env (PUBLIC_CONTACT_EMAIL); empty in SaaS
 // (per-tenant). An unset value simply means "nothing extra is pre-approved".
 const APPROVED_PHONES = (process.env.PUBLIC_CONTACT_PHONE || "").split(",").map(s => s.trim()).filter(Boolean);
+// Those env values are the COMPANY's contact details. Another business's bot
+// must never be steered to them: before the 2026-11 audit, an invented email on
+// the company's domain in another business's reply was "corrected" to the
+// company's inbox, and links on the company's domain were pre-approved for
+// every business.
+function approvedContact(): { approvedEmail?: string; approvedPhones?: string[] } {
+  return isCompanyTenant(aiTenantId()) ? { approvedEmail: PUBLIC_CONTACT_EMAIL, approvedPhones: APPROVED_PHONES } : {};
+}
+// Sampling temperature for customer replies. Gemini's default is ~1.0; a lower
+// value makes replies steadier. It does NOT make them correct — the grounding
+// firewall and the audit do that work.
+const CHAT_TEMPERATURE = (() => { const t = parseFloat(process.env.GEMINI_CHAT_TEMPERATURE ?? ""); return Number.isFinite(t) && t >= 0 && t <= 2 ? t : 0.4; })();
+
+/** A reply whose firewall deferred something promised the team would confirm — so a person must be told. */
+export function deferredToTeam(r: { groundingActions?: { disposition: string }[] }): boolean {
+  return !!r.groundingActions?.some(a => a.disposition === "defer");
+}
 const ESCALATE_TOKEN = "[[ESCALATE]]";
 // A genuine human-handoff / complaint signal. The model occasionally emits the
 // escalate token on a benign one-word menu tap ("Fees", "Courses"), which would
@@ -199,7 +219,7 @@ export async function composeFollowup(
   // Grounding firewall: the transcript is the ONLY allowed source of facts, so any
   // invented specific is stripped/deferred exactly as on the live reply path. This
   // also scrubs any accidental self-introduction by name.
-  const guarded = sanitizeOutbound(raw, { agentName: opts.agentName ?? undefined, context: convText, approvedEmail: PUBLIC_CONTACT_EMAIL, approvedPhones: APPROVED_PHONES });
+  const guarded = sanitizeOutbound(raw, { agentName: opts.agentName ?? undefined, context: convText, customerText: convText, ...approvedContact() });
   const text = guarded.text.trim();
   if (text.length < 2) return null;
   return { text, groundingActions: guarded.actions };
@@ -228,7 +248,7 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
   if (agent?.productInfo?.trim()) parts.push(`--- Product & service information ---\n${agent.productInfo.trim()}`);
   if (profile.trim()) parts.push([
     "--- Who you're talking to (remembered from earlier) ---",
-    profile.trim(),
+    fenceData("customer-profile", profile.trim()),
     "Greet returning customers by name and use these details. NEVER ask for information you already have here.",
   ].join("\n"));
   parts.push([
@@ -287,7 +307,8 @@ function systemPrompt(context: string, agent: { persona: string; constraintsText
     "--- Course / program consistency ---",
     "If the customer has chosen or named a specific course/program (it may be in their remembered profile above or earlier in this chat), answer ONLY about THAT course. NEVER quote a different course's fees, duration, dates, or details. If you are not sure which course they mean, ask them to confirm before giving specifics — do not guess.",
   ].join("\n"));
-  parts.push(`--- Business context ---\n${context || "(no relevant context found)"}`);
+  parts.push(RUNTIME_POLICY);
+  parts.push(`--- Business context ---\n${fenceData("knowledge-base", context || "(no relevant context found)")}`);
   return parts.join("\n\n");
 }
 
@@ -319,7 +340,12 @@ export function nameIsAddressed(text: string, name: string): boolean {
   return new RegExp(`\\b(?:hey|hi+|hello+|helo|namaste|yo|dear|sir|maam|ma'?am|thanks?|thank\\s+you)\\s*[,!]?\\s+${n}\\b`, "i").test(text);
 }
 
-async function rememberCustomer(phone: string, args: Record<string, unknown>, ctx: { lastUserText?: string; agentName?: string | null; existingName?: string | null } = {}): Promise<void> {
+// `ctx.phoneIdentity` is true only when `phone` IS a phone number (WhatsApp).
+// On web chat, Instagram and Messenger it is an opaque id ("web:<visitor>",
+// a PSID); digits() of that can equal a real customer's number — a visitor id
+// of "919876543210" would otherwise have the AI overwrite that customer's
+// email and push it to the CRM. There, only the conversation name is saved.
+async function rememberCustomer(phone: string, args: Record<string, unknown>, ctx: { lastUserText?: string; agentName?: string | null; existingName?: string | null; phoneIdentity?: boolean; tenantId?: string | null } = {}): Promise<void> {
   const s = (v: unknown) => (typeof v === "string" ? v.trim().slice(0, 200) : "");
   let name = s(args.name);
   const email = s(args.email), city = s(args.city), interest = s(args.interest);
@@ -337,14 +363,15 @@ async function rememberCustomer(phone: string, args: Record<string, unknown>, ct
   // missing one. The manual "edit" path is separate and still overwrites freely.
   if (name && (ctx.existingName ?? "").trim()) name = "";
 
-  if (name || email) await updateContactProfile(phone, { ...(name ? { name } : {}), ...(email ? { email } : {}) }).catch(() => undefined);
   // Show the real name in the portal instead of "Website visitor" (web/IG/FB have
-  // no contact record keyed by their opaque id, so updateContactProfile can't).
+  // no contact record keyed by their opaque id).
   if (name) await setConversationName(phone, name).catch(() => undefined);
+  if (!ctx.phoneIdentity || !ctx.tenantId) return;
+  if (name || email) await updateContactProfile(phone, { ...(name ? { name } : {}), ...(email ? { email } : {}) }, ctx.tenantId).catch(() => undefined);
   const attrs: Record<string, string> = {};
   if (city) attrs.city = city;
   if (interest) attrs.interest = interest;
-  if (Object.keys(attrs).length) await setContactAttributes(phone, attrs).catch(() => undefined);
+  if (Object.keys(attrs).length) await setContactAttributes(phone, attrs, ctx.tenantId).catch(() => undefined);
   // Mirror an AI-captured email/city onto the LSQ lead (same gap the flow had —
   // captured to our contact but never written to the CRM). Real phone only.
   if ((email || city) && phone.replace(/\D/g, "").length >= 10) {
@@ -374,6 +401,11 @@ export interface ReplyResult {
   topSim?: number;             // best chunk similarity
   chunkSims?: number[];        // all relevant chunk similarities
   groundingActions?: GroundingAction[];  // what the firewall rewrote/stripped/deferred
+  // Safe to reuse word-for-word for ANOTHER customer of the same business:
+  // no tool ran, no remembered profile was in the prompt, no file was read,
+  // and the firewall changed nothing. Necessary, not sufficient — the caller
+  // also requires the grounding audit to pass before caching.
+  cacheable?: boolean;
 }
 
 // Persona-label / self-intro scrubbing + the contact-email guard moved to
@@ -544,7 +576,11 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
 
   // What we already know about this person — injected so the AI recognises
   // returning customers and never re-asks for details already on file.
-  const contact = phone ? await getContactByPhone(phone).catch(() => null) : null;
+  // Only where the id IS a phone number (see rememberCustomer), and only this
+  // business's contact.
+  const tenantId = aiTenantId();
+  const phoneIdentity = identityIsPhone(platform);
+  const contact = phone && phoneIdentity && tenantId ? await getContactByPhone(phone, tenantId).catch(() => null) : null;
   const profile = knownProfile(contact);
 
   // Annotate weak chunks so the model sees the evidence strength inline, not just
@@ -596,6 +632,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
     // ample headroom (replies stay short via the prompt + firewall) so the answer is
     // never cut off; tune with GEMINI_CHAT_MAX_TOKENS.
     maxOutputTokens: Math.max(512, parseInt(process.env.GEMINI_CHAT_MAX_TOKENS ?? "", 10) || 2048),
+    temperature: CHAT_TEMPERATURE,
     // Dynamic thinking: the model spends reasoning only when the message needs it
     // (a greeting ≈ 0, a course comparison more). Tunable via env — set
     // GEMINI_CHAT_THINKING_BUDGET=0 to fully disable for the lowest latency.
@@ -622,7 +659,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
         const responses = [];
         for (const c of calls) {
           if (c.name === MEMORY_FN) {
-            if (phone) await rememberCustomer(phone, (c.args ?? {}) as Record<string, unknown>, { lastUserText: lastUser.body, agentName: agent?.name, existingName: contact?.name });
+            if (phone) await rememberCustomer(phone, (c.args ?? {}) as Record<string, unknown>, { lastUserText: lastUser.body, agentName: agent?.name, existingName: contact?.name, phoneIdentity, tenantId });
             executed.push(MEMORY_FN);
             responses.push({ functionResponse: { name: c.name ?? "", response: { status: "saved" } } });
             continue;
@@ -642,9 +679,12 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
       // Single outbound chokepoint: strip any persona label + enforce that every
       // high-risk specific (contact, price, %, duration…) traces to the retrieved
       // context or the approved contact config — else rewrite/strip/defer it.
-      const guarded = sanitizeOutbound((res.text ?? "").trim(), { agentName: agent?.name, context, approvedEmail: PUBLIC_CONTACT_EMAIL, approvedPhones: APPROVED_PHONES, questionHint: lastUser.body });
+      const customerText = history.filter(m => m.role === "user").map(m => m.body).join("\n");
+      const guarded = sanitizeOutbound((res.text ?? "").trim(), { agentName: agent?.name, context, customerText, questionHint: lastUser.body, ...approvedContact() });
       const text = guarded.text;
-      if (guarded.actions.length) console.log(JSON.stringify({ tag: "grounding_guard", coverage, topSim: Number(topSim.toFixed(3)), actions: guarded.actions }));
+      // Classes and dispositions only — the matched text can be a customer's
+      // email or number, and logs are not where personal data belongs.
+      if (guarded.actions.length) console.log(JSON.stringify({ tag: "grounding_guard", policy: RUNTIME_POLICY_VERSION, coverage, topSim: Number(topSim.toFixed(3)), actions: guarded.actions.map(a => `${a.cls}:${a.disposition}`) }));
       // Only an explicit escalate token hands off to a human. An empty model
       // reply must NOT escalate — fall back to a soft prompt instead.
       if (text.includes(ESCALATE_TOKEN)) {
@@ -665,7 +705,8 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
         const reply = isGreeting(lastUser.body) ? GREETING_REPLY : isLowStakes(lastUser.body) ? CLARIFY_REPLY : SOFT_FALLBACK;
         return { reply, escalate: false, reason: "empty model reply", usedChunks: relevant.length, functionCalls: executed };
       }
-      return { reply: text, escalate: escalateViaFn, reason: escalateViaFn ? "function handoff" : undefined, usedChunks: relevant.length, functionCalls: executed, context, coverageBand: coverage, topSim, chunkSims, groundingActions: guarded.actions };
+      const cacheable = executed.length === 0 && !profile.trim() && !sawMedia && guarded.actions.length === 0;
+      return { reply: text, escalate: escalateViaFn, reason: escalateViaFn ? "function handoff" : undefined, usedChunks: relevant.length, functionCalls: executed, context, coverageBand: coverage, topSim, chunkSims, groundingActions: guarded.actions, cacheable };
     }
     const exhausted = isGreeting(lastUser.body) ? GREETING_REPLY : isLowStakes(lastUser.body) ? CLARIFY_REPLY : FALLBACK_REPLY;
     return { reply: exhausted, escalate: false, reason: "tool loop exhausted", usedChunks: relevant.length, functionCalls: executed };
@@ -711,7 +752,7 @@ export async function applyPersonaTone(answer: string, userMessage: string, agen
     // Sanitize against the ORIGINAL factual answer as the allow-set: the persona
     // rewrite must not introduce an email/number/duration that wasn't in the
     // curated source (a tone pass occasionally invents a contact line).
-    const text = sanitizeOutbound((res.text ?? "").trim(), { agentName: agent?.name, context: answer, approvedEmail: PUBLIC_CONTACT_EMAIL, approvedPhones: APPROVED_PHONES, questionHint: userMessage }).text;
+    const text = sanitizeOutbound((res.text ?? "").trim(), { agentName: agent?.name, context: answer, customerText: userMessage, questionHint: userMessage, ...approvedContact() }).text;
     return text || answer;
   } catch (err) {
     console.error("[llm] persona tone failed (serving raw answer):", err);

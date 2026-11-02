@@ -8,6 +8,26 @@ import { db } from "./supabase";
 import { setContactAttributes, getSetting, setSetting } from "./store";
 import { embedTexts } from "./kb";
 import { safeFetch } from "./ssrf";
+import { aiTenantId } from "./ai-tenant";
+
+// ── Business scoping ─────────────────────────────────────────────────────────
+// Personas, functions and prompts are per business. Every query below names
+// its business EXPLICITLY (ai-tenant.ts) instead of trusting row-level
+// security: the company runs on the unconfined client, where an unfiltered
+// read loaded every business's personas and AI functions — including their
+// webhook URLs, which the model could then call with this business's customer
+// data — and saveAgent's "switch the others off" switched off every
+// business's agents. No business in context → no rows, and writes refuse.
+function own<Q>(q: Q): Q {
+  const t = aiTenantId();
+  const b = q as unknown as { eq: (c: string, v: string) => Q; is: (c: string, v: null) => Q };
+  return t ? b.eq("tenant_id", t) : b.is("tenant_id", null);
+}
+function writeTenant(): string {
+  const t = aiTenantId();
+  if (!t) throw new Error("No business context — refusing to write AI settings");
+  return t;
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 export interface AiAgent {
@@ -40,17 +60,17 @@ const mapFn = (r: Record<string, unknown>): AiFunction => ({
 
 // ── Agents ────────────────────────────────────────────────────────────────────
 export async function listAgents(): Promise<AiAgent[]> {
-  const { data } = await db().from("wa_ai_agents").select("*").order("created_at");
+  const { data } = await own(db().from("wa_ai_agents").select("*")).order("created_at");
   return (data ?? []).map(r => mapAgent(r as Record<string, unknown>));
 }
 
 export async function getActiveAgent(): Promise<AiAgent | null> {
-  const { data } = await db().from("wa_ai_agents").select("*").eq("active", true).limit(1).maybeSingle();
+  const { data } = await own(db().from("wa_ai_agents").select("*")).eq("active", true).limit(1).maybeSingle();
   return data ? mapAgent(data as Record<string, unknown>) : null;
 }
 
 export async function getAgentById(id: string): Promise<AiAgent | null> {
-  const { data } = await db().from("wa_ai_agents").select("*").eq("id", id).maybeSingle();
+  const { data } = await own(db().from("wa_ai_agents").select("*")).eq("id", id).maybeSingle();
   return data ? mapAgent(data as Record<string, unknown>) : null;
 }
 
@@ -72,7 +92,9 @@ export async function saveAgent(p: Partial<AiAgent> & { name: string }): Promise
     try { [embedding] = await embedTexts([routingText], "RETRIEVAL_QUERY"); }
     catch (e) { console.error("[aihub] agent embed failed:", e); }
   }
+  const tenantId = writeTenant();
   const row = {
+    tenant_id: tenantId,
     name: p.name, description: p.description ?? "", persona: p.persona ?? "",
     constraints_text: p.constraintsText ?? "", product_info: p.productInfo ?? "",
     model: p.model || null, active: p.active ?? false,
@@ -80,9 +102,9 @@ export async function saveAgent(p: Partial<AiAgent> & { name: string }): Promise
     ...(embedding ? { embedding } : {}),
     updated_at: new Date().toISOString(),
   };
-  if (p.active) await db().from("wa_ai_agents").update({ active: false }).neq("id", p.id ?? "00000000-0000-0000-0000-000000000000");
+  if (p.active) await db().from("wa_ai_agents").update({ active: false }).eq("tenant_id", tenantId).neq("id", p.id ?? "00000000-0000-0000-0000-000000000000");
   const q = p.id
-    ? db().from("wa_ai_agents").update(row).eq("id", p.id).select().single()
+    ? db().from("wa_ai_agents").update(row).eq("id", p.id).eq("tenant_id", tenantId).select().single()
     : db().from("wa_ai_agents").insert(row).select().single();
   const { data, error } = await q;
   if (error) throw error;
@@ -118,7 +140,7 @@ function cosine(a: number[], b: number[]): number {
 // keep the current behavior. Sticky: switching needs a clear margin over the
 // conversation's current agent so chat doesn't ping-pong between personas.
 export async function pickAgentForQuery(queryEmbedding: number[], currentAgentId: string | null): Promise<{ agentId: string; name: string; score: number } | null> {
-  const { data } = await db().from("wa_ai_agents").select("id, name, embedding").not("embedding", "is", null);
+  const { data } = await own(db().from("wa_ai_agents").select("id, name, embedding")).not("embedding", "is", null);
   const scored = (data ?? [])
     .map(r => ({ agentId: r.id as string, name: r.name as string, score: cosine(queryEmbedding, r.embedding as number[]) }))
     .sort((a, b) => b.score - a.score);
@@ -134,13 +156,13 @@ export async function pickAgentForQuery(queryEmbedding: number[], currentAgentId
 }
 
 export async function deleteAgent(id: string): Promise<void> {
-  const { error } = await db().from("wa_ai_agents").delete().eq("id", id);
+  const { error } = await db().from("wa_ai_agents").delete().eq("id", id).eq("tenant_id", writeTenant());
   if (error) throw error;
 }
 
 // ── Functions ─────────────────────────────────────────────────────────────────
 export async function listFunctions(activeOnly = false): Promise<AiFunction[]> {
-  let q = db().from("wa_ai_functions").select("*").order("created_at");
+  let q = own(db().from("wa_ai_functions").select("*")).order("created_at");
   if (activeOnly) q = q.eq("active", true);
   const { data } = await q;
   return (data ?? []).map(r => mapFn(r as Record<string, unknown>));
@@ -148,7 +170,9 @@ export async function listFunctions(activeOnly = false): Promise<AiFunction[]> {
 
 export async function saveFunction(p: Partial<AiFunction> & { name: string }): Promise<void> {
   const name = p.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 50);
+  const tenantId = writeTenant();
   const row = {
+    tenant_id: tenantId,
     name, description: p.description ?? "",
     parameters: (p.parameters ?? []).filter(x => x.name?.trim()).map(x => ({
       name: x.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, "_"),
@@ -158,14 +182,14 @@ export async function saveFunction(p: Partial<AiFunction> & { name: string }): P
     webhook_url: p.webhookUrl?.trim() || null, escalate: !!p.escalate, active: p.active ?? true,
   };
   const q = p.id
-    ? db().from("wa_ai_functions").update(row).eq("id", p.id)
+    ? db().from("wa_ai_functions").update(row).eq("id", p.id).eq("tenant_id", tenantId)
     : db().from("wa_ai_functions").insert(row);
   const { error } = await q;
   if (error) throw error;
 }
 
 export async function deleteFunction(id: string): Promise<void> {
-  const { error } = await db().from("wa_ai_functions").delete().eq("id", id);
+  const { error } = await db().from("wa_ai_functions").delete().eq("id", id).eq("tenant_id", writeTenant());
   if (error) throw error;
 }
 
@@ -194,7 +218,7 @@ export async function executeAiFunction(fn: AiFunction, args: Record<string, unk
     if (typeof v === "string" && v.trim() && pm.saveToAttribute) collected[pm.saveToAttribute] = v.trim().slice(0, 300);
   }
   if (phone && Object.keys(collected).length > 0) {
-    await setContactAttributes(phone, collected).catch(e => console.error("[aihub] attr save:", e));
+    await setContactAttributes(phone, collected, aiTenantId()).catch(e => console.error("[aihub] attr save:", e instanceof Error ? e.message : "error"));
   }
   if (fn.webhookUrl) {
     try {
@@ -216,7 +240,7 @@ export async function executeAiFunction(fn: AiFunction, args: Record<string, unk
 
 // ── Prompts (agent assist) ────────────────────────────────────────────────────
 export async function listPrompts(activeOnly = false): Promise<AiPrompt[]> {
-  let q = db().from("wa_ai_prompts").select("*").order("sort").order("created_at");
+  let q = own(db().from("wa_ai_prompts").select("*")).order("sort").order("created_at");
   if (activeOnly) q = q.eq("active", true);
   const { data } = await q;
   return (data ?? []).map(r => ({
@@ -226,13 +250,14 @@ export async function listPrompts(activeOnly = false): Promise<AiPrompt[]> {
 }
 
 export async function savePrompt(p: Partial<AiPrompt> & { name: string; prompt: string }): Promise<void> {
-  const row = { name: p.name.trim(), prompt: p.prompt.trim(), active: p.active ?? true, sort: p.sort ?? 0 };
-  const q = p.id ? db().from("wa_ai_prompts").update(row).eq("id", p.id) : db().from("wa_ai_prompts").insert(row);
+  const tenantId = writeTenant();
+  const row = { tenant_id: tenantId, name: p.name.trim(), prompt: p.prompt.trim(), active: p.active ?? true, sort: p.sort ?? 0 };
+  const q = p.id ? db().from("wa_ai_prompts").update(row).eq("id", p.id).eq("tenant_id", tenantId) : db().from("wa_ai_prompts").insert(row);
   const { error } = await q;
   if (error) throw error;
 }
 
 export async function deletePrompt(id: string): Promise<void> {
-  const { error } = await db().from("wa_ai_prompts").delete().eq("id", id);
+  const { error } = await db().from("wa_ai_prompts").delete().eq("id", id).eq("tenant_id", writeTenant());
   if (error) throw error;
 }

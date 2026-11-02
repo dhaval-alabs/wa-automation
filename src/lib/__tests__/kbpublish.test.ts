@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
   embedCalls: 0,
   /** Which RPC retrieval reached for. */
   rpcs: [] as string[],
+  /** Businesses whose answer cache was cleared. */
+  invalidated: [] as string[],
 }));
 
 vi.mock("../supabase", () => ({
@@ -35,6 +37,9 @@ vi.mock("../supabase", () => ({
           }),
         };
         return b;
+      }
+      if (table === "wa_semantic_cache") {
+        return { delete: () => ({ eq: (_k: string, v: string) => { h.invalidated.push(v); return Promise.resolve({ error: null }); } }) };
       }
       // kb_chunks
       return {
@@ -81,7 +86,7 @@ const ENV = { ...process.env };
 beforeEach(() => {
   vi.resetModules();
   process.env = { ...ENV, GEMINI_API_KEY: "k" };
-  h.concepts = []; h.written = []; h.deleted = []; h.embedCalls = 0; h.rpcs = [];
+  h.concepts = []; h.written = []; h.deleted = []; h.embedCalls = 0; h.rpcs = []; h.invalidated = [];
 });
 afterEach(() => { process.env = { ...ENV }; });
 
@@ -121,6 +126,15 @@ describe("publishing the library", () => {
     expect(h.deleted).toEqual(["k1"]);          // by concept, not by document
   });
 
+  it("clears this business's cached answers once new knowledge is published", async () => {
+    // A cached answer built from the old text would otherwise keep being
+    // served, word for word, after the fact it states was corrected.
+    h.concepts.push(concept());
+    const { publishConcepts } = await import("../kbpublish");
+    await publishConcepts({ conceptId: "k1" });
+    expect(h.invalidated).toEqual(["00000000-0000-0000-0000-000000000001"]);
+  });
+
   it("keeps the title on the embedded text, so a fee is tied to its subject", async () => {
     // retrieve() ranks against a "[Document > Section]" header today, and it
     // is part of why a fees answer is not applied to the wrong course.
@@ -145,7 +159,7 @@ describe("which index retrieval reads", () => {
     delete process.env.KB_LIBRARY_LIVE;
     const { retrieve } = await import("../kb");
     await retrieve("what is the fee");
-    expect(h.rpcs).toContain("match_kb_chunks");
+    expect(h.rpcs).toContain("kb_match_chunks");
     expect(h.rpcs.join(",")).not.toContain("concept");
   });
 
@@ -153,16 +167,16 @@ describe("which index retrieval reads", () => {
     process.env.KB_LIBRARY_LIVE = "true";
     const { retrieve } = await import("../kb");
     await retrieve("what is the fee");
-    expect(h.rpcs.join(",")).toContain("match_kb_concept_chunks");
-    expect(h.rpcs).not.toContain("match_kb_chunks");
+    expect(h.rpcs.join(",")).toContain("kb_match_concept_chunks");
+    expect(h.rpcs).not.toContain("kb_match_chunks");
   });
 
   it("scopes a tagged chat to the concept index too, not back to documents", async () => {
     process.env.KB_LIBRARY_LIVE = "true";
     const { retrieve } = await import("../kb");
     await retrieve("what is the fee", 6, "brochure");
-    expect(h.rpcs.join(",")).toContain("match_kb_concept_chunks");
-    expect(h.rpcs.join(",")).not.toMatch(/match_kb_chunks_by_tag/);
+    expect(h.rpcs.join(",")).toContain("kb_match_concept_chunks");
+    expect(h.rpcs).not.toContain("kb_match_chunks");
   });
 
   it("asks the coverage gate the same index the answer will come from", async () => {
@@ -171,13 +185,13 @@ describe("which index retrieval reads", () => {
     process.env.KB_LIBRARY_LIVE = "true";
     const { kbCoverage } = await import("../kb");
     await kbCoverage("what is the fee");
-    expect(h.rpcs.join(",")).toContain("match_kb_concept_chunks");
+    expect(h.rpcs.join(",")).toContain("kb_match_concept_chunks");
   });
 
   it("treats any value other than true as off", async () => {
     process.env.KB_LIBRARY_LIVE = "1";
     const { retrieve } = await import("../kb");
     await retrieve("what is the fee");
-    expect(h.rpcs).toContain("match_kb_chunks");
+    expect(h.rpcs).toContain("kb_match_chunks");
   });
 });

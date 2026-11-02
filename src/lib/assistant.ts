@@ -2,7 +2,7 @@ import {
   getConversation, getConvHistory, appendConvMessage, touchOutbound, setConversationStatus,
   claimReply, reflagReply, optoutSet, dailySentCount,
 } from "./store";
-import { generateReply, standaloneQuestion } from "./llm";
+import { generateReply, standaloneQuestion, deferredToTeam } from "./llm";
 import { isAiEnabled } from "./messaging-settings";
 import { sendText, sendCtaUrl } from "./whatsapp";
 import type { ChannelCreds } from "./channels";
@@ -16,6 +16,7 @@ import { getChannel, effectiveAgentId, effectiveKbTag, type Channel } from "./ch
 import { getDailyCap } from "./quota";
 import { hasActiveDripEnrollment } from "./sequences";
 import { visionInlineMime } from "./voice";
+import { aiTenantId } from "./ai-tenant";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -73,6 +74,14 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   // reply through their own webhook/endpoint, so the cron (which sweeps every
   // platform) must never send a WhatsApp message to a non-WhatsApp chat.
   if (conv.platform !== "whatsapp") return { outcome: "skipped", detail: `platform ${conv.platform}` };
+  // Which business is answering — from the server's tenant context, never from
+  // the request. No context (with isolation on), or a chat owned by a different
+  // business than the context: refuse rather than answer one business's
+  // customer from another's knowledge. The chat stays flagged, so that
+  // business's own cron pass answers it.
+  const tenantId = aiTenantId();
+  if (!tenantId) return { outcome: "skipped", detail: "no business context" };
+  if (conv.tenantId && conv.tenantId !== tenantId) return { outcome: "skipped", detail: "chat belongs to another business" };
   if (!conv.botEnabled || conv.status === "paused") return { outcome: "skipped", detail: `bot off / ${conv.status}` };
 
   // 24h customer-service window — free-form text only allowed within it.
@@ -154,7 +163,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
 
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
     if (lastUserMsg && !lastHasMedia) {
-      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, lookup: question, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag, platform: conv.platform });
+      const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, lookup: question, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag, platform: conv.platform, tenantId });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
         const sent = await sendSmart(conv.phone, routed.answer, channel);
@@ -195,6 +204,10 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     });
     await touchOutbound(conversationId, result.reply);
     void pushWaActivity({ phone: conv.phone, direction: "outbound", body: result.reply, via: "bot" });
+    // The reply told the customer the team would confirm something it could not
+    // verify — so tell the team. Escalation only flags the chat; the bot keeps
+    // answering.
+    if (deferredToTeam(result)) await setConversationStatus(conversationId, "escalated");
     // Async semantic grounding audit — the reply is ALREADY sent, so this is off
     // the customer's hot path (adds zero reply latency; it only delays this
     // fire-and-forget worker, which already runs after the response). Catches
@@ -206,8 +219,13 @@ export async function respondToConversation(conversationId: string): Promise<{ o
         context: result.context ?? "", chunkSims: result.chunkSims, coverageBand: result.coverageBand,
         topSim: result.topSim, sanitizerActions: result.groundingActions,
       }).catch(() => null);
-      if (!verdict || verdict.shouldCache) {
-        recordRagAnswer({ phone: conv.phone, question, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag });
+      // The shared cache replays this answer to OTHER customers, so it takes
+      // only a reply that is reusable (llm.ts cacheable) AND that the audit
+      // judged grounded. No verdict — audit off, failed or skipped — no cache:
+      // before, a failed audit cached by default, and a shadow-mode audit never
+      // gated the cache at all.
+      if (result.cacheable && verdict?.grounded === true && verdict.shouldCache) {
+        recordRagAnswer({ phone: conv.phone, question, answer: result.reply, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag, tenantId });
       }
     }
     return { outcome: "sent" };

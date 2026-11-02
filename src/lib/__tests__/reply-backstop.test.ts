@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
   optedOut: false,
   inSequence: false,
   inFlow: false,
-  reply: { reply: "The MBA fee is ₹2.4L." } as { reply?: string; escalate?: boolean },
+  reply: { reply: "The MBA fee is ₹2.4L." } as { reply?: string; escalate?: boolean; groundingActions?: { cls: string; original: string; disposition: string }[] },
   throwFromAi: false,
   sendOk: true,
   log: [] as string[],
@@ -42,6 +42,7 @@ vi.mock("../llm", () => ({
     if (h.throwFromAi) throw new Error("model timed out");
     return h.reply;
   },
+  deferredToTeam: (r: { groundingActions?: { disposition: string }[] }) => !!r.groundingActions?.some(a => a.disposition === "defer"),
 }));
 vi.mock("../messaging-settings", () => ({ isAiEnabled: async () => h.aiOn }));
 vi.mock("../sequences", () => ({ hasActiveDripEnrollment: async () => h.inSequence }));
@@ -114,6 +115,12 @@ describe("answering", () => {
     expect(await answerUnanswered("c1", NOW)).toEqual({ outcome: "sent" });
     expect(h.log.filter(l => /^(ig|fb):/.test(l))).toEqual([]);
     expect(h.log).toContain("append:The MBA fee is ₹2.4L.");
+  });
+
+  it("a reply that could not verify something flags the chat for a person, as it promised", async () => {
+    h.reply = { ...h.reply, groundingActions: [{ cls: "CURRENCY", original: "₹9", disposition: "defer" }] };
+    expect(await answerUnanswered("c1", NOW)).toEqual({ outcome: "sent" });
+    expect(h.log).toContain("escalate");
   });
 
   it("a failed send is a visible note, and the chat stays flagged for a person", async () => {

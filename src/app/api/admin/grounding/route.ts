@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdmin, requireRoleAdmin } from "@/lib/auth";
 import { listGroundingAudits, groundingStats } from "@/lib/store";
 import { parseRange, rangeDays } from "@/lib/analytics-range";
 import { scoped } from "@/lib/routescope";
@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 // while every card beside it shows something else. Read-only; safe to poll.
 export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   const range = parseRange(new URL(req.url).searchParams.get("range"));
   // null days = all time. A very large day count is the same query with no
   // practical lower bound, and keeps groundingStats' signature unchanged.

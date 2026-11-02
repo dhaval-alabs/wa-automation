@@ -17,6 +17,7 @@ import { areaChoices } from "@/lib/kblibrary";
 import { libraryLive } from "@/lib/kb";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { requireRoleAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 // The scan reads every chunk of every document; the default budget is not enough.
@@ -25,6 +26,7 @@ export const maxDuration = 60;
 // GET — the review queue, the library by area, and (optionally) one area's
 // concepts. `?area=fees` loads a single shelf rather than all 1,500 rows.
 export const GET = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const url = new URL(req.url);
     const area = url.searchParams.get("area");
@@ -58,6 +60,7 @@ export const GET = scoped(async (req: Request) => {
 // on an embedding round trip. A re-embed touches ONE concept (kb_chunks.
 // concept_id), not the 1,171 chunks of the document it arrived in.
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const body = await req.json() as Record<string, unknown>;
 

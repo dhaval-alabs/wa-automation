@@ -3,12 +3,14 @@ import { NextResponse } from "next/server";
 import { transformText } from "@/lib/llm";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { requireRoleAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 // POST — "Generate Agent Prompt": turns a short description into a structured
 // WhatsApp persona prompt (like the Xbot generator, tuned for our pipeline).
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { name?: string; description?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const name = body.name?.trim() || "Assistant";

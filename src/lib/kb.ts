@@ -1,7 +1,25 @@
 import { createHash } from "crypto";
 import { replaceChunks, setDocStatus, setDocSync, listSyncableUrlDocs, matchChunks, matchChunksByTag, matchChunksText, matchChunksTextByTag, getDocument, getChunks, type KbSourceType, type KbDocument , matchConceptChunks, matchConceptChunksText } from "./store";
 import { errorMessage } from "./errors";
-import { safeFetch } from "./ssrf";
+import { aiTenantId } from "./ai-tenant";
+
+/**
+ * This business's knowledge just changed — drop its cached answers, so an
+ * answer built from the old text is not served after the fact it states was
+ * corrected or removed. Dynamic import: router/cache imports this module.
+ */
+export async function knowledgeChanged(): Promise<void> {
+  try { const { invalidateTenantCache } = await import("./router/cache"); await invalidateTenantCache(aiTenantId()); }
+  catch { /* best-effort — the cache only ever narrows to this business */ }
+}
+import { safeFetch, readCapped } from "./ssrf";
+
+/** Largest web page a URL source may be (bytes of HTML, before extraction). */
+export const URL_MAX_BYTES = 5 * 1024 * 1024;
+/** Largest file a KB upload may be. */
+export const KB_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+/** Most text one document may contribute (≈ 600 pages). */
+export const KB_MAX_TEXT_CHARS = 1_500_000;
 import { resolveModel } from "./model-allowlist";
 import { genai } from "./genai";
 
@@ -69,7 +87,10 @@ async function extractUrl(url: string): Promise<string> {
   // SSRF guard: validates the URL (and redirects) resolve to a public address.
   const res = await safeFetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; wa-broadcaster KB ingest)" } });
   if (!res.ok) throw new Error(`Fetch failed: HTTP ${res.status}`);
-  const html = await res.text();
+  // A web page, not a binary, an archive or an endless stream — and a bounded one.
+  const type = (res.headers.get("content-type") ?? "").toLowerCase();
+  if (type && !/^(text\/html|application\/xhtml\+xml|text\/plain)\b/.test(type)) throw new Error(`Not a web page (content-type ${type.split(";")[0]})`);
+  const html = await readCapped(res, URL_MAX_BYTES);
   const $ = cheerio.load(html);
   $("script, style, noscript, nav, header, footer, svg").remove();
   const main = $("main").text() || $("article").text() || $("body").text();
@@ -232,6 +253,12 @@ export function reconstructText(chunkContents: string[]): string {
 export async function ingestDocument(docId: string, sourceType: KbSourceType, payload: { buffer?: Buffer; text?: string; url?: string }): Promise<void> {
   try {
     const text = await extractText(sourceType, payload);
+    // Every chunk is an embedding call the business pays for, and an enormous
+    // "document" is also the easiest way to flood retrieval with planted text.
+    if (text.length > KB_MAX_TEXT_CHARS) {
+      await setDocStatus(docId, "failed", { error: `Too much text (${text.length.toLocaleString("en-IN")} characters; the limit is ${KB_MAX_TEXT_CHARS.toLocaleString("en-IN")}). Split it into smaller documents.`, chunkCount: 0 });
+      return;
+    }
     const chunks = chunkText(text);
     if (chunks.length === 0) {
       await setDocStatus(docId, "failed", { error: "No extractable text found", chunkCount: 0 });
@@ -243,6 +270,7 @@ export async function ingestDocument(docId: string, sourceType: KbSourceType, pa
     const rows = contents.map((content, i) => ({ content, embedding: embeddings[i] }));
     const n = await replaceChunks(docId, rows);
     await setDocStatus(docId, "ready", { chunkCount: n, error: null });
+    await knowledgeChanged();
     await setDocSync(docId, sha256(text));   // baseline hash for future change detection
   } catch (err) {
     await setDocStatus(docId, "failed", { error: errorMessage(err) });
@@ -272,6 +300,7 @@ export async function syncUrlDocument(doc: KbDocument): Promise<"updated" | "unc
     const contents = headeredChunks(doc.title, chunks);
     const embeddings = await embedTexts(contents, "RETRIEVAL_DOCUMENT");
     const n = await replaceChunks(doc.id, contents.map((content, i) => ({ content, embedding: embeddings[i] })));
+    await knowledgeChanged();
     await setDocStatus(doc.id, "ready", { chunkCount: n, error: null });
     await setDocSync(doc.id, hash);
     return "updated";
@@ -314,6 +343,7 @@ export async function reingestDocument(doc: KbDocument): Promise<"updated" | "fa
     const contents = headeredChunks(doc.title, chunks);
     const embeddings = await embedTexts(contents, "RETRIEVAL_DOCUMENT");
     const n = await replaceChunks(doc.id, contents.map((content, i) => ({ content, embedding: embeddings[i] })));
+    await knowledgeChanged();
     await setDocStatus(doc.id, "ready", { chunkCount: n, error: null });
     await setDocSync(doc.id, sha256(text));
     return "updated";
@@ -365,16 +395,22 @@ export type KbIndex = "documents" | "concepts";
 const resolveIndex = (i?: KbIndex): KbIndex => i ?? (libraryLive() ? "concepts" : "documents");
 
 /** Vector search against the chosen index. */
-const searchVec = (emb: number[], k: number, tag?: string | null, index?: KbIndex) =>
-  resolveIndex(index) === "concepts"
-    ? matchConceptChunks(emb, k, tag ?? null)
-    : (tag ? matchChunksByTag(emb, k, tag) : matchChunks(emb, k));
+// Both searches name the business explicitly (ai-tenant.ts): null — no tenant
+// can be established — searches nothing.
+const searchVec = (emb: number[], k: number, tag?: string | null, index?: KbIndex) => {
+  const tid = aiTenantId();
+  return resolveIndex(index) === "concepts"
+    ? matchConceptChunks(emb, k, tag ?? null, tid)
+    : (tag ? matchChunksByTag(emb, k, tag, tid) : matchChunks(emb, k, tid));
+};
 
 /** Keyword search against the chosen index. */
-const searchText = (q: string, k: number, tag?: string | null, index?: KbIndex) =>
-  resolveIndex(index) === "concepts"
-    ? matchConceptChunksText(q, k, tag ?? null)
-    : (tag ? matchChunksTextByTag(q, k, tag) : matchChunksText(q, k));
+const searchText = (q: string, k: number, tag?: string | null, index?: KbIndex) => {
+  const tid = aiTenantId();
+  return resolveIndex(index) === "concepts"
+    ? matchConceptChunksText(q, k, tag ?? null, tid)
+    : (tag ? matchChunksTextByTag(q, k, tag, tid) : matchChunksText(q, k, tid));
+};
 
 export async function kbCoverage(query: string, embedding?: number[] | null): Promise<{ covered: boolean; top: number; embedding: number[] }> {
   const emb = embedding ?? await embedQuery(query);

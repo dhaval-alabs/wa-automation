@@ -3,17 +3,25 @@ import { listAgents, saveAgent, deleteAgent } from "@/lib/aihub";
 import { errorMessage } from "@/lib/errors";
 import { isModelAllowed, ALLOWED_CHAT_MODELS } from "@/lib/model-allowlist";
 import { scoped } from "@/lib/routescope";
+import { requireRoleAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
+// GET — admins see the full personas (system prompts, models). Everyone else
+// gets only what the dashboard's persona list needs: id, name, on/off.
 export const GET = scoped(async () => {
-  try { return NextResponse.json({ agents: await listAgents() }); }
+  try {
+    const agents = await listAgents();
+    if (await requireRoleAdmin()) return NextResponse.json({ agents });
+    return NextResponse.json({ agents: agents.map(a => ({ id: a.id, name: a.name, active: a.active })) });
+  }
   catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
 });
 
 // POST — create/update an agent (id present → update). Setting active=true
 // deactivates all others (one speaking persona at a time).
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string; name?: string; description?: string; persona?: string; constraintsText?: string; productInfo?: string; model?: string; active?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "name required" }, { status: 400 });
@@ -33,6 +41,7 @@ export const POST = scoped(async (req: Request) => {
 });
 
 export const DELETE = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
