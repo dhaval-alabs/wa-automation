@@ -781,8 +781,17 @@ async function retrieveLeads(phone: string): Promise<Record<string, unknown>[]> 
   const digits = (phone || "").replace(/\D/g, "");
   if (!digits) return [];
   const last10 = digits.length > 10 ? digits.slice(-10) : "";
+  // Last resort: the number as LeadSquared MANGLES it. Its Phone field is
+  // India-default and prepends +91 to whatever it is given, so a lead another
+  // tool saved with a full international number is stored as "+91-<that
+  // number>": a Pakistani +92 3xx lead lives at "+91-923…". None of the forms
+  // above match it, while Lead.Capture's duplicate check does, so the create is
+  // refused ("A Lead with same Phone Number already exists") and the push dies.
+  // That is what stranded two leads on 23 and 31 Oct. Asking for "91" + the
+  // full number finds that same person; it only runs when nothing else did.
+  const mangled = digits.length >= 11 ? `91${digits}` : "";
   let okResponses = 0;
-  for (const candidate of [`+${digits}`, digits, ...(last10 ? [`+${last10}`, last10] : [])]) {
+  for (const candidate of [`+${digits}`, digits, ...(last10 ? [`+${last10}`, last10] : []), ...(mangled ? [mangled] : [])]) {
     const url = `${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent(candidate)}`;
     const res = await extFetch(url, { signal: AbortSignal.timeout(8000) });   // a hung LSQ socket must not stall webhooks/cron
     if (!res.ok) continue;

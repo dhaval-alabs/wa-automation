@@ -72,6 +72,44 @@ describe("why a lead couldn't be created", () => {
   });
 });
 
+describe("a lead LeadSquared stored with +91 in front of a foreign number", () => {
+  // The real case: a Pakistani WhatsApp number (+92 3xx…) saved by another
+  // tool as "+91-923…". The usual lookups miss it; Capture refuses a duplicate.
+  const FOREIGN = "923001234567";
+  const lookups: string[] = [];
+  beforeEach(() => {
+    lookups.length = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("RetrieveLeadByPhoneNumber")) {
+        const phone = u.searchParams.get("phone") ?? "";
+        lookups.push(phone);
+        const leads = phone === `91${FOREIGN}` ? [{ ProspectID: "existing-lead" }] : [];
+        return { ok: true, status: 200, text: async () => JSON.stringify(leads), json: async () => leads };
+      }
+      return { ok: true, status: 200, text: async () => "[]", json: async () => [] };
+    }));
+  });
+
+  it("is found by asking for 91 + the full number, after the usual forms", async () => {
+    const lsq = await import("../leadsquared");
+    expect(await lsq.getLeadIdByPhone(FOREIGN)).toBe("existing-lead");
+    expect(lookups).toEqual([`+${FOREIGN}`, FOREIGN, "+3001234567", "3001234567", `91${FOREIGN}`]);
+  });
+
+  it("an Indian number found the normal way never pays for the extra lookup", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const phone = new URL(String(url)).searchParams.get("phone") ?? "";
+      lookups.push(phone);
+      const leads = phone === "+919821253104" ? [{ ProspectID: "lead-in" }] : [];
+      return { ok: true, status: 200, text: async () => JSON.stringify(leads), json: async () => leads };
+    }));
+    const lsq = await import("../leadsquared");
+    expect(await lsq.getLeadIdByPhone("919821253104")).toBe("lead-in");
+    expect(lookups).toEqual(["+919821253104"]);
+  });
+});
+
 describe("trying the pushes that gave up again", () => {
   it("puts every dead push back in the queue, due now, with a fresh attempt budget", async () => {
     const lsq = await import("../leadsquared");
