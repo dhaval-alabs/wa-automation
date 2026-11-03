@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { Activity, ArrowLeft, CornerDownLeft, CreditCard, LayoutDashboard, Loader2, Search, SlidersHorizontal, Users, TrendingUp, Mail } from "lucide-react";
+import { Activity, ArrowLeft, CornerDownLeft, CreditCard, LayoutDashboard, Loader2, Search, SlidersHorizontal, Users, TrendingUp, Mail, ShieldCheck } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { Badge, STATUS_TONE } from "./_ui";
 
@@ -24,6 +24,7 @@ const NAV = [
   { href: "/admin/owner/tenants", label: "Tenants", icon: Users },
   { href: "/admin/owner/revenue", label: "Revenue", icon: TrendingUp },
   { href: "/admin/owner/health", label: "Health", icon: Activity },
+  { href: "/admin/owner/security", label: "Security", icon: ShieldCheck },
   { href: "/admin/owner/emails", label: "Emails", icon: Mail },
   { href: "/admin/owner/plans", label: "Plans", icon: CreditCard },
   { href: "/admin/owner/platform", label: "Platform", icon: SlidersHorizontal },

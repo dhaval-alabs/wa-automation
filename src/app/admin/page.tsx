@@ -10120,7 +10120,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
   const ask = useConfirm();
   const [passkeys, setPasskeys] = useState<PasskeyRow[]>([]);
   const [pkAvailable, setPkAvailable] = useState(true);
-  const [coverage, setCoverage] = useState<{ available: boolean; covered: number; total: number; users: TwoFaRow[] } | null>(null);
+  const [coverage, setCoverage] = useState<{ available: boolean; covered: number; total: number; users: TwoFaRow[]; ownerSecurityPage?: boolean } | null>(null);
   const [canPasskey, setCanPasskey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -10322,6 +10322,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
             <p className={`text-xs font-bold ${coverage.covered === coverage.total ? "text-brand-700" : "text-amber-700"}`}>{coverage.covered} of {coverage.total}</p>
           </div>
           {!coverage.available && <p className="text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">Two-factor is not enforced — apply migration <code className="font-mono">0079_two_factor.sql</code>. Everyone is on a password alone until then.</p>}
+          {coverage.ownerSecurityPage && <p className="text-[11px] text-ink-400">This is your own team. Every other business&apos;s sign-in security, as one risk level per account, is in <a href="/admin/owner/security" className="text-brand-700 font-semibold hover:underline">Owner portal → Security</a>.</p>}
           {coverage.users.map(u => (
             <div key={u.email} className="flex items-center gap-3 text-xs">
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${u.enrolled ? "bg-brand-600" : "bg-amber-500"}`} />

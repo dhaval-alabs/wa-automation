@@ -30,11 +30,15 @@ export const GET = scoped(async () => {
   const rec = (email: string) => recovery.get(email) ?? null;
   const pk = (email: string) => passkeys.get(email) ?? 0;
 
-  // Admins see their own workspace's coverage; the platform owner, everyone.
+  // Everyone sees their OWN workspace's people here, the platform owner
+  // included. The owner used to get every business's staff in this list: a
+  // wall of other companies' names they can't act on. They now get one row
+  // per account, with a risk level, in Owner → Security
+  // (lib/securityposture.ts); this list stays about the team in front of you.
   const me = await currentUser();
-  const seeAll = await isPlatformOwner();
-  const visible = seeAll ? members : members.filter(m => m.tenantId === me?.tenantId);
-  const showOwner = !!owner && (seeAll || me?.tenantId === COMPANY_TENANT_ID);
+  const isOwner = await isPlatformOwner();
+  const visible = members.filter(m => m.tenantId === me?.tenantId);
+  const showOwner = !!owner && me?.tenantId === COMPANY_TENANT_ID;
   const rows = [
     ...(showOwner && !visible.some(m => m.email.toLowerCase() === owner) ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner), recovery: rec(owner), passkeys: pk(owner) }] : []),
     ...visible.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email), recovery: rec(m.email), passkeys: pk(m.email) })),
@@ -44,6 +48,8 @@ export const GET = scoped(async () => {
     covered: rows.filter(r => r.enrolled).length,
     total: rows.length,
     users: rows,
+    // Lets the screen point the owner at the every-account view.
+    ownerSecurityPage: isOwner,
   });
 });
 
