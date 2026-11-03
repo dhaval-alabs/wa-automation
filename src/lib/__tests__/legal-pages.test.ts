@@ -182,8 +182,27 @@ describe("the refund policy matches the commercial reality in the code", () => {
     expect(refunds).toMatch(/30 days/);
   });
 
-  it("carries the rewrite-before-billing warning for whoever edits it next", () => {
+  it("carries the review-before-billing warning for whoever edits it next", () => {
     expect(refunds).toMatch(/BEFORE THE FIRST INVOICE|rewritten before/i);
+  });
+
+  it("states the trial and GST the code actually applies", async () => {
+    const page = await import("../refundterms");
+    expect(page.TRIAL_DAYS).toBe((await import("../signup")).TRIAL_DAYS);
+    expect(page.GST_PCT).toBe((await import("../ownerplans")).GST_PCT);
+  });
+
+  it("refunds an erroneous charge in full, and never promises a pro-rata refund on cancelling", () => {
+    expect(refunds).toMatch(/Charged in error/);
+    expect(refunds).toMatch(/refunded in full/);
+    expect(refunds).toMatch(/not refunded, in whole or in part/i);
+    // What a customer reads, not the editors' notes that explain why it isn't promised.
+    const shown = refunds.split("\n").filter(l => !l.trim().startsWith("//")).join("\n");
+    expect(shown).not.toMatch(/pro-rata refund|pro rata refund|money-back/i);
+  });
+
+  it("does not claim a wallet or message credits the product does not sell", () => {
+    expect(refunds).toMatch(/do not sell message credits or hold a wallet balance/);
   });
 });
 

@@ -24,7 +24,7 @@ export const operator = operatorIdentity;
 
 /** Last substantive revision. Hand-set: a date that moved on every deploy
  *  would tell a reader nothing about whether the terms changed. */
-export const UPDATED = "29 September 2026";
+export const UPDATED = "3 November 2026";
 
 export function LegalPage({ title, children }: { title: string; children: React.ReactNode }) {
   const op = operator();

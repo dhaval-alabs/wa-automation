@@ -53,7 +53,7 @@ export default function Privacy() {
         ["Vercel", "Hosting. Every request is processed on their infrastructure."],
         ["Supabase", "The database and file storage, running on Amazon Web Services."],
         ["Google", "Message and comment text is sent to the Gemini API to generate replies and to index a business's own documents."],
-        ["LeadSquared", "Only where a business has connected their own CRM account. Contacts and message activity are copied to it."],
+        ["Tools a business connects", "Only where a business connects them under Integrations: its own LeadSquared, Pipedrive or Freshsales account, Slack workspace, Google Sheet or Google Calendar. A lead's name, number and message, or a booking's name and number, are copied to that business's own account there, under that tool's own terms."],
       ]} />
       <p>
         None of them are permitted to use the data for their own purposes. A business can avoid the
