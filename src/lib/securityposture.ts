@@ -8,6 +8,21 @@ import { accountSecurity, LEVEL_ORDER, type AccountSecurity, type PersonSecurity
 export { accountSecurity, LEVEL_LABEL, LEVEL_ORDER } from "./securitylevels";
 export type { SecurityLevel, PersonSecurity, AccountSecurity } from "./securitylevels";
 
+// PostgREST returns at most 1,000 rows per request whatever .limit() says, so
+// a single select would quietly drop everyone past the thousandth person and
+// report their business on whoever was left. Read in pages, in a stable order.
+const PAGE = 1000;
+async function readAll(table: string, columns: string, orderBy: string): Promise<{ data: Record<string, unknown>[]; error: { message: string } | null }> {
+  const out: Record<string, unknown>[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await serviceDb().from(table).select(columns).order(orderBy).range(from, from + PAGE - 1);
+    if (error) return { data: [], error };
+    const rows = (data ?? []) as unknown as Record<string, unknown>[];
+    out.push(...rows);
+    if (rows.length < PAGE) return { data: out, error: null };
+  }
+}
+
 export interface AccountSecurityRow extends AccountSecurity {
   tenantId: string;
   name: string;
@@ -30,12 +45,11 @@ export interface SecurityReport {
  * empty and fine.
  */
 export async function securityReport(): Promise<SecurityReport> {
-  const sb = serviceDb();
   const [users, twoFa, passkeys, recovery] = await Promise.all([
-    sb.from("wa_users").select("email, role, active, tenant_id"),
-    sb.from("wa_user_2fa").select("email, confirmed_at"),
-    sb.from("wa_user_passkeys").select("email"),
-    sb.from("wa_user_recovery").select("email, verified_at"),
+    readAll("wa_users", "email, role, active, tenant_id", "email"),
+    readAll("wa_user_2fa", "email, confirmed_at", "email"),
+    readAll("wa_user_passkeys", "email, credential_id", "credential_id"),
+    readAll("wa_user_recovery", "email, verified_at", "email"),
   ]);
   const missing = [
     users.error && "the team (wa_users)",

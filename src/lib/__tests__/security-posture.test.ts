@@ -9,10 +9,23 @@ const h = vi.hoisted(() => ({
   owner: true,
   me: { email: "owner@mindbird.test", tenantId: "00000000-0000-0000-0000-000000000001", role: "admin" } as Record<string, unknown> | null,
   members: [] as { email: string; name: string; role: string; tenantId: string }[],
+  pageReads: [] as string[],
 }));
 
 vi.mock("../supabase", () => {
-  const client = { from: (t: string) => ({ select: async () => h.tables[t] ?? { data: [], error: null } }) };
+  // Pages like PostgREST: .order().range(from, to), at most 1,000 rows each.
+  const client = { from: (t: string) => ({ select: () => {
+    const q = {
+      order: () => q,
+      range: async (from: number, to: number) => {
+        const tbl = h.tables[t] ?? { data: [], error: null };
+        if (tbl.error) return { data: null, error: tbl.error };
+        h.pageReads.push(t);
+        return { data: (tbl.data ?? []).slice(from, Math.min(to + 1, from + 1000)), error: null };
+      },
+    };
+    return q;
+  } }) };
   return { serviceDb: () => client, db: () => client };
 });
 vi.mock("../tenant", async (orig) => ({
@@ -119,6 +132,15 @@ describe("the report across every business", () => {
   it("counts the platform owner as the company's admin", async () => {
     const company = (await securityReport()).accounts.find(a => a.name === "AnalytixLabs")!;
     expect(company).toMatchObject({ people: 1, admins: 1, withPasskey: 1 });
+  });
+
+  it("reads past PostgREST's 1,000-row cap instead of dropping everyone after it", async () => {
+    h.tables.wa_users = { error: null, data: Array.from({ length: 2500 }, (_, i) => ({ email: `m${i}@acme.test`, role: i === 2400 ? "admin" : "member", active: true, tenant_id: "t-acme" })) };
+    h.pageReads = [];
+    const acme = (await securityReport()).accounts.find(a => a.name === "Acme Tutors")!;
+    expect(acme.people).toBe(2500);
+    expect(acme.level).toBe("high");   // the admin is row 2,401: only seen by reading on
+    expect(h.pageReads.filter(t => t === "wa_users")).toHaveLength(3);
   });
 
   it("claims nothing when a security table can't be read", async () => {
