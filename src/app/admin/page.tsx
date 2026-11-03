@@ -2101,7 +2101,14 @@ function CrmStatusBar() {
         </button>
       )}
       {h.held === 0 && h.dead > 0 && (
-        <span className="ml-auto shrink-0 font-bold text-red-700">{h.dead} gave up</span>
+        <button
+          onClick={retryNow}
+          disabled={retrying}
+          title="Try the pushes that gave up again, now. Do this once the reason shown here is fixed."
+          className="ml-auto shrink-0 px-2 py-0.5 rounded-control border border-current/25 font-bold text-red-700 hover:bg-white/60 disabled:opacity-50"
+        >
+          {retrying ? "Retrying…" : `Retry ${h.dead} that gave up`}
+        </button>
       )}
       {h.held === 0 && h.dead === 0 && h.lastOkAt && (
         <span className="ml-auto shrink-0 text-ink-400" title={new Date(h.lastOkAt).toLocaleString()}>

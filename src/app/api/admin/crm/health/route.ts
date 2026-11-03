@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
-import { crmPushHealth, retryHeldCrmSessions } from "@/lib/leadsquared";
+import { crmPushHealth, retryHeldCrmSessions, retryDeadCrmSync } from "@/lib/leadsquared";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 
@@ -28,7 +28,8 @@ export const GET = scoped(async () => {
   }
 });
 
-// POST { action: "retry" } — release every held conversation for immediate retry.
+// POST { action: "retry" } — release every held conversation, and every push
+// that gave up, for immediate retry.
 //
 // The recovery step after fixing the CRM side. A permanent rejection parks held
 // rows 24 hours out, so without this the backlog trickles back over a day even
@@ -39,8 +40,8 @@ export const POST = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (body.action !== "retry") return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   try {
-    const { released } = await retryHeldCrmSessions();
-    return NextResponse.json({ success: true, released, health: await crmPushHealth() });
+    const [{ released }, { requeued }] = await Promise.all([retryHeldCrmSessions(), retryDeadCrmSync()]);
+    return NextResponse.json({ success: true, released: released + requeued, health: await crmPushHealth() });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }

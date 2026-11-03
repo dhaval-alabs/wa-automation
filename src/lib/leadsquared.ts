@@ -171,6 +171,28 @@ const recentLeadIds = new Map<string, { id: string; at: number }>();
 let loggedCaptureShape = false;
 const RECENT_LEAD_TTL = 10 * 60_000;
 
+// Why the last lead create for a number failed, in LeadSquared's own words.
+//
+// The create used to answer a bare null, so the queue could only record a
+// guess ("Lead.Capture rejected / LSQ keys?") and LeadSquared's actual reason
+// was thrown away. On 23 and 31 Oct two leads failed eight times each and
+// nobody could say why. Phone numbers and emails are masked before this is
+// stored, because it lands in the queue's last_error and on the status bar.
+const createFailures = new Map<string, string>();
+const maskPii = (s: string) => s
+  .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>")
+  .replace(/\+?\d[\d\s-]{7,}\d/g, m => `…${m.replace(/\D/g, "").slice(-4)}`);
+function noteCreateFailure(key: string, why: string): void {
+  createFailures.set(key, maskPii(why.replace(/\s+/g, " ").trim()).slice(0, 300));
+}
+/** LeadSquared's reason the last create for this phone failed (and forget it). */
+export function leadCreateFailure(phone: string): string {
+  const key = (phone || "").replace(/\D/g, "").slice(-10);
+  const why = createFailures.get(key);
+  createFailures.delete(key);
+  return why || "LeadSquared gave no reason";
+}
+
 // Creates the lead if the phone is genuinely new, otherwise updates the
 // EXISTING lead by id (extra fields only — Source/Owner/names a salesperson
 // curated are never overwritten). Returns the ProspectID, or null on failure /
@@ -454,7 +476,14 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
     const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Capture?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(attrs),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      let said = body;
+      try { const j = JSON.parse(body) as { ExceptionMessage?: string; Message?: unknown; ExceptionType?: string }; said = String(j.ExceptionMessage ?? (typeof j.Message === "string" ? j.Message : JSON.stringify(j.Message ?? j))); } catch { /* not JSON: keep the text */ }
+      noteCreateFailure(key, `LeadSquared refused the new lead (HTTP ${res.status}): ${said || "no message"}`);
+      console.error(`[leadsquared] Lead.Capture HTTP ${res.status}: ${maskPii(said).slice(0, 300)}`);
+      return null;
+    }
     const data = (await res.json().catch(() => null)) as { Status?: string; Message?: Record<string, unknown> } | null;
     const str = (v: unknown) => { const t = String(v ?? "").trim(); return t && t !== "null" ? t : null; };
     // RelatedId first: on the endpoints that return both, that is the lead.
@@ -494,9 +523,11 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
     // resolve and every write will land on the right record. Falling back to
     // the captured id here is precisely the bug — it would repeat it.
     console.error(`[leadsquared] lead captured but no lead readable for this phone after ${Math.round(captureResolveMs() / 1000)}s — holding the writes for the queue. Claimed id was ${claimed ?? "(none)"}`);
+    noteCreateFailure(key, `LeadSquared accepted the new lead but it could not be found by phone after ${Math.round(captureResolveMs() / 1000)}s (it answered: ${JSON.stringify(data?.Message ?? data ?? {}).slice(0, 200)})`);
     return null;
   } catch (err) {
     console.error("[leadsquared] lead create failed:", errorMessage(err));
+    noteCreateFailure(key, `Creating the lead failed: ${errorMessage(err)}`);
     return null;
   }
 }
@@ -1303,7 +1334,7 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
       // broken), not "phone not in CRM" — treating it as ok silently dropped
       // two days of WhatsApp leads (18–20 Jul). Park it; the queue replay
       // re-runs this whole attempt including the create.
-      if (!leadId) return { ok: false, retriable: true, error: "lead auto-create returned null (Lead.Capture rejected / LSQ keys?)" };
+      if (!leadId) return { ok: false, retriable: true, error: `Couldn't create the lead: ${leadCreateFailure(p.phone)}` };
       // Campaign label, in its OWN request and only now that the lead exists.
       //
       // mx_Type_Filter is a DROPDOWN. LeadSquared answers an unlisted option
@@ -1376,7 +1407,7 @@ async function tryChatActivity(p: ChatActivityInput): Promise<PushResult> {
       leadId = await createOrUpdateLead({ phone: p.phone, name: p.handle ?? undefined, source: p.source || p.channel });
       // Same rule as tryWaActivity: a null create is a retriable failure, not
       // "no lead" — silence here loses brand-new leads.
-      if (!leadId) return { ok: false, retriable: true, error: "lead auto-create returned null (Lead.Capture rejected / LSQ keys?)" };
+      if (!leadId) return { ok: false, retriable: true, error: `Couldn't create the lead: ${leadCreateFailure(p.phone)}` };
     }
     if (!leadId) return { ok: true }; // can't match this contact to a CRM lead — skip
 
@@ -1715,7 +1746,7 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
              detail: "LeadSquared isn't configured, so nothing is being pushed." };
   }
   const [queue, session] = await Promise.all([crmSyncStats(), crmSessionStats()]);
-  const { pending, dead } = queue;
+  const { pending, dead, deadReason } = queue;
   const { held, lastError } = session;
   const lastOkAt = await lastSuccessfulPushAt();
 
@@ -1730,7 +1761,7 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
   const stuck = !!session.heldSince && Date.now() - new Date(session.heldSince).getTime() > STUCK_MS;
   if ((held > 0 && (lastError || stuck)) || dead > 0) {
     const why = lastError
-      || (dead > 0 ? `${dead} push${dead === 1 ? "" : "es"} gave up after repeated failures` : "")
+      || (dead > 0 ? `${dead} push${dead === 1 ? "" : "es"} gave up after repeated failures${deadReason ? `. Last reason: ${deadReason}` : ""}` : "")
       || `${held} conversation(s) held since ${session.heldSince?.slice(0, 10)} with no reason recorded — apply 0074_crm_session_last_error.sql`;
     return { configured: true, state: "failing", pending, dead, held, lastOkAt, lastError,
              detail: `Not reaching LeadSquared — ${why}` };
@@ -1757,6 +1788,31 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
 // Sets last_message_at older than the quiet window (that column doubles as the
 // backoff deadline) and clears attempts, so a row that fails again gets the
 // gentle ramp from the start rather than staying pinned at 24h.
+/**
+ * Give pushes that gave up another go: dead rows back to pending, due now,
+ * with a fresh attempt budget.
+ *
+ * Dead rows never retry on their own; they are what a person acts on once the
+ * cause is fixed on the LeadSquared side. Without this the only way out was to
+ * wait 14 days for the pruning, with the status bar red the whole time and the
+ * lead still missing from the CRM.
+ */
+export async function retryDeadCrmSync(): Promise<{ requeued: number }> {
+  try {
+    const { data, error } = await db().from("wa_crm_sync")
+      .update({ status: "pending", attempts: 0, next_attempt_at: new Date().toISOString() })
+      .eq("status", "dead")
+      .select("id");
+    if (error) throw error;
+    const requeued = (data ?? []).length;
+    console.warn(JSON.stringify({ tag: "crm_dead_requeued", requeued }));
+    return { requeued };
+  } catch (err) {
+    console.error("[leadsquared] retryDeadCrmSync failed:", errorMessage(err));
+    return { requeued: 0 };
+  }
+}
+
 export async function retryHeldCrmSessions(): Promise<{ released: number }> {
   try {
     const dueNow = new Date(Date.now() - SESSION_GAP_MS - 60_000).toISOString();
@@ -1898,13 +1954,16 @@ export async function crmSessionStats(): Promise<{ held: number; lastError: stri
 }
 
 // Queue health for the setup/health surfaces: how much is waiting / dead.
-export async function crmSyncStats(): Promise<{ pending: number; dead: number; broken?: string }> {
+export async function crmSyncStats(): Promise<{ pending: number; dead: number; deadReason?: string; broken?: string }> {
   try {
-    const [p, d] = await Promise.all([
+    const [p, d, last] = await Promise.all([
       db().from("wa_crm_sync").select("id", { count: "exact", head: true }).eq("status", "pending"),
       db().from("wa_crm_sync").select("id", { count: "exact", head: true }).eq("status", "dead"),
+      // The newest give-up's reason, so the status bar says WHY, not just how many.
+      db().from("wa_crm_sync").select("last_error").eq("status", "dead").order("created_at", { ascending: false }).limit(1),
     ]);
-    return { pending: p.count ?? 0, dead: d.count ?? 0 };
+    const deadReason = ((last.data ?? []) as { last_error: string | null }[])[0]?.last_error ?? undefined;
+    return { pending: p.count ?? 0, dead: d.count ?? 0, ...(deadReason ? { deadReason } : {}) };
   } catch (err) { return { pending: 0, dead: 0, broken: errorMessage(err) }; }
 }
 
