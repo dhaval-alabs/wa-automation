@@ -26,7 +26,7 @@
 export const LEGAL_IDENTITY_VARS: readonly (readonly [string, string])[] = [
   ["NEXT_PUBLIC_LEGAL_ENTITY", "Registered company name, exactly as incorporated."],
   ["NEXT_PUBLIC_LEGAL_ADDRESS", "Registered office address, including state and PIN code."],
-  ["PUBLIC_CONTACT_EMAIL", "A monitored address for privacy and legal enquiries."],
+  ["LEGAL_CONTACT_EMAIL", "A monitored address for privacy and legal enquiries."],
   ["LEGAL_GRIEVANCE_OFFICER", "Name of the Grievance Officer — required by DPDP Act s.13."],
 ] as const;
 
@@ -40,15 +40,26 @@ export const LEGAL_IDENTITY_VARS: readonly (readonly [string, string])[] = [
 export function missingLegalIdentity(): string[] {
   return LEGAL_IDENTITY_VARS
     .map(([v]) => v)
-    .filter(v => !(process.env[v] ?? "").trim());
+    .filter(v => !(process.env[v] ?? "").trim() && !(v === "LEGAL_CONTACT_EMAIL" && legacyContactEmail()));
 }
+
+// ── Why the legal contact has its own variable ───────────────────────────────
+//
+// PUBLIC_CONTACT_EMAIL / PUBLIC_CONTACT_PHONE are also the COMPANY bot's
+// approved contact (guard/sanitize-email.ts, llm.ts approvedContact): the
+// AnalytixLabs assistant may give out that inbox, and corrects invented
+// addresses on its domain to it. Setting it to the platform's legal inbox
+// (e.g. privacy@mindbird.ai) to fill in these pages would have quietly changed
+// what the AnalytixLabs bot tells its customers. LEGAL_CONTACT_* keep the two
+// apart; PUBLIC_CONTACT_* stays a fallback so an existing setup keeps working.
+const legacyContactEmail = () => process.env.PUBLIC_CONTACT_EMAIL?.trim() || "";
 
 /** Whoever operates this deployment, with safe fallbacks for every field. */
 export function operatorIdentity() {
   return {
     name: process.env.NEXT_PUBLIC_LEGAL_ENTITY?.trim() || "the operator of this service",
-    email: process.env.PUBLIC_CONTACT_EMAIL?.trim() || "",
-    phone: process.env.PUBLIC_CONTACT_PHONE?.trim() || "",
+    email: process.env.LEGAL_CONTACT_EMAIL?.trim() || legacyContactEmail(),
+    phone: process.env.LEGAL_CONTACT_PHONE?.trim() || process.env.PUBLIC_CONTACT_PHONE?.trim() || "",
     address: process.env.NEXT_PUBLIC_LEGAL_ADDRESS?.trim() || "",
     product: process.env.NEXT_PUBLIC_PRODUCT_NAME?.trim() || "Mindbird",
     // DPDP s.13 requires a NAMED officer whose contact details are published,
@@ -56,6 +67,6 @@ export function operatorIdentity() {
     // the page is never a dead end; missingLegalIdentity() is what reports
     // that the fallback is in use.
     grievance: process.env.LEGAL_GRIEVANCE_OFFICER?.trim() || "",
-    grievanceEmail: process.env.LEGAL_GRIEVANCE_EMAIL?.trim() || process.env.PUBLIC_CONTACT_EMAIL?.trim() || "",
+    grievanceEmail: process.env.LEGAL_GRIEVANCE_EMAIL?.trim() || process.env.LEGAL_CONTACT_EMAIL?.trim() || legacyContactEmail(),
   };
 }

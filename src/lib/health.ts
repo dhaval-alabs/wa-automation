@@ -662,11 +662,11 @@ export async function runHealthChecks(
   // to a reviewer and is worth nothing to a regulator. The pages fall back to
   // that wording rather than to a hardcoded name, so the gap is invisible
   // unless something says it out loud.
-  if (!process.env.NEXT_PUBLIC_LEGAL_ENTITY?.trim() || !process.env.PUBLIC_CONTACT_EMAIL?.trim()) {
+  if (!process.env.NEXT_PUBLIC_LEGAL_ENTITY?.trim() || !(process.env.LEGAL_CONTACT_EMAIL?.trim() || process.env.PUBLIC_CONTACT_EMAIL?.trim())) {
     checks.push({
       key: "legal-pages", label: "Privacy & terms", tenantId: COMPANY_TENANT_ID,
       ok: false, warn: true,
-      detail: "The legal pages do not name the operating company or a contact address. Set NEXT_PUBLIC_LEGAL_ENTITY and PUBLIC_CONTACT_EMAIL (and optionally NEXT_PUBLIC_LEGAL_ADDRESS) before submitting the privacy policy URL to Meta.",
+      detail: "The legal pages do not name the operating company or a contact address. Set NEXT_PUBLIC_LEGAL_ENTITY and LEGAL_CONTACT_EMAIL (and optionally NEXT_PUBLIC_LEGAL_ADDRESS) before submitting the privacy policy URL to Meta.",
     });
   }
 

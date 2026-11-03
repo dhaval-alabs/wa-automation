@@ -42,11 +42,13 @@ describe("every legal page exists and is reachable", () => {
 });
 
 describe("missingLegalIdentity — the gap that shipped", () => {
-  const VARS = ["NEXT_PUBLIC_LEGAL_ENTITY", "NEXT_PUBLIC_LEGAL_ADDRESS", "PUBLIC_CONTACT_EMAIL", "LEGAL_GRIEVANCE_OFFICER"];
+  const VARS = ["NEXT_PUBLIC_LEGAL_ENTITY", "NEXT_PUBLIC_LEGAL_ADDRESS", "LEGAL_CONTACT_EMAIL", "LEGAL_GRIEVANCE_OFFICER"];
+  const ALSO = ["PUBLIC_CONTACT_EMAIL", "PUBLIC_CONTACT_PHONE", "LEGAL_CONTACT_PHONE", "LEGAL_GRIEVANCE_EMAIL"];
   let saved: Record<string, string | undefined>;
 
   beforeEach(() => {
-    saved = Object.fromEntries(VARS.map(v => [v, process.env[v]]));
+    saved = Object.fromEntries([...VARS, ...ALSO].map(v => [v, process.env[v]]));
+    for (const v of ALSO) delete process.env[v];
     vi.resetModules();
   });
   afterEach(() => {
@@ -80,6 +82,25 @@ describe("missingLegalIdentity — the gap that shipped", () => {
     for (const v of VARS) process.env[v] = "x";
     delete process.env.LEGAL_GRIEVANCE_OFFICER;
     expect(await missing()).toEqual(["LEGAL_GRIEVANCE_OFFICER"]);
+  });
+
+  it("the legal contact is its own setting — the company bot's approved inbox is not borrowed", async () => {
+    // PUBLIC_CONTACT_EMAIL is what the AnalytixLabs assistant may give out.
+    // The platform's legal inbox must not have to change it.
+    process.env.PUBLIC_CONTACT_EMAIL = "info@company.example";
+    process.env.LEGAL_CONTACT_EMAIL = "privacy@platform.example";
+    process.env.LEGAL_CONTACT_PHONE = "+91 00000 00000";
+    const { operatorIdentity } = await import("@/lib/legalidentity");
+    expect(operatorIdentity()).toMatchObject({ email: "privacy@platform.example", phone: "+91 00000 00000", grievanceEmail: "privacy@platform.example" });
+  });
+
+  it("an existing setup with only PUBLIC_CONTACT_EMAIL still counts and still shows", async () => {
+    for (const v of VARS) process.env[v] = "x";
+    delete process.env.LEGAL_CONTACT_EMAIL;
+    process.env.PUBLIC_CONTACT_EMAIL = "info@company.example";
+    expect(await missing()).toEqual([]);
+    const { operatorIdentity } = await import("@/lib/legalidentity");
+    expect(operatorIdentity().email).toBe("info@company.example");
   });
 });
 
