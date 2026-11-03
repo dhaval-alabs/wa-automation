@@ -33,6 +33,7 @@ import { Drawer, Modal } from "@/components/overlay";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 import { BrandMark } from "@/components/brand-mark";
+import { useTabInUrl } from "@/lib/tab-url";
 
 
 
@@ -96,9 +97,15 @@ const TAB_TITLES: Record<Tab, string> = {
   contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security", integrations: "Integrations",
 };
 
+// Every section the address bar may name (?tab=…).
+const ALL_TABS = Object.keys(TAB_TITLES) as Tab[];
+
 export default function Admin() {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("home");
+  // The section is in the URL, so a refresh stays on it and Back moves between
+  // sections (lib/tab-url.ts).
+  useTabInUrl(tab, setTab, ALL_TABS, "home");
   // A pending deep-link for Live Chat (set by Home cards / Pipeline / Contacts,
   // consumed by LiveChatTab on arrival). goTo switches tab and carries it along.
   const [chatIntent, setChatIntent] = useState<ChatIntent | null>(null);
@@ -115,6 +122,10 @@ export default function Admin() {
   // The browser has no way to know which account this deployment treats as the
   // owner, and a second copy of that rule is a second thing to get wrong.
   const [isOwner, setIsOwner] = useState(false);
+  // Whether /me has answered. Until it has, the role is unknown, and a section
+  // restored from the URL must wait rather than show "isn't part of your
+  // portal" to an admin for the half-second the answer takes.
+  const [meLoaded, setMeLoaded] = useState(false);
   useEffect(() => {
     fetch("/api/admin/me").then(async r => {
       // A cookie middleware accepts (signed, unexpired) can still be a dead
@@ -129,7 +140,7 @@ export default function Admin() {
       }
       const d = await r.json();
       setMe(d.user ?? null); setIsOwner(d.isOwner === true);
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => setMeLoaded(true));
   }, [router]);
 
   // Restricted until proven otherwise. While /me is in flight the role is
@@ -284,7 +295,9 @@ export default function Admin() {
           {/* One guard for every route into a tab — goTo, the topbar button, and
               anything added later. Hiding the nav item is presentation; this is
               what actually stops a member rendering an admin screen. */}
-          {!canOpen(tab) ? (
+          {!canOpen(tab) && !meLoaded ? (
+            <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-ink-300" /></div>
+          ) : !canOpen(tab) ? (
             <div className="bg-white rounded-card border border-line p-8 text-center">
               <p className="text-sm font-semibold text-ink-900">{TAB_TITLES[tab]} isn&apos;t part of your portal</p>
               <p className="text-xs text-ink-400 mt-1.5 max-w-md mx-auto">This screen is managed by an admin. Your portal covers the screens in the menu on the left.</p>
