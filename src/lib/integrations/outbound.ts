@@ -24,6 +24,7 @@ import { DeliveryError, setAnnouncer, type OutboundEvent, type OutboundContext, 
 import { slackProvider } from "./connectors/slack";
 import { pipedriveProvider } from "./connectors/pipedrive";
 import { freshsalesProvider } from "./connectors/freshsales";
+import { googleSheetsProvider } from "./google/sheets";
 
 export { DeliveryError, failed } from "./delivery";
 export type { OutboundEvent, OutboundContext, OutboundProvider, SendOutcome } from "./delivery";
@@ -33,12 +34,17 @@ export const OUTBOUND_PROVIDERS: Record<string, OutboundProvider> = {
   slack: slackProvider,
   pipedrive: pipedriveProvider,
   freshsales: freshsalesProvider,
+  google_sheets: googleSheetsProvider,
 };
 
 /** The catalogue's outbound tools that have a provider. */
 const OUTBOUND_KINDS = CATALOG.filter(e => e.sends?.length && OUTBOUND_PROVIDERS[e.id]).map(e => e.id);
 
-/** The events a connection has ticked; all the tool supports when it has not chosen. */
+/**
+ * The events a connection has ticked; all the tool supports when it has not
+ * chosen. "none" is a deliberate choice of nothing (a Google Sheet used only
+ * to message its rows).
+ */
 export function subscribedTo(row: Pick<Integration, "kind" | "config">, key: OutboundEventKey): boolean {
   const supported = CATALOG.find(e => e.id === row.kind)?.sends ?? [];
   if (!supported.includes(key)) return false;

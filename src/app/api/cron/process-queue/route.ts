@@ -17,6 +17,7 @@ import { advanceBilling } from "@/lib/billingsweep";
 import { drainEscalationSweep } from "@/lib/escalations";
 import { drainDailyDigest } from "@/lib/digest";
 import { drainAbandonedCarts } from "@/lib/commerce";
+import { drainSheetRows } from "@/lib/integrations/google/sheetwatch";
 import { refreshDueUrlDocuments } from "@/lib/kb";
 import { drainIgTokenRefresh } from "@/lib/igtokens";
 import { respondToConversation } from "@/lib/assistant";
@@ -81,6 +82,12 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     let cartRecoveries = 0;
     if (Date.now() < deadlineAt) {
     try { cartRecoveries = await drainAbandonedCarts(60); } catch (e) { console.error("[cron] cartrecovery", e); }
+    }
+
+    // Rows added to a connected Google Sheet → that business's Messages.
+    let sheetRows = { tabs: 0, rows: 0, failed: 0 };
+    if (Date.now() < deadlineAt) {
+    try { sheetRows = await drainSheetRows(deadlineAt); } catch (e) { console.error("[cron] sheetrows", e instanceof Error ? e.message : e); }
     }
 
     // Inactivity re-engagement → enroll conversations that have gone quiet into
@@ -222,7 +229,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     if (Date.now() < deadlineAt) {
     try { dailyDigest = await drainDailyDigest(); } catch (e) { console.error("[cron] dailydigest", e); }
     }
-  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep, dailyDigest };
+  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, sheetRows, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep, dailyDigest };
 }
 
 export async function POST(req: Request) {

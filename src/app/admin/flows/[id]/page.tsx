@@ -19,7 +19,7 @@ import {
   Image as ImageIcon, HelpCircle, GitBranch, Clock, Tag as TagIcon, Webhook as WebhookIcon,
   ShoppingBag, Bot, Headset, Flag, List as ListIcon, MousePointerClick, Copy, ChevronDown,
   AlertTriangle, X, Layers, BellRing, ClipboardList, LayoutGrid, GalleryHorizontalEnd, LayoutTemplate,
-  UploadCloud, Check,
+  UploadCloud, Check, CalendarCheck,
 } from "lucide-react";
 
 type NodeData = Record<string, unknown>;
@@ -58,6 +58,7 @@ const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: strin
   list: { label: "List menu", icon: <ListIcon className="w-[18px] h-[18px]" />, hint: "Menu of up to 10 options" },
   ask: { label: "Ask", icon: <HelpCircle className="w-[18px] h-[18px]" />, hint: "Collect a free-text answer" },
   waform: { label: "WhatsApp form", icon: <ClipboardList className="w-[18px] h-[18px]" />, hint: "Native in-chat form" },
+  book: { label: "Book a slot", icon: <CalendarCheck className="w-[18px] h-[18px]" />, hint: "Book a time on your Google Calendar" },
   condition: { label: "Condition", icon: <GitBranch className="w-[18px] h-[18px]" />, hint: "Branch on an attribute" },
   hours: { label: "Hours", icon: <Clock className="w-[18px] h-[18px]" />, hint: "Open / closed branch" },
   tag: { label: "Add tag", icon: <TagIcon className="w-[18px] h-[18px]" />, hint: "Tag this contact" },
@@ -69,7 +70,7 @@ const BLOCKS: Record<string, { label: string; icon: React.ReactNode; hint: strin
 
 const TOOLBOX_GROUPS: { group: string; types: string[] }[] = [
   { group: "Send", types: ["message", "template", "sequence", "media", "product", "productlist", "carouseltpl"] },
-  { group: "Collect", types: ["buttons", "list", "ask", "waform"] },
+  { group: "Collect", types: ["buttons", "list", "ask", "waform", "book"] },
   { group: "Logic", types: ["condition", "hours"] },
   { group: "Actions", types: ["tag", "webhook", "agent", "handoff", "end"] },
 ];
@@ -301,6 +302,20 @@ function AskNode({ id, type, selected, data }: NodeProps) {
       )}
       <ReminderFields data={data} set={set} />
       <Handle type="source" position={Position.Right} className="!bg-brand-500 !border-white" />
+    </Shell>
+  );
+}
+function BookNode({ id, type, selected, data }: NodeProps) {
+  const set = useSet(id);
+  return (
+    <Shell id={id} type={type} selected={selected} foot="Needs Google Calendar connected in Integrations. Shows free days, then free times, live from the calendar, and books the one they tap. Saves {{booking_time}} to the contact.">
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="Pick a day that suits you:" value={str(data.text)} onChange={e => set({ text: e.target.value })} />
+      <input className={inp} maxLength={200} placeholder="Times prompt: Pick a time" value={str(data.timeText)} onChange={e => set({ timeText: e.target.value })} />
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="You're booked for {{booking_time}}. See you then!" value={str(data.confirmText)} onChange={e => set({ confirmText: e.target.value })} />
+      <textarea className={inp} rows={2} maxLength={1024} placeholder="If nothing is free: Sorry, there are no free times to book right now. Our team will message you to find a time." value={str(data.noneText)} onChange={e => set({ noneText: e.target.value })} />
+      <OptionRow id="booked"><p className="text-[10px] font-bold text-brand-600 text-right pr-1">✓ booked</p></OptionRow>
+      <OptionRow id="none"><p className="text-[10px] font-bold text-amber-500 text-right pr-1">○ nothing free</p></OptionRow>
+      <p className="text-[10px] text-ink-400">Unconnected: after booking the flow ends; with nothing free the chat goes to your team.</p>
     </Shell>
   );
 }
@@ -582,7 +597,7 @@ function EndNode({ id, type, selected }: NodeProps) {
 
 const nodeTypes = {
   start: StartNode, message: MessageNode, sequence: SequenceNode, buttons: ButtonsNode, list: ListNode,
-  media: MediaNode, ask: AskNode, waform: WaFormNode, condition: ConditionNode, hours: HoursNode,
+  media: MediaNode, ask: AskNode, waform: WaFormNode, book: BookNode, condition: ConditionNode, hours: HoursNode,
   tag: TagNode, webhook: WebhookNode, product: ProductNode,
   template: TemplateNode, productlist: ProductListNode, carouseltpl: CarouselTemplateNode,
   agent: AgentNode, handoff: HandoffNode, end: EndNode,

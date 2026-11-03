@@ -31,7 +31,9 @@ import { listFlows, type FlowGraph } from "./flowengine";
 // Nodes that are SUPPOSED to be the last thing in a branch. A handoff has
 // parked the conversation with a human and an end node is an explicit finish;
 // neither is a mistake.
-const TERMINAL = new Set(["handoff", "end"]);
+// A "Book a slot" step finishes on its own too: it always says something last
+// (the confirmation, or the no-times message and a hand-off to the team).
+const TERMINAL = new Set(["handoff", "end", "book"]);
 
 // Nodes the engine can fall back TO. When a branch dead-ends underneath one of
 // these, runFrom() re-arms the menu instead of ending the session, so the

@@ -85,6 +85,13 @@ export interface CatalogEntry {
    * ticks which of these go out (config.events).
    */
   sends?: OutboundEventKey[];
+  /** A tool that also works with no event ticked (Google Sheets can be used only to message rows). */
+  sendsOptional?: boolean;
+  /**
+   * Connected by sharing with Mindbird's Google service account rather than
+   * pasting a key: the panel shows the address to share with.
+   */
+  shareWithGoogle?: "sheet" | "calendar";
 }
 
 const COUNTRY_FIELD: IntegrationField = {
@@ -240,10 +247,26 @@ export const CATALOG: CatalogEntry[] = [
     ],
   },
   {
-    id: "google_calendar", name: "Google Calendar", category: "scheduling", color: "#1A73E8", logo: "/integrations/google_calendar.svg", availability: "next",
-    blurb: "Appointment reminders for events on your Google Calendar.",
-    gives: ["Reminders before appointments", "Booking from a WhatsApp chat straight into your calendar"],
-    pending: "Google requires Mindbird to register and verify an OAuth app first.",
+    id: "google_calendar", name: "Google Calendar", category: "scheduling", color: "#1A73E8", logo: "/integrations/google_calendar.svg", availability: "available",
+    blurb: "Customers book a time on your Google Calendar from inside a WhatsApp chat.",
+    gives: [
+      "A \"Book a slot\" step for your flows: free days, then free times, read live from your calendar",
+      "The booking lands on your calendar with the customer's name and WhatsApp number",
+      "Only your working hours and days are offered, with the notice you choose",
+    ],
+    docsUrl: "https://support.google.com/calendar/answer/37082",
+    showsWebhookUrl: false,
+    shareWithGoogle: "calendar",
+    fields: [
+      { key: "calendarId", label: "Calendar ID", required: true, placeholder: "you@yourbusiness.com", hint: "Google Calendar → Settings → click your calendar → Integrate calendar → Calendar ID. Your main calendar's ID is your Gmail address." },
+      { key: "slotMinutes", label: "Appointment length (minutes)", placeholder: "30" },
+      { key: "workStart", label: "Day starts", placeholder: "10:00" },
+      { key: "workEnd", label: "Day ends", placeholder: "19:00" },
+      { key: "workDays", label: "Working days", placeholder: "Mon-Sat", hint: "Like Mon-Sat, or Mon, Wed, Fri." },
+      { key: "noticeHours", label: "Minimum notice (hours)", placeholder: "2", hint: "How soon a customer can book: 2 means nothing within the next two hours." },
+      { key: "daysAhead", label: "Days ahead to offer", placeholder: "7" },
+      { key: "eventTitle", label: "Event title", placeholder: "Call with {{name}}", hint: "{{name}} is the customer's name." },
+    ],
   },
 
   // ── Lead sources & forms ──────────────────────────────────────────────────
@@ -290,10 +313,27 @@ export const CATALOG: CatalogEntry[] = [
     pending: "JustDial has no public lead API; it is set up through your JustDial account manager. Use the Webhooks integration with them meanwhile.",
   },
   {
-    id: "google_sheets", name: "Google Sheets", category: "leads", color: "#0F9D58", logo: "/integrations/google_sheets.svg", availability: "next",
-    blurb: "Send messages from rows in a sheet, and log WhatsApp leads into one.",
-    gives: ["A row added → a WhatsApp message", "Every new WhatsApp lead appended to a sheet"],
-    pending: "A one-click Google connection needs a verified Google OAuth app. Until then, a sheet can post to the Webhooks integration with a short Apps Script.",
+    id: "google_sheets", name: "Google Sheets", category: "leads", color: "#0F9D58", logo: "/integrations/google_sheets.svg", availability: "available",
+    blurb: "Message people from rows in a sheet, and log your leads into one.",
+    gives: [
+      "A row added to a tab → a WhatsApp message, with the row's columns in the template",
+      "Each row's status written back into the sheet: sent, skipped or failed, and why",
+      "New leads, hand-offs and opt-outs appended to a tab as they happen",
+    ],
+    docsUrl: "https://support.google.com/docs/answer/9331169",
+    showsWebhookUrl: false,
+    shareWithGoogle: "sheet",
+    sends: ["lead.created", "chat.escalated", "contact.opted_out"],
+    sendsOptional: true,
+    fields: [
+      { key: "spreadsheetUrl", label: "Sheet link", required: true, placeholder: "https://docs.google.com/spreadsheets/d/…", hint: "Open the sheet and copy the address from your browser." },
+      { key: "sendTab", label: "Message new rows from this tab", placeholder: "e.g. Send", hint: "Optional. Its first row needs a Phone column. Rows already there when you connect are marked and left alone." },
+      { key: "leadsTab", label: "Log events to this tab", placeholder: "Mindbird leads", hint: "Created if it doesn't exist. Only used when you tick an event below." },
+      TAGS_FIELD("Google Sheets"), COUNTRY_FIELD,
+    ],
+    events: [
+      { key: "google_sheets.row_added", label: "New row in the sheet", suggestion: "A fee reminder, a welcome, an event invite: whatever the tab is for", fields: [NAME, p("your_column", "Any column, by its header (Fee Amount → fee_amount)", "₹12,000"), p("row", "Row number", "42")] },
+    ],
   },
 
   // ── CRM ───────────────────────────────────────────────────────────────────

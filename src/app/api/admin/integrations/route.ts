@@ -9,6 +9,8 @@ import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { CATALOG_BY_ID, CONNECTABLE, type OutboundEventKey } from "@/lib/integrations/catalog";
 import { PROVIDERS } from "@/lib/integrations/providers";
 import { OUTBOUND_PROVIDERS } from "@/lib/integrations/outbound";
+import { LINKED_PROVIDERS } from "@/lib/integrations/linked";
+import { googleRobotEmail } from "@/lib/integrations/google/auth";
 import {
   listIntegrations, getIntegrationWithSecrets, saveIntegration, setIntegrationPaused, deleteIntegration,
   recentEvents, newInboundToken, type IntegrationSecrets,
@@ -28,7 +30,9 @@ export const maxDuration = 30;
 //
 // Two directions share it. Most tools send events IN (a webhook URL to paste);
 // Slack and the CRMs are sent events OUT (src/lib/integrations/outbound.ts) —
-// no URL, just credentials and which events to send.
+// no URL, just credentials and which events to send. Google Calendar is used
+// BY Mindbird (linked.ts): no URL and no events, only a live access check.
+// Google Sheets is both: events out, and rows in by polling (sheetwatch.ts).
 
 const origin = (req: Request) => {
   const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
@@ -50,7 +54,7 @@ export const GET = scoped(async (req: Request) => {
     const secrets = full?.secrets ?? ({ token: "" } as IntegrationSecrets);
     return {
       ...row,
-      webhookUrl: secrets.token && !entry?.sends ? webhookUrlFor(base, secrets.token) : "",
+      webhookUrl: secrets.token && !entry?.sends && !LINKED_PROVIDERS[row.kind] ? webhookUrlFor(base, secrets.token) : "",
       generated: entry?.generated ? { key: entry.generated.key, value: secrets[entry.generated.key] ?? "" } : null,
       storedSecrets: Object.keys(secrets).filter(k => k !== "token" && k !== entry?.generated?.key && secrets[k]),
       events: await recentEvents(tenantId, row.id, 15),
@@ -60,7 +64,9 @@ export const GET = scoped(async (req: Request) => {
   // connected when its keys are set.
   const lsq = await secretStates(tenantId).catch(() => []);
   const leadsquared = lsq.filter(s => s.key.startsWith("LSQ_")).every(s => s.source !== "none") && lsq.some(s => s.key.startsWith("LSQ_"));
-  return NextResponse.json({ integrations, builtin: { leadsquared }, publicUrl: !!base });
+  // The address a business shares a Google Sheet or Calendar with. Public by
+  // design (it is typed into Google's Share dialog); the key never leaves.
+  return NextResponse.json({ integrations, builtin: { leadsquared }, publicUrl: !!base, googleShareEmail: googleRobotEmail() });
 });
 
 // POST { kind, config, secrets } — connect a tool, or change its settings.
@@ -72,11 +78,12 @@ export const POST = scoped(async (req: Request) => {
   const entry = CATALOG_BY_ID.get(kind);
   const provider = PROVIDERS[kind];
   const outbound = OUTBOUND_PROVIDERS[kind];
-  if (!entry || !(provider || outbound) || !CONNECTABLE.has(kind)) return NextResponse.json({ error: "That integration can't be connected yet." }, { status: 400 });
+  const linked = LINKED_PROVIDERS[kind];
+  if (!entry || !(provider || outbound || linked) || !CONNECTABLE.has(kind)) return NextResponse.json({ error: "That integration can't be connected yet." }, { status: 400 });
 
   // Only a tool that sends us events needs Mindbird's public address.
   const base = origin(req);
-  if (!base && !outbound) return NextResponse.json({ error: "Mindbird has no public address to give the tool (NEXT_PUBLIC_SITE_URL). Set it, then connect." }, { status: 400 });
+  if (!base && !outbound && !linked) return NextResponse.json({ error: "Mindbird has no public address to give the tool (NEXT_PUBLIC_SITE_URL). Set it, then connect." }, { status: 400 });
 
   // Only the fields the catalogue declares, so nothing else rides along into
   // the stored config or the encrypted secrets.
@@ -95,8 +102,8 @@ export const POST = scoped(async (req: Request) => {
     const raw = body.config?.events;
     const asked = (Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : entry.sends).map(v => String(v).trim());
     const events = entry.sends.filter(k => asked.includes(k as OutboundEventKey));
-    if (!events.length) return NextResponse.json({ error: "Pick at least one event to send." }, { status: 400 });
-    config.events = events.join(",");
+    if (!events.length && !entry.sendsOptional) return NextResponse.json({ error: "Pick at least one event to send." }, { status: 400 });
+    config.events = events.length ? events.join(",") : "none";
   }
 
   const tenantId = await tenantOf();
@@ -117,6 +124,11 @@ export const POST = scoped(async (req: Request) => {
     if (!outcome.ok) return NextResponse.json({ error: outcome.detail }, { status: 400 });
     detail = outcome.detail;
     finalConfig = { ...finalConfig, ...(outcome.config ?? {}) };
+  } else if (linked) {
+    const outcome = await linked.connect({ config: finalConfig });
+    if (!outcome.ok) return NextResponse.json({ error: outcome.detail }, { status: 400 });
+    detail = outcome.detail;
+    finalConfig = { ...finalConfig, ...(outcome.config ?? {}) };
   } else if (provider.connect) {
     const outcome = await provider.connect({ webhookUrl: webhookUrlFor(base, secrets.token), config: finalConfig, secrets });
     if (!outcome.ok) return NextResponse.json({ error: outcome.detail }, { status: 400 });
@@ -129,7 +141,7 @@ export const POST = scoped(async (req: Request) => {
     const actor = (await currentUser())?.email ?? "";
     const integration = await saveIntegration({ tenantId, kind, config: finalConfig, secrets, actor, existingId: existing?.row.id ?? null });
     logActivity(await currentUser(), existing ? "integration.update" : "integration.connect", entry.name);
-    return NextResponse.json({ success: true, detail, integration, webhookUrl: outbound ? "" : webhookUrlFor(base, secrets.token) });
+    return NextResponse.json({ success: true, detail, integration, webhookUrl: outbound || linked ? "" : webhookUrlFor(base, secrets.token) });
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
@@ -148,8 +160,8 @@ export const PATCH = scoped(async (req: Request) => {
   // what is saved. For Slack that posts a message in the channel; for a CRM it
   // proves the key still works, without creating anyone.
   if (body.test === true) {
-    const outbound = OUTBOUND_PROVIDERS[entry.id];
-    if (!outbound) return NextResponse.json({ error: "Only tools Mindbird sends to can be tested from here." }, { status: 400 });
+    const outbound = OUTBOUND_PROVIDERS[entry.id] ?? LINKED_PROVIDERS[entry.id];
+    if (!outbound) return NextResponse.json({ error: "Only tools Mindbird sends to or reads from can be checked from here." }, { status: 400 });
     const saved = await getIntegrationWithSecrets(await tenantOf(), entry.id).catch(() => null);
     if (!saved) return NextResponse.json({ error: `${entry.name} is not connected.` }, { status: 404 });
     const outcome = await outbound.connect({ config: saved.row.config, secrets: saved.secrets });

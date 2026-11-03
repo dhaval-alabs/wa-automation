@@ -31,6 +31,8 @@ import { syncLeadProfile, pushWaActivity } from "./leadsquared";
 import { looksLikeCity } from "./llm";
 import { getProduct } from "./commerce";
 import { safeFetch } from "./ssrf";
+import { channelLabel, type Platform } from "./channel-label";
+import { startBooking, continueBooking, bookTexts, type BookState } from "./booking";
 
 // Options whose label reads like a human-handoff request — used to auto-escalate
 // when such a button is left unconnected in the builder (instead of dead-ending).
@@ -763,6 +765,26 @@ async function runFrom(flow: Flow, node: FlowNode | undefined, convKey: string, 
         await saveSession(convKey, flow.id, cur.id, menuNodeId ? { menu: menuNodeId } : {});
         return true;
       }
+      case "book": {
+        // Book a slot on the business's Google Calendar (src/lib/booking.ts):
+        // free days → free times → booked. Waits for the customer's taps.
+        const step = await startBooking(send, d);
+        if (step.kind === "waiting") {
+          await saveSession(convKey, flow.id, cur.id, { ...(menuNodeId ? { menu: menuNodeId } : {}), book: step.state });
+          return true;
+        }
+        if (step.kind === "none") console.warn(`[flow] book ${cur.id}: nothing to offer (${step.reason})`);
+        await send.text(bookTexts(d).noneText);
+        const onNone = nextNode(g, cur.id, "none");
+        if (!onNone) {
+          // Nothing to book and nowhere to go: a person picks it up, as the
+          // no-times text promised.
+          if (isReal) await setConversationStatus(convKey, "escalated").catch(() => undefined);
+          await endSession(convKey);
+          return true;
+        }
+        cur = onNone; continue;
+      }
       case "agent": {
         // Pin this conversation to a specific AI Hub agent for all future AI replies.
         if (isReal && str(d.agentId)) await setConversationAgent(convKey, str(d.agentId)).catch(() => undefined);
@@ -1217,6 +1239,63 @@ export async function handleFlowMessage(
       // form, then tapped "Get Started" and submitted — but the "[form] …" reply
       // found no session and the flow never continued, forcing a full restart.
       // Restarts stay possible (trigger keywords above), old menus still rewind.
+      return false;
+    }
+
+    if (waiting.type === "book") {
+      const state = session.state?.book as BookState | undefined;
+      const step = state
+        ? await continueBooking(send, waiting.data ?? {}, state, text, {
+          name: contact?.name ?? "",
+          phone: (send.kind ?? "whatsapp") === "whatsapp" ? phone.replace(/\D/g, "") : "",
+          channel: channelLabel((send.kind && send.kind !== "dry" ? send.kind : "whatsapp") as Platform),
+          isReal,
+        })
+        : { kind: "nomatch" as const };
+      if (step.kind === "waiting") {
+        await saveSession(convKey, flow.id, waiting.id, { ...(session.state ?? {}), book: step.state, nudges: 0 });
+        if (isReal) await claimReply(convKey).catch(() => undefined);
+        return true;
+      }
+      if (step.kind === "booked") {
+        const attrs = { booking_time: step.when.full, booking_date: step.when.day, booking_start: step.iso, booking_event_id: step.eventId };
+        if (isReal) await setContactAttributes(phone, attrs).catch(() => undefined);
+        if (contact) contact.attributes = { ...(contact.attributes ?? {}), ...attrs };   // live for {{booking_time}}
+        // Filled here as well as by withVars: a chat with no saved contact yet
+        // (a new web visitor, the simulator) has no contact for withVars to
+        // fill from, and "{{booking_time}}" must never reach a customer.
+        const confirm = fillVars(bookTexts(waiting.data ?? {}).confirmText, { ...(contact ?? {}), attributes: { ...(contact?.attributes ?? {}), ...attrs } });
+        await send.text(isReal ? confirm : `(Test: nothing was added to the calendar.) ${confirm}`);
+        const after = nextNode(flow.graph, waiting.id, "booked");
+        if (!after) { await endSession(convKey); if (isReal) await claimReply(convKey).catch(() => undefined); return true; }
+        // The steps after it can say {{booking_time}} too, contact or not.
+        const consumed = await runFrom(flow, after, convKey, phone, contact ? send : withVars(send, { attributes: attrs }), isReal);
+        if (isReal) await claimReply(convKey).catch(() => undefined);
+        return consumed || true;
+      }
+      if (step.kind === "none") {
+        console.warn(`[flow] book ${waiting.id}: could not book (${step.reason})`);
+        await send.text(bookTexts(waiting.data ?? {}).noneText);
+        const onNone = nextNode(flow.graph, waiting.id, "none");
+        if (!onNone) {
+          if (isReal) {
+            await setConversationStatus(convKey, "escalated").catch(() => undefined);
+            await claimReply(convKey).catch(() => undefined);
+          }
+          await endSession(convKey);
+          return true;
+        }
+        const consumed = await runFrom(flow, onNone, convKey, phone, send, isReal);
+        if (isReal) await claimReply(convKey).catch(() => undefined);
+        return consumed || true;
+      }
+      // Not one of the offered days or times: an older menu, a restart
+      // keyword, or the off-script nudge, as for any menu; else the AI.
+      const rewoundBook = await rewind();
+      if (rewoundBook !== null) return rewoundBook;
+      const restartedBook = await triggerByKeyword(text, convKey, phone, send, isReal, opts);
+      if (restartedBook !== null) return restartedBook;
+      if (await nudgeBack()) return true;
       return false;
     }
 

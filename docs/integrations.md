@@ -117,6 +117,43 @@ Checked on 30 Oct 2026, for the tools Mindbird sends to:
   - Slack accepts only `https://hooks.slack.com/services/…` and Freshsales only its own domains, because the server sends credentials to those addresses.
   - Lead text is escaped, so it can't ping `@channel` in Slack or inject HTML into a Pipedrive note.
 
+## Google Sheets and Google Calendar
+
+Connected by **sharing**, not by "Sign in with Google". Mindbird has one Google service account (`GOOGLE_SERVICE_ACCOUNT_JSON`). A business shares one sheet (as Editor) or one calendar ("Make changes to events") with that account's address, which the panel shows. Two reasons for this choice:
+- "Sign in with Google" for these scopes needs Google to review and verify Mindbird as an OAuth app first.
+- Sharing gives Mindbird exactly the one sheet or calendar, and the business can take it back from Google's own Share dialog.
+
+Code: `src/lib/integrations/google/` (`auth.ts`, `api.ts`, `sheets.ts`, `sheetwatch.ts`, `calendar.ts`), `src/lib/booking.ts`, `src/lib/integrations/linked.ts`.
+
+**Sheets**, both directions on one connection:
+- **Out:** the ticked events (`lead.created`, `chat.escalated`, `contact.opted_out`) are appended to a tab ("Mindbird leads" unless named), created with headings if missing. Values are written `RAW`, so a lead who types `=IMPORTXML(…)` puts text in the cell, not a formula.
+- **In:** the per-minute job (`drainSheetRows`, inside each business's pass) reads the tab named under "Message new rows from this tab".
+  - Each row with a phone and an empty "Mindbird status" cell becomes `google_sheets.row_added` and goes through `ingest.ts` like any connected tool's event. So the business's Messages (API rules) decide what is sent, with columns as `{{payload.<column>}}` (header slugged: "Fee Amount" → `fee_amount`). Columns are also copied to the contact as `sheet_<column>` attributes.
+  - The outcome is written into the row's status cell: Done / Skipped / Failed, with why.
+  - **Rows already in the tab when it is first connected are marked and never messaged.** Connecting a sheet of 2,000 old leads must not message 2,000 people.
+  - Clearing a Failed row's status retries it. A row that was sent is not sent twice: the event log id is the row's position plus content, and the log is unique per connection.
+  - Up to 25 rows per tab per minute. One read and at most one write per tab per run.
+- **Quota:** Google allows about 60 reads and 60 writes a minute per account, and every business shares Mindbird's one account. That suits tens of watched sheets, not thousands. If it becomes the limit, give large businesses their own service account or move to the Apps Script push (Webhooks integration).
+
+**Calendar** is a "linked" tool. Mindbird uses it; there are no events either way.
+- **Connect checks:** Mindbird can read the calendar; it can add to it (an event in the year 2000, with no guests, deleted at once); and it finds the next free time.
+- **Settings:** appointment length, working hours, working days, minimum notice, days ahead, event title.
+- **Times:** offered in `BUSINESS_TZ` (India by default) through `businessclock.ts`, so a UTC server offers the right times.
+- **The flow step "Book a slot"** (Collect group):
+  1. It shows free days (a list, at most ten), then that day's free times (pages of up to ten rows with "Later times" and "Another day").
+  2. It books the one the customer taps, after checking the time again with free/busy, so a time taken meanwhile is re-offered and never double-booked.
+  3. It saves `booking_time`, `booking_date`, `booking_start` and `booking_event_id` to the contact.
+  4. It follows the `booked` path, or the `none` path when nothing is free or the calendar can't be read. With no `none` path, the chat is escalated to the team.
+- **Reply matching:** a reply is matched only against the options this session was shown, held server-side. A typed time that wasn't offered books nothing.
+- **The customer is not a guest on the event.** Google lets a service account add attendees only with Workspace domain-wide delegation. Their name and WhatsApp number are in the description, and in `extendedProperties.private` (`mindbird=booking`, `phone`).
+- **Whose calendar:** the tenant context of the webhook or simulator (`bookingTenant()`). With isolation on and no context, nobody's.
+
+**Setup (Mindbird, once):**
+1. In Google Cloud, create a project.
+2. Enable the Google Sheets API and the Google Calendar API.
+3. Create a service account (no roles needed) and a JSON key.
+4. Paste the key into `GOOGLE_SERVICE_ACCOUNT_JSON` (as-is or base64) and redeploy.
+
 ## Go-live
 
 1. Apply `supabase/migrations/0115_integrations.sql`.
@@ -130,4 +167,5 @@ Checked on 30 Oct 2026, for the tools Mindbird sends to:
 - **Shiprocket:** look up the buyer's phone with an API user.
 - **Cashfree:** after a sandbox test of the signature format.
 - **Booking reminders relative to the meeting time** ("1 hour before"): API rules currently delay from when the event arrives, so an "N before start" option is needed.
-- **OAuth apps:** register Google and Zoho, and get Meta Lead Ads access through app review.
+- **OAuth apps:** register Zoho, and get Meta Lead Ads access through app review. Google is connected by sharing (above); "Sign in with Google" could be added later without changing the connectors.
+- **Google Calendar:** reminders before a booked time (needs the "N before start" API-rule option above), one calendar per counsellor, cancel and reschedule from the chat.

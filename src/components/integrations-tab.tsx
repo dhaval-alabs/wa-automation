@@ -86,6 +86,7 @@ function CopyField({ label, value, mono = true }: { label: string; value: string
 export default function IntegrationsTab() {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [builtin, setBuiltin] = useState<{ leadsquared: boolean }>({ leadsquared: false });
+  const [googleEmail, setGoogleEmail] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<IntegrationCategory | "all">("all");
@@ -97,7 +98,7 @@ export default function IntegrationsTab() {
       const r = await fetch("/api/admin/integrations");
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-      setConnections(d.integrations ?? []); setBuiltin(d.builtin ?? { leadsquared: false }); setError(null);
+      setConnections(d.integrations ?? []); setBuiltin(d.builtin ?? { leadsquared: false }); setGoogleEmail(d.googleShareEmail ?? null); setError(null);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     setLoaded(true);
   }, []);
@@ -166,7 +167,7 @@ export default function IntegrationsTab() {
 
       {openEntry && (
         <IntegrationPanel entry={openEntry} connection={byKind.get(openEntry.id) ?? null}
-          builtinOn={openEntry.id === "leadsquared" ? builtin.leadsquared : false}
+          builtinOn={openEntry.id === "leadsquared" ? builtin.leadsquared : false} googleEmail={googleEmail}
           onClose={() => setOpen(null)} onChanged={load} />
       )}
     </div>
@@ -174,8 +175,8 @@ export default function IntegrationsTab() {
 }
 
 // ── One tool: connect it, and say what each of its events should send ───────
-function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: {
-  entry: CatalogEntry; connection: Connection | null; builtinOn: boolean; onClose: () => void; onChanged: () => void;
+function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, onChanged }: {
+  entry: CatalogEntry; connection: Connection | null; builtinOn: boolean; googleEmail: string | null; onClose: () => void; onChanged: () => void;
 }) {
   const ask = useConfirm();
   const [values, setValues] = useState<Record<string, string>>({});
@@ -185,6 +186,9 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
   // Tools Mindbird sends to (Slack, CRMs): which events go out. All, until chosen.
   const [sendEvents, setSendEvents] = useState<string[]>([]);
   const outbound = !!entry.sends;
+  // A tool Mindbird USES rather than one that sends us events or is told about
+  // ours: Google Calendar, which flows book into. No events either way.
+  const linked = entry.shareWithGoogle === "calendar";
 
   useEffect(() => {
     setValues(connection?.config ?? {}); setEditing(false); setMsg(null);
@@ -240,8 +244,10 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
   async function disconnect() {
     const ok = await ask({
       title: `Disconnect ${entry.name}?`, tone: "danger", confirmLabel: "Disconnect",
-      message: outbound
-        ? `Mindbird stops sending events to ${entry.name}. Anything already sent stays there. To reconnect later you will paste the credentials again.`
+      message: linked
+        ? `Flows can no longer book into this calendar: a "Book a slot" step will send its no-times message and hand the chat to your team. Bookings already made stay on the calendar.`
+        : outbound
+        ? `Mindbird stops sending events to ${entry.name}. Anything already sent stays there.${entry.shareWithGoogle ? " Rows added to the sheet are no longer messaged." : " To reconnect later you will paste the credentials again."}`
         : `Mindbird stops receiving ${entry.name} events, so the messages set up below stop going out. Contacts already brought in stay. To reconnect later you will set it up in ${entry.name} again.`,
       facts: [{ label: "Integration", value: entry.name }, ...(connection ? [{ label: "Last event", value: ago(connection.lastEventAt) }] : [])],
     });
@@ -270,11 +276,13 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
           {connection && (
             <div className={`rounded-control border px-3 py-2.5 text-xs space-y-1 ${connection.lastError ? "bg-amber-50 border-amber-200" : "bg-brand-50 border-brand-100"}`}>
               <p className="font-bold text-ink-900 flex items-center gap-1.5">
-                {connection.status === "paused" ? <><Pause className="w-3.5 h-3.5" /> {outbound ? `Paused — nothing is sent to ${entry.name}` : "Paused — events are received but nothing is sent"}</>
+                {connection.status === "paused" ? <><Pause className="w-3.5 h-3.5" /> {linked ? "Paused: flows can't book until you resume" : outbound ? `Paused — nothing is sent to ${entry.name}` : "Paused — events are received but nothing is sent"}</>
                   : connection.lastError ? <><AlertTriangle className="w-3.5 h-3.5 text-amber-600" /> Connected, with a problem</>
                   : <><CircleCheck className="w-3.5 h-3.5 text-brand-600" /> Connected</>}
               </p>
-              <p className="text-slate-600">{outbound ? "Last sent" : "Last event"}: {ago(connection.lastEventAt)}{connection.lastEventKey ? ` (${OUTBOUND_EVENTS.find(x => x.key === connection.lastEventKey)?.label ?? connection.lastEventKey})` : ""}</p>
+              {!linked && <p className="text-slate-600">{outbound ? "Last sent" : "Last event"}: {ago(connection.lastEventAt)}{connection.lastEventKey ? ` (${OUTBOUND_EVENTS.find(x => x.key === connection.lastEventKey)?.label ?? entry.events?.find(x => x.key === connection.lastEventKey)?.label ?? connection.lastEventKey})` : ""}</p>}
+              {linked && connection.config.calendarName && <p className="text-slate-600">Calendar: {connection.config.calendarName}</p>}
+              {entry.shareWithGoogle === "sheet" && connection.config.sheetTitle && <p className="text-slate-600">Sheet: {connection.config.sheetTitle}{connection.config.sendTab ? ` · messaging new rows in “${connection.config.sendTab}”` : ""}</p>}
               {outbound && <p className="text-slate-600">Sends: {OUTBOUND_EVENTS.filter(x => sendEvents.includes(x.key)).map(x => x.label.toLowerCase()).join(", ") || "nothing"}</p>}
               {connection.lastError && <p className="text-amber-800">{connection.lastError} <span className="text-amber-600">· {ago(connection.lastErrorAt)}</span></p>}
             </div>
@@ -296,6 +304,11 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
             </div>
           )}
 
+          {/* Google: share the sheet or calendar with Mindbird's address */}
+          {entry.shareWithGoogle && entry.availability !== "next" && (
+            <GoogleShareBox what={entry.shareWithGoogle} email={googleEmail} connected={!!connection} />
+          )}
+
           {/* Connect / edit form */}
           {showForm && (
             <div className="space-y-3 border border-line rounded-card p-4">
@@ -314,7 +327,7 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
               ))}
               {outbound && (
                 <div className="space-y-1.5">
-                  <p className="text-[11px] font-bold text-slate-600">Send these events *</p>
+                  <p className="text-[11px] font-bold text-slate-600">{entry.sendsOptional ? "Log these events to the sheet" : "Send these events *"}</p>
                   {OUTBOUND_EVENTS.filter(x => entry.sends?.includes(x.key)).map(x => (
                     <label key={x.key} className="flex items-start gap-2 text-xs text-ink-700 cursor-pointer">
                       <input type="checkbox" className="mt-0.5 accent-brand-700" checked={sendEvents.includes(x.key)}
@@ -326,7 +339,7 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
               )}
               {outbound && entry.docsUrl && <a href={entry.docsUrl} target="_blank" rel="noreferrer" className="text-[11px] font-bold text-brand-700 inline-flex items-center gap-1 hover:underline">{entry.name}&apos;s guide <ExternalLink className="w-3 h-3" /></a>}
               <div className="flex items-center gap-2">
-                <button onClick={connect} disabled={busy || (outbound && !sendEvents.length)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+                <button onClick={connect} disabled={busy || (outbound && !sendEvents.length && !entry.sendsOptional)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
                   {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plug className="w-4 h-4" />} {connection || builtinOn ? "Save" : "Connect"}
                 </button>
                 {editing && <button onClick={() => setEditing(false)} className="px-3 py-2 rounded-lg text-xs font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>}
@@ -338,7 +351,7 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
           {(connection || (entry.id === "leadsquared" && builtinOn)) && !editing && (
             <div className="flex flex-wrap gap-2">
               <button onClick={() => setEditing(true)} className="px-3 py-1.5 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Edit settings</button>
-              {connection && outbound && connection.status !== "paused" && (
+              {connection && (outbound || linked) && connection.status !== "paused" && (
                 <button onClick={sendTest} disabled={busy} className="px-3 py-1.5 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas flex items-center gap-1"><Send className="w-3.5 h-3.5" /> {entry.id === "slack" ? "Send a test message" : "Check the connection"}</button>
               )}
               {connection && (connection.status === "paused"
@@ -348,9 +361,9 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
             </div>
           )}
 
-          {connection && entry.events?.length ? <EventMessages entry={entry} /> : null}
+          {connection && entry.events?.length ? <EventMessages entry={entry} connection={connection} /> : null}
 
-          {connection && (
+          {connection && !linked && (
             <div className="space-y-1.5">
               <p className="text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]">{outbound ? "Recently sent" : "Recent events"}</p>
               {connection.events.length === 0
@@ -375,8 +388,44 @@ function IntegrationPanel({ entry, connection, builtinOn, onClose, onChanged }: 
   );
 }
 
+// A sheet row's details are its own columns: offer those, by name, instead of
+// the catalogue's generic example.
+function withSheetColumns(ev: CatalogEvent, connection: Connection): CatalogEvent {
+  if (ev.key !== "google_sheets.row_added") return ev;
+  const cols = (connection.config.sendColumns ?? "").split(",").map(c => c.trim()).filter(Boolean);
+  return {
+    ...ev,
+    fields: [
+      ...ev.fields.filter(f => f.token === "contact.name"),
+      ...cols.map(c => ({ token: `payload.${c}`, label: c.replace(/_/g, " "), sample: "" })),
+      ...ev.fields.filter(f => f.token === "payload.row"),
+    ],
+  };
+}
+
+function GoogleShareBox({ what, email, connected }: { what: "sheet" | "calendar"; email: string | null; connected: boolean }) {
+  if (!email) {
+    return (
+      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-3 py-2.5">
+        Mindbird&apos;s Google access isn&apos;t set up yet, so a {what} can&apos;t be connected. Ask your Mindbird administrator to add the Google service account key (GOOGLE_SERVICE_ACCOUNT_JSON).
+      </p>
+    );
+  }
+  const steps = what === "sheet"
+    ? ["Open the sheet and click Share.", "Paste the address above, choose Editor, untick Notify people, and click Share.", "Copy the sheet's link from your browser and paste it below."]
+    : ["In Google Calendar, open Settings, then click your calendar on the left.", "Under Share with specific people, click Add people, paste the address above, and choose Make changes to events.", "Scroll to Integrate calendar, copy the Calendar ID, and paste it below."];
+  return (
+    <div className="space-y-2.5 border border-line rounded-card p-4">
+      <p className="text-sm font-extrabold text-ink-900">{connected ? `Shared with Mindbird` : `First, share your ${what} with Mindbird`}</p>
+      <CopyField label="Mindbird's Google address" value={email} />
+      {!connected && <ol className="list-decimal pl-4 space-y-1 text-xs text-ink-700">{steps.map(s => <li key={s}>{s}</li>)}</ol>}
+      <p className="text-[11px] text-slate-500">Mindbird can reach only this {what}, and only while it is shared. To stop it, remove this address in Google&apos;s Share settings.</p>
+    </div>
+  );
+}
+
 // ── What each event sends: API rules for this tool's event keys ────────────
-function EventMessages({ entry }: { entry: CatalogEntry }) {
+function EventMessages({ entry, connection }: { entry: CatalogEntry; connection: Connection }) {
   const ask = useConfirm();
   const [rules, setRules] = useState<Rule[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -429,7 +478,7 @@ function EventMessages({ entry }: { entry: CatalogEntry }) {
                 <button onClick={() => remove(r)} aria-label="Delete message" className="p-1 text-slate-300 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>
             ))}
-            {adding === ev.key && <MessageForm event={ev} entry={entry} templates={templates} onDone={() => { setAdding(null); load(); }} />}
+            {adding === ev.key && <MessageForm event={withSheetColumns(ev, connection)} entry={entry} templates={templates} onDone={() => { setAdding(null); load(); }} />}
           </div>
         );
       })}
