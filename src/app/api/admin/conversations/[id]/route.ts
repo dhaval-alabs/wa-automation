@@ -279,7 +279,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       const contact = await getContactByPhone(conv.phone).catch(() => null);
       // Built-ins go LAST so a contact attribute literally named "name"/"counselor"
       // can't shadow the documented tokens.
-      const tokens = { ...(contact?.attributes ?? {}), counselor: user?.name || "", name: contact?.name || conv.name || "" };
+      const tokens = { ...(contact?.attributes ?? {}), agent: user?.name || "", counselor: user?.name || "", name: contact?.name || conv.name || "" };
       const params = resolveCannedParams(canned.params, tokens);
       // Meta rejects empty body params — fail with a message the counselor can act
       // on instead of a cryptic Graph error.

@@ -4,7 +4,9 @@ import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
-import { areaChoices } from "@/lib/kblibrary";
+import { GENERAL_GUIDE } from "@/lib/kblibrary";
+
+type GuideArea = { slug: string; title: string; description: string; examples: string[] };
 import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug} from "lucide-react";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
@@ -469,7 +471,7 @@ function TeamProgressTab({ me, goTo }: { me: { role: Role; team?: Team | null } 
 
       <p className="text-[11px] text-ink-400 leading-relaxed">
         Work is counted by <b>number</b>, not by the &ldquo;Assigned to&rdquo; label — that label is matched by display
-        name and is empty on most chats. Attach each counsellor to their own line in Settings → Team and their name
+        name and is empty on most chats. Attach each team member to their own number in Settings → Team and their name
         appears here.{" "}
         <button onClick={() => goTo("livechat")} className="text-brand-700 font-semibold hover:underline">Open Live Chat</button>
       </p>
@@ -1084,7 +1086,7 @@ function KnowledgeRail({ goTo }: { goTo: GoTo }) {
       </RailCard>
       <RailCard title="Make answers better">
         <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
-          <li>Add course/brochure <b>URLs</b> to the knowledge base — the AI turns them into tappable buttons.</li>
+          <li>Add product, service or brochure <b>URLs</b> to the knowledge base — the AI turns them into tappable buttons.</li>
           <li>Short FAQ-style docs answer fastest; the router serves them without calling the AI.</li>
           <li>Tune personas, functions, and auto-routing in <b>AI Hub</b>.</li>
           <li>Watch real replies land in <b>Live Chat</b> — toggle the bot off per chat to take over.</li>
@@ -1182,14 +1184,14 @@ function AiHubRail({ goTo, agents, fns, prompts, autoRoute, tone }: { goTo: (t: 
           <li>A customer asks something on WhatsApp.</li>
           <li><b>Auto-routing</b> picks the best agent for that topic.</li>
           <li>The agent answers using your <b>AI Knowledge Base</b>.</li>
-          <li>Mid-chat, <b>lead capture</b> quietly saves details — name, course, city…</li>
+          <li>Mid-chat, <b>lead capture</b> quietly saves details — name, city, what they want…</li>
         </ol>
         <button onClick={() => goTo("assistant")} className="text-[11px] font-bold text-brand-700 flex items-center gap-1">Open AI Knowledge Base <ArrowRight className="w-3 h-3" /></button>
       </RailCard>
       <RailCard title="Starter setup">
         <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
-          <li>Two agents: <b>Sales</b> (courses, fees, admission) and <b>Support</b> (existing students).</li>
-          <li>One <b>capture_lead</b> function saving name, course interest, and city.</li>
+          <li>Two agents: <b>Sales</b> (products, prices, booking) and <b>Support</b> (existing customers).</li>
+          <li>One <b>capture_lead</b> function saving name, what they&apos;re interested in, and city.</li>
           <li>Writing tools: Friendly tone, Translate to Hindi, Shorten.</li>
         </ul>
       </RailCard>
@@ -1804,6 +1806,9 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [review, setReview] = useState<ReviewItem[]>([]);
   const [areas, setAreas] = useState<AreaCount[]>([]);
   const [spine, setSpine] = useState<{ slug: string; title: string }[]>([]);
+  // The suggested structure. Starts as the general one, so nothing
+  // company-specific shows while the answer is loading or if it fails.
+  const [guide, setGuide] = useState<{ areas: GuideArea[]; company: boolean }>({ areas: GENERAL_GUIDE, company: false });
   const [mismatches, setMismatches] = useState<Mismatch[]>([]);
   const [libraryOn, setLibraryOn] = useState(false);
 
@@ -1812,7 +1817,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       .then(d => { setDocs(d.documents ?? []); setEnabled(d.botEnabled ?? null); setBackendReady(true); })
       .catch(() => setBackendReady(false));
     fetch("/api/admin/kb/concepts").then(r => r.ok ? r.json() : null)
-      .then(d => { if (!d || d.error) return; setReview(d.review ?? []); setAreas(d.areas ?? []); setSpine(d.spine ?? []); setLibraryOn(!!d.live); })
+      .then(d => { if (!d || d.error) return; setReview(d.review ?? []); setAreas(d.areas ?? []); setSpine(d.spine ?? []); setLibraryOn(!!d.live); if (Array.isArray(d.guide)) setGuide({ areas: d.guide, company: d.companyLibrary === true }); })
       .catch(() => {});
     // Separately, and after: the scan reads every chunk of every document, and
     // the tab should not wait on it to show the documents.
@@ -1884,7 +1889,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
       {docs.length > 0 && <KbMismatches items={mismatches} />}
 
       {/* How to organise what you upload — the OKF library's shape */}
-      <KbStructureGuide />
+      <KbStructureGuide areas={guide.areas} company={guide.company} />
 
       {/* Knowledge base */}
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
@@ -3689,16 +3694,17 @@ function KbConceptBrowser({ areas, spine }: { areas: AreaCount[]; spine: { slug:
 // Areas come from kblibrary.ts, so this panel and the classifier that files
 // uploads can never drift apart — if the help text said one thing and the
 // backend believed another, uploaders would be actively misled.
-function KbStructureGuide() {
+function KbStructureGuide({ areas, company }: { areas: GuideArea[]; company: boolean }) {
   const [open, setOpen] = useState(false);
-  const areas = areaChoices();
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-3">
       <button onClick={() => setOpen(o => !o)} className="w-full flex items-center justify-between text-left group">
         <div className="min-w-0">
           <p className="text-xs font-bold text-slate-400 uppercase">Recommended structure</p>
           <p className="text-sm text-slate-500 mt-0.5">
-            {areas.length} subject areas. Upload against these and the assistant answers from one place per subject instead of nine.
+            {company
+              ? `${areas.length} subject areas. Upload against these and the assistant answers from one place per subject instead of nine.`
+              : `${areas.length} subject areas that suit most businesses. One clear document per subject gives the assistant one right answer to give.`}
           </p>
         </div>
         <ChevronRight className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
@@ -3711,7 +3717,7 @@ function KbStructureGuide() {
               <div key={a.slug} className="rounded-lg border border-line bg-slate-50 p-3">
                 <div className="flex items-baseline gap-2">
                   <span className="text-sm font-bold text-brand-dark">{a.title}</span>
-                  <code className="text-[10px] text-slate-400">{a.slug}/</code>
+                  {company && <code className="text-[10px] text-slate-400">{a.slug}/</code>}
                 </div>
                 <p className="text-[11px] leading-snug text-slate-500 mt-1">{a.description}</p>
                 <p className="text-[11px] text-slate-400 mt-1.5">
@@ -3724,11 +3730,11 @@ function KbStructureGuide() {
           <div className="rounded-lg border border-line p-3 space-y-2">
             <p className="text-xs font-bold text-slate-400 uppercase">Uploading for the best answers</p>
             <ul className="text-[12px] leading-relaxed text-slate-600 space-y-1.5">
-              <li><b className="text-brand-dark">Use headings.</b> Every heading becomes one answerable concept. A document with no headings is split mechanically and flagged for review — four of the current ten are in that state.</li>
-              <li><b className="text-brand-dark">Prefer Markdown or text over PDF.</b> PDF extraction loses heading structure, which is why one 174,000-character upload could not be split at all.</li>
-              <li><b className="text-brand-dark">One subject per heading.</b> Keep a figure and its conditions together — a fee separated from what it covers gets quoted without them.</li>
+              <li><b className="text-brand-dark">Use headings.</b> Every heading becomes one answerable concept. A document with no headings is split mechanically and flagged for review.</li>
+              <li><b className="text-brand-dark">Prefer Markdown or text over PDF.</b> PDF extraction loses heading structure, so a long PDF may not split into answerable parts at all.</li>
+              <li><b className="text-brand-dark">One subject per heading.</b> Keep a figure and its conditions together — a price separated from what it covers gets quoted without them.</li>
               <li><b className="text-brand-dark">Do not re-upload the same knowledge in another format.</b> A second copy does not add anything; it gives the assistant a second answer to choose between.</li>
-              <li><b className="text-brand-dark">Leave out blog and SEO pages.</b> Articles explaining SQL or statistics are not what a sales assistant should answer from, and they currently outnumber the real knowledge.</li>
+              <li><b className="text-brand-dark">Leave out blog and SEO pages.</b> General articles are not what a sales assistant should answer from, and they quickly outnumber the real knowledge.</li>
               <li><b className="text-brand-dark">Tag by audience, not by source.</b> The tag decides which numbers may use a document. &ldquo;brochure&rdquo; describes where it came from, which the system already records on its own.</li>
             </ul>
           </div>
@@ -3801,7 +3807,7 @@ function KbAddForm({ onAdded, disabled }: { onAdded: () => void; disabled: boole
         ))}
       </div>
       <input className={`${inp} w-full`} placeholder="Title (optional)" value={title} onChange={e => setTitle(e.target.value)} />
-      <input className={`${inp} w-full`} placeholder="Topic tag (optional, e.g. masterclass-jan) — lets a flow use these docs as its primary knowledge" value={tag} onChange={e => setTag(e.target.value)} />
+      <input className={`${inp} w-full`} placeholder="Topic tag (optional, e.g. summer-sale) — lets a flow use these docs as its primary knowledge" value={tag} onChange={e => setTag(e.target.value)} />
       {mode === "text" && <textarea className={`${inp} w-full`} rows={3} placeholder="Paste business content (FAQ, policies, product info)…" value={text} onChange={e => setText(e.target.value)} />}
       {mode === "url" && <input className={`${inp} w-full`} placeholder="https://yourbusiness.com/faq" value={url} onChange={e => setUrl(e.target.value)} />}
       <div className="flex items-center gap-3">
@@ -4356,7 +4362,7 @@ function TemplatesTab() {
               <div className="space-y-1">
                 <p className="text-[11px] font-bold text-slate-600">Footer <span className="font-normal text-slate-400">(optional)</span></p>
                 <p className="text-[11px] text-slate-500">A small grey line under the message — usually a sign-off or an opt-out note.</p>
-                <input className={`${inp} w-full`} placeholder="e.g. Team AnalytixLabs · Reply STOP to opt out" maxLength={60} value={footerText} onChange={e => setFooterText(e.target.value)} />
+                <input className={`${inp} w-full`} placeholder="e.g. Team Your Business · Reply STOP to opt out" maxLength={60} value={footerText} onChange={e => setFooterText(e.target.value)} />
               </div>
             )}
           </div>
@@ -4845,7 +4851,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   <select className={`${inp} w-32 shrink-0`} value={f.type} onChange={e => setField(i, { type: e.target.value as UiFormFieldType })}>
                     {FORM_FIELD_TYPES.map(t => <option key={t.v} value={t.v}>{t.label}</option>)}
                   </select>
-                  <input className={`${inp} flex-1`} maxLength={f.type === "optin" ? 120 : 30} placeholder={f.type === "optin" ? "Opt-in text, e.g. Send me updates on WhatsApp" : "Field label, e.g. Which course?"} value={f.label} onChange={e => setField(i, { label: e.target.value })} />
+                  <input className={`${inp} flex-1`} maxLength={f.type === "optin" ? 120 : 30} placeholder={f.type === "optin" ? "Opt-in text, e.g. Send me updates on WhatsApp" : "Field label, e.g. What are you looking for?"} value={f.label} onChange={e => setField(i, { label: e.target.value })} />
                   {isChoice(f.type) && <input className={`${inp} flex-1`} placeholder="Options, comma-separated" value={f.options} onChange={e => setField(i, { options: e.target.value })} />}
                   <label className="flex items-center gap-1 text-[11px] text-ink-400 shrink-0 cursor-pointer">
                     <input type="checkbox" className="accent-brand-700" checked={f.required} onChange={e => setField(i, { required: e.target.checked })} /> req
@@ -5746,7 +5752,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
               )}
               <div className="flex gap-1.5">
                 <input className={`${inp} w-28 !py-1.5 text-xs`} placeholder="field" value={attrKey} onChange={e => setAttrKey(e.target.value)} />
-                <input className={`${inp} flex-1 !py-1.5 text-xs`} placeholder="value (e.g. Data Science)" value={attrVal} onChange={e => setAttrVal(e.target.value)}
+                <input className={`${inp} flex-1 !py-1.5 text-xs`} placeholder="value (e.g. Premium plan)" value={attrVal} onChange={e => setAttrVal(e.target.value)}
                   onKeyDown={e => { if (e.key === "Enter" && attrKey.trim() && attrVal.trim()) { patch({ attributes: { ...c.attributes, [attrKey.trim()]: attrVal.trim() } }); setAttrKey(""); setAttrVal(""); } }} />
                 <button disabled={busy || !attrKey.trim() || !attrVal.trim()} onClick={() => { patch({ attributes: { ...c.attributes, [attrKey.trim()]: attrVal.trim() } }); setAttrKey(""); setAttrVal(""); }} className="px-2.5 rounded-control bg-brand-700 text-white text-xs font-bold disabled:opacity-50">+</button>
               </div>
@@ -6059,7 +6065,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     const named = usable.filter(r => r.batchName);
     if (!named.length) {
       const ok = await importRows(usable, true);
-      if (ok && heldBack) setMsg(m => `${m ?? ""} ${heldBack} blocked student(s) skipped.`.trim());
+      if (ok && heldBack) setMsg(m => `${m ?? ""} ${heldBack} blocked contact(s) skipped.`.trim());
       return ok;
     }
     const groups = new Map<string, ImportRow[]>();
@@ -6076,7 +6082,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       notes.push(`${name || "no batch"}: ${group.length}`);
     }
     setMsg(`Imported ${usable.length} across ${groups.size} batch(es) — ${notes.join(", ")}.`
-      + (heldBack ? ` ${heldBack} blocked student(s) skipped.` : ""));
+      + (heldBack ? ` ${heldBack} blocked contact(s) skipped.` : ""));
     return allOk;
   }
 
@@ -6272,7 +6278,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <div className="space-y-2">
                 {adv.attrs.map((a, i) => (
                   <div key={i} className="flex items-center gap-2">
-                    <input className={`${inp} w-44`} placeholder="attribute, e.g. course" value={a.key} onChange={e => setAttr(i, { key: e.target.value })} />
+                    <input className={`${inp} w-44`} placeholder="attribute, e.g. city" value={a.key} onChange={e => setAttr(i, { key: e.target.value })} />
                     <select className={`${inp} w-28`} value={a.op} onChange={e => setAttr(i, { op: e.target.value as AttrFilter["op"] })}>
                       <option value="is">is</option>
                       <option value="is_not">is not</option>
@@ -6542,7 +6548,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                       {blocked > 0 && (
                         <label className="flex items-center gap-2 text-[12px] text-amber-700">
                           <input type="checkbox" checked={skipBlocked} onChange={e => setSkipBlocked(e.target.checked)} />
-                          Skip the <b>{blocked}</b> student(s) this file marks blocked
+                          Skip the <b>{blocked}</b> contact(s) this file marks blocked
                         </label>
                       )}
                       <div className="flex items-center gap-2 text-[12px] text-slate-600">
@@ -7146,7 +7152,7 @@ function ApiBroadcasting() {
   // Dry-run tester
   const [tEvent, setTEvent] = useState("");
   const [tPhone, setTPhone] = useState("");
-  const [tData, setTData] = useState("{\n  \"course\": \"Data Science\"\n}");
+  const [tData, setTData] = useState("{\n  \"product\": \"Premium plan\"\n}");
   const [tBusy, setTBusy] = useState(false);
   const [tResults, setTResults] = useState<{ rule: string; outcome: string; detail?: string; sendAfter?: string; variables?: string[] }[] | null>(null);
   const [tErr, setTErr] = useState<string | null>(null);
@@ -7212,7 +7218,7 @@ function ApiBroadcasting() {
   const curl = `curl -X POST ${origin}/api/events \\
   -H "Authorization: Bearer $BROADCAST_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"event":"demo_booked","phone":"919876543210","name":"Asha","data":{"course":"Data Science","slot":"7 PM"}}'`;
+  -d '{"event":"demo_booked","phone":"919876543210","name":"Asha","data":{"product":"Premium plan","slot":"7 PM"}}'`;
 
   const hourOpts = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
@@ -7256,7 +7262,7 @@ function ApiBroadcasting() {
                 <select className={`${inp} w-40`} value={c.source} onChange={e => setCond(i, { source: e.target.value as UiCond["source"] })}>
                   {COND_SOURCES.map(s => <option key={s.v} value={s.v}>{s.label}</option>)}
                 </select>
-                <input className={`${inp} w-40`} placeholder={c.source === "payload" ? "field, e.g. course" : c.source === "contact_tag" ? "tag name" : c.source === "contact_field" ? "name | email | source" : "attribute key"} value={c.key} onChange={e => setCond(i, { key: e.target.value })} />
+                <input className={`${inp} w-40`} placeholder={c.source === "payload" ? "field, e.g. product" : c.source === "contact_tag" ? "tag name" : c.source === "contact_field" ? "name | email | source" : "attribute key"} value={c.key} onChange={e => setCond(i, { key: e.target.value })} />
                 <select className={`${inp} w-28`} value={c.op} onChange={e => setCond(i, { op: e.target.value as UiCond["op"] })}>
                   {COND_OPS.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
                 </select>
@@ -7282,7 +7288,7 @@ function ApiBroadcasting() {
 
           <div>
             <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template variables <span className="font-normal normal-case">— one per line, in {"{{1}}, {{2}}"} order</span></p>
-            <textarea className={`${inp} w-full font-mono`} rows={3} placeholder={"{{contact.name}}\n{{payload.course}}\n{{payload.slot}}"} value={varsText} onChange={e => setVarsText(e.target.value)} />
+            <textarea className={`${inp} w-full font-mono`} rows={3} placeholder={"{{contact.name}}\n{{payload.product}}\n{{payload.slot}}"} value={varsText} onChange={e => setVarsText(e.target.value)} />
             <p className="text-[11px] text-slate-400 mt-1">Tokens: <code className="bg-slate-100 px-1 rounded">{"{{payload.x}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.name}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.attr.key}}"}</code> — or plain literal text.</p>
           </div>
 
@@ -7364,7 +7370,7 @@ function ApiBroadcasting() {
           <input className={inp} placeholder="event, e.g. demo_booked" value={tEvent} onChange={e => setTEvent(e.target.value)} />
           <input className={inp} placeholder="phone, e.g. 919876543210" value={tPhone} onChange={e => setTPhone(e.target.value)} />
         </div>
-        <textarea className={`${inp} w-full font-mono`} rows={3} placeholder='{"course": "Data Science"}' value={tData} onChange={e => setTData(e.target.value)} />
+        <textarea className={`${inp} w-full font-mono`} rows={3} placeholder='{"product": "Premium plan"}' value={tData} onChange={e => setTData(e.target.value)} />
         <button onClick={dryRun} disabled={tBusy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
           {tBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FlaskConical className="w-4 h-4" />} Dry run
         </button>
@@ -8840,7 +8846,7 @@ function CreateAdBuilder({ currency, hasPage, campaigns = [], onClose, onCreated
             )}
             <div className={field}>
               <p className={lbl}>{addingToExisting ? "Ad set name" : "Campaign name"} <span className="font-normal text-slate-400">(internal — customers never see it)</span></p>
-              <input className={`${inp} w-full`} placeholder={addingToExisting ? "e.g. Retargeting — website visitors" : "e.g. Data Science — June intake"} value={name} onChange={e => setName(e.target.value)} autoFocus />
+              <input className={`${inp} w-full`} placeholder={addingToExisting ? "e.g. Retargeting — website visitors" : "e.g. Summer sale — new customers"} value={name} onChange={e => setName(e.target.value)} autoFocus />
               <p className="text-[11px] text-slate-400">Name it so you&apos;ll recognise it later in reports — audience + offer is a good pattern.</p>
             </div>
           </div>
@@ -8917,7 +8923,7 @@ function CreateAdBuilder({ currency, hasPage, campaigns = [], onClose, onCreated
                   </select>)}
               {showFormBuilder && (
                 <div className="space-y-2 border-t border-line pt-2">
-                  <input className={`${inp} w-full`} placeholder="Form name (e.g. Data Science — Enquiry)" value={formName} onChange={e => setFormName(e.target.value)} />
+                  <input className={`${inp} w-full`} placeholder="Form name (e.g. Product enquiry)" value={formName} onChange={e => setFormName(e.target.value)} />
                   <div>
                     <p className="text-[11px] text-ink-500 mb-1">Fields to collect</p>
                     <div className="flex flex-wrap gap-1.5">
@@ -9039,7 +9045,7 @@ function CreateAdBuilder({ currency, hasPage, campaigns = [], onClose, onCreated
           </div>
           <div className={field}>
             <p className={lbl}>Interests <span className="font-normal text-slate-400">(optional)</span></p>
-            <TargetPicker kind="interest" picked={interests} onPick={x => setInterests(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setInterests(g => g.filter(x => x.key !== k))} placeholder="Search interests — e.g. data science, MBA…" />
+            <TargetPicker kind="interest" picked={interests} onPick={x => setInterests(g => g.some(y => y.key === x.key) ? g : [...g, x])} onRemove={k => setInterests(g => g.filter(x => x.key !== k))} placeholder="Search interests — e.g. fitness, home decor…" />
           </div>
           <label className="flex items-start gap-2 text-[11px] text-ink-700 cursor-pointer bg-canvas rounded-control p-2.5">
             <input type="checkbox" className="accent-brand-700 mt-0.5" checked={advantage} onChange={e => setAdvantage(e.target.checked)} />
@@ -9177,11 +9183,11 @@ function CreateAdBuilder({ currency, hasPage, campaigns = [], onClose, onCreated
           )}
           <div className={field}>
             <p className={lbl}>Primary text — the message above the image</p>
-            <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"e.g. Confused which Data Science course fits your career? Chat with our counsellor on WhatsApp — free guidance, instant replies."} value={primaryText} onChange={e => setPrimaryText(e.target.value)} />
+            <textarea className={`${inp} w-full resize-none`} rows={3} placeholder={"e.g. Not sure which plan fits you? Chat with us on WhatsApp — quick answers, no waiting."} value={primaryText} onChange={e => setPrimaryText(e.target.value)} />
           </div>
           <div className={field}>
             <p className={lbl}>Headline — bold line next to the button</p>
-            <input className={`${inp} w-full`} placeholder="e.g. Talk to a course counsellor" value={headline} onChange={e => setHeadline(e.target.value)} />
+            <input className={`${inp} w-full`} placeholder="e.g. Chat with our team" value={headline} onChange={e => setHeadline(e.target.value)} />
           </div>
           <p className="text-[11px] text-slate-400">
             {destination === "WHATSAPP" ? <>Button is <b>“Send WhatsApp message”</b> → opens a chat with your number; the lead lands in Live Chat stamped with this ad.</>
@@ -10450,7 +10456,7 @@ function TeamManager() {
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="email@company.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} disabled={!!form.id} />
             <input className={inp} placeholder="Full name" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
-            <input className={inp} placeholder="Role / persona — e.g. Sales Counsellor, Support Lead" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+            <input className={inp} placeholder="Role / persona — e.g. Sales Executive, Support Lead" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
             <select className={inp} value={form.role} onChange={e => setForm({ ...form, role: e.target.value as Role })}>
               {ROLES.map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
             </select>
@@ -10705,7 +10711,7 @@ function ChannelsManager() {
                 {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Phone className="w-3.5 h-3.5" />} Connect with Facebook
               </button>
               <button onClick={() => connectWithMeta("coex")} disabled={busy}
-                title="Coexistence: bring a counselor's number that's on the WhatsApp Business phone app. They scan a QR code from the app; the app and its chats keep working, and the number ALSO shows up here (Live Chat, CRM logging). Connects in manual mode — no bot on the line."
+                title="Coexistence: bring a team member's number that's on the WhatsApp Business phone app. They scan a QR code from the app; the app and its chats keep working, and the number ALSO shows up here (Live Chat, CRM logging). Connects in manual mode — no bot on the line."
                 className="px-3 py-1.5 rounded-control border border-[#0783fd] text-[#0783fd] hover:bg-sky-50 text-xs font-bold flex items-center gap-1.5 disabled:opacity-60">
                 <Smartphone className="w-3.5 h-3.5" /> Connect existing app number
               </button>
@@ -10816,7 +10822,7 @@ function ChannelsManager() {
             </select>
             <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.isDefault} onChange={e => setForm({ ...form, isDefault: e.target.checked })} /> default for sends</label>
             <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer"><input type="checkbox" className="accent-brand-700" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
-            <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer" title="Counselor 1:1 line — no AI, chatbot flow, welcome/away, sequence, or follow-up ever runs on this number. Only manual and template sends go out; the inbound is still logged to Live Chat and the CRM."><input type="checkbox" className="accent-brand-700" checked={form.mode === "manual"} onChange={e => setForm({ ...form, mode: e.target.checked ? "manual" : "full" })} /> manual (counselor line)</label>
+            <label className="flex items-center gap-1.5 text-xs text-ink-600 cursor-pointer" title="Personal 1:1 line — no AI, chatbot flow, welcome/away, sequence, or follow-up ever runs on this number. Only manual and template sends go out; the inbound is still logged to Live Chat and the CRM."><input type="checkbox" className="accent-brand-700" checked={form.mode === "manual"} onChange={e => setForm({ ...form, mode: e.target.checked ? "manual" : "full" })} /> manual (personal line)</label>
             <div className="flex-1" />
             <button onClick={save} disabled={busy} className="px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "Saving…" : "Save number"}</button>
             <button onClick={() => setForm(null)} className="px-2 py-1.5 text-xs font-semibold text-ink-400 hover:text-ink-900">Cancel</button>
@@ -11047,10 +11053,10 @@ function CannedTemplatesCard() {
             <p className="text-[11px] text-ink-400 font-mono truncate">{c.templateName} · {c.language}{c.params.length ? ` · ${c.params.join(" · ")}` : ""}</p>
           </div>
           <button onClick={() => { setForm({ ...c, params: [...c.params] }); setMsg(null); }} className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
-          <button onClick={async () => { if (await ask({ title: "Delete this canned reply?", tone: "danger", confirmLabel: "Delete reply", message: "The button disappears from Live Chat for every counselor straight away.", facts: [{ label: "Reply", value: c.label }] })) save(list.filter(x => x.id !== c.id)); }} disabled={busy} className="p-1 text-ink-400 hover:text-red-500 shrink-0"><X className="w-4 h-4" /></button>
+          <button onClick={async () => { if (await ask({ title: "Delete this canned reply?", tone: "danger", confirmLabel: "Delete reply", message: "The button disappears from Live Chat for every team member straight away.", facts: [{ label: "Reply", value: c.label }] })) save(list.filter(x => x.id !== c.id)); }} disabled={busy} className="p-1 text-ink-400 hover:text-red-500 shrink-0"><X className="w-4 h-4" /></button>
         </div>
       ))}
-      {!list.length && !form && <p className="text-xs text-ink-400">None yet — add “RNR” and “Post-call follow-up” to give counselors one-click sends.</p>}
+      {!list.length && !form && <p className="text-xs text-ink-400">None yet — add “RNR” and “Post-call follow-up” to give your team one-click sends.</p>}
 
       <Drawer open={!!form} onClose={() => setForm(null)} width="md" title="Quick-reply template">
         {form && (<div className="space-y-3">
@@ -11078,14 +11084,14 @@ function CannedTemplatesCard() {
             <p className="text-[11px] text-ink-400 bg-canvas rounded-control px-2.5 py-1.5 whitespace-pre-wrap">{bodyOf(form.templateName)}</p>
           )}
           {form.params.map((p, i) => (
-            <input key={i} className={`${inp} w-full font-mono`} placeholder={`{{${i + 1}}} — literal text or {counselor} / {name} / {course}…`} value={p}
+            <input key={i} className={`${inp} w-full font-mono`} placeholder={`{{${i + 1}}} — literal text or {agent} / {name} / {city}…`} value={p}
               onChange={e => setForm({ ...form, params: form.params.map((x, j) => (j === i ? e.target.value : x)) })} />
           ))}
           {form.templateName && hasImageHeader(form.templateName) && (
             <input className={`${inp} w-full`} placeholder="Header image URL (https://…)" value={form.headerImageUrl ?? ""} onChange={e => setForm({ ...form, headerImageUrl: e.target.value })} />
           )}
           <input className={`${inp} w-full`} placeholder="LeadSquared stage to set on send (optional, e.g. RNR)" value={form.stage ?? ""} onChange={e => setForm({ ...form, stage: e.target.value })} />
-          <p className="text-[10px] text-ink-400">Tokens fill per send: <code className="font-mono">{"{counselor}"}</code> = logged-in agent, <code className="font-mono">{"{name}"}</code> = contact name, <code className="font-mono">{"{<attribute>}"}</code> = contact attribute. A send with an empty value is blocked with a clear error. The send always leaves from the conversation&apos;s own number — the template must be approved on that number&apos;s WABA (use &quot;Publish to all numbers&quot; in Templates).</p>
+          <p className="text-[10px] text-ink-400">Tokens fill per send: <code className="font-mono">{"{agent}"}</code> = logged-in agent, <code className="font-mono">{"{name}"}</code> = contact name, <code className="font-mono">{"{<attribute>}"}</code> = contact attribute. A send with an empty value is blocked with a clear error. The send always leaves from the conversation&apos;s own number — the template must be approved on that number&apos;s WABA (use &quot;Publish to all numbers&quot; in Templates).</p>
           <div className="flex gap-2">
             <button onClick={submitForm} disabled={busy || !form.templateName} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">{busy ? "…" : form.id ? "Save changes" : "Add canned template"}</button>
             <button onClick={() => { setForm(null); setMsg(null); }} className="px-3 py-2 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Cancel</button>
@@ -11936,6 +11942,24 @@ type SeedPreview = {
   matchingOn?: { course: string; city: string };
 };
 
+// Whether this is the company's own workspace (server-decided, /api/admin/me).
+// Starts false, so a company-only screen never flashes for another business.
+let companyWorkspaceAnswer: Promise<boolean> | null = null;
+function useCompanyWorkspace(): boolean {
+  const [yes, setYes] = useState(false);
+  useEffect(() => {
+    companyWorkspaceAnswer ??= fetch("/api/admin/me").then(r => r.ok ? r.json() : null).then(d => d?.companyWorkspace === true).catch(() => false);
+    let gone = false;
+    companyWorkspaceAnswer.then(v => { if (!gone) setYes(v); });
+    return () => { gone = true; };
+  }, []);
+  return yes;
+}
+
+function CompanyOnlySeedRnrPanel(props: { seqs: SeqRow[]; onBuilt: () => void }) {
+  return useCompanyWorkspace() ? <SeedRnrPanel {...props} /> : null;
+}
+
 function SeedRnrPanel({ seqs, onBuilt }: { seqs: SeqRow[]; onBuilt: () => void }) {
   const ask = useConfirm();
   const channels = useChannelList();
@@ -12031,7 +12055,7 @@ function SeedRnrPanel({ seqs, onBuilt }: { seqs: SeqRow[]; onBuilt: () => void }
       {stale.length > 0 && (
         <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-control px-3 py-2 leading-snug space-y-1">
           <p>
-            <b>{stale.length} step{stale.length === 1 ? " is" : "s are"} running an older course list.</b>{" "}
+            <b>{stale.length} step{stale.length === 1 ? " is" : "s are"} running an older product list.</b>{" "}
             The programme table has changed since this journey was built, and saved steps keep their own copy — so those steps are still reaching whoever they reached before.
           </p>
           <p className="text-amber-800">{stale.join(", ")}</p>
@@ -12147,7 +12171,7 @@ function StagePollPanel({ seqs }: { seqs: SeqRow[] }) {
   async function goLive() {
     const ok = await ask({
       title: "Start enrolling leads for real?",
-      message: "Leads reaching this stage will be enrolled into the sequence and will start receiving WhatsApp messages. This also turns on owner sync, which moves live conversations onto the owning counsellor's number — visible to your team.",
+      message: "Leads reaching this stage will be enrolled into the sequence and will start receiving WhatsApp messages. This also turns on owner sync, which moves live conversations onto the owning team member's number — visible to your team.",
       facts: [
         { label: "Stage watched", value: cfg!.stage || "(none set)" },
         { label: "Per pass, at most", value: String(cfg!.maxPerRun) },
@@ -12394,7 +12418,7 @@ function ScoreDripsPanel({ seqs }: { seqs: SeqRow[] }) {
     <div className="bg-white rounded-card border border-line p-4 space-y-3">
       <div>
         <p className="text-sm font-bold text-ink-900 flex items-center gap-1.5"><Database className="w-4 h-4 text-brand-700" /> Auto-drip by lead score</p>
-        <p className="text-[11px] text-ink-400">When a counsellor grades a lead in LeadSquared (the <b>Lead Score</b> field), start that grade&apos;s sequence — and stop the other score-managed ones. Needs a LeadSquared automation posting to the portal webhook on a Lead Score change. Opted-out leads are never enrolled.</p>
+        <p className="text-[11px] text-ink-400">When someone on your team grades a lead in LeadSquared (the <b>Lead Score</b> field), start that grade&apos;s sequence — and stop the other score-managed ones. Needs a LeadSquared automation posting to the portal webhook on a Lead Score change. Opted-out leads are never enrolled.</p>
       </div>
       <datalist id="lsq-scores">{KNOWN_SCORES.map(v => <option key={v} value={v} />)}</datalist>
       {drips.map((d, i) => (
@@ -12416,7 +12440,7 @@ function ScoreDripsPanel({ seqs }: { seqs: SeqRow[] }) {
         {clash && <span className="text-[11px] text-red-500">Duplicate score.</span>}
         {msg && <span className="text-[11px] text-ink-500">{msg}</span>}
       </div>
-      <p className="text-[11px] text-ink-400">A counsellor grading a lead is almost never inside Meta&apos;s 24h window — make each mapped sequence&apos;s <b>step 1 an approved template</b> or it will be skipped.</p>
+      <p className="text-[11px] text-ink-400">A lead being graded is almost never inside Meta&apos;s 24h window — make each mapped sequence&apos;s <b>step 1 an approved template</b> or it will be skipped.</p>
     </div>
   );
 }
@@ -13431,11 +13455,11 @@ function SequencesTab() {
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <SeqField label="Which team runs this" hint="Marketing speaks to leads nobody owns yet. Sales speaks to leads a counsellor already has. A journey never reaches the other team's leads.">
+            <SeqField label="Which team runs this" hint="Marketing speaks to leads nobody owns yet. Sales speaks to leads a salesperson already has. A journey never reaches the other team's leads.">
               <select className={`${inp} w-full`} value={form.team ?? ""}
                 onChange={e => setForm({ ...form, team: (e.target.value || null) as Lane | null })}>
                 <option value="">Unassigned — reaches anyone (old behaviour)</option>
-                {LANES.map(l => <option key={l} value={l}>{l === "marketing" ? "Marketing — leads nobody owns yet" : "Sales — leads a counsellor owns"}</option>)}
+                {LANES.map(l => <option key={l} value={l}>{l === "marketing" ? "Marketing — leads nobody owns yet" : "Sales — leads a salesperson owns"}</option>)}
               </select>
             </SeqField>
             <SeqField label="What job it does" hint={form.aidaStage ? AIDA_LABELS[form.aidaStage].job : "Used to show which part of the funnel has no journey yet. It does not change how anything sends."}>
@@ -13567,7 +13591,7 @@ function SequencesTab() {
       />
       <SeqMonitorPanel seqs={seqs} filterFromAnalytics={monitorFilter} />
       <LeadWelcomePanel />
-      <SeedRnrPanel seqs={seqs} onBuilt={load} />
+      <CompanyOnlySeedRnrPanel seqs={seqs} onBuilt={load} />
       <StagePollPanel seqs={seqs} />
       <StageDripsPanel seqs={seqs} />
       <ScoreDripsPanel seqs={seqs} />
@@ -15137,7 +15161,7 @@ function WebchatCard() {
             </label>
           </div>
           <p className="text-[11px] text-ink-400 -mt-1">If the bubble covers your site&apos;s scroll-to-top or call button, raise &quot;Gap from bottom&quot; (e.g. 100).</p>
-          <input className={`${inp} w-full`} maxLength={40} placeholder="Header title, e.g. AnalytixLabs Support" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+          <input className={`${inp} w-full`} maxLength={40} placeholder="Header title, e.g. Your Business Support" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
           <textarea className={`${inp} w-full resize-none`} rows={2} maxLength={300} placeholder="Welcome greeting shown when the chat opens (optional)" value={form.welcome} onChange={e => setForm({ ...form, welcome: e.target.value })} />
           {/* Chat-icon upload — upload your logo (e.g. WhatsApp) or leave blank for the default bubble */}
           <div className="flex items-center gap-2.5 border border-line rounded-control px-2.5 py-2">
@@ -15915,7 +15939,7 @@ function FlowsTab() {
             <button onClick={() => remove(f.id)} className="p-1.5 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-4 h-4" /></button>
           </div>
         ))}
-        {flows.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No flows yet — create one above. Example: trigger &quot;hi&quot; → welcome buttons → course info / talk to an agent.</p>}
+        {flows.length === 0 && <p className="text-center text-slate-400 text-sm py-8">No flows yet — create one above. Example: trigger &quot;hi&quot; → welcome buttons → product info / talk to an agent.</p>}
       </div>
     </div>
     <FlowsRail flows={flows} />
@@ -15996,7 +16020,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       {sub === "agents" && <>
       <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-[13px] text-brand-900">
-        An <b>agent</b> is a personality + job for the AI — e.g. <i>Maya, the admissions counsellor</i>. Create one per role; with auto-routing on, the best-matching agent answers each customer automatically.
+        An <b>agent</b> is a personality + job for the AI — e.g. <i>a sales assistant</i> or <i>a support assistant</i>. Create one per role; with auto-routing on, the best-matching agent answers each customer automatically.
       </div>
 
       <section className="bg-white rounded-card border border-line p-5">
@@ -16040,7 +16064,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
             <p className="text-[11px] font-bold text-ink-700">1 · Who is this agent?</p>
             <input className={`${inp} w-full`} placeholder="Name — e.g. Maya" value={agent.name} onChange={e => setAgent({ ...agent, name: e.target.value })} />
             <div className="flex gap-2">
-              <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Their job in one line — e.g. Admissions counsellor who helps visitors pick the right data-science course" value={agent.description} onChange={e => setAgent({ ...agent, description: e.target.value })} />
+              <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Their job in one line — e.g. Sales assistant who helps visitors pick the right plan" value={agent.description} onChange={e => setAgent({ ...agent, description: e.target.value })} />
               <button onClick={generatePersona} disabled={busy === "gen" || !agent.description.trim()} className="self-end px-3 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold disabled:opacity-50 shrink-0">
                 {busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin" /> : "✨ Generate"}
               </button>
@@ -16048,7 +16072,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
           </div>
           <div className="space-y-1.5">
             <p className="text-[11px] font-bold text-ink-700">2 · When should this agent take over? <span className="font-normal text-slate-400">(used by auto-routing)</span></p>
-            <input className={`${inp} w-full`} placeholder="Topic keywords — e.g. courses, fees, admission, syllabus, demo class" value={agent.routingKeywords ?? ""} onChange={e => setAgent({ ...agent, routingKeywords: e.target.value })} />
+            <input className={`${inp} w-full`} placeholder="Topic keywords — e.g. price, plans, booking, delivery, demo" value={agent.routingKeywords ?? ""} onChange={e => setAgent({ ...agent, routingKeywords: e.target.value })} />
           </div>
           <div className="space-y-1.5">
             <p className="text-[11px] font-bold text-ink-700">3 · Personality &amp; instructions <span className="font-normal text-slate-400">(✨ Generate fills this — edit freely)</span></p>
@@ -16074,7 +16098,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       {sub === "functions" && <>
       <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-[13px] text-brand-900">
-        Lead capture teaches the AI to <b>save details during a normal chat</b> — no form needed. Example: <b>capture_lead</b> stores name, course interest, and city as contact attributes the moment the customer mentions them.
+        Lead capture teaches the AI to <b>save details during a normal chat</b> — no form needed. Example: <b>capture_lead</b> stores name, what they&apos;re interested in, and city as contact attributes the moment the customer mentions them.
       </div>
 
       {/* Functions */}

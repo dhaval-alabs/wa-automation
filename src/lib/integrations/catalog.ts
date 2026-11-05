@@ -222,9 +222,9 @@ export const CATALOG: CatalogEntry[] = [
       "For phone numbers, turn on \"text reminders\" or add a phone question on your event types.",
     ],
     events: [
-      { key: "calendly.booking_created", label: "Booking made", suggestion: "Confirmation with the time and join link", fields: [NAME, p("meeting", "Meeting", "Free counselling session"), p("when", "Date & time", "Fri, 30 Oct, 4:30 pm"), p("join_url", "Join link", "https://zoom.us/j/…")] },
-      { key: "calendly.booking_rescheduled", label: "Booking rescheduled", suggestion: "New time confirmation", fields: [NAME, p("meeting", "Meeting", "Free counselling session"), p("when", "New date & time", "Sat, 31 Oct, 11:00 am")] },
-      { key: "calendly.booking_canceled", label: "Booking cancelled", suggestion: "\"Sorry we missed you — rebook here\"", fields: [NAME, p("meeting", "Meeting", "Free counselling session"), p("cancel_reason", "Reason", "Something came up")] },
+      { key: "calendly.booking_created", label: "Booking made", suggestion: "Confirmation with the time and join link", fields: [NAME, p("meeting", "Meeting", "Free consultation"), p("when", "Date & time", "Fri, 30 Oct, 4:30 pm"), p("join_url", "Join link", "https://zoom.us/j/…")] },
+      { key: "calendly.booking_rescheduled", label: "Booking rescheduled", suggestion: "New time confirmation", fields: [NAME, p("meeting", "Meeting", "Free consultation"), p("when", "New date & time", "Sat, 31 Oct, 11:00 am")] },
+      { key: "calendly.booking_canceled", label: "Booking cancelled", suggestion: "\"Sorry we missed you — rebook here\"", fields: [NAME, p("meeting", "Meeting", "Free consultation"), p("cancel_reason", "Reason", "Something came up")] },
     ],
   },
   {
@@ -297,7 +297,7 @@ export const CATALOG: CatalogEntry[] = [
       "Use a Phone number question so Mindbird gets a WhatsApp-ready number.",
     ],
     events: [
-      { key: "typeform.form_submitted", label: "Form submitted", suggestion: "Thank them and share the next step", fields: [NAME, p("form", "Form name", "Course enquiry"), p("course", "An answer (by its field ref)", "Data Science")] },
+      { key: "typeform.form_submitted", label: "Form submitted", suggestion: "Thank them and share the next step", fields: [NAME, p("form", "Form name", "Product enquiry"), p("interest", "An answer (by its field ref)", "Premium plan")] },
     ],
   },
   {
@@ -340,7 +340,7 @@ export const CATALOG: CatalogEntry[] = [
   {
     id: "leadsquared", name: "LeadSquared", category: "crm", color: "#1F6FEB", logo: "/integrations/leadsquared.png", availability: "builtin",
     blurb: "Every WhatsApp conversation on the lead's LeadSquared timeline.",
-    gives: ["Each WhatsApp message appears on the lead's activity timeline", "New WhatsApp leads created in LeadSquared with their source", "Counsellors message leads from inside LeadSquared"],
+    gives: ["Each WhatsApp message appears on the lead's activity timeline", "New WhatsApp leads created in LeadSquared with their source", "Your sales team messages leads from inside LeadSquared"],
     fields: [
       { key: "LSQ_ACCESS_KEY", label: "Access key", secret: true, required: true, hint: "LeadSquared → My Profile → Settings → API and Webhooks" },
       { key: "LSQ_SECRET_KEY", label: "Secret key", secret: true, required: true },

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { currentUser, isPlatformOwner } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
+import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
 
 export const dynamic = "force-dynamic";
 
@@ -17,5 +18,8 @@ export const dynamic = "force-dynamic";
 export const GET = scoped(async () => {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  return NextResponse.json({ user, isOwner: await isPlatformOwner() });
+  // companyWorkspace: whether this is the company's own workspace, which has a
+  // few screens written for its business alone. Display only; every such
+  // route checks the tenant itself.
+  return NextResponse.json({ user, isOwner: await isPlatformOwner(), companyWorkspace: isCompanyTenant(aiTenantId()) });
 });

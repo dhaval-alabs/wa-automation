@@ -54,9 +54,9 @@ export function readBehavior(history: { role: "user" | "assistant"; body: string
 const STAGE_GUIDANCE: Record<Stage, string> = {
   greeting: "They're just opening the conversation — greet warmly, say who we are in one line, and ask how you can help.",
   browsing: "They're exploring / gathering info — educate concisely and invite a specific question; don't hard-sell yet.",
-  evaluating: "They're comparing options / weighing fit — give concrete specifics (fees, duration, placements, syllabus) from the business context, compare honestly, and highlight what suits them. Offer a counsellor for a tailored plan.",
-  high_intent: "They're ready to act — be concrete and action-oriented: give the exact next step to enrol/book, share the relevant link, and offer a counsellor callback. Don't bury the lead under extra information.",
-  objection: "They have a hesitation (price / timing / doubt) — acknowledge it, address it with value (EMI options, outcomes, placements, flexible batches), and reassure without pressure.",
+  evaluating: "They're comparing options / weighing fit — give concrete specifics (price, what's included, duration, results) from the business context, compare honestly, and highlight what suits them. Offer a team member for a tailored recommendation.",
+  high_intent: "They're ready to act — be concrete and action-oriented: give the exact next step to buy, book or sign up, share the relevant link, and offer a callback from the team. Don't bury the lead under extra information.",
+  objection: "They have a hesitation (price / timing / doubt) — acknowledge it, address it with value (payment options, outcomes, guarantees, flexible timing — only what the business context offers), and reassure without pressure.",
   support: "This looks like an existing-customer issue — acknowledge it, help from the business context if you can, and offer to connect a human if it needs account access you don't have.",
   neutral: "",
 };

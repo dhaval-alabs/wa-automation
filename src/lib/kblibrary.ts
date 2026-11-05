@@ -130,6 +130,24 @@ export function areaChoices(): { slug: string; title: string; description: strin
   return KB_AREAS.map(({ slug, title, description, examples }) => ({ slug, title, description, examples }));
 }
 
+/**
+ * The structure suggested to every business other than the company. The
+ * company's spine above is ITS library (its programmes, its centres, its
+ * numbers) and the classifier files its uploads into it; showing that to a
+ * clinic or a shop told them Mindbird was built for colleges. This list is
+ * guidance only: nothing is filed against it.
+ */
+export const GENERAL_GUIDE: { slug: string; title: string; description: string; examples: string[] }[] = [
+  { slug: "offerings", title: "Products & services", description: "What you sell or provide, one heading per item: what it is, who it is for, what is included.", examples: ["Haircut & styling", "2BHK apartments", "Annual maintenance plan"] },
+  { slug: "pricing", title: "Prices & payment", description: "Prices, packages, discounts and how people can pay. Keep each price next to what it covers.", examples: ["Price list", "Payment options", "Current offers"] },
+  { slug: "locations", title: "Locations & hours", description: "Where you are, when you are open, delivery or service areas.", examples: ["Store address", "Opening hours", "Delivery areas"] },
+  { slug: "how-to-buy", title: "How to buy or book", description: "The steps from interest to purchase or appointment, and what the customer needs to have ready.", examples: ["How to book", "How to order", "What to bring"] },
+  { slug: "about", title: "About the business", description: "Who you are, how long you have been running, what makes you different, reviews and awards.", examples: ["About us", "Why choose us", "Certifications"] },
+  { slug: "support", title: "Help for existing customers", description: "Order status, after-sales, warranty, how to reach a person.", examples: ["Track an order", "Warranty claims", "Contact the team"] },
+  { slug: "faq", title: "Frequently asked questions", description: "Short questions customers ask often, with one clear answer each.", examples: ["Do you deliver?", "Is parking available?"] },
+  { slug: "policies", title: "Policies & terms", description: "Refunds, cancellations, returns, privacy and terms.", examples: ["Refund policy", "Cancellation policy", "Privacy policy"] },
+];
+
 // ── Filing ───────────────────────────────────────────────────────────────────
 
 /**

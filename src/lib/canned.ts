@@ -43,7 +43,7 @@ export async function setCannedTemplates(list: Canned[]): Promise<void> {
 }
 
 // Fill {token} placeholders in each body param. Tokens are case-insensitive:
-// {counselor} = the logged-in agent's name, {name} = the contact's name, and
+// {agent} (or the older {counselor}) = the logged-in agent's name, {name} = the contact's name, and
 // {<anything>} = that contact attribute (e.g. {course}); unknown → "".
 // Resolved values are sanitized for Meta, which rejects template params with
 // newlines/tabs or runs of spaces (contact attributes are raw typed answers).

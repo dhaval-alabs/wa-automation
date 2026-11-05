@@ -43,24 +43,24 @@ export const ASK_TOOLS: Decl[] = [
   },
   {
     name: "count_leads",
-    description: "How many leads (contacts) were created between two dates, optionally only those matching a source, city or course.",
+    description: "How many leads (contacts) were created between two dates, optionally only those matching a source, city or product.",
     parameters: {
       type: "OBJECT",
       properties: {
         from: DATE("First day"), to: DATE("Last day"),
         source: S("Text the lead's source contains, e.g. \"whatsapp\", \"PPC\", \"Website\"."),
         city: S("Text the lead's city contains, e.g. \"Noida\"."),
-        course: S("Text the course (Product Name) contains, e.g. \"Data Science\"."),
+        product: S("Text the product or service the lead asked about contains (the Product Name field), e.g. \"Premium\"."),
       },
       required: ["from", "to"],
     },
   },
   {
     name: "lead_breakdown",
-    description: "Leads created between two dates, grouped by source, city or course, largest group first.",
+    description: "Leads created between two dates, grouped by source, city or product, largest group first.",
     parameters: {
       type: "OBJECT",
-      properties: { from: DATE("First day"), to: DATE("Last day"), by: { type: "STRING", enum: ["source", "city", "course"] } },
+      properties: { from: DATE("First day"), to: DATE("Last day"), by: { type: "STRING", enum: ["source", "city", "product"] } },
       required: ["from", "to", "by"],
     },
   },
@@ -166,8 +166,11 @@ const MESSAGE_KINDS: Record<string, { filters: Filter[]; label: string }> = {
 const BREAKDOWN: Record<string, (r: { source: string | null; attributes: Record<string, string> | null }) => string | null> = {
   source: r => r.source || r.attributes?.lsq_source || null,
   city: r => r.attributes?.city || null,
-  course: r => r.attributes?.["Product Name"] || null,
+  product: r => r.attributes?.["Product Name"] || null,
 };
+// "course" was this field's name before Mindbird stopped assuming every
+// business sells courses; a model or saved question may still use it.
+BREAKDOWN.course = BREAKDOWN.product;
 
 export async function runTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   try {
@@ -182,10 +185,10 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         if (!r.ok) return r;
         const filters: Filter[] = [["gte", "created_at", r.from], ["lt", "created_at", r.to]];
         const parts: string[] = [];
-        const source = str(args.source), city = str(args.city), course = str(args.course);
+        const source = str(args.source), city = str(args.city), product = str(args.product) || str(args.course);
         if (source) { const v = orSafe(source); filters.push(["or", `source.ilike.${like(v)},attributes->>lsq_source.ilike.${like(v)}`]); parts.push(`source contains "${v}"`); }
         if (city) { filters.push(["ilike", "attributes->>city", like(city)]); parts.push(`city contains "${city}"`); }
-        if (course) { filters.push(["ilike", "attributes->>Product Name", like(course)]); parts.push(`course contains "${course}"`); }
+        if (product) { filters.push(["ilike", "attributes->>Product Name", like(product)]); parts.push(`product contains "${product}"`); }
         const count = await headCount("contacts", filters);
         return { ok: true, result: { count }, description: `Leads created ${r.label}${parts.length ? `, ${parts.join(", ")}` : ""}: ${count}` };
       }
@@ -194,7 +197,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         const r = dayRange(args.from, args.to);
         if (!r.ok) return r;
         const by = typeof args.by === "string" ? BREAKDOWN[args.by] : undefined;
-        if (!by) return { ok: false, error: "by must be source, city or course." };
+        if (!by) return { ok: false, error: "by must be source, city or product." };
         const tid = workspaceId();
         const rows = await pageAll<{ source: string | null; attributes: Record<string, string> | null }>(
           () => db().from("contacts").select("source, attributes").eq("tenant_id", tid).gte("created_at", r.from).lt("created_at", r.to).order("id"),

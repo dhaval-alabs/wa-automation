@@ -13,7 +13,8 @@ import {
 import { publishConcepts } from "@/lib/kbpublish";
 import { runEval, verdict } from "@/lib/kbeval";
 import { listDocuments } from "@/lib/store";
-import { areaChoices } from "@/lib/kblibrary";
+import { areaChoices, GENERAL_GUIDE } from "@/lib/kblibrary";
+import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
 import { libraryLive } from "@/lib/kb";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
@@ -46,6 +47,11 @@ export const GET = scoped(async (req: Request) => {
     return NextResponse.json({
       review, areas, concepts, mismatches,
       spine: areaChoices(),
+      // Which structure to suggest. The company's spine names its own
+      // programmes and centres; every other business gets the general one.
+      // Decided here from the server-derived tenant, never by the browser.
+      companyLibrary: isCompanyTenant(aiTenantId()),
+      guide: isCompanyTenant(aiTenantId()) ? areaChoices() : GENERAL_GUIDE,
       live: libraryLive(),
     });
   } catch (err) {

@@ -24,6 +24,14 @@ import { listChannels } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
+
+// The RNR journey is the company's own: its templates name AnalytixLabs, its
+// programmes and its learner numbers. Another business building it would send
+// that wording to its own customers, so it is refused, not just hidden.
+const companyOnly = () => isCompanyTenant(aiTenantId())
+  ? null
+  : NextResponse.json({ error: "This journey is only available in the workspace it was written for." }, { status: 404 });
 
 export const dynamic = "force-dynamic";
 
@@ -79,6 +87,7 @@ function matchingOn(o: RnrSeedOptions): { course: string; city: string } {
 }
 
 export const GET = scoped(async (req: Request) => {
+  const refused = companyOnly(); if (refused) return refused;
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   const url = new URL(req.url);
   const o = readOptions({
@@ -105,6 +114,7 @@ export const GET = scoped(async (req: Request) => {
 });
 
 export const POST = scoped(async (req: Request) => {
+  const refused = companyOnly(); if (refused) return refused;
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
