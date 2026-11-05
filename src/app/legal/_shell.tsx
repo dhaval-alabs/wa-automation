@@ -45,6 +45,7 @@ export function LegalPage({ title, children }: { title: string; children: React.
           <Link href="/legal/cookies" className="hover:text-ink-900">Cookies</Link>
           <Link href="/legal/refunds" className="hover:text-ink-900">Refunds</Link>
           <Link href="/legal/data-deletion" className="hover:text-ink-900">Delete my data</Link>
+          <Link href="/legal/trust" className="hover:text-ink-900">Security</Link>
           {op.email && <span className="ml-auto">{op.email}</span>}
         </footer>
       </div>

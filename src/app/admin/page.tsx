@@ -32,6 +32,7 @@ import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
+import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 import { BrandMark } from "@/components/brand-mark";
@@ -638,6 +639,7 @@ function HomeTab({ goTo }: { goTo: GoTo }) {
   return (
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-4xl space-y-6">
+      <FeedbackAsk />
       <div>
         <h2 className="text-xl font-bold">Welcome 👋</h2>
         <p className="text-sm text-slate-500 mt-1">This platform sends WhatsApp broadcasts, and an AI assistant answers replies automatically using your knowledge base. Humans take over anytime from Live Chat.</p>
