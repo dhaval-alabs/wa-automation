@@ -15,6 +15,7 @@ import { drainAdsSnapshot } from "@/lib/adsarchive";
 import { drainHealthAlerts } from "@/lib/health";
 import { advanceBilling } from "@/lib/billingsweep";
 import { drainEscalationSweep } from "@/lib/escalations";
+import { drainBotResume } from "@/lib/botresume";
 import { drainDailyDigest } from "@/lib/digest";
 import { drainAbandonedCarts } from "@/lib/commerce";
 import { drainSheetRows } from "@/lib/integrations/google/sheetwatch";
@@ -223,13 +224,20 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     try { escalationSweep = await drainEscalationSweep(); } catch (e) { console.error("[cron] escalationsweep", e); }
     }
 
+    // Bot back on in chats the team has gone quiet in (Settings → Automatic
+    // messages; on by default, 12 hours). Answers only; starts nothing.
+    let botResume: { resumed: number; reason?: string } = { resumed: 0 };
+    if (Date.now() < deadlineAt) {
+    try { botResume = await drainBotResume(); } catch (e) { console.error("[cron] botresume", e); }
+    }
+
     // Daily digest to this workspace's admins. Off until switched on; sends once
     // per business day after its hour (digest.ts).
     let dailyDigest: { sent: number; reason?: string } = { sent: 0 };
     if (Date.now() < deadlineAt) {
     try { dailyDigest = await drainDailyDigest(); } catch (e) { console.error("[cron] dailydigest", e); }
     }
-  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, sheetRows, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep, dailyDigest };
+  return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, sheetRows, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep, botResume, dailyDigest };
 }
 
 export async function POST(req: Request) {

@@ -16,6 +16,7 @@
 //   AI_FOLLOWUP_DELAY_MINUTES  — quiet time before a nudge (default 60)
 //   AI_FOLLOWUP_MAX_ATTEMPTS   — nudges per silent stretch (default 1)
 
+import { resumedQuiet } from "./botresume";
 import { db } from "./supabase";
 import { getChannel, type Channel } from "./channels";
 import { getConvHistory, optoutSet, touchOutbound, appendConvMessage, type ConvPlatform } from "./store";
@@ -83,6 +84,7 @@ export async function drainAiFollowups(max = 50): Promise<number> {
     if (now - new Date(anchor).getTime() < delayMinutes * 60_000) continue;
     if (platform === "whatsapp" && optouts.has(last10(phone))) continue;   // opt-out (WhatsApp is phone-keyed)
     if (inFlow.has(id)) continue;                                          // a flow owns this thread
+    if (resumedQuiet(r as { bot_resumed_at?: string | null; last_inbound_at?: string | null })) continue;   // bot came back by itself: it answers, never nudges first
     if (await hasActiveEnrollment(phone).catch(() => false)) continue;     // a drip/inactivity sequence owns it
 
     // Atomic claim BEFORE the (slow) compose: compare-and-swap the attempt counter so
