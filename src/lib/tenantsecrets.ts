@@ -135,8 +135,15 @@ async function readStored(tenantId: string, key: string): Promise<string | null>
 /** Which of a tenant's secrets are set, and what happens for the ones that are not. */
 export interface SecretState extends SecretDef {
   set: boolean;
-  /** What this tenant actually uses right now. */
-  source: "tenant" | "platform" | "none";
+  /**
+   * What this tenant actually uses right now.
+   *   tenant   — saved in the portal for this business
+   *   server   — the company's OWN key, set in the deployment's environment
+   *              (a company-only fallback: no other business can reach it)
+   *   platform — Mindbird's shared key, billed to the platform
+   *   none     — not configured, so the integration is off
+   */
+  source: "tenant" | "server" | "platform" | "none";
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -158,7 +165,12 @@ export async function secretStates(tenantId: string): Promise<SecretState[]> {
     return {
       ...def,
       set,
-      source: set ? "tenant" : (mayFallBack && platformHas ? "platform" : "none"),
+      source: set ? "tenant"
+        : !(mayFallBack && platformHas) ? "none"
+        // The company's own CRM keys live in the environment. Calling them
+        // "Mindbird's, billed to the platform" told the company its own
+        // LeadSquared was somebody else's and never said it was connected.
+        : def.fallback === "company-only" ? "server" : "platform",
       updatedAt: row?.updated_at ?? null,
       updatedBy: row?.updated_by ?? null,
     };

@@ -1,10 +1,10 @@
+import { lsqConfigured } from "@/lib/leadsquared";
 import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
 import { logActivity } from "@/lib/team";
 import { trackingOrigin } from "@/lib/links";
-import { secretStates } from "@/lib/tenantsecrets";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { CATALOG_BY_ID, CONNECTABLE, type OutboundEventKey } from "@/lib/integrations/catalog";
 import { PROVIDERS } from "@/lib/integrations/providers";
@@ -62,8 +62,10 @@ export const GET = scoped(async (req: Request) => {
   }));
   // LeadSquared runs on the tenant secrets it always has; the tab shows it as
   // connected when its keys are set.
-  const lsq = await secretStates(tenantId).catch(() => []);
-  const leadsquared = lsq.filter(s => s.key.startsWith("LSQ_")).every(s => s.source !== "none") && lsq.some(s => s.key.startsWith("LSQ_"));
+  // Same answer as Settings → credentials and as the sync itself: every key
+  // AND the activity code. Counting keys alone said "connected" for a set-up
+  // that could not post a single activity.
+  const leadsquared = await lsqConfigured().catch(() => false);
   // The address a business shares a Google Sheet or Calendar with. Public by
   // design (it is typed into Google's Share dialog); the key never leaves.
   return NextResponse.json({ integrations, builtin: { leadsquared }, publicUrl: !!base, googleShareEmail: googleRobotEmail() });

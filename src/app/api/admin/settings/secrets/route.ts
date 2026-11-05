@@ -4,8 +4,17 @@ import { scoped } from "@/lib/routescope";
 import { secretStates, setTenantSecret, clearTenantSecret, SECRET_BY_KEY } from "@/lib/tenantsecrets";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { logActivity } from "@/lib/team";
+import { lsqConfigured } from "@/lib/leadsquared";
 
 export const dynamic = "force-dynamic";
+
+// Whether each integration these credentials feed is actually switched on,
+// answered by the same check the integration itself uses — so the panel can
+// say "Connected" only when the sync would really run. Inside scoped(), so it
+// reads this business's keys, never another's.
+async function connections() {
+  return { leadsquared: await lsqConfigured().catch(() => false) };
+}
 
 // A tenant's own integration credentials.
 //
@@ -22,7 +31,7 @@ export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
   try {
-    return NextResponse.json({ secrets: await secretStates(tenantId) });
+    return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
     return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
   }
@@ -43,7 +52,7 @@ export const PUT = scoped(async (req: Request) => {
     // The VALUE is never logged — only that it changed, and by whom.
     void logActivity({ email: actor }, "settings.credential", `${key} ${(body.value ?? "").trim() ? "set" : "cleared"}`);
     const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
-    return NextResponse.json({ secrets: await secretStates(tenantId) });
+    return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
     return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
   }
@@ -59,7 +68,7 @@ export const DELETE = scoped(async (req: Request) => {
     await clearTenantSecret(key);
     void logActivity({ email: actor }, "settings.credential", `${key} cleared`);
     const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
-    return NextResponse.json({ secrets: await secretStates(tenantId) });
+    return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
     return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
   }

@@ -10375,6 +10375,11 @@ function TeamManager() {
   const [form, setForm] = useState<{ id?: string; email: string; name: string; title: string; role: Role; password: string; active: boolean; team: "" | Team; channelId: string; phone: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // Long teams: search, a filter, and the first few shown with the rest one
+  // click away, instead of every member's full row stacked down the page.
+  const [memberQuery, setMemberQuery] = useState("");
+  const [memberFilter, setMemberFilter] = useState<"all" | "admin" | "lead" | "member" | "noteam" | "disabled">("all");
+  const [showAllMembers, setShowAllMembers] = useState(false);
 
   const load = useCallback(() => {
     fetch("/api/admin/team").then(r => r.json()).then(d => { setUsers(d.users ?? []); setOwner(d.owner ?? null); setNotice(d.notice ?? null); }).catch(() => {});
@@ -10431,7 +10436,40 @@ function TeamManager() {
         </div>
       )}
 
-      {users.map(u => (
+      {users.length > 5 && (
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input className={`${inp} w-full !pl-8 text-xs`} placeholder={`Search ${users.length} people by name, email or title`} value={memberQuery} onChange={e => setMemberQuery(e.target.value)} />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {([
+              ["all", "Everyone", users.length],
+              ["admin", "Admins", users.filter(u => u.role === "admin").length],
+              ["lead", "Team leads", users.filter(u => u.role === "lead").length],
+              ["member", "Members", users.filter(u => u.role === "member").length],
+              ["noteam", "No team", users.filter(u => !u.team && u.role !== "admin").length],
+              ["disabled", "Disabled", users.filter(u => !u.active).length],
+            ] as const).filter(([k, , n]) => k === "all" || n > 0).map(([k, label, n]) => (
+              <button key={k} onClick={() => setMemberFilter(k)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${memberFilter === k ? "bg-ink-900 border-ink-900 text-white" : "bg-white border-line text-ink-600 hover:border-brand-500"}`}>
+                {label} <span className={memberFilter === k ? "text-white/70" : "text-ink-400"}>{n}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(() => {
+        const q = memberQuery.trim().toLowerCase();
+        const matched = users.filter(u =>
+          (memberFilter === "all" || (memberFilter === "disabled" ? !u.active : memberFilter === "noteam" ? !u.team && u.role !== "admin" : u.role === memberFilter))
+          && (!q || [u.name, u.email, u.title ?? ""].some(v => String(v ?? "").toLowerCase().includes(q))));
+        const LIMIT = 8;
+        const shown = showAllMembers || q || memberFilter !== "all" ? matched : matched.slice(0, LIMIT);
+        return (<>
+          {(q || memberFilter !== "all") && !matched.length && <p className="text-xs text-ink-400">Nobody matches.</p>}
+          {shown.map(u => (
         <div key={u.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
           <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${u.active ? "bg-brand-50 text-brand-700" : "bg-canvas text-ink-400"}`}>
             {(u.name || u.email).slice(0, 1).toUpperCase()}
@@ -10452,6 +10490,13 @@ function TeamManager() {
           <button onClick={() => remove(u)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
         </div>
       ))}
+          {!showAllMembers && !q && memberFilter === "all" && matched.length > LIMIT && (
+            <button onClick={() => setShowAllMembers(true)} className="w-full py-2 rounded-control border border-dashed border-line text-xs font-semibold text-brand-700 hover:bg-canvas">
+              Show all {matched.length} people
+            </button>
+          )}
+        </>);
+      })()}
 
       <Drawer open={!!form} onClose={() => setForm(null)} width="md" title={form?.id ? "Edit team member" : "Add team member"}>
         {form && (<div className="space-y-3">
@@ -10618,6 +10663,10 @@ function ChannelsManager() {
       .map(t => [t, wa.filter(c => (c.team ?? null) === t)] as const)
       .filter(([, chans]) => chans.length > 0);
   })();
+  // Long lists: a search box, and team groups that fold. With more than a
+  // handful of numbers every group starts folded to its header and count.
+  const [numQuery, setNumQuery] = useState("");
+  const [foldedTeams, setFoldedTeams] = useState<Record<string, boolean>>({});
   const [envMode, setEnvMode] = useState(false);
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
   const [kbTags, setKbTags] = useState<string[]>([]);
@@ -10755,19 +10804,39 @@ function ChannelsManager() {
           different numbers, and the point of the split is being able to SEE
           which is which without opening six edit forms. Unassigned numbers get
           their own section at the bottom so the remaining work is obvious. */}
-      {waGroups.map(([team, chans]) => (
-        <div key={team ?? "unassigned"} className="space-y-2">
-          <div className="flex items-center gap-2 pt-1">
+      {(() => {
+        const total = waGroups.reduce((n, [, cs]) => n + cs.length, 0);
+        return total > 5 ? (
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input className={`${inp} w-full !pl-8 text-xs`} placeholder={`Search ${total} numbers by name, phone id or person`} value={numQuery} onChange={e => setNumQuery(e.target.value)} />
+          </div>
+        ) : null;
+      })()}
+
+      {waGroups.map(([team, allChans]) => {
+        const q = numQuery.trim().toLowerCase();
+        const chans = q ? allChans.filter(c => [c.name, c.phoneId, c.wabaId, ownerOf(c.id)?.name ?? ""].some(v => String(v ?? "").toLowerCase().includes(q))) : allChans;
+        if (q && !chans.length) return null;
+        const key = team ?? "unassigned";
+        const many = waGroups.reduce((n, [, cs]) => n + cs.length, 0) > 5;
+        // A search opens every group it matches in.
+        const folded = q ? false : (foldedTeams[key] ?? many);
+        return (
+        <div key={key} className="space-y-2">
+          <button onClick={() => setFoldedTeams(f => ({ ...f, [key]: !folded }))} aria-expanded={!folded} className="w-full flex items-center gap-2 pt-1 text-left group">
+            <ChevronRight className={`w-3.5 h-3.5 text-ink-400 shrink-0 transition-transform ${folded ? "" : "rotate-90"}`} />
             <p className={`text-[11px] font-bold uppercase tracking-wide ${team ? "text-ink-600" : "text-amber-700"}`}>
               {team ? TEAM_LABELS[team] : "Not assigned to a team"}
             </p>
             <span className="text-[10px] font-bold text-ink-400 bg-canvas rounded-full px-1.5 py-0.5">{chans.length}</span>
+            {folded && <span className="text-[11px] text-ink-400 truncate">{allChans.slice(0, 3).map(c => c.name).join(", ")}{allChans.length > 3 ? ` +${allChans.length - 3}` : ""}</span>}
             <div className="flex-1 h-px bg-line" />
-          </div>
-          {!team && (
+          </button>
+          {!folded && !team && (
             <p className="text-[11px] text-ink-400">Every member can see these numbers&apos; chats. Open <b>Edit</b> on a number and set its <b>Team</b> to move it into a section above.</p>
           )}
-          {chans.map(c => (
+          {!folded && chans.map(c => (
             <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
               <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
               <div className="min-w-0 flex-1">
@@ -10782,7 +10851,8 @@ function ChannelsManager() {
             </div>
           ))}
         </div>
-      ))}
+        );
+      })}
 
       {channels.filter(c => (c.kind ?? "whatsapp") === "whatsapp").length === 0 && (
         <p className="text-[11px] text-ink-400 border border-dashed border-line rounded-control px-3 py-3">
@@ -10840,8 +10910,27 @@ function ChannelsManager() {
 // ── System health — liveness checks + WhatsApp alerting ──────────────────────
 type HealthCheckRow = { key: string; label: string; ok: boolean; warn?: boolean; detail: string };
 
+// Health checks grouped by what they are about. Per-number checks are labelled
+// "<number> — <check>", so a workspace with five numbers had thirty rows of
+// mostly "OK" to scroll past to find the one that was failing. Grouped, each
+// number is one line; only the problems open.
+function healthGroups(checks: HealthCheckRow[]): { name: string; prefix: string; checks: HealthCheckRow[] }[] {
+  const groups = new Map<string, HealthCheckRow[]>();
+  for (const c of checks) {
+    const i = c.label.indexOf(" — ");
+    const name = i > 0 ? c.label.slice(0, i) : "Platform";
+    groups.set(name, [...(groups.get(name) ?? []), c]);
+  }
+  const rank = (cs: HealthCheckRow[]) => (cs.some(c => !c.ok) ? 0 : cs.some(c => c.warn) ? 1 : 2);
+  return [...groups.entries()]
+    .map(([name, cs]) => ({ name, prefix: name === "Platform" ? "" : `${name} — `, checks: cs }))
+    .sort((a, b) => rank(a.checks) - rank(b.checks));   // problems first; otherwise the order checks came in
+}
+
 function SystemHealthCard() {
   const [checks, setChecks] = useState<HealthCheckRow[] | null>(null);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const [allIn, setAllIn] = useState<Record<string, boolean>>({});
   const [alertPhone, setAlertPhone] = useState("");
   // Apps you have acknowledged as yours on a WABA. The "UNRECOGNISED APP" check
   // has always told people to edit this and there was no screen for it.
@@ -10921,27 +11010,76 @@ function SystemHealthCard() {
       </div>
 
       {checks === null && <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
-      {checks?.map(c => (
-        <div key={c.key} className="flex items-start gap-3 border border-line rounded-control px-3 py-2">
-          <div className="pt-0.5">{pill(c)}</div>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-ink-900 truncate">{c.label}</p>
-            {/* A FAILING detail wraps. It used to be truncated like every other
-                row, so the one message worth reading — the reason — was clipped
-                to a hover tooltip. Healthy rows stay on one line. */}
-            <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.detail}</p>
-          </div>
-          {/* The recovery step, on the row that reports the problem. */}
-          {c.key === "lsq" && !c.ok && (
-            <button onClick={retryCrm} disabled={busy}
-              title="Pull every held conversation back to due-now so the next cron tick retries the whole backlog instead of trickling it over 24 hours"
-              className="shrink-0 px-2.5 py-1 rounded-control border border-red-300 text-red-700 text-xs font-bold hover:bg-red-50 disabled:opacity-60">
-              {busy ? "…" : "Retry now"}
+      {checks && checks.length > 0 && (() => {
+        const failing = checks.filter(c => !c.ok).length, watch = checks.filter(c => c.ok && c.warn).length;
+        return (
+          <p className={`text-xs font-semibold rounded-control px-3 py-2 ${failing ? "bg-red-50 text-red-700" : watch ? "bg-amber-50 text-amber-800" : "bg-brand-50 text-brand-700"}`}>
+            {failing ? `${failing} failing` : "Nothing failing"}{watch ? ` · ${watch} to watch` : ""} · {checks.length - failing - watch} OK, across {healthGroups(checks).length} area{healthGroups(checks).length === 1 ? "" : "s"}
+          </p>
+        );
+      })()}
+      {checks && healthGroups(checks).map(g => {
+        const bad = g.checks.filter(c => !c.ok || c.warn);
+        const worst = g.checks.find(c => !c.ok) ?? g.checks.find(c => c.warn) ?? g.checks[0];
+        // Open by default only where something is FAILING. Nearly every number
+        // carries a "watch" note (a template baseline, a quality dip), and
+        // opening all of those put the length straight back.
+        const open = openGroups[g.name] ?? g.checks.some(c => !c.ok);
+        // An all-OK group opened by hand shows its checks; a group with problems
+        // shows the problems, with the passing ones one click away.
+        const showAll = allIn[g.name] ?? bad.length === 0;
+        // In a group with failures, the failures alone; watches and passes are
+        // one click away. Otherwise the problems (watches) themselves.
+        const failingHere = g.checks.filter(c => !c.ok);
+        const first = failingHere.length ? failingHere : bad;
+        const rows = showAll ? g.checks : first;
+        return (
+          <div key={g.name} className="border border-line rounded-control">
+            <button onClick={() => setOpenGroups(o => ({ ...o, [g.name]: !open }))} aria-expanded={open}
+              className="w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-canvas rounded-control">
+              {pill(worst)}
+              <span className="text-sm font-semibold text-ink-900 truncate flex-1">{g.name}</span>
+              <span className="text-[11px] text-ink-400 shrink-0">{bad.length ? `${bad.length} of ${g.checks.length} need attention` : `${g.checks.length} check${g.checks.length === 1 ? "" : "s"} OK`}</span>
+              <ChevronRight className={`w-4 h-4 text-ink-400 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
             </button>
-          )}
-        </div>
-      ))}
+            {open && (
+              <div className="px-3 pb-3 space-y-2">
+                {rows.map(c => (
+                <div key={c.key} className="flex items-start gap-3 border border-line rounded-control px-3 py-2">
+                  <div className="pt-0.5">{pill(c)}</div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-ink-900 truncate">{g.prefix ? c.label.slice(g.prefix.length) : c.label}</p>
+                    {/* A FAILING detail wraps. It used to be truncated like every other
+                        row, so the one message worth reading — the reason — was clipped
+                        to a hover tooltip. Healthy rows stay on one line. */}
+                    <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.detail}</p>
+                  </div>
+                  {/* The recovery step, on the row that reports the problem. */}
+                  {c.key === "lsq" && !c.ok && (
+                    <button onClick={retryCrm} disabled={busy}
+                      title="Pull every held conversation back to due-now so the next cron tick retries the whole backlog instead of trickling it over 24 hours"
+                      className="shrink-0 px-2.5 py-1 rounded-control border border-red-300 text-red-700 text-xs font-bold hover:bg-red-50 disabled:opacity-60">
+                      {busy ? "…" : "Retry now"}
+                    </button>
+                  )}
+                </div>
+                ))}
+                {bad.length > 0 && g.checks.length > first.length && (
+                  <button onClick={() => setAllIn(a => ({ ...a, [g.name]: !showAll }))} className="text-[11px] font-semibold text-brand-700 hover:underline">
+                    {showAll ? "Show only the problems" : `Show ${g.checks.length - first.length} more check${g.checks.length - first.length === 1 ? "" : "s"}`}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
 
+      <details className="group">
+        <summary className="cursor-pointer list-none text-xs font-semibold text-ink-600 hover:text-ink-900 flex items-center gap-1">
+          <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" /> Alert number and allowed apps
+        </summary>
+        <div className="space-y-3 pt-3">
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide shrink-0">Allowed app ids</span>
         <input className={`${inp} !py-1.5 text-xs w-72 font-mono`} placeholder="481783677132218, … (empty = only ours)"
@@ -10961,6 +11099,8 @@ function SystemHealthCard() {
         {msg && <span className="text-[11px] text-ink-500">{msg}</span>}
       </div>
       <p className="text-[11px] text-ink-400">Alerts are free-form WhatsApp texts from the primary number — they deliver only inside Meta&apos;s 24h window, so send any message from the alert phone to the primary number now and then to keep that channel open. Failures always show here and in the logs regardless.</p>
+        </div>
+      </details>
     </section>
   );
 }
@@ -15305,7 +15445,7 @@ function WebchatTab() {
 
 type SecretState = {
   key: string; label: string; hint: string;
-  set: boolean; source: "tenant" | "platform" | "none";
+  set: boolean; source: "tenant" | "server" | "platform" | "none";
   updatedAt: string | null; updatedBy: string | null;
 };
 
@@ -15322,6 +15462,9 @@ type SecretState = {
 // shows as dots and is replaced rather than edited.
 function CredentialsPanel() {
   const [secrets, setSecrets] = useState<SecretState[] | null>(null);
+  // Whether each integration is actually switched on — the server runs the
+  // same check the integration uses, so "Connected" is never a guess here.
+  const [conn, setConn] = useState<{ leadsquared?: boolean }>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -15329,7 +15472,7 @@ function CredentialsPanel() {
   const load = useCallback(() => {
     fetch("/api/admin/settings/secrets")
       .then(r => r.json())
-      .then(d => { if (d.error) setError(d.error); else setSecrets(d.secrets ?? []); })
+      .then(d => { if (d.error) setError(d.error); else { setSecrets(d.secrets ?? []); setConn(d.connections ?? {}); } })
       .catch(() => setError("Could not load credentials"));
   }, []);
   useEffect(load, [load]);
@@ -15343,7 +15486,7 @@ function CredentialsPanel() {
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-      setSecrets(d.secrets); setDrafts(p => ({ ...p, [key]: "" }));
+      setSecrets(d.secrets); if (d.connections) setConn(d.connections); setDrafts(p => ({ ...p, [key]: "" }));
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
   }
@@ -15354,7 +15497,7 @@ function CredentialsPanel() {
       const r = await fetch(`/api/admin/settings/secrets?key=${encodeURIComponent(key)}`, { method: "DELETE" });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-      setSecrets(d.secrets);
+      setSecrets(d.secrets); if (d.connections) setConn(d.connections);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
   }
@@ -15372,6 +15515,22 @@ function CredentialsPanel() {
       </div>
       {error && <p className="text-xs text-red-700 bg-red-50 rounded-control px-3 py-2">{error}</p>}
 
+      {/* LeadSquared needs three keys to work, so it gets one line that says
+          whether it IS working, above the keys themselves. */}
+      {secrets.some(s => s.key.startsWith("LSQ_")) && (
+        <div className={`rounded-control px-3 py-2.5 text-xs flex items-start gap-2 ${conn.leadsquared ? "bg-brand-50 text-brand-700" : "bg-amber-50 text-amber-800"}`}>
+          {conn.leadsquared ? <CircleCheck className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+          <p>
+            <b>LeadSquared: {conn.leadsquared ? "connected" : "not connected"}.</b>{" "}
+            {conn.leadsquared
+              ? "Conversations and new leads are syncing with your LeadSquared account."
+              : secrets.filter(s => s.key.startsWith("LSQ_") && s.source === "none").length
+                ? `Add the missing ${secrets.filter(s => s.key.startsWith("LSQ_") && s.source === "none").map(s => s.label.replace(/^LeadSquared /, "")).join(" and ")} below.`
+                : "All three keys are present, but the activity code (LSQ_ACTIVITY_CODE) isn't set on the server, so nothing can be posted to a lead's timeline."}
+          </p>
+        </div>
+      )}
+
       {secrets.map(s => (
         <div key={s.key} className="border-t border-line pt-3 first:border-0 first:pt-0">
           <div className="flex items-center justify-between gap-3">
@@ -15380,10 +15539,10 @@ function CredentialsPanel() {
               <p className="text-xs text-ink-400">{s.hint}</p>
             </div>
             <span className={`text-[11px] px-2 py-1 rounded-full font-medium shrink-0 ${
-              s.source === "tenant" ? "bg-brand-50 text-brand-700"
+              s.source === "tenant" || s.source === "server" ? "bg-brand-50 text-brand-700"
               : s.source === "platform" ? "bg-blue-50 text-blue-700"
               : "bg-ink-100 text-ink-500"}`}>
-              {s.source === "tenant" ? "yours" : s.source === "platform" ? "Mindbird's" : "not set"}
+              {s.source === "tenant" ? "saved here" : s.source === "server" ? "set on the server" : s.source === "platform" ? "Mindbird's" : "not set"}
             </span>
           </div>
 
@@ -15391,6 +15550,7 @@ function CredentialsPanel() {
               answer is "this integration is off for you". */}
           <p className="text-xs text-ink-400 mt-1.5">
             {s.source === "tenant" ? `Set${s.updatedBy ? ` by ${s.updatedBy}` : ""}. Enter a new value to replace it.`
+             : s.source === "server" ? "Your own key, set in this deployment's environment settings. Saving one here replaces it for this workspace."
              : s.source === "platform" ? "Using Mindbird's key — billed to the platform. Add your own to use your account."
              : "Not configured, so this integration is switched off for you."}
           </p>
@@ -15400,7 +15560,7 @@ function CredentialsPanel() {
               type="password" autoComplete="off"
               value={drafts[s.key] ?? ""}
               onChange={e => setDrafts(p => ({ ...p, [s.key]: e.target.value }))}
-              placeholder={s.set ? "••••••••  enter a new value to replace" : "Paste your key"}
+              placeholder={s.set || s.source === "server" ? "••••••••  already set — enter a new value to replace" : "Paste your key"}
               className="flex-1 border border-line rounded-control px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400" />
             <button disabled={busy === s.key || !(drafts[s.key] ?? "").trim()} onClick={() => save(s.key)}
               className="px-3 py-2 rounded-control bg-ink-900 text-white text-xs font-semibold disabled:opacity-40">
@@ -15419,6 +15579,68 @@ function CredentialsPanel() {
   );
 }
 
+// ── Settings sections ────────────────────────────────────────────────────────
+//
+// Settings was one column of about twenty cards: numbers, health checks, the
+// team, credentials, CRM switches and every automatic message, stacked. With a
+// few numbers and a team, finding the away message meant scrolling past
+// hundreds of health rows. Now one section shows at a time, chosen from a bar
+// at the top, and remembered in the address (?section=) so a refresh keeps it.
+type SettingsSection = "numbers" | "health" | "team" | "crm" | "automation" | "replies";
+const SETTINGS_SECTIONS: { key: SettingsSection; label: string; adminOnly: boolean }[] = [
+  { key: "numbers", label: "WhatsApp numbers", adminOnly: true },
+  { key: "health", label: "System health", adminOnly: true },
+  { key: "team", label: "Team", adminOnly: true },
+  { key: "crm", label: "CRM & keys", adminOnly: true },
+  { key: "automation", label: "Automatic messages", adminOnly: false },
+  { key: "replies", label: "Quick replies", adminOnly: false },
+];
+const SECTION_PARAM = "section";
+
+function sectionFromUrl(): SettingsSection | null {
+  if (typeof window === "undefined") return null;
+  const v = new URLSearchParams(window.location.search).get(SECTION_PARAM);
+  return SETTINGS_SECTIONS.some(x => x.key === v) ? (v as SettingsSection) : null;
+}
+
+function useSettingsSection(isAdmin: boolean): [SettingsSection, (s: SettingsSection) => void] {
+  const [section, setState] = useState<SettingsSection>(() => sectionFromUrl() ?? "numbers");
+  const set = useCallback((s: SettingsSection) => {
+    setState(s);
+    try {
+      const q = new URLSearchParams(window.location.search);
+      q.set(SECTION_PARAM, s);
+      // Replace, not push: switching sections is not a step Back should undo
+      // one at a time, and the tab-level history (tab-url.ts) stays intact.
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}?${q}${window.location.hash}`);
+    } catch { /* the view still switches */ }
+  }, []);
+  // A member can't open the admin sections; land them on the first one they can.
+  useEffect(() => {
+    if (!isAdmin && SETTINGS_SECTIONS.find(x => x.key === section)?.adminOnly) setState("automation");
+  }, [isAdmin, section]);
+  return [section, set];
+}
+
+function SettingsSectionBar({ section, onPick, isAdmin, failing }: { section: SettingsSection; onPick: (s: SettingsSection) => void; isAdmin: boolean; failing: number }) {
+  return (
+    <nav aria-label="Settings sections" className="sticky top-0 z-10 -mx-1 px-1 py-1 bg-canvas">
+      <div className="flex flex-wrap gap-1.5">
+        {SETTINGS_SECTIONS.filter(x => isAdmin || !x.adminOnly).map(x => (
+          <button key={x.key} onClick={() => onPick(x.key)} aria-current={section === x.key ? "page" : undefined}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold border flex items-center gap-1.5 transition-colors ${section === x.key ? "bg-ink-900 border-ink-900 text-white" : "bg-white border-line text-ink-600 hover:border-brand-500"}`}>
+            {x.label}
+            {/* A failing check stays visible from every section. */}
+            {x.key === "health" && failing > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center" title={`${failing} check${failing === 1 ? "" : "s"} failing`}>{failing}</span>
+            )}
+          </button>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
@@ -15429,6 +15651,16 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [remSteps, setRemSteps] = useState<{ minutes: number; text: string }[]>([]);
   const [isAdmin, setIsAdmin] = useState(true);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role === "admin")).catch(() => {}); }, []);
+  const [section, setSection] = useSettingsSection(isAdmin);
+  // How many health checks are failing, for the badge on "System health".
+  // The server serves its last sweep (healthcache.ts), so this costs no Meta calls.
+  const [healthFailing, setHealthFailing] = useState(0);
+  useEffect(() => {
+    if (!isAdmin) return;
+    fetch("/api/admin/health").then(r => (r.ok ? r.json() : null))
+      .then(d => setHealthFailing(((d?.checks ?? []) as HealthCheckRow[]).filter(c => !c.ok).length))
+      .catch(() => {});
+  }, [isAdmin]);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -15576,18 +15808,20 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex-1 min-w-0 max-w-2xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Settings</h2>
-        <p className="text-sm text-slate-500">WhatsApp numbers, automatic messages, and canned responses.</p>
+        <p className="text-sm text-slate-500">Numbers, health, team, CRM and automatic messages. Pick a section below.</p>
       </div>
 
-      {isAdmin && <ChannelsManager />}
-      {isAdmin && <SystemHealthCard />}
-      {isAdmin && <OtpServiceCard />}
-      {isAdmin && <TeamManager />}
+      <SettingsSectionBar section={section} onPick={setSection} isAdmin={isAdmin} failing={healthFailing} />
 
-      {isAdmin && <CredentialsPanel />}
+      {section === "numbers" && isAdmin && <ChannelsManager />}
+      {section === "numbers" && isAdmin && <OtpServiceCard />}
+      {section === "health" && isAdmin && <SystemHealthCard />}
+      {section === "team" && isAdmin && <TeamManager />}
+
+      {section === "crm" && isAdmin && <CredentialsPanel />}
 
       {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}
-      {isAdmin && (
+      {section === "crm" && isAdmin && (
         <section className="bg-white rounded-card border border-line p-5 space-y-1">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -15620,7 +15854,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
         </section>
       )}
 
-      {isAdmin && (
+      {section === "crm" && isAdmin && (
         <section className="bg-white rounded-card border border-line p-5 space-y-1">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -15653,8 +15887,9 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
         </section>
       )}
 
-      {isAdmin && <ActivityLog />}
+      {section === "team" && isAdmin && <ActivityLog />}
 
+      {section === "automation" && (<>
       {/* AI auto-replies — the ONE master switch for the AI on every channel */}
       <section className="bg-white rounded-card border border-line p-5 space-y-1">
         <div className="flex items-center justify-between">
@@ -15819,7 +16054,9 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
           </p>
         )}
       </div>
+      </>)}
 
+      {section === "replies" && (<>
       {isAdmin && <CannedTemplatesCard />}
 
       {/* Quick replies */}
@@ -15846,6 +16083,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
           {quickReplies.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No quick replies yet — add shortcuts like &quot;fees&quot;, &quot;location&quot;, &quot;demo&quot;.</p>}
         </div>
       </section>
+      </>)}
     </div>
     <SettingsRail goTo={goTo} />
     </div>
