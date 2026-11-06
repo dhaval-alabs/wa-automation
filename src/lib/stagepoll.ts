@@ -44,7 +44,7 @@
 //      says so at error level with the count. It still drains, because
 //      stopping would strand the queue silently, but a human can see it.
 import { getSetting, setSetting, getContactByPhoneLoose } from "./store";
-import { leadsOnStageSince, lsqPaused, lsqConfigured } from "./leadsquared";
+import { leadsOnStageSince, lsqPaused, lsqConfigured, type ChangedLead } from "./leadsquared";
 import { applyLsqLead } from "./lsqapply";
 import { getStageDrips, stageTransition } from "./stagedrips";
 
@@ -97,6 +97,13 @@ export interface StagePoll {
    */
   lastObserved?: Observation[];
   lastCandidates?: number;
+  /** How many of lastApplied were actually new to the stage and started the drip. */
+  lastEnrolled?: number;
+  /**
+   * Leads already handled whose change sits inside the overlap the next pass
+   * re-reads (last 10 digits only). See "the overlap" in runStagePoll.
+   */
+  edgeKeys?: string[];
 }
 
 const DEFAULTS: StagePoll = {
@@ -117,6 +124,27 @@ const DEFAULTS: StagePoll = {
  * nothing — those leads are no-ops on the stage comparison — and closes it.
  */
 const OVERLAP_MS = 2 * 60_000;
+
+/** Everything LeadSquared will page through in one read (20 pages of 200). */
+const READ_LIMIT = 4000;
+
+/** How a lead is remembered between passes: the last 10 digits, nothing more. */
+const leadKey = (c: ChangedLead): string => String(c.ev.phone ?? "").replace(/\D/g, "").slice(-10);
+
+/**
+ * The leads the NEXT pass must not handle again: everything inside its
+ * overlap window that this pass handled, or that an earlier pass had already
+ * handled. Bounded by the read itself, so the settings row cannot grow without limit.
+ */
+function nextEdgeKeys(all: ChangedLead[], handled: Set<ChangedLead>, prevEdge: Set<string>, prevWm: number, nextWm: number): string[] {
+  const keys = new Set<string>();
+  for (const c of all) {
+    if (c.modifiedAt > nextWm || c.modifiedAt <= nextWm - OVERLAP_MS) continue;
+    const k = leadKey(c);
+    if (handled.has(c) || (c.modifiedAt <= prevWm && prevEdge.has(k))) keys.add(k);
+  }
+  return [...keys];
+}
 
 export async function getStagePoll(): Promise<StagePoll> {
   const raw = await getSetting<Partial<StagePoll>>(STAGE_POLL_KEY, {});
@@ -183,14 +211,33 @@ export async function runStagePoll(opts: { now?: Date } = {}): Promise<StagePoll
     return { ran: true, seeded: true, applied: 0, enrolled: 0, watermark: at };
   }
 
-  const sinceMs = Date.parse(cfg.watermark) - OVERLAP_MS;
-  const res = await leadsOnStageSince(cfg.stage, sinceMs, Math.max(cfg.maxPerRun, cfg.burstAlarm));
+  const wm = Date.parse(cfg.watermark);
+  const sinceMs = wm - OVERLAP_MS;
+  // Read the WHOLE window, not just the cap. LeadSquared answers newest-first,
+  // so stopping the read at the cap kept the newest leads and dropped the
+  // oldest, and the watermark then moved past the dropped ones for good.
+  const res = await leadsOnStageSince(cfg.stage, sinceMs, READ_LIMIT);
   if (res.error) {
     await setStagePoll({ lastRunAt: now.toISOString(), lastError: res.error });
     return { ran: true, scanned: res.scanned, error: res.error, watermark: cfg.watermark };
   }
 
-  const candidates = res.changed.length;
+  // ── The overlap ───────────────────────────────────────────────────────────
+  //
+  // Every pass re-reads the two minutes BEFORE the watermark (OVERLAP_MS).
+  // Leads in there were usually handled by an earlier pass. They used to be
+  // handled again and counted against the cap, which is how the poll stalled
+  // from 2 November: a bulk update put 89 leads inside one two-minute window,
+  // more than the 50 a pass may handle, so every pass spent its whole cap on
+  // the same 50 already-handled leads, the watermark never moved past them,
+  // and 118 leads that reached the stage afterwards were never enrolled.
+  //
+  // So a pass remembers which leads it handled near the edge (edgeKeys), and
+  // the next pass skips exactly those. A lead in the overlap that nobody has
+  // handled yet (LeadSquared surfaced it late) is still picked up.
+  const edge = new Set(cfg.edgeKeys ?? []);
+  const pending = res.changed.filter(c => !(c.modifiedAt <= wm && edge.has(leadKey(c))));
+  const candidates = pending.length;
 
   // ── Rail 3: say so when a pass is unusually large ─────────────────────────
   const burst = candidates >= cfg.burstAlarm;
@@ -202,9 +249,9 @@ export async function runStagePoll(opts: { now?: Date } = {}): Promise<StagePoll
   }
 
   // ── Rail 2: cap the pass, and move the watermark only as far as we got ────
-  const batch = res.changed.slice(0, cfg.maxPerRun);
+  const batch = pending.slice(0, cfg.maxPerRun);
   let applied = 0, enrolled = 0;
-  let highWater = Date.parse(cfg.watermark);
+  let highWater = wm;
 
   // ── observe: say what would happen, do none of it ─────────────────────────
   if (cfg.mode !== "apply") {
@@ -226,10 +273,12 @@ export async function runStagePoll(opts: { now?: Date } = {}): Promise<StagePoll
       });
       if (modifiedAt > highWater) highWater = modifiedAt;
     }
-    const nextWatermark = new Date(candidates ? highWater : now.getTime()).toISOString();
+    const nextWmMs = candidates ? highWater : now.getTime();
+    const nextWatermark = new Date(nextWmMs).toISOString();
     await setStagePoll({
       watermark: nextWatermark, lastRunAt: now.toISOString(), lastApplied: 0, lastError: undefined,
       lastObserved: observed.slice(0, 25), lastCandidates: candidates,
+      edgeKeys: nextEdgeKeys(res.changed, new Set(batch), edge, wm, nextWmMs),
     });
     console.log(JSON.stringify({ tag: "lsq_stage_poll", mode: "observe", stage: cfg.stage, candidates, observed: observed.length }));
     return { ran: true, mode: "observe", candidates, applied: 0, enrolled: 0, scanned: res.scanned, observed, ...(burst ? { burst } : {}), watermark: nextWatermark };
@@ -256,11 +305,15 @@ export async function runStagePoll(opts: { now?: Date } = {}): Promise<StagePoll
 
   // Nothing applied and nothing seen: still move up to now, or a quiet period
   // makes every later pass re-read the same empty window.
-  const nextWatermark = new Date(candidates ? highWater : now.getTime()).toISOString();
+  const nextWmMs = candidates ? highWater : now.getTime();
+  const nextWatermark = new Date(nextWmMs).toISOString();
   await setStagePoll({
     watermark: nextWatermark,
     lastRunAt: now.toISOString(),
     lastApplied: applied,
+    lastEnrolled: enrolled,
+    lastCandidates: candidates,
+    edgeKeys: nextEdgeKeys(res.changed, new Set(batch), edge, wm, nextWmMs),
     lastError: undefined,
   });
 

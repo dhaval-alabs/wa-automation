@@ -20,6 +20,7 @@ let applyDripFor: Set<string> = new Set();
 let lastQuery: { stage: string; sinceMs: number; max: number } | null = null;
 const knownContacts = new Map<string, { phone: string; attributes: Record<string, string> }>();
 let drips: { stage: string; sequenceId: string }[] = [];
+let pool: { ev: Record<string, unknown>; modifiedAt: number }[] | null = null;
 
 vi.mock("../store", () => ({
   getSetting: async (k: string, fallback: unknown) => (settings.has(k) ? settings.get(k) : fallback),
@@ -40,6 +41,12 @@ vi.mock("../leadsquared", () => ({
   lsqPaused: async () => paused,
   leadsOnStageSince: async (stage: string, sinceMs: number, max: number) => {
     lastQuery = { stage, sinceMs, max };
+    // A pool behaves like LeadSquared: whatever is on the stage and newer
+    // than the window, oldest first.
+    if (pool) {
+      const changed = pool.filter(l => l.modifiedAt > sinceMs).sort((a, b) => a.modifiedAt - b.modifiedAt);
+      return { changed, scanned: changed.length, truncated: false };
+    }
     return leadsResult;
   },
 }));
@@ -76,6 +83,7 @@ beforeEach(() => {
   lastQuery = null;
   knownContacts.clear();
   drips = [];
+  pool = null;
 });
 
 describe("the switches that keep it off", () => {
@@ -358,5 +366,59 @@ describe("an observation nobody can read is not a dry run", () => {
     await runStagePoll({ now: NOW });
     expect((await getStagePoll()).lastObserved!.length).toBe(25);
     expect((await getStagePoll()).lastCandidates).toBe(50);
+  });
+});
+
+
+describe("the overlap never stalls the queue (2 to 6 November)", () => {
+  // 89 leads changed inside one two-minute window, more than a pass may
+  // handle, then 118 more over the following days. Every pass spent its cap
+  // re-handling the same 50 from that window and the watermark never moved.
+  const WM = Date.parse("2026-11-02T04:46:18.000Z");
+  const bulk = Array.from({ length: 89 }, (_, i) => lead(`9180000${String(i).padStart(5, "0")}`, WM - 100_000 + i * 1000 > WM ? WM : WM - 100_000 + i * 1000));
+  const later = Array.from({ length: 118 }, (_, i) => lead(`9170000${String(i).padStart(5, "0")}`, WM + (i + 1) * 3_600_000));
+
+  it("works through the bulk window and everything after it, each lead once", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", maxPerRun: 50, watermark: new Date(WM).toISOString() });
+    pool = [...bulk, ...later];
+    const now = new Date(WM + 200 * 3_600_000);
+    for (let pass = 0; pass < 10; pass++) await runStagePoll({ now });
+
+    const phones = applied.map(a => a.phone);
+    for (const l of later) expect(phones).toContain(l.ev.phone);   // every later lead reached
+    expect(new Set(phones).size).toBe(phones.length);              // and nobody handled twice
+    expect((await getStagePoll()).watermark).toBe(now.toISOString());
+  });
+
+  it("a later pass skips the leads it already handled at the edge", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", maxPerRun: 50, watermark: new Date(WM).toISOString() });
+    pool = [...bulk];
+    await runStagePoll({ now: new Date(WM + 60_000) });
+    await runStagePoll({ now: new Date(WM + 120_000) });
+    expect(applied).toHaveLength(89);
+  });
+
+  it("still picks up a lead LeadSquared surfaced late, inside the overlap", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: new Date(WM).toISOString() });
+    pool = [lead("919000000001", WM - 5_000)];
+    await runStagePoll({ now: new Date(WM + 60_000) });
+    pool.push(lead("919000000002", WM - 3_000));        // same window, arrived late
+    // Watermark is now `now` (nothing fresh), so the late one must be inside the next overlap.
+    settings.set(STAGE_POLL_KEY, { ...(settings.get(STAGE_POLL_KEY) as object), watermark: new Date(WM).toISOString() });
+    await runStagePoll({ now: new Date(WM + 120_000) });
+    expect(applied.map(a => a.phone)).toEqual(["919000000001", "919000000002"]);
+  });
+
+  it("reads the whole window instead of stopping at the cap", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: new Date(WM).toISOString() });
+    await runStagePoll({ now: new Date(WM + 60_000) });
+    expect(lastQuery!.max).toBeGreaterThanOrEqual(4000);
+  });
+
+  it("remembers phones as their last 10 digits only", async () => {
+    settings.set(STAGE_POLL_KEY, { enabled: true, mode: "apply", stage: "Not Reachable", watermark: new Date(WM).toISOString() });
+    pool = [lead("919886098754", WM - 5_000)];
+    await runStagePoll({ now: new Date(WM + 60_000) });
+    expect(JSON.stringify(await getStagePoll())).not.toContain("919886098754");
   });
 });

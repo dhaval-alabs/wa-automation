@@ -39,6 +39,7 @@ export interface DripCheck {
 }
 
 const LABEL = "Stage drip";
+const STUCK_AFTER_MS = 6 * 3_600_000;
 
 /**
  * The whole chain, in the order a lead travels it.
@@ -71,13 +72,27 @@ export async function checkStageDrip(): Promise<DripCheck[]> {
     } else {
       out.push({
         key: "rnr-poll", label: LABEL, ok: true,
-        detail: `Live on "${poll.stage}" · ${poll.lastApplied ?? 0} enrolled on the last pass, up to ${poll.maxPerRun} per pass.`,
+        detail: `Live on "${poll.stage}" · ${poll.lastEnrolled ?? 0} enrolled on the last pass (${poll.lastApplied ?? 0} lead(s) checked), up to ${poll.maxPerRun} per pass.`,
       });
     }
 
     // A pass that errored is worse than one that found nobody.
     if (poll.lastError) {
       out.push({ key: "rnr-poll-error", label: LABEL, ok: false, detail: `Last pass failed: ${poll.lastError}` });
+    }
+
+    // Stuck: the poll runs, but its watermark does not move. A pass that
+    // keeps re-handling the same leads looks perfectly healthy from "last
+    // run" alone — that is how 2 to 6 November went by with 118 leads never
+    // enrolled. A quiet stage moves the watermark to "now" every pass, and a
+    // real backlog drains at maxPerRun a minute, so six hours behind is stuck.
+    const wmAt = poll.watermark ? Date.parse(poll.watermark) : 0;
+    const ranAt = poll.lastRunAt ? Date.parse(poll.lastRunAt) : 0;
+    if (poll.enabled && poll.mode === "apply" && wmAt && ranAt && ranAt - wmAt > STUCK_AFTER_MS) {
+      out.push({
+        key: "rnr-poll-stuck", label: LABEL, ok: false,
+        detail: `Stage poll is running but has not got past leads changed at ${new Date(wmAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST. ${poll.lastCandidates ?? 0} lead(s) waiting — new leads on "${poll.stage}" are not being enrolled.`,
+      });
     }
 
     // Stale: enabled, but the cron has not run it. The drip cannot start and
