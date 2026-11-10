@@ -5497,7 +5497,7 @@ type ContactRow = { id: string; phone: string; name: string; email: string | nul
 type AttrFilter = { key: string; op: "is" | "is_not" | "contains"; value: string };
 type AdvFilters = { seenFrom: string; seenTo: string; createdFrom: string; createdTo: string; source: string; batchId: string; attrs: AttrFilter[] };
 const EMPTY_ADV: AdvFilters = { seenFrom: "", seenTo: "", createdFrom: "", createdTo: "", source: "", batchId: "", attrs: [] };
-const advActive = (a: AdvFilters) => !!(a.seenFrom || a.seenTo || a.createdFrom || a.createdTo || a.source || a.batchId || a.attrs.some(x => x.key.trim()));
+const _advActive = (a: AdvFilters) => !!(a.seenFrom || a.seenTo || a.createdFrom || a.createdTo || a.source || a.batchId || a.attrs.some(x => x.key.trim()));
 // Every value the code writes to contacts.source — where the lead came from.
 const LEAD_SOURCES: [string, string][] = [
   ["inbound", "WhatsApp inbound"], ["chat_form", "Chat form"], ["web_chat", "Web chat"],
@@ -5866,7 +5866,12 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // table off the screen — the page grew instead of changing. One panel at a
   // time, in one slot under the toolbar, so opening a card always looks the same.
   const [panel, setPanel] = useState<null | "filter" | "batches" | "add" | "import">(null);
-  const togglePanel = (p: "filter" | "batches" | "add" | "import") => setPanel(cur => (cur === p ? null : p));
+  const togglePanel = (p: "filter" | "batches" | "add" | "import") =>
+    setPanel(cur => {
+      if (cur === p) return null;
+      if (p === "filter") setAdv(applied);
+      return p;
+    });
   const showFilter = panel === "filter";
   const showBatches = panel === "batches";
   const showAdd = panel === "add";
@@ -6240,10 +6245,102 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // be tellable apart or the toolbar stops meaning anything.
   const panelBtnOpen = "bg-ink-950 border-ink-950 text-white hover:bg-ink-800";
 
+  const activeFiltersList: { id: string; label: string; onRemove: () => void }[] = [];
+  if (applied.batchId) {
+    const bName = batches.find(b => b.id === applied.batchId)?.name || "Batch";
+    activeFiltersList.push({
+      id: "batch",
+      label: `Batch: ${bName}`,
+      onRemove: () => {
+        setApplied(prev => ({ ...prev, batchId: "" }));
+        setAdv(prev => ({ ...prev, batchId: "" }));
+      },
+    });
+  }
+  if (applied.createdFrom || applied.createdTo) {
+    let lbl = "Created/Imported: ";
+    if (applied.createdFrom === isoStartOf("day") && !applied.createdTo) lbl += "Today";
+    else if (applied.createdFrom === isoStartOf("week") && !applied.createdTo) lbl += "This Week";
+    else if (applied.createdFrom === isoStartOf("month") && !applied.createdTo) lbl += "This Month";
+    else lbl += `${applied.createdFrom ? applied.createdFrom.slice(0, 10) : "…"} to ${applied.createdTo ? applied.createdTo.slice(0, 10) : "now"}`;
+    activeFiltersList.push({
+      id: "created",
+      label: lbl,
+      onRemove: () => {
+        setApplied(prev => ({ ...prev, createdFrom: "", createdTo: "" }));
+        setAdv(prev => ({ ...prev, createdFrom: "", createdTo: "" }));
+      },
+    });
+  }
+  if (applied.seenFrom || applied.seenTo) {
+    let lbl = "Last seen: ";
+    if (applied.seenFrom === isoDaysAgo(1) && !applied.seenTo) lbl += "In 24hr";
+    else if (applied.seenFrom === isoStartOf("week") && !applied.seenTo) lbl += "This Week";
+    else if (applied.seenFrom === isoStartOf("month") && !applied.seenTo) lbl += "This Month";
+    else lbl += `${applied.seenFrom ? applied.seenFrom.slice(0, 10) : "…"} to ${applied.seenTo ? applied.seenTo.slice(0, 10) : "now"}`;
+    activeFiltersList.push({
+      id: "seen",
+      label: lbl,
+      onRemove: () => {
+        setApplied(prev => ({ ...prev, seenFrom: "", seenTo: "" }));
+        setAdv(prev => ({ ...prev, seenFrom: "", seenTo: "" }));
+      },
+    });
+  }
+  if (applied.source) {
+    const sLbl = LEAD_SOURCES.find(([k]) => k === applied.source)?.[1] || applied.source;
+    activeFiltersList.push({
+      id: "source",
+      label: `Source: ${sLbl}`,
+      onRemove: () => {
+        setApplied(prev => ({ ...prev, source: "" }));
+        setAdv(prev => ({ ...prev, source: "" }));
+      },
+    });
+  }
+  applied.attrs.forEach((a, i) => {
+    if (!a.key.trim()) return;
+    const opSym = a.op === "is_not" ? "≠" : a.op === "contains" ? "contains" : "=";
+    activeFiltersList.push({
+      id: `attr-${i}`,
+      label: `${a.key} ${opSym} ${a.value}`,
+      onRemove: () => {
+        setApplied(prev => ({ ...prev, attrs: prev.attrs.filter((_, idx) => idx !== i) }));
+        setAdv(prev => ({ ...prev, attrs: prev.attrs.filter((_, idx) => idx !== i) }));
+      },
+    });
+  });
+  if (tagFilter.trim()) {
+    activeFiltersList.push({
+      id: "tag",
+      label: `Tag: ${tagFilter.trim()}`,
+      onRemove: () => setTagFilter(""),
+    });
+  }
+  if (statusFilter !== "all") {
+    activeFiltersList.push({
+      id: "status",
+      label: `Status: ${statusFilter}`,
+      onRemove: () => setStatusFilter("all"),
+    });
+  }
+
+  const clearAllFilters = () => {
+    setAdv(EMPTY_ADV);
+    setApplied(EMPTY_ADV);
+    setTagFilter("");
+    setStatusFilter("all");
+  };
+
+  const applyFilterNow = () => {
+    setApplied(adv);
+    setPanel(null);
+  };
+
   return (
     <div className="max-w-5xl space-y-4">
       <div className="flex items-center justify-between gap-4 flex-wrap">
-        <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-400">({total.toLocaleString()})</span></h2>
+        <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-400">({total.toLocaleString()}{activeFiltersList.length > 0 ? " matching" : ""})</span></h2>
         <div className="flex items-center gap-4 text-xs text-slate-500">
           <span>Daily quota <span className="ml-1 px-2 py-0.5 rounded-full bg-brand-green/15 text-brand-dark font-bold">{dailyCap.toLocaleString()}/24h</span></span>
           {quota && <span>Remaining today <b className="text-brand-dark">{Math.max(0, dailyCap - quota.sentToday).toLocaleString()}</b></span>}
@@ -6252,8 +6349,13 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
       <div className="flex items-center gap-2 flex-wrap">
         <input className={`${inp} w-64`} placeholder="Search name or mobile number" value={search} onChange={e => setSearch(e.target.value)} />
-        <button onClick={() => togglePanel("filter")} aria-expanded={showFilter} className={`${toolbarBtn} ${showFilter ? panelBtnOpen : (tagFilter || statusFilter !== "all" || advActive(applied)) ? "border-brand-dark text-brand-dark" : ""}`}>
-          <Filter className="w-4 h-4" /> Filter{advActive(applied) ? " ·" : ""}
+        <button onClick={() => togglePanel("filter")} aria-expanded={showFilter} className={`${toolbarBtn} ${showFilter ? panelBtnOpen : activeFiltersList.length > 0 ? "border-brand-700 bg-brand-50 text-brand-dark font-bold" : ""}`}>
+          <Filter className="w-4 h-4" /> Filter
+          {activeFiltersList.length > 0 && (
+            <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-brand-700 text-white text-[10px] font-bold leading-none">
+              {activeFiltersList.length}
+            </span>
+          )}
         </button>
         <div className="flex-1" />
         <button onClick={broadcastSelected} disabled={selected.size === 0}
@@ -6276,6 +6378,39 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         <button onClick={exportCsv} className={toolbarBtn} title="Export selected (or current view) as CSV"><Download className="w-4 h-4" /> Export</button>
       </div>
 
+      {/* Active filters chips bar */}
+      {activeFiltersList.length > 0 && (
+        <div className="flex items-center gap-2 flex-wrap bg-slate-50 border border-line rounded-lg px-3 py-2 text-xs">
+          <span className="font-bold text-slate-500 flex items-center gap-1">
+            <Filter className="w-3.5 h-3.5 text-brand-700" />
+            Active filters ({activeFiltersList.length}):
+          </span>
+          {activeFiltersList.map(f => (
+            <span
+              key={f.id}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-brand-200 text-brand-dark font-medium text-xs shadow-2xs"
+            >
+              <span>{f.label}</span>
+              <button
+                type="button"
+                onClick={f.onRemove}
+                className="text-slate-400 hover:text-red-600 rounded-full p-0.5 hover:bg-slate-100 transition-colors"
+                title={`Remove ${f.label}`}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            onClick={clearAllFilters}
+            className="text-xs font-bold text-slate-400 hover:text-red-600 underline ml-auto"
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+
       {panel === "filter" && (
         <div ref={panelRef} className="space-y-2">
           <div className="flex items-center justify-between gap-3 px-1">
@@ -6288,7 +6423,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
 
       {showFilter && (() => {
-        const chip = "px-2.5 py-1.5 rounded-lg border border-line text-xs font-semibold text-slate-500 hover:bg-slate-50";
+        const isSelectedChip = (active: boolean) =>
+          active
+            ? "px-2.5 py-1.5 rounded-lg border border-brand-dark text-brand-dark bg-brand-50 text-xs font-semibold"
+            : "px-2.5 py-1.5 rounded-lg border border-line text-xs font-semibold text-slate-500 hover:bg-slate-50";
         const dateVal = (s: string) => (s ? s.slice(0, 10) : "");
         const endOfDay = (d: string) => (d ? `${d}T23:59:59` : "");
         return (
@@ -6299,9 +6437,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 {(adv.seenFrom || adv.seenTo) && <button onClick={() => setAdvField({ seenFrom: "", seenTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
-                <button className={chip} onClick={() => setAdvField({ seenFrom: isoDaysAgo(1), seenTo: "" })}>In 24hr</button>
-                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("week"), seenTo: "" })}>This Week</button>
-                <button className={chip} onClick={() => setAdvField({ seenFrom: isoStartOf("month"), seenTo: "" })}>This Month</button>
+                <button className={isSelectedChip(adv.seenFrom === isoDaysAgo(1) && !adv.seenTo)} onClick={() => setAdvField({ seenFrom: adv.seenFrom === isoDaysAgo(1) && !adv.seenTo ? "" : isoDaysAgo(1), seenTo: "" })}>In 24hr</button>
+                <button className={isSelectedChip(adv.seenFrom === isoStartOf("week") && !adv.seenTo)} onClick={() => setAdvField({ seenFrom: adv.seenFrom === isoStartOf("week") && !adv.seenTo ? "" : isoStartOf("week"), seenTo: "" })}>This Week</button>
+                <button className={isSelectedChip(adv.seenFrom === isoStartOf("month") && !adv.seenTo)} onClick={() => setAdvField({ seenFrom: adv.seenFrom === isoStartOf("month") && !adv.seenTo ? "" : isoStartOf("month"), seenTo: "" })}>This Month</button>
                 <input type="date" className={inp} value={dateVal(adv.seenFrom)} onChange={e => setAdvField({ seenFrom: e.target.value })} />
                 <input type="date" className={inp} value={dateVal(adv.seenTo)} onChange={e => setAdvField({ seenTo: endOfDay(e.target.value) })} />
               </div>
@@ -6341,9 +6479,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 {(adv.createdFrom || adv.createdTo) && <button onClick={() => setAdvField({ createdFrom: "", createdTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
-                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("day"), createdTo: "" })}>Today</button>
-                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("week"), createdTo: "" })}>This Week</button>
-                <button className={chip} onClick={() => setAdvField({ createdFrom: isoStartOf("month"), createdTo: "" })}>This Month</button>
+                <button className={isSelectedChip(adv.createdFrom === isoStartOf("day") && !adv.createdTo)} onClick={() => setAdvField({ createdFrom: adv.createdFrom === isoStartOf("day") && !adv.createdTo ? "" : isoStartOf("day"), createdTo: "" })}>Today</button>
+                <button className={isSelectedChip(adv.createdFrom === isoStartOf("week") && !adv.createdTo)} onClick={() => setAdvField({ createdFrom: adv.createdFrom === isoStartOf("week") && !adv.createdTo ? "" : isoStartOf("week"), createdTo: "" })}>This Week</button>
+                <button className={isSelectedChip(adv.createdFrom === isoStartOf("month") && !adv.createdTo)} onClick={() => setAdvField({ createdFrom: adv.createdFrom === isoStartOf("month") && !adv.createdTo ? "" : isoStartOf("month"), createdTo: "" })}>This Month</button>
                 <input type="date" className={inp} value={dateVal(adv.createdFrom)} onChange={e => setAdvField({ createdFrom: e.target.value })} />
                 <input type="date" className={inp} value={dateVal(adv.createdTo)} onChange={e => setAdvField({ createdTo: endOfDay(e.target.value) })} />
               </div>
@@ -6385,8 +6523,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 </select>
               </div>
               <div className="flex-1" />
-              <button onClick={() => setApplied(adv)} className="px-5 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Apply</button>
-              <button onClick={() => { setAdv(EMPTY_ADV); setApplied(EMPTY_ADV); setTagFilter(""); setStatusFilter("all"); }}
+              <button onClick={applyFilterNow} className="px-5 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold hover:bg-brand-800 transition-colors">Apply</button>
+              <button onClick={clearAllFilters}
                 className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-red-500">Clear All</button>
             </div>
           </div>
