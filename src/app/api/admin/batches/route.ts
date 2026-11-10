@@ -11,7 +11,8 @@ export const dynamic = "force-dynamic";
 // knowable by running its filter), so this is capped to the batches a person
 // actually has rather than being a hot path.
 export const GET = scoped(async (req: Request) => {
-  const includeArchived = new URL(req.url).searchParams.get("archived") === "1";
+  const param = new URL(req.url).searchParams;
+  const includeArchived = param.get("archived") === "1" || param.get("archived") === "true" || param.get("all") === "1";
   try {
     const batches = await listBatches(includeArchived);
     const sized = await Promise.all(batches.map(async b => ({

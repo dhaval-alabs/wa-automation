@@ -121,6 +121,43 @@ export async function archiveBatch(id: string, archived = true): Promise<void> {
   if (error) throw error;
 }
 
+// Permanently delete a batch and its memberships (wa_batch_members has on delete cascade).
+export async function deleteBatch(id: string): Promise<void> {
+  const { error } = await db().from("wa_batches").delete().eq("id", id);
+  if (error) throw error;
+}
+
+// Transfer or copy members from one batch to another.
+export async function transferBatchMembers(
+  fromBatchId: string,
+  toBatchId: string,
+  mode: "move" | "copy" = "move",
+  actor?: string | null
+): Promise<{ transferred: number }> {
+  if (fromBatchId === toBatchId) throw new Error("Cannot transfer to the same batch");
+  const source = await getBatch(fromBatchId);
+  const target = await getBatch(toBatchId);
+  if (!target) throw new Error("Target batch not found");
+  if (target.kind !== "static") throw new Error("Can only transfer contacts to a static batch");
+
+  let ids: string[] = [];
+  if (source?.kind === "dynamic") {
+    const rows = await contactsMatching(source.filter, ["id"]);
+    ids = rows.map(r => r.id as string);
+  } else {
+    const { data: members, error: mErr } = await db().from("wa_batch_members").select("contact_id").eq("batch_id", fromBatchId);
+    if (mErr) throw mErr;
+    ids = (members ?? []).map(m => m.contact_id as string);
+  }
+  if (!ids.length) return { transferred: 0 };
+
+  const transferred = await addBatchMembers(toBatchId, ids, actor);
+  if (mode === "move" && source?.kind === "static") {
+    await removeBatchMembers(fromBatchId, ids);
+  }
+  return { transferred };
+}
+
 // ── Membership (static batches) ──────────────────────────────────────────────
 
 export async function addBatchMembers(batchId: string, contactIds: string[], addedBy?: string | null): Promise<number> {

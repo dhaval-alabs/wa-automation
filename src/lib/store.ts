@@ -110,13 +110,25 @@ export async function upsertContacts(
   // does not send are kept). Off by default: an import fills, it does not
   // overwrite. The fee-reminder sheet sets it — a corrected amount must land.
   opts: { overwriteAttributes?: boolean } = {},
-): Promise<{ inserted: number; skipped: number }> {
+): Promise<{ inserted: number; updated: number; skipped: number }> {
   // channelId = first-touch attribution: stamped on NEW contacts only (updates
   // never touch it), recording which number/account produced the lead.
   const clean = rows
-    .map(r => ({ phone: digits(r.phone), name: (r.name ?? "").trim(), email: r.email?.trim() || null, tags: r.tags ?? [], attributes: r.attributes ?? {}, status: "active", source, ...(channelId ? { channel_id: channelId } : {}) }))
+    .map(r => ({
+      phone: digits(r.phone),
+      name: (r.name ?? "").trim(),
+      email: r.email?.trim() || null,
+      tags: r.tags ?? [],
+      attributes: {
+        ...(r.attributes ?? {}),
+        ...(source === "import" ? { last_imported_at: new Date().toISOString() } : {}),
+      },
+      status: "active",
+      source,
+      ...(channelId ? { channel_id: channelId } : {})
+    }))
     .filter(r => r.phone.length >= 10);
-  if (clean.length === 0) return { inserted: 0, skipped: rows.length };
+  if (clean.length === 0) return { inserted: 0, updated: 0, skipped: rows.length };
 
   // Collapse country-code variants of the SAME person within this batch — the
   // longest (country-coded) number wins so sends/conversations stay consistent.
@@ -143,6 +155,7 @@ export async function upsertContacts(
     for (const e of (ex ?? []) as Row[]) { const k = digits(e.phone).slice(-10); const a = byKey.get(k) ?? []; a.push(e); byKey.set(k, a); }
 
     let inserted = 0;
+    let updated = 0;
     const toInsert: typeof clean = [];
     for (const r of batch) {
       const candidates = (byKey.get(r.phone.slice(-10)) ?? []).filter(e => samePerson(digits(e.phone), r.phone));
@@ -156,7 +169,16 @@ export async function upsertContacts(
       const attributes = opts.overwriteAttributes
         ? Object.assign({}, ...cluster.map(c => c.attributes ?? {}), r.attributes)
         : Object.assign({}, r.attributes, ...cluster.map(c => c.attributes ?? {}));
-      await db().from("contacts").update({ phone, tags, attributes, name: primary.name || r.name, email: primary.email || r.email }).eq("id", primary.id);
+      if (source === "import") {
+        attributes.last_imported_at = new Date().toISOString();
+      }
+      await db().from("contacts").update({
+        phone, tags, attributes,
+        name: primary.name || r.name,
+        email: primary.email || r.email,
+        ...(source ? { source } : {}),
+      }).eq("id", primary.id);
+      updated++;
       for (const dup of cluster.filter(c => c.id !== primary.id)) {
         try {
           await db().from("wa_conversations").update({ contact_id: primary.id }).eq("contact_id", dup.id);
@@ -173,7 +195,7 @@ export async function upsertContacts(
       if (error) throw error;
       inserted = data?.length ?? 0;
     }
-    return { inserted, skipped: rows.length - inserted };
+    return { inserted, updated, skipped: rows.length - (inserted + updated) };
   } catch (err) {
     // Dedup failed (e.g. an oversized lookup) — fall back to a plain upsert so
     // the import still lands; the unique phone constraint dedups exact matches.
@@ -183,7 +205,7 @@ export async function upsertContacts(
       ({ data, error } = await db().from("contacts").upsert(batch.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id"));
     }
     if (error) throw error;
-    return { inserted: data?.length ?? 0, skipped: rows.length - (data?.length ?? 0) };
+    return { inserted: data?.length ?? 0, updated: 0, skipped: rows.length - (data?.length ?? 0) };
   }
 }
 
@@ -195,8 +217,16 @@ export async function listContacts(opts: {
   createdFrom?: string | null; createdTo?: string | null;
   seenFrom?: string | null; seenTo?: string | null;     // last inbound message window
   attrs?: ContactAttrFilter[];
+  batchId?: string | null;
 } = {}): Promise<{ data: Contact[]; total: number }> {
   let q = db().from("contacts").select("*", { count: "exact" }).order("created_at", { ascending: false });
+  if (opts.batchId) {
+    const { data: members, error: mErr } = await db().from("wa_batch_members").select("contact_id").eq("batch_id", opts.batchId);
+    if (mErr) throw mErr;
+    const contactIds = (members ?? []).map(m => m.contact_id as string);
+    if (contactIds.length === 0) return { data: [], total: 0 };
+    q = q.in("id", contactIds);
+  }
   if (opts.tag) q = q.contains("tags", [opts.tag]);
   if (opts.source) q = q.eq("source", opts.source);
   // Quoted, not interpolated: a comma in the search box would otherwise end
@@ -205,8 +235,13 @@ export async function listContacts(opts: {
     const pat = pgILikeContains(opts.search);
     q = q.or(`name.ilike.${pat},phone.ilike.${pat}`);
   }
-  if (opts.createdFrom) q = q.gte("created_at", opts.createdFrom);
-  if (opts.createdTo) q = q.lte("created_at", opts.createdTo);
+  if (opts.createdFrom && opts.createdTo) {
+    q = q.or(`and(created_at.gte.${opts.createdFrom},created_at.lte.${opts.createdTo}),and(attributes->>last_imported_at.gte.${opts.createdFrom},attributes->>last_imported_at.lte.${opts.createdTo})`);
+  } else if (opts.createdFrom) {
+    q = q.or(`created_at.gte.${opts.createdFrom},attributes->>last_imported_at.gte.${opts.createdFrom}`);
+  } else if (opts.createdTo) {
+    q = q.or(`created_at.lte.${opts.createdTo},attributes->>last_imported_at.lte.${opts.createdTo}`);
+  }
   for (const a of opts.attrs ?? []) {
     const key = a.key.trim();
     if (!key) continue;

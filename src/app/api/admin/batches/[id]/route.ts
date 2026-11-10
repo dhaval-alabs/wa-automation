@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import {
-  getBatch, updateBatch, archiveBatch, addBatchMembers, removeBatchMembers,
+  getBatch, updateBatch, archiveBatch, deleteBatch, transferBatchMembers, addBatchMembers, removeBatchMembers,
   addBatchMembersFromFilter, resolveBatch, consentMissing, batchMembers, type BatchFilter,
 } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
@@ -80,6 +80,15 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       return NextResponse.json({ success: true });
     }
 
+    if (body.action === "transfer") {
+      const targetBatchId = (body as { targetBatchId?: string }).targetBatchId;
+      if (!targetBatchId) return NextResponse.json({ error: "targetBatchId required" }, { status: 400 });
+      const mode = (body as { mode?: "move" | "copy" }).mode ?? "move";
+      const { transferred } = await transferBatchMembers(id, targetBatchId, mode, actor);
+      logActivity(who, "batch.transfer", `${transferred} from ${batch.name} (${mode})`);
+      return NextResponse.json({ success: true, transferred });
+    }
+
     // Membership only exists for static batches — a dynamic batch's members come
     // from its filter, so adding to one would be a silent no-op at send time.
     if (batch.kind !== "static") {
@@ -106,6 +115,20 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       return NextResponse.json({ success: true, added });
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json({ error: String(err) }, { status: 500 });
+  }
+});
+
+// DELETE — permanently delete a batch and its memberships.
+export const DELETE = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  const { id } = await params;
+  try {
+    const batch = await getBatch(id);
+    if (!batch) return NextResponse.json({ error: "Batch not found" }, { status: 404 });
+    await deleteBatch(id);
+    logActivity(await currentUser(), "batch.delete", batch.name);
+    return NextResponse.json({ success: true });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }

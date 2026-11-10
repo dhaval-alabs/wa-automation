@@ -5495,9 +5495,9 @@ type ContactRow = { id: string; phone: string; name: string; email: string | nul
 
 // ── Advanced filters (AiSensy-style) ──
 type AttrFilter = { key: string; op: "is" | "is_not" | "contains"; value: string };
-type AdvFilters = { seenFrom: string; seenTo: string; createdFrom: string; createdTo: string; source: string; attrs: AttrFilter[] };
-const EMPTY_ADV: AdvFilters = { seenFrom: "", seenTo: "", createdFrom: "", createdTo: "", source: "", attrs: [] };
-const advActive = (a: AdvFilters) => !!(a.seenFrom || a.seenTo || a.createdFrom || a.createdTo || a.source || a.attrs.some(x => x.key.trim()));
+type AdvFilters = { seenFrom: string; seenTo: string; createdFrom: string; createdTo: string; source: string; batchId: string; attrs: AttrFilter[] };
+const EMPTY_ADV: AdvFilters = { seenFrom: "", seenTo: "", createdFrom: "", createdTo: "", source: "", batchId: "", attrs: [] };
+const advActive = (a: AdvFilters) => !!(a.seenFrom || a.seenTo || a.createdFrom || a.createdTo || a.source || a.batchId || a.attrs.some(x => x.key.trim()));
 // Every value the code writes to contacts.source — where the lead came from.
 const LEAD_SOURCES: [string, string][] = [
   ["inbound", "WhatsApp inbound"], ["chat_form", "Chat form"], ["web_chat", "Web chat"],
@@ -5891,6 +5891,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // carries. Consent is per-FILE, not per-row: one form or event produced the
   // whole list, which is how it is actually obtained.
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
+  const [batchTab, setBatchTab] = useState<"active" | "archived">("active");
+  const [transferBatch, setTransferBatch] = useState<AudienceBatch | null>(null);
+  const [transferTargetId, setTransferTargetId] = useState("");
+  const [transferMode, setTransferMode] = useState<"move" | "copy">("move");
+  const [transferring, setTransferring] = useState(false);
   const [newBatchName, setNewBatchName] = useState("");
   const [newBatchKind, setNewBatchKind] = useState<"static" | "dynamic">("static");
   // Open batch detail: its people, and a search box to add more without going
@@ -5925,6 +5930,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (applied.seenFrom) params.set("seenFrom", applied.seenFrom);
     if (applied.seenTo) params.set("seenTo", applied.seenTo);
     if (applied.source) params.set("source", applied.source);
+    if (applied.batchId) params.set("batchId", applied.batchId);
     const attrs = applied.attrs.filter(a => a.key.trim());
     if (attrs.length) params.set("attrs", JSON.stringify(attrs));
     const mine = gen.current.next();
@@ -5954,7 +5960,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   }, [defaultCc]);
 
   const loadBatches = useCallback(() => {
-    fetch("/api/admin/batches").then(r => r.json()).then(d => {
+    fetch("/api/admin/batches?archived=1").then(r => r.json()).then(d => {
       setBatches(d.batches ?? []);
       setConsentStats(d.consent ?? null);
     }).catch(() => {});
@@ -6027,6 +6033,49 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     });
     setMsg(res.ok ? `Archived "${name}".` : "Could not archive that batch");
     if (res.ok) loadBatches();
+  }
+
+  async function restoreBatchNow(id: string, name: string) {
+    const res = await fetch(`/api/admin/batches/${id}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "restore" }),
+    });
+    setMsg(res.ok ? `Restored "${name}".` : "Could not restore that batch");
+    if (res.ok) loadBatches();
+  }
+
+  async function deleteBatchNow(id: string, name: string) {
+    if (!window.confirm(`Permanently delete batch "${name}"? This cannot be undone.`)) return;
+    const res = await fetch(`/api/admin/batches/${id}`, { method: "DELETE" });
+    const d = await res.json().catch(() => ({}));
+    setMsg(res.ok ? `Deleted batch "${name}".` : (d.error || "Could not delete batch"));
+    if (res.ok) {
+      if (openBatch?.batch.id === id) setOpenBatch(null);
+      loadBatches();
+    }
+  }
+
+  async function executeTransfer() {
+    if (!transferBatch || !transferTargetId) return;
+    setTransferring(true);
+    try {
+      const res = await fetch(`/api/admin/batches/${transferBatch.id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "transfer", targetBatchId: transferTargetId, mode: transferMode }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setMsg(d.error || "Transfer failed");
+      } else {
+        setMsg(`Transferred ${d.transferred ?? 0} contacts to target batch.`);
+        setTransferBatch(null);
+        setTransferTargetId("");
+        loadBatches();
+        if (openBatch) await openBatchDetail(openBatch.batch.id, batchOffset);
+      }
+    } finally {
+      setTransferring(false);
+    }
   }
 
   const visible = statusFilter === "all" ? contacts : contacts.filter(c => c.status === statusFilter);
@@ -6115,7 +6164,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       const res = await fetch("/api/admin/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json();
       setMsg(res.ok
-        ? [`Imported ${d.inserted}, skipped ${d.skipped} (duplicates/invalid).`,
+        ? [`Imported ${d.inserted} new${d.updated ? `, updated ${d.updated} existing` : ""}${d.skipped ? `, skipped ${d.skipped} (invalid)` : ""}.`,
            d.consented ? `Opt-in recorded for ${d.consented}.` : null,
            d.addedToBatch ? `${d.addedToBatch} added to the batch.` : null,
            d.warning].filter(Boolean).join(" ")
@@ -6260,6 +6309,21 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
             <div>
               <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
+                Audience Batch
+                {adv.batchId && <button onClick={() => setAdvField({ batchId: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
+              </p>
+              <select className={`${inp} w-72`} value={adv.batchId} onChange={e => setAdvField({ batchId: e.target.value })}>
+                <option value="">All contacts (no batch filter)</option>
+                {batches.map(b => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.size.toLocaleString()} contacts){b.archivedAt ? " [Archived]" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
                 Lead Source
                 {adv.source && <button onClick={() => setAdvField({ source: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
@@ -6273,7 +6337,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
             <div>
               <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
-                Created At
+                Created or Imported At
                 {(adv.createdFrom || adv.createdTo) && <button onClick={() => setAdvField({ createdFrom: "", createdTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
@@ -6358,44 +6422,91 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             )}
           </div>
 
-          <div className="flex items-end gap-2 flex-wrap">
-            <input className={`${inp} w-64`} placeholder="New batch name (e.g. Aug weekend batch)"
-              value={newBatchName} onChange={e => setNewBatchName(e.target.value)} />
-            <select className={inp} value={newBatchKind} onChange={e => setNewBatchKind(e.target.value as "static" | "dynamic")}>
-              <option value="static">Static — the people I add</option>
-              <option value="dynamic">Dynamic — a live filter</option>
-            </select>
-            <button onClick={createBatchNow} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Create</button>
+          {/* Active vs Archived tabs */}
+          <div className="flex items-center gap-4 border-b border-line pb-1">
+            <button
+              type="button"
+              onClick={() => { setBatchTab("active"); setOpenBatch(null); }}
+              className={`text-xs font-bold pb-2 border-b-2 transition-colors ${batchTab === "active" ? "border-brand-700 text-brand-dark" : "border-transparent text-slate-400 hover:text-slate-600"}`}>
+              Active ({batches.filter(b => !b.archivedAt).length})
+            </button>
+            <button
+              type="button"
+              onClick={() => { setBatchTab("archived"); setOpenBatch(null); }}
+              className={`text-xs font-bold pb-2 border-b-2 transition-colors ${batchTab === "archived" ? "border-brand-700 text-brand-dark" : "border-transparent text-slate-400 hover:text-slate-600"}`}>
+              Archived ({batches.filter(b => !!b.archivedAt).length})
+            </button>
           </div>
 
-          {batches.length === 0 ? (
-            <p className="text-xs text-slate-400">No batches yet. Create one, then tick contacts in the table and use <b>Add to batch</b>.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-slate-50 text-slate-500 text-left text-xs">
-                  <tr><th className="px-3 py-2">Batch</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Contacts</th><th className="px-3 py-2"></th></tr>
-                </thead>
-                <tbody>
-                  {batches.map(b => (
-                    <tr key={b.id} className="border-t border-line">
-                      <td className="px-3 py-2">
-                        <button onClick={() => openBatchDetail(b.id)} className="font-semibold text-brand-dark hover:underline text-left">
-                          {b.name}
-                        </button>
-                      </td>
-                      <td className="px-3 py-2 text-xs text-slate-500">{b.kind === "dynamic" ? "Live filter" : "Static"}</td>
-                      <td className="px-3 py-2">{b.size.toLocaleString()}</td>
-                      <td className="px-3 py-2 text-right">
-                        <button onClick={() => openBatchDetail(b.id)} className="text-xs font-bold text-brand-700 hover:underline mr-3">View</button>
-                        <button onClick={() => { if (openBatch?.batch.id === b.id) setOpenBatch(null); archiveBatchNow(b.id, b.name); }} className="text-xs font-bold text-slate-400 hover:text-red-600">Archive</button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {batchTab === "active" && (
+            <div className="flex items-end gap-2 flex-wrap">
+              <input className={`${inp} w-64`} placeholder="New batch name (e.g. Aug weekend batch)"
+                value={newBatchName} onChange={e => setNewBatchName(e.target.value)} />
+              <select className={inp} value={newBatchKind} onChange={e => setNewBatchKind(e.target.value as "static" | "dynamic")}>
+                <option value="static">Static — the people I add</option>
+                <option value="dynamic">Dynamic — a live filter</option>
+              </select>
+              <button onClick={createBatchNow} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Create</button>
             </div>
           )}
+
+          {(() => {
+            const currentList = batches.filter(b => batchTab === "active" ? !b.archivedAt : !!b.archivedAt);
+            if (currentList.length === 0) {
+              return (
+                <p className="text-xs text-slate-400 py-3">
+                  {batchTab === "active"
+                    ? "No active batches. Create one, then tick contacts in the table and use Add to batch."
+                    : "No archived batches."}
+                </p>
+              );
+            }
+            return (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-slate-500 text-left text-xs">
+                    <tr>
+                      <th className="px-3 py-2">Batch</th>
+                      <th className="px-3 py-2">Type</th>
+                      <th className="px-3 py-2">Contacts</th>
+                      {batchTab === "archived" && <th className="px-3 py-2">Archived On</th>}
+                      <th className="px-3 py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {currentList.map(b => (
+                      <tr key={b.id} className="border-t border-line">
+                        <td className="px-3 py-2">
+                          <button onClick={() => openBatchDetail(b.id)} className="font-semibold text-brand-dark hover:underline text-left">
+                            {b.name}
+                          </button>
+                        </td>
+                        <td className="px-3 py-2 text-xs text-slate-500">{b.kind === "dynamic" ? "Live filter" : "Static"}</td>
+                        <td className="px-3 py-2">{b.size.toLocaleString()}</td>
+                        {batchTab === "archived" && (
+                          <td className="px-3 py-2 text-xs text-slate-400">
+                            {b.archivedAt ? new Date(b.archivedAt).toLocaleDateString() : "—"}
+                          </td>
+                        )}
+                        <td className="px-3 py-2 text-right space-x-2">
+                          <button onClick={() => openBatchDetail(b.id)} className="text-xs font-bold text-brand-700 hover:underline">View</button>
+                          <button onClick={() => setTransferBatch(b)} className="text-xs font-bold text-slate-600 hover:text-brand-dark">Transfer</button>
+                          {batchTab === "active" ? (
+                            <button onClick={() => { if (openBatch?.batch.id === b.id) setOpenBatch(null); archiveBatchNow(b.id, b.name); }} className="text-xs font-bold text-slate-400 hover:text-red-600">Archive</button>
+                          ) : (
+                            <>
+                              <button onClick={() => restoreBatchNow(b.id, b.name)} className="text-xs font-bold text-brand-700 hover:underline">Restore</button>
+                              <button onClick={() => deleteBatchNow(b.id, b.name)} className="text-xs font-bold text-red-500 hover:text-red-700">Delete</button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
 
           {openBatch && (() => {
             const d = openBatch;
@@ -6406,7 +6517,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <div className="border-t border-line pt-4 space-y-3">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div>
-                    <p className="text-sm font-bold text-brand-dark">{d.batch.name}</p>
+                    <p className="text-sm font-bold text-brand-dark">
+                      {d.batch.name}
+                      {d.batch.archivedAt ? <span className="text-xs font-normal text-amber-700 ml-1.5 px-2 py-0.5 rounded-full bg-amber-100">Archived</span> : null}
+                    </p>
                     <p className="text-[11px] text-slate-500">
                       {isStatic ? "Static" : "Dynamic (live filter)"} · {d.size.toLocaleString()} contact{d.size === 1 ? "" : "s"}
                       {d.noConsent !== null && d.noConsent > 0 && (
@@ -6415,7 +6529,18 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                       {d.marketingReach !== null && <> · marketing reach <b>{d.marketingReach.toLocaleString()}</b></>}
                     </p>
                   </div>
-                  <button onClick={() => { setOpenBatch(null); setAddQuery(""); }} className="text-xs font-bold text-slate-400 hover:text-slate-600">Close</button>
+                  <div className="flex items-center gap-3">
+                    <button onClick={() => setTransferBatch(d.batch as unknown as AudienceBatch)} className="text-xs font-bold text-brand-700 hover:underline">Transfer</button>
+                    {d.batch.archivedAt ? (
+                      <>
+                        <button onClick={() => restoreBatchNow(d.batch.id, d.batch.name)} className="text-xs font-bold text-slate-500 hover:text-brand-700">Restore</button>
+                        <button onClick={() => deleteBatchNow(d.batch.id, d.batch.name)} className="text-xs font-bold text-red-500 hover:text-red-700">Delete</button>
+                      </>
+                    ) : (
+                      <button onClick={() => { archiveBatchNow(d.batch.id, d.batch.name); setOpenBatch(null); }} className="text-xs font-bold text-slate-400 hover:text-red-600">Archive</button>
+                    )}
+                    <button onClick={() => { setOpenBatch(null); setAddQuery(""); }} className="text-xs font-bold text-slate-400 hover:text-slate-600">Close</button>
+                  </div>
                 </div>
 
                 {isStatic ? (
@@ -6513,6 +6638,43 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           })()}
         </div>
       </Drawer>
+      {transferBatch && (
+        <Modal open={true} onClose={() => { setTransferBatch(null); setTransferTargetId(""); }} size="sm" title={`Transfer contacts from "${transferBatch.name}"`}>
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500">
+              Transfer <b>{transferBatch.size.toLocaleString()}</b> contact{transferBatch.size === 1 ? "" : "s"} to another static batch.
+            </p>
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Target Batch *</p>
+              <select className={`${inp} w-full`} value={transferTargetId} onChange={e => setTransferTargetId(e.target.value)}>
+                <option value="">Choose a target batch…</option>
+                {batches.filter(b => !b.archivedAt && b.kind === "static" && b.id !== transferBatch.id).map(b => (
+                  <option key={b.id} value={b.id}>{b.name} ({b.size.toLocaleString()} contacts)</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Transfer Mode</p>
+              <div className="space-y-1.5 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="radio" name="transferMode" value="move" checked={transferMode === "move"} onChange={() => setTransferMode("move")} />
+                  <span><b>Move</b> — add to target batch and remove from &quot;{transferBatch.name}&quot;</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="radio" name="transferMode" value="copy" checked={transferMode === "copy"} onChange={() => setTransferMode("copy")} />
+                  <span><b>Copy</b> — add to target batch and keep in &quot;{transferBatch.name}&quot; too</span>
+                </label>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => { setTransferBatch(null); setTransferTargetId(""); }} className="px-3 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-700">Cancel</button>
+              <button type="button" disabled={!transferTargetId || transferring} onClick={executeTransfer} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold disabled:opacity-40">
+                {transferring ? "Transferring…" : "Confirm Transfer"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       <Modal open={showAdd} onClose={() => setPanel(null)} size="sm" title="Add a contact">
         <div className="space-y-3">
           <div><p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Mobile *</p><input className={`${inp} w-full`} placeholder="919876543210" value={addPhone} onChange={e => setAddPhone(e.target.value)} /></div>

@@ -154,7 +154,7 @@ vi.mock("../supabase", () => ({ db: () => fakeDb }));
 const {
   createBatch, addBatchMembers, addBatchMembersFromFilter, resolveBatch,
   batchSize, consentMissing, grantConsentBulk, grantConsent, withdrawConsent, batchMembers,
-  contactIdForPhone, batchesForContact, archiveBatch,
+  contactIdForPhone, batchesForContact, archiveBatch, deleteBatch, transferBatchMembers,
 } = await import("../audience");
 
 function contact(id: string, phone: string, extra: Row = {}) {
@@ -305,6 +305,37 @@ describe("batches", () => {
 
   it("rejects a batch with no name", async () => {
     await expect(createBatch({ name: "   " })).rejects.toThrow(/name is required/i);
+  });
+
+  it("permanently deletes a batch", async () => {
+    const a = await createBatch({ name: "To delete" });
+    await deleteBatch(a.id);
+    expect(table("wa_batches").find(x => x.id === a.id)).toBeUndefined();
+  });
+
+  it("transfers members from one batch to another in move mode", async () => {
+    contact("c1", "919000000001");
+    contact("c2", "919000000002");
+    const a = await createBatch({ name: "Source" });
+    const b = await createBatch({ name: "Target" });
+    await addBatchMembers(a.id, ["c1", "c2"]);
+
+    const res = await transferBatchMembers(a.id, b.id, "move");
+    expect(res.transferred).toBe(2);
+    expect((await batchMembers(a.id)).members.length).toBe(0);
+    expect((await batchMembers(b.id)).members.length).toBe(2);
+  });
+
+  it("copies members from one batch to another in copy mode", async () => {
+    contact("c1", "919000000001");
+    const a = await createBatch({ name: "Source" });
+    const b = await createBatch({ name: "Target" });
+    await addBatchMembers(a.id, ["c1"]);
+
+    const res = await transferBatchMembers(a.id, b.id, "copy");
+    expect(res.transferred).toBe(1);
+    expect((await batchMembers(a.id)).members.length).toBe(1);
+    expect((await batchMembers(b.id)).members.length).toBe(1);
   });
 });
 

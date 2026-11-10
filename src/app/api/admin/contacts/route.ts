@@ -25,6 +25,7 @@ export const GET = scoped(async (req: Request) => {
   try {
     const { data, total } = await listContacts({
       tag, search, offset, limit, attrs,
+      batchId: url.searchParams.get("batchId") || undefined,
       source: url.searchParams.get("source"),
       createdFrom: url.searchParams.get("createdFrom"),
       createdTo: url.searchParams.get("createdTo"),
@@ -98,7 +99,7 @@ export const POST = scoped(async (req: Request) => {
     const noConsent = (await consentMissing(phones)).size;
 
     logActivity(who, "contacts.import",
-      `${result.inserted} added, ${result.skipped} skipped${consent ? `, ${consented} consent recorded (${consent.source})` : ", no consent declared"}`);
+      `${result.inserted} added, ${result.updated ?? 0} updated, ${result.skipped} skipped${consent ? `, ${consented} consent recorded (${consent.source})` : ", no consent declared"}`);
     return NextResponse.json({
       success: true, ...result, consented, addedToBatch, noConsent,
       warning: noConsent > 0
