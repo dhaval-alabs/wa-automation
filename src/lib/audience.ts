@@ -145,9 +145,15 @@ export async function transferBatchMembers(
     const rows = await contactsMatching(source.filter, ["id"]);
     ids = rows.map(r => r.id as string);
   } else {
-    const { data: members, error: mErr } = await db().from("wa_batch_members").select("contact_id").eq("batch_id", fromBatchId);
-    if (mErr) throw mErr;
-    ids = (members ?? []).map(m => m.contact_id as string);
+    // Paged: PostgREST returns at most 1,000 rows per response, so one read
+    // moved the first thousand people of a larger batch and left the rest.
+    for (let from = 0; ; from += 1000) {
+      const { data: members, error: mErr } = await db().from("wa_batch_members")
+        .select("contact_id").eq("batch_id", fromBatchId).order("contact_id").range(from, from + 999);
+      if (mErr) throw mErr;
+      ids.push(...(members ?? []).map(m => m.contact_id as string));
+      if (!members || members.length < 1000) break;
+    }
   }
   if (!ids.length) return { transferred: 0 };
 

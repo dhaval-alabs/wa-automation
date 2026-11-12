@@ -176,7 +176,11 @@ export async function upsertContacts(
         phone, tags, attributes,
         name: primary.name || r.name,
         email: primary.email || r.email,
-        ...(source ? { source } : {}),
+        // `source` is deliberately NOT rewritten. It records where the lead
+        // first came from, and this function runs for every CRM sync and
+        // every inbound message as well as for imports: rewriting it here
+        // turned a paid-ads lead into "leadsquared" the next time the CRM
+        // was polled. A re-import is already findable by last_imported_at.
       }).eq("id", primary.id);
       updated++;
       for (const dup of cluster.filter(c => c.id !== primary.id)) {
@@ -218,15 +222,19 @@ export async function listContacts(opts: {
   seenFrom?: string | null; seenTo?: string | null;     // last inbound message window
   attrs?: ContactAttrFilter[];
   batchId?: string | null;
+  status?: string | null;                               // "active" | "optedout"
 } = {}): Promise<{ data: Contact[]; total: number }> {
-  let q = db().from("contacts").select("*", { count: "exact" }).order("created_at", { ascending: false });
-  if (opts.batchId) {
-    const { data: members, error: mErr } = await db().from("wa_batch_members").select("contact_id").eq("batch_id", opts.batchId);
-    if (mErr) throw mErr;
-    const contactIds = (members ?? []).map(m => m.contact_id as string);
-    if (contactIds.length === 0) return { data: [], total: 0 };
-    q = q.in("id", contactIds);
-  }
+  // A batch narrows by JOIN, not by a list of ids. Reading the members first
+  // and passing them to .in() stops at 1,000 rows (PostgREST caps every
+  // response) and puts every id in the URL, so a large batch showed its first
+  // thousand people at best and failed outright past a few thousand.
+  let q = (opts.batchId
+    ? db().from("contacts").select("*, wa_batch_members!inner(batch_id)", { count: "exact" }).eq("wa_batch_members.batch_id", opts.batchId)
+    : db().from("contacts").select("*", { count: "exact" })
+  ).order("created_at", { ascending: false });
+  // On the server, so "Opted out" lists everyone who opted out, not just the
+  // ones who happen to be on the page being looked at.
+  if (opts.status === "active" || opts.status === "optedout") q = q.eq("status", opts.status);
   if (opts.tag) q = q.contains("tags", [opts.tag]);
   if (opts.source) q = q.eq("source", opts.source);
   // Quoted, not interpolated: a comma in the search box would otherwise end

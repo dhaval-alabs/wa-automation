@@ -26,6 +26,7 @@ export const GET = scoped(async (req: Request) => {
     const { data, total } = await listContacts({
       tag, search, offset, limit, attrs,
       batchId: url.searchParams.get("batchId") || undefined,
+      status: url.searchParams.get("status"),
       source: url.searchParams.get("source"),
       createdFrom: url.searchParams.get("createdFrom"),
       createdTo: url.searchParams.get("createdTo"),

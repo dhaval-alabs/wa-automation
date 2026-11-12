@@ -5504,6 +5504,19 @@ const LEAD_SOURCES: [string, string][] = [
   ["instagram", "Instagram"], ["messenger", "Facebook"], ["meta_lead_ad", "Meta lead ad"],
   ["import", "CSV import"], ["crm", "CRM"],
 ];
+/**
+ * A lead source in words. The column used to print the stored code in capitals
+ * ("LEADSQUARED", "WEB_CHAT"), which reads as an error code, not an origin.
+ */
+const SOURCE_WORDS: Record<string, string> = {
+  ...Object.fromEntries(LEAD_SOURCES), inbound: "Messaged on WhatsApp", import: "Imported list",
+  leadsquared: "LeadSquared", "leadsquared-nudge": "LeadSquared", manual: "Added by hand", api: "API",
+};
+const sourceWords = (v: string | null | undefined): string => {
+  const k = String(v ?? "").trim();
+  if (!k) return "—";
+  return SOURCE_WORDS[k.toLowerCase()] ?? k.replace(/[_-]+/g, " ").replace(/^./, c => c.toUpperCase());
+};
 
 // ── Lead profile drawer — everything a sales/marketing person needs on one lead ──
 type SalesBrief = { temperature: "hot" | "warm" | "cold"; summary: string; interestedIn: string; intent: string; objections: string; nextStep: string; talkingPoints: string[]; alreadyTold?: string };
@@ -5852,6 +5865,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
 }
 
 function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const ask = useConfirm();
   const [profilePhone, setProfilePhone] = useState<string | null>(null);
   const [contacts, setContacts] = useState<ContactRow[]>([]);
   // "Via" column: which number/account produced the lead (first touch, 0057).
@@ -5936,6 +5950,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (applied.seenTo) params.set("seenTo", applied.seenTo);
     if (applied.source) params.set("source", applied.source);
     if (applied.batchId) params.set("batchId", applied.batchId);
+    if (statusFilter !== "all") params.set("status", statusFilter);
     const attrs = applied.attrs.filter(a => a.key.trim());
     if (attrs.length) params.set("attrs", JSON.stringify(attrs));
     const mine = gen.current.next();
@@ -5946,9 +5961,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         setTotal(d.total ?? 0);
       })
       .catch(() => {});                        // includes our own aborts
-  }, [search, tagFilter, offset, perPage, applied]);
+  }, [search, tagFilter, statusFilter, offset, perPage, applied]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, perPage, applied]);
+  useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, statusFilter, perPage, applied]);
   useEffect(() => {
     fetch("/api/admin/analytics").then(r => r.json()).then(d => { if (d?.messaging) setQuota({ sentToday: d.messaging.sentToday ?? 0 }); }).catch(() => {});
     fetch("/api/admin/broadcast/limits").then(r => r.json()).then(d => { if (typeof d?.dailyCap === "number") setDailyCap(d.dailyCap); }).catch(() => {});
@@ -6050,7 +6065,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   }
 
   async function deleteBatchNow(id: string, name: string) {
-    if (!window.confirm(`Permanently delete batch "${name}"? This cannot be undone.`)) return;
+    if (!(await ask({
+      title: "Delete this batch for good?", tone: "danger", confirmLabel: "Delete batch",
+      message: "The batch and its list of people are removed. The contacts themselves stay. This cannot be undone.",
+      facts: [{ label: "Batch", value: name }],
+    }))) return;
     const res = await fetch(`/api/admin/batches/${id}`, { method: "DELETE" });
     const d = await res.json().catch(() => ({}));
     setMsg(res.ok ? `Deleted batch "${name}".` : (d.error || "Could not delete batch"));
@@ -6083,7 +6102,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     }
   }
 
-  const visible = statusFilter === "all" ? contacts : contacts.filter(c => c.status === statusFilter);
+  // The status filter is applied by the server (it used to hide rows on the
+  // current page only, so "Opted out" showed whoever happened to be on it).
+  const visible = contacts;
   const allChecked = visible.length > 0 && visible.every(c => selected.has(c.id));
 
   const toggleAll = () => setSelected(s => {
@@ -6207,7 +6228,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   }
 
   // Quick-range helpers for the filter chips.
-  const isoDaysAgo = (n: number) => new Date(Date.now() - n * 86400000).toISOString();
+  // Rounded to the hour: the raw clock changes every millisecond, so the
+  // "Last 24 hours" chip could never recognise itself as the one selected.
+  const isoDaysAgo = (n: number) => new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000 - n * 86400000).toISOString();
   const isoStartOf = (unit: "day" | "week" | "month") => {
     const d = new Date(); d.setHours(0, 0, 0, 0);
     if (unit === "week") d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
@@ -6258,10 +6281,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     });
   }
   if (applied.createdFrom || applied.createdTo) {
-    let lbl = "Created/Imported: ";
-    if (applied.createdFrom === isoStartOf("day") && !applied.createdTo) lbl += "Today";
-    else if (applied.createdFrom === isoStartOf("week") && !applied.createdTo) lbl += "This Week";
-    else if (applied.createdFrom === isoStartOf("month") && !applied.createdTo) lbl += "This Month";
+    let lbl = "Added: ";
+    if (applied.createdFrom === isoStartOf("day") && !applied.createdTo) lbl += "today";
+    else if (applied.createdFrom === isoStartOf("week") && !applied.createdTo) lbl += "this week";
+    else if (applied.createdFrom === isoStartOf("month") && !applied.createdTo) lbl += "this month";
     else lbl += `${applied.createdFrom ? applied.createdFrom.slice(0, 10) : "…"} to ${applied.createdTo ? applied.createdTo.slice(0, 10) : "now"}`;
     activeFiltersList.push({
       id: "created",
@@ -6273,10 +6296,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     });
   }
   if (applied.seenFrom || applied.seenTo) {
-    let lbl = "Last seen: ";
-    if (applied.seenFrom === isoDaysAgo(1) && !applied.seenTo) lbl += "In 24hr";
-    else if (applied.seenFrom === isoStartOf("week") && !applied.seenTo) lbl += "This Week";
-    else if (applied.seenFrom === isoStartOf("month") && !applied.seenTo) lbl += "This Month";
+    let lbl = "Messaged us: ";
+    if (applied.seenFrom === isoDaysAgo(1) && !applied.seenTo) lbl += "last 24 hours";
+    else if (applied.seenFrom === isoStartOf("week") && !applied.seenTo) lbl += "this week";
+    else if (applied.seenFrom === isoStartOf("month") && !applied.seenTo) lbl += "this month";
     else lbl += `${applied.seenFrom ? applied.seenFrom.slice(0, 10) : "…"} to ${applied.seenTo ? applied.seenTo.slice(0, 10) : "now"}`;
     activeFiltersList.push({
       id: "seen",
@@ -6320,7 +6343,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   if (statusFilter !== "all") {
     activeFiltersList.push({
       id: "status",
-      label: `Status: ${statusFilter}`,
+      label: statusFilter === "optedout" ? "Opted out" : "Can be messaged",
       onRemove: () => setStatusFilter("all"),
     });
   }
@@ -6337,20 +6360,48 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     setPanel(null);
   };
 
+  // ── One-tap views ─────────────────────────────────────────────────────────
+  //
+  // The questions people actually open this screen with ("who is new today",
+  // "who opted out") used to need the filter form: open it, find the right
+  // row, press a chip, press Apply. Each is now one tap above the list, and
+  // the form stays for everything rarer.
+  const noFilters = activeFiltersList.length === 0;
+  const onlyCreated = (from: string) => applied.createdFrom === from && !applied.createdTo && activeFiltersList.length === 1;
+  const quickViews: { id: string; label: string; active: boolean; pick: () => void }[] = [
+    { id: "all", label: "Everyone", active: noFilters, pick: clearAllFilters },
+    { id: "today", label: "Added today", active: onlyCreated(isoStartOf("day")),
+      pick: () => { clearAllFilters(); const f = { ...EMPTY_ADV, createdFrom: isoStartOf("day") }; setAdv(f); setApplied(f); } },
+    { id: "week", label: "Added this week", active: onlyCreated(isoStartOf("week")),
+      pick: () => { clearAllFilters(); const f = { ...EMPTY_ADV, createdFrom: isoStartOf("week") }; setAdv(f); setApplied(f); } },
+    { id: "talked", label: "Messaged us this week", active: applied.seenFrom === isoStartOf("week") && !applied.seenTo && activeFiltersList.length === 1,
+      pick: () => { clearAllFilters(); const f = { ...EMPTY_ADV, seenFrom: isoStartOf("week") }; setAdv(f); setApplied(f); } },
+    { id: "optedout", label: "Opted out", active: statusFilter === "optedout" && activeFiltersList.length === 1,
+      pick: () => { clearAllFilters(); setStatusFilter("optedout"); } },
+  ];
+  const remainingToday = quota ? Math.max(0, dailyCap - quota.sentToday) : null;
+
   return (
     <div className="max-w-5xl space-y-4">
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-400">({total.toLocaleString()}{activeFiltersList.length > 0 ? " matching" : ""})</span></h2>
-        <div className="flex items-center gap-4 text-xs text-slate-500">
-          <span>Daily quota <span className="ml-1 px-2 py-0.5 rounded-full bg-brand-green/15 text-brand-dark font-bold">{dailyCap.toLocaleString()}/24h</span></span>
-          {quota && <span>Remaining today <b className="text-brand-dark">{Math.max(0, dailyCap - quota.sentToday).toLocaleString()}</b></span>}
+      <div className="flex items-end justify-between gap-4 flex-wrap">
+        <div>
+          <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-500">({total.toLocaleString()}{noFilters ? "" : " match"})</span></h2>
+          <p className="text-sm text-slate-500 mt-0.5">Everyone who has messaged you, plus anyone you have added. Tick people to message them or save them as a batch.</p>
         </div>
+        <p className="text-xs text-slate-500" title={`WhatsApp lets this account start conversations with ${dailyCap.toLocaleString()} people every 24 hours. Replies to people who message you are not counted.`}>
+          {remainingToday === null
+            ? <>You can message <b className="text-brand-dark">{dailyCap.toLocaleString()}</b> new people a day</>
+            : <>You can message <b className="text-brand-dark">{remainingToday.toLocaleString()}</b> more new people today</>}
+        </p>
       </div>
 
+      {/* The toolbar holds only what works with nothing ticked. Broadcast and
+          "Add to batch" used to sit here greyed out, which read as broken; they
+          now appear in the selection bar the moment somebody is ticked. */}
       <div className="flex items-center gap-2 flex-wrap">
-        <input className={`${inp} w-64`} placeholder="Search name or mobile number" value={search} onChange={e => setSearch(e.target.value)} />
+        <input className={`${inp} w-64`} placeholder="Search name or mobile number" aria-label="Search contacts" value={search} onChange={e => setSearch(e.target.value)} />
         <button onClick={() => togglePanel("filter")} aria-expanded={showFilter} className={`${toolbarBtn} ${showFilter ? panelBtnOpen : activeFiltersList.length > 0 ? "border-brand-700 bg-brand-50 text-brand-dark font-bold" : ""}`}>
-          <Filter className="w-4 h-4" /> Filter
+          <Filter className="w-4 h-4" /> More filters
           {activeFiltersList.length > 0 && (
             <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-brand-700 text-white text-[10px] font-bold leading-none">
               {activeFiltersList.length}
@@ -6358,28 +6409,48 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           )}
         </button>
         <div className="flex-1" />
-        <button onClick={broadcastSelected} disabled={selected.size === 0}
-          className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-40">
-          <Send className="w-4 h-4" /> BROADCAST{selected.size > 0 ? ` (${selected.size})` : ""}
+        <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={`${toolbarBtn} ${showBatches ? panelBtnOpen : ""}`} title="Saved lists of people you can pick when you send a broadcast">
+          <Users className="w-4 h-4" /> Batches{batches.filter(b => !b.archivedAt).length ? ` (${batches.filter(b => !b.archivedAt).length})` : ""}
         </button>
-        <select
-          className={`${toolbarBtn} ${selected.size ? "border-brand-dark text-brand-dark" : ""}`}
-          disabled={selected.size === 0} value=""
-          onChange={e => { if (e.target.value) addSelectedToBatch(e.target.value); }}
-          title={selected.size ? "Add the selected contacts to a batch" : "Select contacts first"}>
-          <option value="">{selected.size ? `Add ${selected.size} to batch…` : "Add to batch"}</option>
-          {batches.filter(b => b.kind === "static").map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </select>
-        <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={`${toolbarBtn} ${showBatches ? panelBtnOpen : ""}`}>
-          <Users className="w-4 h-4" /> Batches{batches.length ? ` (${batches.length})` : ""}
-        </button>
-        <button onClick={() => togglePanel("add")} aria-expanded={showAdd} className={`${toolbarBtn} ${showAdd ? panelBtnOpen : ""}`}><Plus className="w-4 h-4" /> Add Contact</button>
-        <button onClick={() => togglePanel("import")} aria-expanded={showImport} className={`${toolbarBtn} ${showImport ? panelBtnOpen : ""}`}><UploadCloud className="w-4 h-4" /> Import</button>
-        <button onClick={exportCsv} className={toolbarBtn} title="Export selected (or current view) as CSV"><Download className="w-4 h-4" /> Export</button>
+        <button onClick={exportCsv} className={toolbarBtn} title="Download the ticked contacts, or everyone on this page, as a spreadsheet"><Download className="w-4 h-4" /> Export</button>
+        <button onClick={() => togglePanel("import")} aria-expanded={showImport} className={`${toolbarBtn} ${showImport ? panelBtnOpen : ""}`} title="Add many people at once from an Excel or CSV file"><UploadCloud className="w-4 h-4" /> Import a list</button>
+        <button onClick={() => togglePanel("add")} aria-expanded={showAdd} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-1.5 hover:bg-brand-800"><Plus className="w-4 h-4" /> Add contact</button>
       </div>
 
+      <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Quick views">
+        {quickViews.map(v => (
+          <button key={v.id} type="button" onClick={v.pick} aria-pressed={v.active}
+            className={`px-3 py-1.5 rounded-full border text-xs font-semibold ${v.active ? "bg-ink-950 border-ink-950 text-white" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`}>
+            {v.label}
+          </button>
+        ))}
+      </div>
+
+      {/* The selection bar: what you can do with the people you ticked. */}
+      {selected.size > 0 ? (
+        <div className="flex items-center gap-2 flex-wrap rounded-lg border border-brand-700 bg-brand-50 px-3 py-2" role="region" aria-label="Actions for the ticked contacts">
+          <span className="text-sm font-bold text-brand-dark mr-1">{selected.size.toLocaleString()} ticked</span>
+          <button onClick={broadcastSelected} className="px-3.5 py-1.5 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-1.5 hover:bg-brand-800">
+            <Send className="w-4 h-4" /> Send them a broadcast
+          </button>
+          <select className="px-3 py-1.5 rounded-lg border border-brand-700 bg-white text-sm font-semibold text-brand-dark" value="" aria-label="Add the ticked contacts to a batch"
+            onChange={e => { if (e.target.value === "__new") togglePanel("batches"); else if (e.target.value) addSelectedToBatch(e.target.value); }}>
+            <option value="">Add to a batch…</option>
+            {batches.filter(b => b.kind === "static" && !b.archivedAt).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+            <option value="__new">+ Create a new batch…</option>
+          </select>
+          <button onClick={exportCsv} className="px-3 py-1.5 rounded-lg border border-line bg-white text-sm font-semibold text-slate-600 hover:bg-slate-50 flex items-center gap-1.5"><Download className="w-4 h-4" /> Export</button>
+          <div className="flex-1" />
+          <button onClick={() => setSelected(new Set())} className="text-xs font-bold text-slate-500 hover:text-ink-900">Untick all</button>
+        </div>
+      ) : contacts.length > 0 && (
+        <p className="text-xs text-slate-500 -mt-1">Tick people in the list to send them a broadcast or add them to a batch.</p>
+      )}
+
       {/* Active filters chips bar */}
-      {activeFiltersList.length > 0 && (
+      {/* Not when a one-tap view is the whole filter: the pressed chip above
+          already says it, and saying it twice reads as two filters. */}
+      {activeFiltersList.length > 0 && !quickViews.some(v => v.id !== "all" && v.active) && (
         <div className="flex items-center gap-2 flex-wrap bg-slate-50 border border-line rounded-lg px-3 py-2 text-xs">
           <span className="font-bold text-slate-500 flex items-center gap-1">
             <Filter className="w-3.5 h-3.5 text-brand-700" />
@@ -6433,11 +6504,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <div className="bg-white rounded-card border border-line p-5 space-y-4">
             <div>
               <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
-                Last Seen
+                Last messaged us
                 {(adv.seenFrom || adv.seenTo) && <button onClick={() => setAdvField({ seenFrom: "", seenTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
-                <button className={isSelectedChip(adv.seenFrom === isoDaysAgo(1) && !adv.seenTo)} onClick={() => setAdvField({ seenFrom: adv.seenFrom === isoDaysAgo(1) && !adv.seenTo ? "" : isoDaysAgo(1), seenTo: "" })}>In 24hr</button>
+                <button className={isSelectedChip(adv.seenFrom === isoDaysAgo(1) && !adv.seenTo)} onClick={() => setAdvField({ seenFrom: adv.seenFrom === isoDaysAgo(1) && !adv.seenTo ? "" : isoDaysAgo(1), seenTo: "" })}>Last 24 hours</button>
                 <button className={isSelectedChip(adv.seenFrom === isoStartOf("week") && !adv.seenTo)} onClick={() => setAdvField({ seenFrom: adv.seenFrom === isoStartOf("week") && !adv.seenTo ? "" : isoStartOf("week"), seenTo: "" })}>This Week</button>
                 <button className={isSelectedChip(adv.seenFrom === isoStartOf("month") && !adv.seenTo)} onClick={() => setAdvField({ seenFrom: adv.seenFrom === isoStartOf("month") && !adv.seenTo ? "" : isoStartOf("month"), seenTo: "" })}>This Month</button>
                 <input type="date" className={inp} value={dateVal(adv.seenFrom)} onChange={e => setAdvField({ seenFrom: e.target.value })} />
@@ -6447,11 +6518,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
             <div>
               <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
-                Audience Batch
+                In batch
                 {adv.batchId && <button onClick={() => setAdvField({ batchId: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
               <select className={`${inp} w-72`} value={adv.batchId} onChange={e => setAdvField({ batchId: e.target.value })}>
-                <option value="">All contacts (no batch filter)</option>
+                <option value="">Any (do not filter by batch)</option>
                 {batches.map(b => (
                   <option key={b.id} value={b.id}>
                     {b.name} ({b.size.toLocaleString()} contacts){b.archivedAt ? " [Archived]" : ""}
@@ -6475,7 +6546,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
             <div>
               <p className="text-xs font-bold text-slate-500 mb-1.5 flex items-center gap-2">
-                Created or Imported At
+                Added or imported
                 {(adv.createdFrom || adv.createdTo) && <button onClick={() => setAdvField({ createdFrom: "", createdTo: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
@@ -6488,11 +6559,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             </div>
 
             <div>
-              <p className="text-xs font-bold text-slate-500 mb-1.5">Attributes</p>
+              <p className="text-xs font-bold text-slate-500 mb-1.5">Details saved on the contact <span className="font-normal text-slate-400">(city, course, anything from your import file)</span></p>
               <div className="space-y-2">
                 {adv.attrs.map((a, i) => (
                   <div key={i} className="flex items-center gap-2">
-                    <input className={`${inp} w-44`} placeholder="attribute, e.g. city" value={a.key} onChange={e => setAttr(i, { key: e.target.value })} />
+                    <input className={`${inp} w-44`} placeholder="detail, e.g. city" value={a.key} onChange={e => setAttr(i, { key: e.target.value })} />
                     <select className={`${inp} w-28`} value={a.op} onChange={e => setAttr(i, { op: e.target.value as AttrFilter["op"] })}>
                       <option value="is">is</option>
                       <option value="is_not">is not</option>
@@ -6518,7 +6589,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Status</p>
                 <select className={inp} value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
                   <option value="all">All</option>
-                  <option value="active">Active</option>
+                  <option value="active">Can be messaged</option>
                   <option value="optedout">Opted out</option>
                 </select>
               </div>
@@ -6544,8 +6615,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <div>
               <p className="text-sm font-bold text-brand-dark">Batches</p>
               <p className="text-xs text-slate-500 mt-0.5">
-                A named audience you can pick in Broadcast. <b>Static</b> holds the exact people you add —
-                so you can always see who a past broadcast went to. <b>Dynamic</b> re-runs a filter at send time.
+                A batch is a saved list of people, like &ldquo;Diwali offer list&rdquo;, that you can pick when you send a broadcast.
+                A <b>fixed list</b> holds exactly the people you add. An <b>auto-updating</b> one is everyone matching a filter at the moment you send.
               </p>
             </div>
             {consentStats && (
@@ -6581,8 +6652,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <input className={`${inp} w-64`} placeholder="New batch name (e.g. Aug weekend batch)"
                 value={newBatchName} onChange={e => setNewBatchName(e.target.value)} />
               <select className={inp} value={newBatchKind} onChange={e => setNewBatchKind(e.target.value as "static" | "dynamic")}>
-                <option value="static">Static — the people I add</option>
-                <option value="dynamic">Dynamic — a live filter</option>
+                <option value="static">Fixed list: the people I add</option>
+                <option value="dynamic">Auto-updating: everyone matching a filter</option>
               </select>
               <button onClick={createBatchNow} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Create</button>
             </div>
@@ -6619,7 +6690,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                             {b.name}
                           </button>
                         </td>
-                        <td className="px-3 py-2 text-xs text-slate-500">{b.kind === "dynamic" ? "Live filter" : "Static"}</td>
+                        <td className="px-3 py-2 text-xs text-slate-500">{b.kind === "dynamic" ? "Auto-updating" : "Fixed list"}</td>
                         <td className="px-3 py-2">{b.size.toLocaleString()}</td>
                         {batchTab === "archived" && (
                           <td className="px-3 py-2 text-xs text-slate-400">
@@ -6660,7 +6731,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                       {d.batch.archivedAt ? <span className="text-xs font-normal text-amber-700 ml-1.5 px-2 py-0.5 rounded-full bg-amber-100">Archived</span> : null}
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      {isStatic ? "Static" : "Dynamic (live filter)"} · {d.size.toLocaleString()} contact{d.size === 1 ? "" : "s"}
+                      {isStatic ? "Fixed list" : "Auto-updating"} · {d.size.toLocaleString()} contact{d.size === 1 ? "" : "s"}
                       {d.noConsent !== null && d.noConsent > 0 && (
                         <> · <span className="text-amber-700">{d.noConsent.toLocaleString()} without opt-in</span></>
                       )}
@@ -6946,7 +7017,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <th className="px-3 py-2.5 font-semibold">Mobile Number</th>
               <th className="px-3 py-2.5 font-semibold">Tags</th>
               <th className="px-3 py-2.5 font-semibold">Source</th>
-              <th className="px-3 py-2.5 font-semibold" title="Which number/account this lead first came in on">Via</th>
+              <th className="px-3 py-2.5 font-semibold" title="The number or account this person first reached you on">Came in on</th>
               <th className="px-3 py-2.5 font-semibold">Status</th>
               <th className="px-3 py-2.5 font-semibold">Added</th>
             </tr>
@@ -6963,7 +7034,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                     {c.tags.length > 3 && <span className="text-[11px] text-slate-400">+{c.tags.length - 3}</span>}
                   </div>
                 </td>
-                <td className="px-3 py-2.5 text-xs text-slate-500 uppercase">{c.source ?? "—"}</td>
+                <td className="px-3 py-2.5 text-xs text-slate-500">{sourceWords(c.source)}</td>
                 <td className="px-3 py-2.5 text-xs text-slate-500">{contactChannelName(c.channelId) ?? "—"}</td>
                 <td className="px-3 py-2.5">
                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${c.status === "active" ? "bg-brand-green/15 text-brand-dark" : "bg-red-100 text-red-600"}`}>{c.status === "active" ? "Active" : "Opted out"}</span>
@@ -6971,7 +7042,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <td className="px-3 py-2.5 text-xs text-slate-400">{new Date(c.createdAt).toLocaleDateString()}</td>
               </tr>
             ))}
-            {visible.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400 text-sm">{contacts.length === 0 ? "No contacts yet — Add Contact or Import a list." : "Nothing matches this filter."}</td></tr>}
+            {visible.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400 text-sm">{noFilters && !search.trim()
+              ? "No contacts yet. People appear here as soon as they message you. You can also press Add contact or Import a list."
+              : <>Nobody matches{search.trim() ? <> &ldquo;{search.trim()}&rdquo;</> : " these filters"}. <button type="button" onClick={() => { clearAllFilters(); setSearch(""); }} className="font-bold text-brand-700 underline">Show everyone</button></>}</td></tr>}
           </tbody>
         </table>
         {profilePhone && <ContactProfile phone={profilePhone} onClose={() => setProfilePhone(null)} onChanged={load} goTo={goTo} />}
