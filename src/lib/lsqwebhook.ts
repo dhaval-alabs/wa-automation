@@ -33,6 +33,14 @@ export interface LsqEvent {
    */
   course: string | null;       // mx_Course_Interested
   city: string | null;         // mx_City
+  /**
+   * Where the lead enquired: the page whose form they filled in, and the ad
+   * campaign that brought them. mx_Course_Interested is junk on this instance
+   * ("66", "Select"), and these are the only places most leads state a course.
+   * Optional: only the stage poll and a webhook that sends them have these.
+   */
+  pageUrl?: string | null;     // mx_Page_Url
+  campaign?: string | null;    // mx_mx_UTM_Campaign / SourceCampaign
 }
 
 const digits = (v: string) => v.replace(/\D/g, "");
@@ -133,5 +141,7 @@ export function parseLsqWebhook(body: unknown): LsqEvent {
     // live field is about four-fifths "66" and "Select".
     course: pick(rec, [/^mx_course_interested$/i, /^(course|programme|program)$/i, /^mx_course_suggested$/i]),
     city: pick(rec, [/^mx_city$/i, /^city$/i, /^mx_city_name$/i]),
+    pageUrl: pick(rec, [/^mx_page_url$/i, /^page_?url$/i]),
+    campaign: pick(rec, [/^mx_mx_utm_campaign$/i, /^sourcecampaign$/i, /^utm_campaign$/i]),
   };
 }

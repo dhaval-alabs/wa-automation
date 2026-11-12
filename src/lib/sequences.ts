@@ -341,6 +341,14 @@ export async function enroll(
     if (existing && existing.status !== "active") {
       return { enrolled: false, reason: `this lead has already been through "${(await getSequence(sequenceId))?.name ?? "this journey"}" (${existing.status})` };
     }
+    // …and one that is part-way through stays exactly where it is. The upsert
+    // below would put it back to step 0: on 6 November a catch-up pass
+    // re-applied leads already on the stage, and four of them were sent the
+    // opening message a second time three days later, with the rest of the
+    // journey queued to repeat behind it.
+    if (existing) {
+      return { enrolled: false, reason: `this lead is already part-way through "${(await getSequence(sequenceId))?.name ?? "this journey"}"` };
+    }
   }
 
   const seq = await getSequence(sequenceId);

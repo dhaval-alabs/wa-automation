@@ -99,20 +99,36 @@ export interface ReplyState {
  * exchanged on this channel yet, which is the normal state for a lead who has
  * never answered — precisely the audience this exists for.
  *
- * `botEnabled === false` or a non-active status means a person has taken the
- * conversation. Continuing to drip underneath a counsellor's live chat is the
- * same failure as talking over a reply, so it stops for the same reason.
+ * A non-active status means the conversation is with a person (escalated,
+ * closed by one), so the drip stops.
+ *
+ * `botEnabled === false` on its own does NOT. It used to, and it stopped the
+ * RNR drip for 157 of its first 375 leads before a single message went out:
+ * a counsellor messages the lead from their own number ("we tried calling
+ * you"), which turns the bot off for that chat, the lead never answers, the
+ * counsellor marks them Not Reachable, and the drip then read "bot off" as
+ * "somebody is talking to them" and stopped for good. Those are exactly the
+ * leads a not-reachable nurture exists for. On a personal (manual) number
+ * the bot never comes back on by itself either, so the stop was permanent.
+ *
+ * What makes a takeover a live conversation is the LEAD's voice, not ours.
+ * So bot-off stops the drip only while the lead has written inside
+ * WhatsApp's own 24-hour window: after that nobody can even reply to them
+ * free-form, and a chat in which only we have spoken is not a conversation.
  */
+export const LIVE_CHAT_HOURS = 24;
+
 export function shouldStopForReply(
   conv: ReplyState | null | undefined,
   since: string | null | undefined,
+  now: number = Date.now(),
 ): boolean {
   if (!conv) return false;
-  if (conv.botEnabled === false) return true;
   if (conv.status != null && conv.status !== "active") return true;
-  if (!conv.lastInboundAt || !since) return false;
-  const inbound = Date.parse(conv.lastInboundAt);
+  const inbound = conv.lastInboundAt ? Date.parse(conv.lastInboundAt) : NaN;
+  if (conv.botEnabled === false && Number.isFinite(inbound) && now - inbound < LIVE_CHAT_HOURS * 3_600_000) return true;
+  if (!Number.isFinite(inbound) || !since) return false;
   const mark = Date.parse(since);
-  if (!Number.isFinite(inbound) || !Number.isFinite(mark)) return false;
+  if (!Number.isFinite(mark)) return false;
   return inbound > mark;
 }

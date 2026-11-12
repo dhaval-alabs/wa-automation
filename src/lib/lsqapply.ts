@@ -30,7 +30,7 @@ import { stopMarketingEnrollments, enroll, stopEnrollment } from "./sequences";
 import { getLeadWelcome, shouldWelcome, toWaNumber } from "./leadwelcome";
 import { sendTemplateSingle } from "./whatsapp";
 import { getDefaultChannel } from "./channels";
-import { programmeFor, courseFromLabel } from "./leadtokens";
+import { programmeFor, courseFromLabel, courseFromPageUrl, courseFromCampaign } from "./leadtokens";
 import type { LsqEvent } from "./lsqwebhook";
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -132,7 +132,13 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
   // "66", which is present, truthy, and worth nothing; a null-check alone
   // would hand them back to the gate that was already skipping them. That is
   // the single commonest case this whole mechanism exists for.
-  const labelCourse = courseFromLabel(existingAttrs.handle_source);
+  // Then where the lead ENQUIRED: the page whose form they filled in, and
+  // failing that the ad campaign. Our tracked links cover almost none of the
+  // leads the stage poll enrols (1 of 180 had a course on 12 Nov), and these
+  // two cover about half.
+  const labelCourse = courseFromLabel(existingAttrs.handle_source)
+    ?? courseFromPageUrl(ev.pageUrl)
+    ?? courseFromCampaign(ev.campaign);
   const rawCourse = (ev.course && programmeFor(ev.course)) ? ev.course : labelCourse;
   const programme = rawCourse ? programmeFor(rawCourse) : null;
   if (programme && !String(existingAttrs["Product Name"] ?? "").trim()) {
@@ -172,7 +178,9 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
       let enrolled: string | null = null;
       if (t.enroll) {
         const optedOut = (await optoutSet().catch(() => new Set<string>())).has(last10(canonical));
-        if (!optedOut) { await enroll(t.enroll, { phone: canonical }).catch(() => undefined); enrolled = t.enroll; }
+        // Reported only when it really started: a lead already part-way
+        // through, or one who has been through it, is not an enrolment.
+        if (!optedOut) { const r = await enroll(t.enroll, { phone: canonical }).catch(() => null); if (r?.enrolled) enrolled = t.enroll; }
       }
       drip = { enrolled, stopped: t.stop.length };
     }

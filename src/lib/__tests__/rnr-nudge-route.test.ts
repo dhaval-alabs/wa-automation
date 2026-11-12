@@ -249,7 +249,7 @@ describe("the reply a counsellor reads", () => {
     expect(j.sent).toBe(true);
     expect(j.message).not.toBe("A");
     expect(j.message.length).toBeGreaterThan(20);
-    expect(j.message).toMatch(/Message A/);
+    expect(j.message).toMatch(/^Sent\. WhatsApp message A went to/);   // what happened comes first
   });
 
   it("keeps the A/B label, under its own name", async () => {
@@ -270,6 +270,22 @@ describe("the reply a counsellor reads", () => {
     // Meta returns a message id before it decides whether to deliver.
     const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
     expect(j.message).toMatch(/press again/i);
+  });
+
+  // Reported a third time on 10 November, with a screenshot of a red box
+  // around a send that had worked. LeadSquared's own APIs answer
+  // { Status, Message }, so a real send says Success in their spelling.
+  it("marks a real send as a Success in LeadSquared's own spelling", async () => {
+    const j = await (await call({ phone: "918368872108", counsellor: "Neha", name: "Priyesh" })).json();
+    expect(j.Status).toBe("Success");
+    expect(j.Message).toBe(j.message);
+    expect(j.message).not.toMatch(/held it back/i);
+  });
+
+  it("a refusal is not a Success: nothing was sent", async () => {
+    const j = await (await call({ phone: "12" })).json();
+    expect(j.Status).toBe("Error");
+    expect(j.Message).toBe(j.message);
   });
 
   // LeadSquared prints the raw JSON when there is no `message` field. A

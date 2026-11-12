@@ -76,16 +76,33 @@ const corsP = (h: (req: Request) => Promise<Response>) => async (req: Request) =
  * that, a red box containing the single letter "A", which was this route
  * answering `message: "A"` meaning "nudge A".
  *
- * The red is theirs and we cannot change it. The words are ours. A reply that
- * reads as a sentence is the difference between "the button is broken" — twice
- * reported, both times about a send that worked — and a counsellor who knows
- * what happened.
+ * The words are ours. A reply that reads as a sentence is the difference
+ * between "the button is broken" — twice reported, both times about a send
+ * that worked — and a counsellor who knows what happened.
+ *
+ * ── The red ────────────────────────────────────────────────────────────────
+ *
+ * On 10 November it was reported a third time, with a screenshot: a red box
+ * around "Message A sent to …". Red reads as failure whatever the words say,
+ * and the button had been pressed about a dozen times in a month because of
+ * it.
+ *
+ * LeadSquared's own APIs answer `{ "Status": "Success" | "Error", "Message" }`
+ * and its screens colour a notice by that Status. Their connector does not
+ * document what it reads from OUR answer, so both spellings are sent: Status
+ * and Message in their casing next to the lower-case `message` it is known to
+ * display. Status says "Success" only when a message really left; a refusal
+ * ("already sent today") stays an Error, because nothing was sent and red is
+ * then the honest colour.
  */
-const reply = (body: Record<string, unknown>, init?: ResponseInit) =>
-  NextResponse.json(
-    { ...body, message: body.message ?? body.reason ?? body.error ?? "Done." },
+const reply = (body: Record<string, unknown>, init?: ResponseInit) => {
+  const message = String(body.message ?? body.reason ?? body.error ?? "Done.");
+  const ok = body.sent === true || body.dryRun === true;
+  return NextResponse.json(
+    { ...body, message, Status: ok ? "Success" : "Error", Message: message },
     init,
   );
+};
 
 export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async (req: Request) => {
   // LeadSquared's lead action escapes this body as a string and then sends
@@ -236,8 +253,13 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     return reply({
       sent: true,
       nudge: decision.send,
-      message: `Message ${decision.send} sent to ${who}${from ? ` from ${from}` : ""}.`
-        + " If nothing arrives, WhatsApp held it back — press again later.",
+      // Leads with what happened. The old wording ("If nothing arrives,
+      // WhatsApp held it back — press again later") read as a warning about
+      // a send that had worked. Delivery still cannot be promised — Meta
+      // accepts first and decides afterwards — so the advice stays, as the
+      // last thing said rather than the main thing.
+      message: `Sent. WhatsApp message ${decision.send} went to ${who}${from ? ` from ${from}` : ""}.`
+        + " If it does not reach them, you can press again.",
       template: spec.templateName,
       from,
       reason: decision.why,

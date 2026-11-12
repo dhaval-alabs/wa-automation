@@ -33,6 +33,8 @@ describe("parseLsqWebhook", () => {
       // These two decide whether the lead sees days 7, 12 and 18 at all.
       course: null,
       city: null,
+      pageUrl: null,
+      campaign: null,
     });
   });
 

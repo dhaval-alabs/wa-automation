@@ -88,11 +88,16 @@ describe("enroll — a finished journey stays finished", () => {
     expect(upserted).toBe(0);
   });
 
-  it("still allows a lead whose enrolment is ACTIVE (a harmless re-upsert)", async () => {
+  // The re-upsert was not harmless: it put the row back to step 0. On
+  // 6 November a catch-up pass re-applied leads already on the stage and four
+  // of them were sent the opening message again, with the journey repeating.
+  it("leaves a lead who is part-way through exactly where they are", async () => {
     withSteps();
     priorStatus = "active";
     const r = await seq.enroll("s1", { phone: "919000000001" });
-    expect(r.enrolled).toBe(true);
+    expect(r.enrolled).toBe(false);
+    expect(r.reason).toMatch(/already part-way through/);
+    expect(upserted).toBe(0);
   });
 
   it("restart:true overrides it, for triggers that genuinely recur", async () => {

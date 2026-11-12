@@ -126,10 +126,33 @@ describe("shouldStopForReply", () => {
     )).toBe(false);
   });
 
-  it("stops when a human turned the bot off", () => {
+  // A counsellor's own "we tried calling you" turns the bot off for the chat.
+  // The lead never answers, is marked Not Reachable, and the drip used to read
+  // "bot off" as "somebody is talking to them": 157 of the first 375 RNR
+  // leads were stopped before a single message, exactly the leads it is for.
+  it("a bot turned off is NOT a reason to stop when the lead has never written", () => {
     expect(shouldStopForReply(
       { lastInboundAt: null, botEnabled: false, status: "active" }, mark,
+    )).toBe(false);
+  });
+
+  it("nor when the lead last wrote more than a day ago, before the journey began", () => {
+    const now = Date.parse("2026-11-12T10:00:00Z");
+    expect(shouldStopForReply(
+      { lastInboundAt: "2026-11-05T10:00:00Z", botEnabled: false, status: "active" }, "2026-11-09T10:00:00Z", now,
+    )).toBe(false);
+  });
+
+  it("a bot turned off DOES stop it while the lead is in a live chat (wrote in the last 24 hours)", () => {
+    const now = Date.parse("2026-11-12T10:00:00Z");
+    // Written before the journey's last action, so the reply rule alone would miss it.
+    expect(shouldStopForReply(
+      { lastInboundAt: "2026-11-12T08:00:00Z", botEnabled: false, status: "active" }, "2026-11-12T09:00:00Z", now,
     )).toBe(true);
+    // The same lead with the bot still on is the bot's conversation, not a person's.
+    expect(shouldStopForReply(
+      { lastInboundAt: "2026-11-12T08:00:00Z", botEnabled: true, status: "active" }, "2026-11-12T09:00:00Z", now,
+    )).toBe(false);
   });
 
   it("stops when the conversation is no longer active", () => {

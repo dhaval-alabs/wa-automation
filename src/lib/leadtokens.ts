@@ -336,6 +336,63 @@ export function courseFromLabel(label: string | null | undefined): string | null
 
 export const programmeFor = (v: unknown): Programme | null => BY_NAME.get(normCourse(v)) ?? null;
 
+/**
+ * The course the lead's own enquiry page names.
+ *
+ * ── Why this exists ────────────────────────────────────────────────────────
+ *
+ * courseFromLabel reads OUR tracked WhatsApp links, and most drip leads never
+ * came through one. Measured 12 Nov on the 180 leads then in the RNR drip:
+ * one had a course. So the roles and results messages were skipped for
+ * everybody and the "four-week" drip was two messages 25 days apart.
+ *
+ * LeadSquared does hold what the lead told us, just not in a course field:
+ * mx_Page_Url is the page whose form they filled in. On the 1,600 most recent
+ * Not Reachable leads, 667 carry one, and most of those are a course page:
+ * /data-analyst-certification-courses, /lp/data-science-ai-course-noida, …
+ *
+ * ── What it will not answer ────────────────────────────────────────────────
+ *
+ * Only pages that are about ONE of the programmes the drip can speak for.
+ * /contact-us, the home page, the LMS, a masterclass or a short course
+ * (/data-science-using-python, /pg-in-data-analytics) return null: the
+ * results message carries a salary and refund claim, and a guess there is
+ * worse than a skipped message.
+ */
+const PAGE_COURSE: [RegExp, string][] = [
+  [/^data-analyst-(certification-courses?|ai-course|training-course)/, "Adv. Cert. in Data Analytics & AI"],
+  [/^data-science-(specialization-course|ai-course|course-in-)/, "Adv. Cert. in Data Science & GenAI"],
+  [/^business-(analytics|analyst)-course/, "Certified Business Analytics"],
+  [/^agentic-ai-course/, "Agentic AI"],
+  [/^generative-ai-course/, "GenAI"],
+  [/^artificial-intelligence-for-managers/, "AI for Managers"],
+];
+
+export function courseFromPageUrl(url: string | null | undefined): string | null {
+  const raw = String(url ?? "").trim();
+  if (!raw) return null;
+  let path: string;
+  try { path = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).pathname; } catch { return null; }
+  // The landing pages sit under /lp/; the course is the segment after it.
+  const slug = path.toLowerCase().split("/").filter(Boolean).find(seg => seg !== "lp") ?? "";
+  for (const [re, course] of PAGE_COURSE) {
+    if (re.test(slug)) return programmeFor(course) ? course : null;
+  }
+  return null;
+}
+
+/**
+ * The course an ad campaign name states, e.g. "DS-Noida-Leads-Search".
+ *
+ * The same reading as a tracked-link label, with one exclusion: a masterclass
+ * campaign names the EVENT's topic, not a programme the lead enquired about.
+ */
+export function courseFromCampaign(campaign: string | null | undefined): string | null {
+  const c = String(campaign ?? "").trim();
+  if (!c || /masterclass|webinar|workshop/i.test(c)) return null;
+  return courseFromLabel(c);
+}
+
 /** Every CRM spelling of a programme that satisfies `pick`. */
 const namesWhere = (pick: (p: Programme) => boolean): string[] =>
   PROGRAMMES.filter(pick).flatMap(p => p.crmNames);

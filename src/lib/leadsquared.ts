@@ -996,6 +996,10 @@ export const LEAD_COLUMNS = [
   // written against: without them a polled lead fails the day 7, 12 and 18
   // gates and gets a two-message "four-week" nurture.
   "mx_City", "mx_Course_Interested", "CreatedOn", "ModifiedOn",
+  // Where the lead enquired. mx_Course_Interested is unusable here, and the
+  // enquiry page / campaign is where most leads actually name a course
+  // (leadtokens.courseFromPageUrl).
+  "mx_Page_Url", "mx_mx_UTM_Campaign", "SourceCampaign",
   // Scores. mx_Lead_Score is the one a counsellor sets by hand (Hot / Warm /
   // Cold / Junk); the other three are LeadSquared's own numeric scoring.
   "mx_Lead_Score", "Score", "EngagementScore", "QualityScore01",
@@ -1129,6 +1133,8 @@ export async function leadsOnStageSince(
             source: (lead.Source || "").trim() || null,
             course: (lead.mx_Course_Interested || "").trim() || null,
             city: (lead.mx_City || "").trim() || null,
+            pageUrl: (lead.mx_Page_Url || "").trim() || null,
+            campaign: (lead.mx_mx_UTM_Campaign || lead.SourceCampaign || "").trim() || null,
           },
         });
         if (changed.length >= max) { truncated = true; break; }
