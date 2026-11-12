@@ -218,6 +218,17 @@ export async function upsertContacts(
 
 export interface ContactAttrFilter { key: string; op: "is" | "is_not" | "contains"; value: string }
 
+// Whether contacts.last_inbound_at exists yet. Asked once and remembered: a
+// "yes" for good, a "no" for five minutes so applying the migration is picked
+// up without a redeploy.
+let lastInboundColumn: { ok: boolean; at: number } | null = null;
+async function contactsHaveLastInbound(): Promise<boolean> {
+  if (lastInboundColumn && (lastInboundColumn.ok || Date.now() - lastInboundColumn.at < 300_000)) return lastInboundColumn.ok;
+  const { error } = await db().from("contacts").select("last_inbound_at").limit(1);
+  lastInboundColumn = { ok: !error, at: Date.now() };
+  return !error;
+}
+
 export async function listContacts(opts: {
   tag?: string | null; search?: string | null; limit?: number; offset?: number;
   source?: string | null;                               // lead source (contacts.source)
@@ -260,9 +271,14 @@ export async function listContacts(opts: {
     else if (a.op === "is_not") q = q.not("attributes", "cs", JSON.stringify({ [key]: a.value }));
     else q = q.ilike(`attributes->>${key}`, `%${a.value}%`);
   }
-  // "Last seen" lives on conversations (last inbound message), so resolve the
-  // matching phones first and narrow contacts to them.
-  if (opts.seenFrom || opts.seenTo) {
+  // "Last seen": when the person last messaged us. With the contacts column in
+  // place (migration contacts_last_inbound) it is a plain filter with no
+  // ceiling. Before that migration it falls back to the older way below, which
+  // can show at most the 1,000 most recently active people.
+  if ((opts.seenFrom || opts.seenTo) && await contactsHaveLastInbound()) {
+    if (opts.seenFrom) q = q.gte("last_inbound_at", opts.seenFrom);
+    if (opts.seenTo) q = q.lte("last_inbound_at", opts.seenTo);
+  } else if (opts.seenFrom || opts.seenTo) {
     let cq = db().from("wa_conversations").select("phone").not("last_inbound_at", "is", null);
     if (opts.seenFrom) cq = cq.gte("last_inbound_at", opts.seenFrom);
     if (opts.seenTo) cq = cq.lte("last_inbound_at", opts.seenTo);

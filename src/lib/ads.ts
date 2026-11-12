@@ -5,6 +5,7 @@
 // (regenerate it with ads_management + ads_read added). The ad account id is
 // portal-configurable (wa_settings key "ads_account", env fallback).
 
+import { pageAll } from "./pagedselect";
 import { getSetting, setSetting } from "./store";
 import { db } from "./supabase";
 import { extFetch } from "./extfetch";
@@ -1061,10 +1062,11 @@ export async function createCtwaCampaign(input: CtwaInput): Promise<{ ok: boolea
 export interface AdAttribution { adId: string; headline: string; contacts: number; leads: number }
 
 export async function adAttribution(): Promise<AdAttribution[]> {
-  const { data } = await db().from("contacts")
+  // Paged: one read returns at most 1,000 rows whatever limit is asked for.
+  const data = await pageAll<{ email: string | null; attributes: Record<string, string> | null }>(() => db().from("contacts")
     .select("email, attributes")
     .not("attributes->>ad_id", "is", null)
-    .limit(5000);
+    .order("id") as never, { label: "ad_attribution" });
   const byAd = new Map<string, AdAttribution>();
   for (const row of (data ?? []) as { email: string | null; attributes: Record<string, string> | null }[]) {
     const attrs = row.attributes ?? {};
