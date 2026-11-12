@@ -1,4 +1,5 @@
 import { createCampaign, getCampaign, recipientsForAudience, type Campaign } from "./store";
+import { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 import { checkTemplateSendable } from "./whatsapp";
 import { credsFor, explicitDefaultChannel } from "./channels";
 import { errorMessage } from "./errors";
@@ -10,7 +11,8 @@ export type BroadcastMode = "campaign" | "audience" | "recipients";
 export interface BroadcastInput {
   mode: BroadcastMode;
   campaignId?: string;
-  audience?: { mode: "all" | "tag" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string };
+  /** `batchIds` sends to everyone in any of the batches, once each; `batchId` (one batch) still works. */
+  audience?: { mode: "all" | "tag" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string; batchIds?: string[] };
   /** `variables`: this recipient's own template values, overriding `variables` below for them. */
   recipients?: { phone?: string; name?: string; variables?: string[] }[];
   name?: string;
@@ -63,7 +65,7 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
     assert(campaign, "Campaign not found.");
     const aud = campaign!.audience;
     assert(aud && aud.mode !== "recipients", "Campaign has no audience filter to recompute.");
-    const recipients = await recipientsForAudience({ mode: aud!.mode as "all" | "tag" | "attribute" | "batch", tag: aud!.tag, key: aud!.key, value: aud!.value, batchId: aud!.batchId });
+    const recipients = await recipientsForAudience({ mode: aud!.mode as "all" | "tag" | "attribute" | "batch", tag: aud!.tag, key: aud!.key, value: aud!.value, batchIds: audienceBatchIds(aud) });
     const r = await startSend(campaign!, recipients);
     return { success: true, campaignId: campaign!.id, status: r.status, totalRecipients: recipients.length, sent: r.sentNow, queuedRemaining: r.queuedRemaining, message: r.message };
   }
@@ -81,9 +83,14 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
     const a = input.audience;
     assert(a && (a.mode === "all" || a.mode === "tag" || a.mode === "attribute" || a.mode === "batch"), "audience.mode must be 'all', 'tag', 'attribute', or 'batch'.");
     assert(a!.mode !== "attribute" || a!.key?.trim(), "audience.key is required for mode 'attribute'.");
-    assert(a!.mode !== "batch" || a!.batchId?.trim(), "audience.batchId is required for mode 'batch'.");
-    audience = { mode: a!.mode, ...(a!.tag ? { tag: a!.tag } : {}), ...(a!.key ? { key: a!.key, value: a!.value ?? "" } : {}), ...(a!.batchId ? { batchId: a!.batchId } : {}) };
-    recipients = await recipientsForAudience({ mode: a!.mode, tag: a!.tag, key: a!.key, value: a!.value, batchId: a!.batchId });
+    assert(a!.batchIds === undefined || (Array.isArray(a!.batchIds) && a!.batchIds.every(x => typeof x === "string")), "audience.batchIds must be a list of batch ids.");
+    const batchIds = a!.mode === "batch" ? audienceBatchIds(a) : [];
+    assert(a!.mode !== "batch" || batchIds.length > 0, "Pick at least one batch (audience.batchIds) for mode 'batch'.");
+    assert(batchIds.length <= MAX_AUDIENCE_BATCHES, `Pick at most ${MAX_AUDIENCE_BATCHES} batches for one broadcast.`);
+    // Stored with the full list, and the first one as batchId so anything that
+    // still reads a single batch from a campaign keeps working.
+    audience = { mode: a!.mode, ...(a!.tag ? { tag: a!.tag } : {}), ...(a!.key ? { key: a!.key, value: a!.value ?? "" } : {}), ...(batchIds.length ? { batchId: batchIds[0], batchIds } : {}) };
+    recipients = await recipientsForAudience({ mode: a!.mode, tag: a!.tag, key: a!.key, value: a!.value, batchIds });
   } else {
     assert(Array.isArray(input.recipients) && input.recipients.length > 0, "recipients must be a non-empty array.");
     assert(!input.scheduledFor, "scheduledFor is not supported with explicit recipients — use mode 'audience'.");

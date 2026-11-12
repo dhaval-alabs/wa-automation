@@ -1285,7 +1285,10 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "batch" | "recipients">("all");
   const [tag, setTag] = useState("");
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
-  const [batchId, setBatchId] = useState("");
+  // Several batches can be picked; the audience is everyone in any of them,
+  // each person once. Kept in the order ticked.
+  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const toggleBatch = (id: string) => setBatchIds(cur => (cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]));
   // How many of the resolved audience have no opt-in on record. Shown BEFORE
   // sending, because "500 selected, 320 will actually receive it" is the number
   // the sender needs — finding it out from the delivery report afterwards is too
@@ -1346,12 +1349,12 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   }, []);
   useEffect(() => {
     if (audMode === "recipients") { setCount(null); setNoConsent(null); return; }
-    if (audMode === "batch" && !batchId) { setCount(null); setNoConsent(null); return; }
-    fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}&key=${encodeURIComponent(attrKey)}&value=${encodeURIComponent(attrValue)}&batchId=${encodeURIComponent(batchId)}`)
+    if (audMode === "batch" && !batchIds.length) { setCount(null); setNoConsent(null); return; }
+    fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}&key=${encodeURIComponent(attrKey)}&value=${encodeURIComponent(attrValue)}&batchIds=${encodeURIComponent(batchIds.join(","))}`)
       .then(r => r.json())
       .then(d => { setCount(d.count ?? null); setNoConsent(d.noConsent ?? null); })
       .catch(() => { setCount(null); setNoConsent(null); });
-  }, [audMode, tag, attrKey, attrValue, batchId]);
+  }, [audMode, tag, attrKey, attrValue, batchIds]);
 
   function parseRecipients() {
     return recipientsText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
@@ -1381,6 +1384,10 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       : "default number";
     const facts = [
       { label: "Sending to", value: reach },
+      // Which lists, by name: picking the wrong batch is easy when two are named alike.
+      ...(audMode === "batch" && batchIds.length
+        ? [{ label: batchIds.length === 1 ? "Batch" : `${batchIds.length} batches`, value: batchIds.map(id => batches.find(b => b.id === id)?.name ?? "a batch").join(", ") }]
+        : []),
       { label: "Template", value: `${templateName.trim() || "—"} · ${languageCode.trim() || "en_US"}` },
       { label: "From", value: from },
     ];
@@ -1416,7 +1423,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         tag: audMode === "tag" ? tag.trim() : undefined,
         key: audMode === "attribute" ? attrKey.trim() : undefined,
         value: audMode === "attribute" ? attrValue.trim() : undefined,
-        batchId: audMode === "batch" ? batchId : undefined,
+        batchIds: audMode === "batch" ? batchIds : undefined,
       };
       const res = await fetch("/api/admin/broadcast", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json();
@@ -1581,21 +1588,40 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
             </button>
           ))}
         </div>
-        {audMode === "batch" && (
+        {audMode === "batch" && (() => {
+          const live = batches.filter(b => !b.archivedAt);
+          const pickedSize = batchIds.reduce((n, id) => n + (batches.find(b => b.id === id)?.size ?? 0), 0);
+          return (
           <div className="space-y-2">
-            <select className={`${inp} w-full`} value={batchId} onChange={e => setBatchId(e.target.value)}>
-              <option value="">{batches.length ? "Choose a batch…" : "No batches yet — create one in Contacts › Batches"}</option>
-              {batches.map(b => (
-                <option key={b.id} value={b.id}>
-                  {b.name} · {b.size.toLocaleString()} {b.kind === "dynamic" ? "(live filter)" : "contacts"}
-                </option>
-              ))}
-            </select>
-            {!batches.length && (
-              <button onClick={() => goTo("contacts")} className="text-xs font-bold text-brand-700 underline">Create a batch →</button>
-            )}
+            {live.length === 0 ? (
+              <>
+                <p className="text-sm text-slate-500">No batches yet. A batch is a saved list of people you can send to.</p>
+                <button onClick={() => goTo("contacts")} className="text-xs font-bold text-brand-700 underline">Create a batch in Contacts →</button>
+              </>
+            ) : (<>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[12px] text-slate-500">Tick one or more batches. Someone in several of them gets the message once.</p>
+                {batchIds.length > 0 && <button type="button" onClick={() => setBatchIds([])} className="text-xs font-bold text-slate-500 hover:text-ink-900 shrink-0">Clear</button>}
+              </div>
+              <div className="max-h-64 overflow-y-auto rounded-lg border border-line divide-y divide-line" role="group" aria-label="Batches to send to">
+                {live.map(b => {
+                  const on = batchIds.includes(b.id);
+                  return (
+                    <label key={b.id} className={`flex items-center gap-3 px-3 py-2 cursor-pointer ${on ? "bg-brand-50" : "hover:bg-slate-50"}`}>
+                      <input type="checkbox" checked={on} onChange={() => toggleBatch(b.id)} className="w-4 h-4 accent-brand-700 shrink-0" />
+                      <span className="flex-1 min-w-0 text-sm font-semibold text-brand-dark truncate">{b.name}</span>
+                      <span className="text-xs text-slate-500 shrink-0">{b.size.toLocaleString()} {b.kind === "dynamic" ? "· auto-updating" : b.size === 1 ? "person" : "people"}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              {batchIds.length > 1 && count !== null && pickedSize > count && (
+                <p className="text-[12px] text-slate-500">{(pickedSize - count).toLocaleString()} {pickedSize - count === 1 ? "person is" : "people are"} in more than one of these batches and will get it once.</p>
+              )}
+            </>)}
           </div>
-        )}
+          );
+        })()}
         {audMode === "tag" && <input className={`${inp} w-full`} placeholder="tag (e.g. webinar-june)" value={tag} onChange={e => setTag(e.target.value)} />}
         {audMode === "attribute" && (
           <div className="grid grid-cols-2 gap-2">

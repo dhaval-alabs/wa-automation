@@ -9,7 +9,8 @@ import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
-// GET ?mode=all|tag|attribute|batch&tag=…&key=…&value=…&batchId=… → audience preview.
+// GET ?mode=all|tag|attribute|batch&tag=…&key=…&value=…&batchIds=a,b,c → audience preview
+// (batchId=… for one batch still works). Several batches count each person once.
 // Also reports how many of those recipients have NO opt-in on record, so the
 // composer can show the real reach BEFORE sending instead of surprising the
 // sender with skips afterwards.
@@ -19,11 +20,14 @@ export const GET = scoped(async (req: Request) => {
   const tag = url.searchParams.get("tag");
   const key = url.searchParams.get("key");
   const value = url.searchParams.get("value");
-  const batchId = url.searchParams.get("batchId");
+  const batchIds = [
+    ...(url.searchParams.get("batchIds") ?? "").split(","),
+    url.searchParams.get("batchId") ?? "",
+  ].map(s => s.trim()).filter(Boolean);
   if (mode !== "all" && mode !== "tag" && mode !== "attribute" && mode !== "batch") return NextResponse.json({ count: 0 });
   try {
     const r = await recipientsForAudience({
-      mode, tag: tag ?? undefined, key: key ?? undefined, value: value ?? undefined, batchId: batchId ?? undefined,
+      mode, tag: tag ?? undefined, key: key ?? undefined, value: value ?? undefined, batchIds,
     });
     // Degrade to "unknown" rather than taking the whole preview down with it:
     // before migration 0071 the optin columns don't exist, and a broken consent

@@ -4,6 +4,7 @@ import {
   phonesAlreadySent,
   type Campaign,
 } from "./store";
+import { audienceBatchIds } from "./batchids";
 import { sendCampaign, getCreds } from "./whatsapp";
 import { credsFor, explicitDefaultChannel } from "./channels";
 import { getDailyCap } from "./quota";
@@ -143,7 +144,10 @@ export async function fireScheduledCampaign(campaign: Campaign): Promise<void> {
     await updateCampaign(campaign.id, { status: "failed", errorSummary: "Scheduled campaign has no audience filter." });
     return;
   }
-  const recipients = await recipientsForAudience({ mode: aud.mode, tag: aud.tag, key: aud.key, value: aud.value });
+  // The whole audience, batches included. This used to pass only tag/key/value,
+  // so a broadcast SCHEDULED to a batch reached here without its batch, threw
+  // "Batch audience is missing a batch" into the cron log, and never went out.
+  const recipients = await recipientsForAudience({ mode: aud.mode, tag: aud.tag, key: aud.key, value: aud.value, batchIds: audienceBatchIds(aud) });
   if (recipients.length === 0) {
     await updateCampaign(campaign.id, { status: "sent", totalRecipients: 0, sentAt: new Date().toISOString(), errorSummary: "No recipients at fire time." });
     return;

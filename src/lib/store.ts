@@ -1,3 +1,5 @@
+import { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
+export { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 import { db, serviceDb } from "./supabase";
 import { pageAll, idChunks } from "./pagedselect";
 import { UNDELETABLE_STATUSES } from "./series";
@@ -31,7 +33,7 @@ export interface Campaign {
   languageCode: string;
   variables: string[];
   headerImageUrl: string | null;
-  audience: { mode: "all" | "tag" | "recipients" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string } | null;
+  audience: { mode: "all" | "tag" | "recipients" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string; batchIds?: string[] } | null;
   status: CampaignStatus;
   totalRecipients: number;
   sentCount: number;
@@ -276,14 +278,31 @@ export async function listContacts(opts: {
 }
 
 // Recipients for a broadcast audience (active contacts only).
-export async function recipientsForAudience(audience: { mode: "all" | "tag" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string }): Promise<{ phone: string; fullName: string }[]> {
+export async function recipientsForAudience(audience: { mode: "all" | "tag" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string; batchIds?: string[] }): Promise<{ phone: string; fullName: string }[]> {
   // A named batch owns its own resolution (static membership, or a stored
   // filter re-evaluated now) — see audience.ts. Imported lazily so store.ts and
   // audience.ts don't form a cycle.
+  //
+  // Several batches are one audience: everybody in any of them, and a person
+  // who is in two of them gets the message ONCE. Matched on the last ten
+  // digits, because the same person is often stored with and without the
+  // country code in different lists.
   if (audience.mode === "batch") {
-    if (!audience.batchId) throw new Error("Batch audience is missing a batch");
+    const ids = audienceBatchIds(audience);
+    if (!ids.length) throw new Error("Batch audience is missing a batch");
+    if (ids.length > MAX_AUDIENCE_BATCHES) throw new Error(`Pick at most ${MAX_AUDIENCE_BATCHES} batches for one broadcast.`);
     const { resolveBatch } = await import("./audience");
-    return resolveBatch(audience.batchId);
+    const seen = new Set<string>();
+    const out: { phone: string; fullName: string }[] = [];
+    for (const id of ids) {
+      for (const r of await resolveBatch(id)) {
+        const k = digits(r.phone).slice(-10);
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        out.push(r);
+      }
+    }
+    return out;
   }
   // Paged. This asked for .limit(50000) and guarded with `rows >= 50000`, but
   // PostgREST never returns more than db-max-rows (1,000) per request — so the
