@@ -1,6 +1,7 @@
 import { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 export { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 import { db, serviceDb } from "./supabase";
+import { startOfDayIn } from "./businessclock";
 import { pageAll, idChunks } from "./pagedselect";
 import { UNDELETABLE_STATUSES } from "./series";
 import type { Platform } from "./channel-label";
@@ -265,7 +266,9 @@ export async function listContacts(opts: {
     let cq = db().from("wa_conversations").select("phone").not("last_inbound_at", "is", null);
     if (opts.seenFrom) cq = cq.gte("last_inbound_at", opts.seenFrom);
     if (opts.seenTo) cq = cq.lte("last_inbound_at", opts.seenTo);
-    const { data: convs } = await cq.limit(1000);
+    // Newest first, so when more than 1,000 people match it is the most
+    // recently active who are shown rather than an arbitrary thousand.
+    const { data: convs } = await cq.order("last_inbound_at", { ascending: false }).limit(1000);
     const phones = [...new Set((convs ?? []).map(c => digits(c.phone as string)))];
     if (phones.length === 0) return { data: [], total: 0 };
     q = q.in("phone", phones);
@@ -901,8 +904,20 @@ export async function countQueueTotal(campaignId: string): Promise<number> {
 }
 
 export async function campaignsWithPending(): Promise<string[]> {
-  const { data } = await db().from("wa_send_queue").select("campaign_id").eq("status", "pending").limit(1000);
-  return [...new Set((data ?? []).map(r => r.campaign_id as string))];
+  // One read returns at most 1,000 queue ROWS, so a single large campaign
+  // filled it and every other campaign with messages waiting went unseen until
+  // that one had drained. Ask again, leaving out the campaigns already found.
+  const found: string[] = [];
+  for (let i = 0; i < 50; i++) {
+    let q = db().from("wa_send_queue").select("campaign_id").eq("status", "pending");
+    if (found.length) q = q.not("campaign_id", "in", `(${found.join(",")})`);
+    const { data, error } = await q.limit(1000);
+    if (error) break;
+    const fresh = [...new Set((data ?? []).map(r => r.campaign_id as string))].filter(id => id && !found.includes(id));
+    if (!fresh.length) break;
+    found.push(...fresh);
+  }
+  return found;
 }
 
 // ── Broadcast → flow arming ("bot on broadcast") ────────────────────────────────
@@ -1061,7 +1076,9 @@ export async function rollUpCampaignOutcome(campaignId: string, reason?: string)
 }
 
 export async function dailySentCount(): Promise<number> {
-  const since = new Date(); since.setHours(0, 0, 0, 0);
+  // The BUSINESS's midnight. The server runs on UTC, so a local-midnight here
+  // reset "sent today" at 05:30 IST, in the middle of the working morning.
+  const since = startOfDayIn(new Date());
   const { count } = await db().from("wa_send_log").select("*", { count: "exact", head: true }).gte("sent_at", since.toISOString()).in("status", ["sent", "delivered", "read"]);
   return count ?? 0;
 }
@@ -1469,7 +1486,7 @@ export function conversationActivityAt(c: Pick<Conversation, "lastInboundAt" | "
 }
 
 export async function listConversations(
-  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null; order?: "inbound" | "activity" } = {},
+  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null; order?: "inbound" | "activity"; only?: "needs_reply" | "escalated" | "bot_off" | null } = {},
 ): Promise<Conversation[]> {
   // channelIds is the team/number scope (0073). Three distinct meanings, and
   // conflating them leaks or hides chats:
@@ -1489,6 +1506,12 @@ export async function listConversations(
       .limit(limit);
     if (opts.status) q = q.eq("status", opts.status);
     if (opts.channelIds) q = q.in("channel_id", opts.channelIds);
+    // The inbox's own filters, applied BEFORE the page is cut. In the browser
+    // they searched only the newest 150 chats, so an older chat still waiting
+    // for a reply never appeared under "Needs reply".
+    if (opts.only === "needs_reply") q = q.eq("needs_reply", true);
+    else if (opts.only === "escalated") q = q.eq("status", "escalated");
+    else if (opts.only === "bot_off") q = q.eq("bot_enabled", false);
     return q;
   };
 
@@ -2162,7 +2185,7 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
   // silently clamped to some very old date, which would still be a lie.
   const since = rangeStart(rangeKey, now);
   const sinceIso = since?.toISOString();
-  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+  const todayStart = startOfDayIn(new Date());   // the business's day, not the UTC server's
 
   const [active, optedOut, campaignsTotal, automations, convTotal, convActive, convEscalated, convNeedsReply, kbTotal, kbReady] = await Promise.all([
     countWhere("contacts", { status: "active" }),

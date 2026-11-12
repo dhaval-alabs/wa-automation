@@ -204,7 +204,7 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
       let enrolled: string | null = null;
       if (t.enroll) {
         const optedOut = (await optoutSet().catch(() => new Set<string>())).has(last10(canonical));
-        if (!optedOut) { await enroll(t.enroll, { phone: canonical }).catch(() => undefined); enrolled = t.enroll; }
+        if (!optedOut) { const r = await enroll(t.enroll, { phone: canonical }).catch(() => null); if (r?.enrolled) enrolled = t.enroll; }
       }
       scoreDrip = { enrolled, stopped: t.stop.length };
     }

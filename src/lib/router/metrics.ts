@@ -1,6 +1,7 @@
 // Router observability — structured console logs + wa_router_events rows.
 // Both are fire-and-forget: metrics must never delay or break a reply.
 
+import { pageAll } from "../pagedselect";
 import { db } from "@/lib/supabase";
 
 export type RouterEvent =
@@ -53,9 +54,12 @@ const TOKENS_PER_RAG = 2500;     // rough prompt+context+output cost of one RAG 
 
 export async function getRouterStats(windowDays = 7): Promise<RouterStats> {
   const since = new Date(Date.now() - windowDays * 86400000).toISOString();
-  const { data } = await db().from("wa_router_events")
-    .select("event, latency_ms").gte("created_at", since).limit(10000);
-  const rows = (data ?? []) as { event: RouterEvent; latency_ms: number | null }[];
+  // Paged: asking for 10,000 in one read still returns 1,000 rows, so a busy week's stats were
+  // computed from an arbitrary thousand events.
+  const rows = await pageAll<{ event: RouterEvent; latency_ms: number | null }>(
+    () => db().from("wa_router_events").select("event, latency_ms").gte("created_at", since).order("created_at").order("id") as never,
+    { label: "router_events", cap: 200_000 },
+  ).catch(() => []);
 
   const counts = Object.fromEntries(EVENTS.map(e => [e, 0])) as Record<RouterEvent, number>;
   const latSum: Record<string, { sum: number; n: number }> = {};

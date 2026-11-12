@@ -18,6 +18,7 @@
 
 import { resumedQuiet } from "./botresume";
 import { db } from "./supabase";
+import { pageAll } from "./pagedselect";
 import { getChannel, type Channel } from "./channels";
 import { getConvHistory, optoutSet, touchOutbound, appendConvMessage, type ConvPlatform } from "./store";
 import { composeFollowup } from "./llm";
@@ -61,7 +62,12 @@ export async function drainAiFollowups(max = 50): Promise<number> {
   // One read each: the opt-out set, and the conversations a flow is mid-way through
   // (let flows + their own reminders own those threads, never double-nudge them).
   const optouts = await optoutSet().catch(() => new Set<string>());
-  const { data: fs } = await db().from("wa_flow_sessions").select("conversation_id").limit(1000);
+  // Paged: one read stops at 1,000 sessions, and a lead past that point looked
+  // "not in a flow" and was nudged on top of the flow's own messages.
+  const fs = await pageAll<{ conversation_id: string }>(
+    () => db().from("wa_flow_sessions").select("conversation_id").order("conversation_id") as never,
+    { label: "flow_sessions" },
+  ).catch(() => []);
   const inFlow = new Set((fs ?? []).map(r => (r as Record<string, unknown>).conversation_id as string));
 
   let sent = 0;

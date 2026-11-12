@@ -30,6 +30,7 @@ import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTea
 import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
 import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
+import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
 import FeedbackAsk from "./_feedback-ask";
@@ -1826,6 +1827,7 @@ function statusBadge(s: string) {
 }
 
 function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const ask = useConfirm();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [docs, setDocs] = useState<KbDoc[]>([]);
   const [backendReady, setBackendReady] = useState(true);
@@ -1939,11 +1941,11 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
               <div className="flex items-center gap-3 shrink-0">
                 <input className="w-24 border border-line rounded px-1.5 py-0.5 text-[11px] text-ink-700 placeholder:text-ink-300" placeholder="+ topic tag" title="Tag this doc so a flow can use it as primary knowledge (Enter to save)" defaultValue={d.tag ?? ""}
                   onKeyDown={e => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-                  onBlur={e => { const v = e.target.value.trim(); if (v !== (d.tag ?? "")) fetch("/api/admin/kb", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ retag: d.id, tag: v || null }) }).then(load).catch(() => {}); }} />
+                  onBlur={e => { const v = e.target.value.trim(); if (v !== (d.tag ?? "")) mutate("/api/admin/kb", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ retag: d.id, tag: v || null }) }).then(load); }} />
                 <span className={statusBadge(d.status)}>{d.status}</span>
-                {d.sourceType === "url" && <button title="Sync now — re-crawl this page" onClick={() => fetch("/api/admin/kb", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resync: d.id }) }).then(load).catch(() => {})} className="p-1.5 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded-lg"><RefreshCw className="w-4 h-4" /></button>}
-                <button title="Reprocess — re-chunk &amp; re-embed with the latest smart chunker (no re-upload)" onClick={() => fetch("/api/admin/kb", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reprocess: d.id }) }).then(load).catch(() => {})} className="p-1.5 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded-lg"><Sparkles className="w-4 h-4" /></button>
-                <button onClick={() => fetch("/api/admin/kb", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: d.id }) }).then(load).catch(() => {})} className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+                {d.sourceType === "url" && <button title="Sync now — re-crawl this page" onClick={() => mutate("/api/admin/kb", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resync: d.id }) }).then(load)} className="p-1.5 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded-lg"><RefreshCw className="w-4 h-4" /></button>}
+                <button title="Reprocess — re-chunk &amp; re-embed with the latest smart chunker (no re-upload)" onClick={() => mutate("/api/admin/kb", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reprocess: d.id }) }).then(load)} className="p-1.5 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded-lg"><Sparkles className="w-4 h-4" /></button>
+                <button onClick={async () => { if (!(await ask({ title: "Delete this document from the knowledge base?", tone: "danger", confirmLabel: "Delete document", message: "This cannot be undone.", facts: [{ label: "Document", value: String((d as { title?: string; name?: string }).title ?? (d as { name?: string }).name ?? "this document") }] }))) return; await mutate("/api/admin/kb", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: d.id }) }); load(); }} className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
               </div>
             </div>
           ))}
@@ -2274,10 +2276,15 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   // newest page and quietly hide the rest of that number's chats. Refetching on
   // change also means the counts and the list agree.
   const load = useCallback(() => {
-    const qs = channelFilter ? `?channelId=${encodeURIComponent(channelFilter)}` : "";
+    // "Needs reply", "Escalated" and "Bot off" go to the server too, for the
+    // same reason: they must search every chat, not the newest 150.
+    const p = new URLSearchParams();
+    if (channelFilter) p.set("channelId", channelFilter);
+    if (filter !== "all") p.set("only", filter);
+    const qs = p.toString() ? `?${p}` : "";
     fetch(`/api/admin/conversations${qs}`).then(r => r.ok ? r.json() : { conversations: [] })
       .then(d => { setConvos(d.conversations ?? []); setStages(d.stages ?? {}); setScopedTeam(d.scopedToTeam ?? null); }).catch(() => {});
-  }, [channelFilter]);
+  }, [channelFilter, filter]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
@@ -4273,7 +4280,7 @@ function TemplatesTab() {
       message: "Every language variant goes with it, and any broadcast or flow still pointing at this name will start failing.",
       facts: [{ label: "Template", value: n }],
     }))) return;
-    await fetch("/api/admin/templates", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n, channelId }) });
+    await mutate("/api/admin/templates", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n, channelId }) });
     load();
   }
 
@@ -4831,7 +4838,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
         : "It has never been published, so nothing in production is using it yet.",
       facts: [{ label: "Form", value: f.name }],
     }))) return;
-    await fetch("/api/admin/waforms", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id, channelId }) });
+    await mutate("/api/admin/waforms", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id, channelId }) });
     load();
   }
 
@@ -5599,7 +5606,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
   async function patch(body: Record<string, unknown>) {
     setBusy(true);
     try {
-      await fetch("/api/admin/contacts/profile", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone, ...body }) });
+      await mutate("/api/admin/contacts/profile", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone, ...body }) });
       load(); onChanged();
     } finally { setBusy(false); }
   }
@@ -5967,8 +5974,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // the generation check is what makes it correct, because a response already
   // in flight still arrives after an abort.
   const gen = useRef(newGeneration());
-  const load = useCallback(() => {
-    const params = new URLSearchParams({ search, offset: String(offset), limit: String(perPage) });
+  // The list's filters as a query, shared by the list and the export so the
+  // file always holds exactly the people the screen says match.
+  const listParams = useCallback((off: number, lim: number) => {
+    const params = new URLSearchParams({ search, offset: String(off), limit: String(lim) });
     if (tagFilter.trim()) params.set("tag", tagFilter.trim());
     if (applied.createdFrom) params.set("createdFrom", applied.createdFrom);
     if (applied.createdTo) params.set("createdTo", applied.createdTo);
@@ -5979,6 +5988,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (statusFilter !== "all") params.set("status", statusFilter);
     const attrs = applied.attrs.filter(a => a.key.trim());
     if (attrs.length) params.set("attrs", JSON.stringify(attrs));
+    return params;
+  }, [search, tagFilter, statusFilter, applied]);
+  const load = useCallback(() => {
+    const params = listParams(offset, perPage);
     const mine = gen.current.next();
     getJson<{ contacts?: ContactRow[]; total?: number }>(`/api/admin/contacts?${params}`, { signal: mine.signal })
       .then(d => {
@@ -5987,7 +6000,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         setTotal(d.total ?? 0);
       })
       .catch(() => {});                        // includes our own aborts
-  }, [search, tagFilter, statusFilter, offset, perPage, applied]);
+  }, [listParams, offset, perPage]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { setOffset(0); setSelected(new Set()); }, [search, tagFilter, statusFilter, perPage, applied]);
   useEffect(() => {
@@ -6147,13 +6160,36 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     goTo("broadcast");
   }
 
-  function exportCsv() {
-    const rows = selected.size ? contacts.filter(c => selected.has(c.id)) : visible;
-    const body = ["phone,name,email,tags,status,source", ...rows.map(c =>
-      [c.phone, `"${(c.name || "").replaceAll('"', '""')}"`, c.email ?? "", `"${c.tags.join(";")}"`, c.status, c.source ?? ""].join(","))].join("\n");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([body], { type: "text/csv" }));
-    a.download = "contacts.csv"; a.click(); URL.revokeObjectURL(a.href);
+  // Export = the ticked people, or EVERYONE who matches the current filters.
+  // It used to write only the page on screen (25 to 100 rows), so "export my
+  // contacts" silently produced a fraction of them.
+  const EXPORT_MAX = 50_000;
+  const [exporting, setExporting] = useState(false);
+  async function exportCsv() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      let rows: ContactRow[] = selected.size ? contacts.filter(c => selected.has(c.id)) : [];
+      if (!selected.size) {
+        for (let off = 0; off < EXPORT_MAX; off += 500) {
+          const d = await getJson<{ contacts?: ContactRow[]; total?: number }>(`/api/admin/contacts?${listParams(off, 500)}`);
+          const page = d.contacts ?? [];
+          rows = rows.concat(page);
+          if (page.length < 500 || rows.length >= (d.total ?? 0)) break;
+        }
+      }
+      // Every cell quoted, and a leading = + - @ neutralised, so a contact's
+      // name can never run as a formula when the file is opened.
+      const cell = (v: string) => `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`;
+      const body = ["phone,name,email,tags,status,source", ...rows.map(c =>
+        [c.phone, c.name || "", c.email ?? "", c.tags.join(";"), c.status, c.source ?? ""].map(x => cell(String(x))).join(","))].join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([body], { type: "text/csv" }));
+      a.download = "contacts.csv"; a.click(); URL.revokeObjectURL(a.href);
+      notify(`Exported ${rows.length.toLocaleString()} contact${rows.length === 1 ? "" : "s"}.`, "ok");
+    } catch {
+      notify("Couldn't export the contacts. Please try again.");
+    } finally { setExporting(false); }
   }
 
   // Create the batch if it's new, otherwise find the existing one by name.
@@ -6438,7 +6474,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={`${toolbarBtn} ${showBatches ? panelBtnOpen : ""}`} title="Saved lists of people you can pick when you send a broadcast">
           <Users className="w-4 h-4" /> Batches{batches.filter(b => !b.archivedAt).length ? ` (${batches.filter(b => !b.archivedAt).length})` : ""}
         </button>
-        <button onClick={exportCsv} className={toolbarBtn} title="Download the ticked contacts, or everyone on this page, as a spreadsheet"><Download className="w-4 h-4" /> Export</button>
+        <button onClick={exportCsv} className={toolbarBtn} title="Download the ticked contacts, or everyone who matches the filters, as a spreadsheet" disabled={exporting}><Download className="w-4 h-4" /> {exporting ? "Exporting…" : "Export"}</button>
         <button onClick={() => togglePanel("import")} aria-expanded={showImport} className={`${toolbarBtn} ${showImport ? panelBtnOpen : ""}`} title="Add many people at once from an Excel or CSV file"><UploadCloud className="w-4 h-4" /> Import a list</button>
         <button onClick={() => togglePanel("add")} aria-expanded={showAdd} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-1.5 hover:bg-brand-800"><Plus className="w-4 h-4" /> Add contact</button>
       </div>
@@ -7290,7 +7326,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
     try {
       const d = await fetch(`/api/admin/campaigns/${campaignId}/funnel?segment=${segment}`).then(r => r.json());
       const recipients: { phone: string; fullName: string }[] = d.recipients ?? [];
-      if (!recipients.length) { alert(`No recipients in "${label}".`); return; }
+      if (!recipients.length) { notify(`No recipients in "${label}".`); return; }
       sessionStorage.setItem("wa_retarget", JSON.stringify({ note: `Retarget: ${label} (${recipients.length} recipients)`, recipients }));
       goTo("broadcast");
     } finally { setRetargeting(false); }
@@ -7600,7 +7636,7 @@ function ApiBroadcasting() {
     } finally { setSaving(false); }
   }
   async function toggleRule(r: UiRule) {
-    await fetch("/api/admin/api-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id, active: !r.active }) });
+    await mutate("/api/admin/api-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id, active: !r.active }) });
     load();
   }
   async function removeRule(id: string) {
@@ -7608,7 +7644,7 @@ function ApiBroadcasting() {
       title: "Delete this rule?", tone: "danger", confirmLabel: "Delete rule",
       message: "Sends already queued by it are cancelled and will not go out.",
     }))) return;
-    await fetch("/api/admin/api-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/api-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setEditing, id);
     load();
   }
@@ -7824,11 +7860,11 @@ function AutomationsTab() {
     if (!templateName.trim()) return;
     setSaving(true);
     try {
-      await fetch("/api/admin/automations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trigger, triggerKey: triggerKey.trim() || null, templateName: templateName.trim(), variables: variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean), delayValue, delayUnit }) });
+      await mutate("/api/admin/automations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trigger, triggerKey: triggerKey.trim() || null, templateName: templateName.trim(), variables: variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean), delayValue, delayUnit }) });
       setTemplateName(""); setTriggerKey(""); load();
     } finally { setSaving(false); }
   }
-  async function disable(id: string) { await fetch("/api/admin/automations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, enabled: false }) }); load(); }
+  async function disable(id: string) { await mutate("/api/admin/automations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, enabled: false }) }); load(); }
 
   return (
     <div className="max-w-2xl space-y-5">
@@ -7877,14 +7913,14 @@ function OptoutsTab() {
   const [search, setSearch] = useState("");
   const load = useCallback(() => { fetch("/api/admin/optouts").then(r => r.json()).then(d => setList(d.optouts ?? [])).catch(() => {}); }, []);
   useEffect(() => { load(); }, [load]);
-  async function add() { if (!phone.trim()) return; await fetch("/api/admin/optouts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: phone.trim(), reason: "added by team" }) }); setPhone(""); load(); }
+  async function add() { if (!phone.trim()) return; await mutate("/api/admin/optouts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: phone.trim(), reason: "added by team" }) }); setPhone(""); load(); }
   async function remove(p: string) {
     if (!(await ask({
       title: "Put this person back on broadcasts?", tone: "caution", confirmLabel: "Remove from opt-outs",
       message: "They asked to stop, either by replying STOP or by being opted out here. Only do this if they have since asked to be re-subscribed.",
       facts: [{ label: "Number", value: p }],
     }))) return;
-    await fetch("/api/admin/optouts", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: p }) });
+    await mutate("/api/admin/optouts", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: p }) });
     load();
   }
   const visible = list.filter(o => !search.trim() || o.phone.includes(search.replace(/\D/g, "")));
@@ -10238,7 +10274,7 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
   }
 
   async function toggle(r: AdRuleRow) {
-    await fetch("/api/admin/meta/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, active: !r.active }) });
+    await mutate("/api/admin/meta/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, active: !r.active }) });
     load();
   }
 
@@ -10265,7 +10301,7 @@ function AdRulesPanel({ campaigns, isAdmin, currency }: { campaigns: { id: strin
           </div>
           {isAdmin && <>
             <button onClick={() => toggle(r)} className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${r.active ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>{r.active ? "● ON" : "○ OFF"}</button>
-            <button onClick={async () => { if (await ask({ title: "Delete this ad rule?", tone: "danger", confirmLabel: "Delete rule", facts: [{ label: "Rule", value: r.name }] })) { await fetch("/api/admin/meta/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id }) }); load(); } }} className="p-1 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
+            <button onClick={async () => { if (await ask({ title: "Delete this ad rule?", tone: "danger", confirmLabel: "Delete rule", facts: [{ label: "Rule", value: r.name }] })) { await mutate("/api/admin/meta/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id }) }); load(); } }} className="p-1 text-red-400 hover:text-red-600 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
           </>}
         </div>
       ))}
@@ -10660,7 +10696,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
         : "You can still sign in with your other passkeys, or with your password and a code.",
       facts: [{ label: "Passkey", value: p.deviceName }],
     }))) return;
-    await fetch("/api/admin/passkeys", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id }) });
+    await mutate("/api/admin/passkeys", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id }) });
     load();
   }
 
@@ -10690,7 +10726,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
       title: "Remove your recovery number?", tone: "danger", confirmLabel: "Remove number",
       message: "You will not be able to reset your own password by WhatsApp. An admin would have to set a new one for you.",
     }))) return;
-    await fetch("/api/admin/recovery", { method: "DELETE" });
+    await mutate("/api/admin/recovery", { method: "DELETE" });
     setAwaitingCode(false);
     load();
   }
@@ -10701,7 +10737,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
       message: "They set it up again at their next sign-in. Until they do, their account is back to a password alone — so only do this when they have actually lost their phone.",
       facts: [{ label: "Account", value: u.email }],
     }))) return;
-    await fetch("/api/admin/2fa", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: u.email }) });
+    await mutate("/api/admin/2fa", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: u.email }) });
     load();
   }
 
@@ -10885,7 +10921,7 @@ function TeamManager() {
       message: "They are signed out immediately and cannot log in again until you re-invite them.",
       facts: [{ label: "Account", value: u.email }],
     }))) return;
-    await fetch("/api/admin/team", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: u.id, email: u.email }) });
+    await mutate("/api/admin/team", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: u.id, email: u.email }) });
     closeIfDeleted(setForm, u.id);
     load();
   }
@@ -11220,7 +11256,7 @@ function ChannelsManager() {
       title: "Remove this number?", tone: "danger", confirmLabel: "Remove number",
       message: "Its conversations stay, but replies will go out through the default credentials instead — which may be a different WhatsApp Business Account, where this number's templates do not exist.",
     }))) return;
-    await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setForm, id);
     load();
   }
@@ -14013,7 +14049,7 @@ function SequencesTab() {
       title: "Delete this sequence?", tone: "danger", confirmLabel: "Delete sequence",
       message: "Anyone part-way through it stops receiving the rest of its messages.",
     }))) return;
-    await fetch("/api/admin/sequences", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/sequences", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setForm, id);
     load();
   }
@@ -14273,7 +14309,7 @@ function CatalogTab() {
   }
   async function remove(id: string) {
     if (!(await ask({ title: "Delete this product?", tone: "danger", confirmLabel: "Delete product" }))) return;
-    await fetch("/api/admin/products", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/products", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setForm, id);
     load();
   }
@@ -14369,11 +14405,11 @@ function StageManager({ stages, seqs, onChange }: { stages: PStage[]; seqs: { id
   const [adding, setAdding] = useState(false);
   async function addStage() {
     setAdding(true);
-    await fetch("/api/admin/pipeline/stages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "New stage", color: "#64748b" }) }).catch(() => {});
+    await mutate("/api/admin/pipeline/stages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "New stage", color: "#64748b" }) });
     setAdding(false); onChange();
   }
   async function reorder(ids: string[]) {
-    await fetch("/api/admin/pipeline/stages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ order: ids }) }).catch(() => {});
+    await mutate("/api/admin/pipeline/stages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ order: ids }) });
     onChange();
   }
   return (
@@ -14404,7 +14440,7 @@ function StageRowWithReorder({ stage, seqs, first, last, onReorder, onSaved }: {
   const dirty = JSON.stringify(s) !== JSON.stringify(stage);
   async function save() {
     setBusy(true);
-    await fetch("/api/admin/pipeline/stages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) }).catch(() => {});
+    await mutate("/api/admin/pipeline/stages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
     setBusy(false); onSaved();
   }
   async function del() {
@@ -14413,7 +14449,7 @@ function StageRowWithReorder({ stage, seqs, first, last, onReorder, onSaved }: {
       message: "Its leads stay as contacts but drop off the board, and which stage they were in is not kept.",
       facts: [{ label: "Stage", value: stage.name }],
     }))) return;
-    await fetch("/api/admin/pipeline/stages", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: stage.id }) }).catch(() => {});
+    await mutate("/api/admin/pipeline/stages", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: stage.id }) });
     onSaved();
   }
   return (
@@ -14594,7 +14630,7 @@ function GrowthTab() {
   }
   async function remove(id: string) {
     if (!(await ask({ title: "Delete this growth tool?", tone: "danger", confirmLabel: "Delete tool" }))) return;
-    await fetch("/api/admin/growth", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/growth", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setForm, id);
     load();
   }
@@ -14770,7 +14806,7 @@ function HandleHubTab() {
         { label: "Tracked links", value: `${ep.sources.length} will be deleted` },
       ],
     }))) return;
-    await fetch(`/api/admin/handle-hub?entryPointId=${encodeURIComponent(ep.id)}`, { method: "DELETE" });
+    await mutate(`/api/admin/handle-hub?entryPointId=${encodeURIComponent(ep.id)}`, { method: "DELETE" });
     load();
   }
   async function addSource(entryPointId: string) {
@@ -14789,7 +14825,7 @@ function HandleHubTab() {
       title: "Delete this tracked link?", tone: "danger", confirmLabel: "Delete link",
       message: "The link keeps working as a plain chat link, but new chats from it will no longer be attributed to any source.",
     }))) return;
-    await fetch(`/api/admin/handle-hub?sourceId=${encodeURIComponent(id)}`, { method: "DELETE" });
+    await mutate(`/api/admin/handle-hub?sourceId=${encodeURIComponent(id)}`, { method: "DELETE" });
     load();
   }
   function copy(link: string, id: string) { navigator.clipboard.writeText(link); setCopied(id); setTimeout(() => setCopied(c => c === id ? null : c), 1500); }
@@ -15036,7 +15072,7 @@ function InstagramManager() {
       title: "Disconnect this Instagram account?", tone: "danger", confirmLabel: "Disconnect",
       message: "Its conversations stay in Live Chat, but the app stops answering comments and DMs on it. You will need the access token again to reconnect.",
     }))) return;
-    await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setForm, id);
     load();
   }
@@ -15053,7 +15089,7 @@ function InstagramManager() {
     } finally { setRuleBusy(false); }
   }
   async function toggleRule(r: CommentRule) {
-    await fetch("/api/admin/ig-comment-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, enabled: !r.enabled }) }).catch(() => {});
+    await mutate("/api/admin/ig-comment-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, enabled: !r.enabled }) });
     loadRules();
   }
   async function delRule(id?: string) {
@@ -15061,7 +15097,7 @@ function InstagramManager() {
       title: "Delete this comment rule?", tone: "danger", confirmLabel: "Delete rule",
       message: "Comments matching it stop getting a reply or a DM.",
     }))) return;
-    await fetch("/api/admin/ig-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
+    await mutate("/api/admin/ig-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setRuleForm, id);
     loadRules();
   }
@@ -15370,7 +15406,7 @@ function MessengerCard() {
       title: "Remove this Facebook Page?", tone: "danger", confirmLabel: "Remove Page",
       message: "Its conversations stay in Live Chat, but the app stops replying to comments and messages on it. You will need the Page access token again to reconnect.",
     }))) return;
-    await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setForm, id);
     load();
   }
@@ -15387,7 +15423,7 @@ function MessengerCard() {
     } finally { setRuleBusy(false); }
   }
   async function toggleRule(r: FbCommentRule) {
-    await fetch("/api/admin/fb-comment-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, enabled: !r.enabled }) }).catch(() => {});
+    await mutate("/api/admin/fb-comment-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...r, enabled: !r.enabled }) });
     loadRules();
   }
   async function delRule(id?: string) {
@@ -15395,7 +15431,7 @@ function MessengerCard() {
       title: "Delete this comment rule?", tone: "danger", confirmLabel: "Delete rule",
       message: "Comments matching it stop getting a reply or a DM.",
     }))) return;
-    await fetch("/api/admin/fb-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
+    await mutate("/api/admin/fb-comment-rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setRuleForm, id);
     loadRules();
   }
@@ -15694,7 +15730,7 @@ function WebchatCard() {
       title: "Remove this web-chat widget?", tone: "danger", confirmLabel: "Remove widget",
       message: "The embed snippet already on the site stops working, so the chat bubble disappears for visitors.",
     }))) return;
-    await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    await mutate("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     closeIfDeleted(setForm, id);
     load();
   }
@@ -16119,6 +16155,7 @@ function SettingsSectionBar({ section, onPick, isAdmin, failing }: { section: Se
 }
 
 function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const ask = useConfirm();
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
   const [aiOn, setAiOn] = useState<boolean | null>(null);
@@ -16276,7 +16313,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   async function addQr() {
     if (!qrShortcut.trim() || !qrBody.trim()) return;
-    await fetch("/api/admin/quick-replies", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shortcut: qrShortcut, body: qrBody }) });
+    await mutate("/api/admin/quick-replies", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shortcut: qrShortcut, body: qrBody }) });
     setQrShortcut(""); setQrBody(""); loadQr();
   }
 
@@ -16556,7 +16593,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <span className="text-xs font-bold text-brand-dark">/{q.shortcut}</span>
                 <p className="text-xs text-slate-500 truncate">{q.body}</p>
               </div>
-              <button onClick={() => fetch("/api/admin/quick-replies", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: q.id }) }).then(loadQr)} className="p-1.5 text-red-400 hover:text-red-600 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
+              <button onClick={async () => { if (!(await ask({ title: "Delete this quick reply?", tone: "danger", confirmLabel: "Delete quick reply", message: "This cannot be undone.", facts: [{ label: "Shortcut", value: `/${q.shortcut}` }] }))) return; await mutate("/api/admin/quick-replies", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: q.id }) }); loadQr(); }} className="p-1.5 text-red-400 hover:text-red-600 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
             </div>
           ))}
           {quickReplies.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No quick replies yet — add shortcuts like &quot;fees&quot;, &quot;location&quot;, &quot;demo&quot;.</p>}
@@ -16611,7 +16648,7 @@ function FlowsTab() {
   }
 
   async function toggle(f: FlowSummary) {
-    await fetch(`/api/admin/flows/${f.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ active: !f.active }) });
+    await mutate(`/api/admin/flows/${f.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ active: !f.active }) });
     load();
   }
 
@@ -16620,7 +16657,7 @@ function FlowsTab() {
       title: "Delete this flow?", tone: "danger", confirmLabel: "Delete flow",
       message: "Anyone part-way through it stops where they are, and any rule or keyword pointing at it stops working.",
     }))) return;
-    await fetch(`/api/admin/flows/${id}`, { method: "DELETE" });
+    await mutate(`/api/admin/flows/${id}`, { method: "DELETE" });
     load();
   }
 
@@ -16676,6 +16713,7 @@ const EMPTY_AGENT: AiAgentT = { name: "", description: "", persona: "", constrai
 const EMPTY_FN: AiFunctionT = { name: "", description: "", parameters: [{ name: "", description: "", required: true, saveToAttribute: "" }], webhookUrl: null, escalate: false, active: true };
 
 function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const ask = useConfirm();
   const [sub, setSub] = useState<"agents" | "functions" | "prompts">("agents");
   const [agentFormOpen, setAgentFormOpen] = useState(false);
   const [agents, setAgents] = useState<AiAgentT[]>([]);
@@ -16702,24 +16740,24 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
     try {
       const d = await fetch("/api/admin/ai/agents/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: agent.name, description: agent.description }) }).then(r => r.json());
       if (d.persona) setAgent(a => ({ ...a, persona: d.persona }));
-      else alert(d.error ?? "Generation failed");
+      else notify(d.error ?? "Generation failed");
     } finally { setBusy(""); }
   }
   async function saveAgent() {
     if (!agent.name.trim()) return;
     setBusy("agent");
-    try { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(agent) }); setAgent(EMPTY_AGENT); setAgentFormOpen(false); load(); }
+    try { await mutate("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(agent) }); setAgent(EMPTY_AGENT); setAgentFormOpen(false); load(); }
     finally { setBusy(""); }
   }
   async function saveFn() {
     if (!fn?.name.trim()) return;
     setBusy("fn");
-    try { await fetch("/api/admin/ai/functions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fn) }); setFn(null); load(); }
+    try { await mutate("/api/admin/ai/functions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fn) }); setFn(null); load(); }
     finally { setBusy(""); }
   }
   async function addPrompt() {
     if (!pName.trim() || !pText.trim()) return;
-    await fetch("/api/admin/ai/prompts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: pName, prompt: pText }) });
+    await mutate("/api/admin/ai/prompts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: pName, prompt: pText }) });
     setPName(""); setPText(""); load();
   }
 
@@ -16770,9 +16808,9 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
               <p className="text-[11px] text-slate-400 truncate">{a.description || "—"}</p>
             </div>
             <div className="flex gap-2 shrink-0">
-              {!a.active && <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...a, active: true }) }); load(); }} className="text-[11px] font-bold text-brand-600 border border-brand-100 rounded-lg px-2 py-1">Activate</button>}
+              {!a.active && <button onClick={async () => { await mutate("/api/admin/ai/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...a, active: true }) }); load(); }} className="text-[11px] font-bold text-brand-600 border border-brand-100 rounded-lg px-2 py-1">Activate</button>}
               <button onClick={() => { setAgent(a); setAgentFormOpen(true); }} className="text-[11px] font-bold text-slate-600 border border-line rounded-lg px-2 py-1">Edit</button>
-              <button onClick={async () => { await fetch("/api/admin/ai/agents", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: a.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
+              <button onClick={async () => { if (!(await ask({ title: "Delete this AI agent?", tone: "danger", confirmLabel: "Delete agent", message: "This cannot be undone.", facts: [{ label: "Agent", value: a.name }] }))) return; await mutate("/api/admin/ai/agents", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: a.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>
           </div>
         ))}
@@ -16837,7 +16875,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
             </div>
             <div className="flex gap-2 shrink-0">
               <button onClick={() => setFn(f)} className="text-[11px] font-bold text-slate-600 border border-line rounded-lg px-2 py-1">Edit</button>
-              <button onClick={async () => { await fetch("/api/admin/ai/functions", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
+              <button onClick={async () => { if (!(await ask({ title: "Delete this AI function?", tone: "danger", confirmLabel: "Delete function", message: "This cannot be undone.", facts: [{ label: "Function", value: f.name }] }))) return; await mutate("/api/admin/ai/functions", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: f.id }) }); load(); }} className="p-1 text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>
           </div>
         ))}
@@ -16896,7 +16934,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
           {prompts.map(p => (
             <div key={p.id} className="flex items-center justify-between py-2 gap-3">
               <div className="min-w-0"><span className="text-xs font-bold text-brand-dark">{p.name}</span><p className="text-xs text-slate-500 truncate">{p.prompt}</p></div>
-              <button onClick={async () => { await fetch("/api/admin/ai/prompts", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id }) }); load(); }} className="p-1.5 text-red-400 shrink-0"><Trash2 className="w-4 h-4" /></button>
+              <button onClick={async () => { if (!(await ask({ title: "Delete this saved prompt?", tone: "danger", confirmLabel: "Delete prompt", message: "This cannot be undone.", facts: [{ label: "Prompt", value: p.name }] }))) return; await mutate("/api/admin/ai/prompts", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id }) }); load(); }} className="p-1.5 text-red-400 shrink-0"><Trash2 className="w-4 h-4" /></button>
             </div>
           ))}
           {prompts.length === 0 && <p className="text-center text-slate-400 text-sm py-4">No prompts yet — click a sample above to prefill.</p>}

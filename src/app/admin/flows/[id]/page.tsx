@@ -1,4 +1,5 @@
 "use client";
+import { notify } from "@/components/notice";
 import { templatePlaceholders, paramCount } from "@/lib/template-params";
 
 // Drag-and-drop chatbot flow builder (React Flow canvas).
@@ -926,7 +927,7 @@ function Editor({ flowId }: { flowId: string }) {
       // flashing "Saved ✓" over a 500 that silently dropped the change.
       if (!res.ok) {
         const msg = await res.json().then(d => d?.error).catch(() => null);
-        alert(msg || "Couldn't save the flow — please try again.");
+        notify(msg || "Couldn't save the flow — please try again.");
         return;
       }
       setSavedAt(Date.now());

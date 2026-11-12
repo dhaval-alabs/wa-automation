@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import ImpersonationBanner from "./_impersonation-banner";
+import { NoticeHost } from "@/components/notice";
 
 // Wraps every admin screen, including the owner console nested below it, so the
 // impersonation banner cannot be missing from a page somebody adds later.
@@ -12,6 +13,8 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     <>
       <ImpersonationBanner />
       {children}
+      {/* Where a failed action says so; see components/notice.tsx. */}
+      <NoticeHost />
     </>
   );
 }

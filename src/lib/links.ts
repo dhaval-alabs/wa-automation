@@ -210,8 +210,11 @@ export async function campaignRepliedCount(campaignIds: CampaignIds, sentAt: str
     if (!logs.length) return 0;
     const recipients = new Set(logs.map(r => last10(r.phone as string)));
     const since = sentAt ?? "1970-01-01";
-    const { data: convs } = await db().from("wa_conversations")
-      .select("phone").gt("last_inbound_at", since).limit(20000);
+    // Paged: asking for 20,000 in one read still returns 1,000 rows, which undercounted replies.
+    const convs = await pageAll<{ phone: string }>(
+      () => db().from("wa_conversations").select("phone").gt("last_inbound_at", since).order("id") as never,
+      { label: "link_replies" },
+    );
     let replied = 0;
     const counted = new Set<string>();
     for (const c of convs ?? []) {
