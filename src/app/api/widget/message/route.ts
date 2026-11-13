@@ -1,4 +1,5 @@
 export const maxDuration = 180;   // runs an LLM reply (match the WhatsApp webhook so a slow turn isn't killed)
+import { db } from "@/lib/supabase";
 import { NextResponse, after } from "next/server";
 import { getChannelBySiteKey, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
 import { getOrCreateConversation, appendConvMessage, touchInbound, touchOutbound, getConvHistory, escalateConversation, getContactByPhone, setConversationLeadPhone, setContactAttributes, landCapturedLead, type Conversation } from "@/lib/store";
@@ -101,6 +102,16 @@ export async function POST(req: Request) {
     const id = webchatConvId(visitorId);
     let conv = await getOrCreateConversation(id, (body.name ?? "").trim() || "Website visitor", channel.id, "webchat");
     const isNewChat = conv.isNew === true;
+    // Where a new visitor is writing from, so Live Chat can show their flag
+    // before they share a number. Vercel's own header; ignored when absent or
+    // before migration 0121.
+    if (isNewChat) {
+      const cc = (req.headers.get("x-vercel-ip-country") ?? "").trim().toUpperCase();
+      if (/^[A-Z]{2}$/.test(cc) && cc !== "XX") {
+        await db().from("wa_conversations").update({ country: cc }).eq("id", conv.id).then(() => {}, () => {});
+        conv = { ...conv, country: cc };
+      }
+    }
     await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound", channelId: channel.id });
     await touchInbound(conv.id, text.slice(0, 200));
     // Capture a phone the visitor types (web chat is anonymous) so the chat can be

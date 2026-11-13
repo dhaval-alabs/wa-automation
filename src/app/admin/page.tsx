@@ -30,6 +30,7 @@ import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTea
 import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
 import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
+import { foreignCountry } from "@/lib/country";
 import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
@@ -1798,7 +1799,7 @@ type CrmHealth = {
   pending: number; dead: number; held: number;
   lastOkAt: string | null; lastError: string; detail: string;
 };
-type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; channelId?: string | null; platform?: "whatsapp" | "instagram" | "messenger" | "webchat"; avatarUrl?: string | null; isComment?: boolean; leadPhone?: string | null };
+type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; channelId?: string | null; platform?: "whatsapp" | "instagram" | "messenger" | "webchat"; avatarUrl?: string | null; isComment?: boolean; leadPhone?: string | null; country?: string | null };
 
 // Avatar that shows the profile image when available, falling back to the
 // initial if there's no image or it fails to load (IG image URLs can expire).
@@ -2041,6 +2042,17 @@ function anonymousName(k: Platform): string {
   return k === "instagram" ? "Instagram user" : k === "messenger" ? "Messenger user" : k === "webchat" ? "Website visitor" : "WhatsApp user";
 }
 // A human name for the contact — never a raw web:<uuid> / IG-scoped id / PSID.
+/**
+ * The flag of a lead outside India, from their number (or, for a web-chat
+ * visitor without one, the country of their connection). Nothing for India or
+ * when the country is not known, so ordinary chats stay uncluttered.
+ */
+function CountryFlag({ phone, iso, className = "" }: { phone?: string | null; iso?: string | null; className?: string }) {
+  const c = foreignCountry(phone, iso);
+  if (!c) return null;
+  return <span className={`shrink-0 leading-none ${className}`} title={`From ${c.name}`} aria-label={`From ${c.name}`} role="img">{c.flag}</span>;
+}
+
 function contactDisplayName(c: { name?: string | null; phone: string; platform?: string | null }): string {
   if (c.name?.trim()) return c.name.trim();
   const k = contactChannel(c);
@@ -2490,7 +2502,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-[13px] font-semibold text-ink-900 truncate">{contactDisplayName(c)}</p>
+                  <p className="text-[13px] font-semibold text-ink-900 truncate flex items-center gap-1 min-w-0"><span className="truncate">{contactDisplayName(c)}</span><CountryFlag phone={c.platform === "whatsapp" || !c.platform ? c.phone : c.leadPhone} iso={c.country} /></p>
                   {/* Whether THIS chat's messages are reaching LeadSquared.
                       Hidden entirely when LeadSquared isn't configured, so a
                       workspace that doesn't use it sees no unexplained dots. */}
@@ -2868,7 +2880,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
           <div className="min-w-0 flex items-center gap-3">
             <ConvAvatar url={conv?.avatarUrl} label={conv ? contactDisplayName(conv) : "?"} size={36} />
             <div className="min-w-0">
-              <p className="text-sm font-bold text-ink-900 truncate leading-tight">{conv ? contactDisplayName(conv) : "Conversation"}</p>
+              <p className="text-sm font-bold text-ink-900 truncate leading-tight flex items-center gap-1.5 min-w-0"><span className="truncate">{conv ? contactDisplayName(conv) : "Conversation"}</span>{conv && <CountryFlag phone={conv.platform === "whatsapp" || !conv.platform ? conv.phone : conv.leadPhone} iso={conv.country} />}</p>
               {conv && <p className={`text-[11px] text-ink-400 leading-tight truncate ${subtitleIsPhone(conv) ? "font-mono" : ""}`}>{contactSubtitle(conv)}</p>}
             </div>
             {conv && <span className={statusBadge(conv.status)}>{conv.status}</span>}
@@ -3090,7 +3102,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
       <aside className="w-80 shrink-0 border-l border-line overflow-y-auto bg-white">
         <div className="p-5 flex flex-col items-center text-center border-b border-line">
           <ConvAvatar url={conv?.avatarUrl} label={conv ? contactDisplayName(conv) : "?"} size={64} />
-          <p className="text-[15px] font-bold text-ink-900 mt-2">{conv ? contactDisplayName(conv) : "Unknown"}</p>
+          <p className="text-[15px] font-bold text-ink-900 mt-2 flex items-center justify-center gap-1.5">{conv ? contactDisplayName(conv) : "Unknown"}{conv && <CountryFlag phone={conv.platform === "whatsapp" || !conv.platform ? conv.phone : conv.leadPhone} iso={conv.country} />}</p>
           {conv && <p className={`text-xs text-ink-400 ${subtitleIsPhone(conv) ? "font-mono" : ""}`}>{contactSubtitle(conv)}</p>}
           {contact?.email && <p className="text-xs text-ink-400 mt-0.5">{contact.email}</p>}
           {conv?.phone && (
@@ -7089,7 +7101,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <tr key={c.id} className={`hover:bg-slate-50 ${selected.has(c.id) ? "bg-brand-green/5" : ""}`}>
                 <td className="pl-4 pr-2 py-2.5"><input type="checkbox" checked={selected.has(c.id)} onChange={() => toggleOne(c.id)} className="accent-brand-dark" /></td>
                 <td className="px-3 py-2.5 font-semibold text-brand-dark cursor-pointer hover:underline" onClick={() => setProfilePhone(c.phone)}>{c.name || "—"}</td>
-                <td className="px-3 py-2.5 font-mono text-xs cursor-pointer" onClick={() => setProfilePhone(c.phone)}>{c.phone}</td>
+                <td className="px-3 py-2.5 font-mono text-xs cursor-pointer" onClick={() => setProfilePhone(c.phone)}><span className="inline-flex items-center gap-1.5">{c.phone}<CountryFlag phone={c.phone} className="font-sans text-sm" /></span></td>
                 <td className="px-3 py-2.5">
                   <div className="flex gap-1 flex-wrap">
                     {c.tags.slice(0, 3).map(t => <span key={t} className="px-2 py-0.5 rounded-full bg-brand-100 text-brand-700 text-[11px] font-semibold">{t}</span>)}

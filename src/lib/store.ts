@@ -1147,6 +1147,8 @@ export interface Conversation {
   isComment: boolean;           // originated from an IG comment (AI reply flow), not a DM
   channelId: string | null;     // which WhatsApp number this chat lives on
   leadPhone: string | null;     // a real phone the lead shared (IG has no phone) — for CRM matching
+  /** Two-letter country of a web-chat visitor's connection (migration 0121); null when unknown. */
+  country?: string | null;
   handle: string | null;        // WhatsApp @username (lowercased, no @) when the number is hidden
   createdAt: string;
   tenantId?: string | null;     // the business that owns this chat (read-only; never set from input)
@@ -1188,6 +1190,7 @@ function mapConversation(r: Record<string, unknown>): Conversation {
     isComment: (r.is_comment as boolean) ?? false,
     channelId: (r.channel_id as string | null) ?? null,
     leadPhone: (r.lead_phone as string | null) ?? null,
+    country: (r.country as string | null) ?? null,
     handle: (r.handle as string | null) ?? null,
     createdAt: r.created_at as string,
     tenantId: (r.tenant_id as string | null) ?? null,

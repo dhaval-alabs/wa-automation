@@ -234,7 +234,8 @@ function run_() {
   }
   // Accepted: Mindbird now owns delivery. Per-student status is in History.
   var note = 'Sent to Mindbird · ' + (res.data.message || res.data.error || 'see History') + ' · broadcast ' + res.data.campaignId;
-  due.forEach(function (s) { mark_(sheet, col, s.sheetRow, note, stamp, s.fingerprint); });
+  // A student outside India gets their flag at the front, so the team sees it.
+  due.forEach(function (s) { var f = abroad_(s.phone); mark_(sheet, col, s.sheetRow, (f ? f + ' · ' : '') + note, stamp, s.fingerprint); });
   return true;
 }
 
@@ -334,6 +335,31 @@ function waNumber_(raw) {
   // Anything that claims to be Indian must be a real Indian mobile.
   if (d.indexOf('91') === 0 && d.length === 12) return /^91[6-9]\d{9}$/.test(d) ? d : '';
   return d;
+}
+
+/**
+ * "🇺🇸 United States" for a number from outside India; "" for India. The
+ * countries students most often write from; any other shows its code, e.g. "+234".
+ */
+var ABROAD = [
+  ['1', 'US', 'United States / Canada'], ['44', 'GB', 'United Kingdom'], ['971', 'AE', 'United Arab Emirates'],
+  ['966', 'SA', 'Saudi Arabia'], ['974', 'QA', 'Qatar'], ['965', 'KW', 'Kuwait'], ['968', 'OM', 'Oman'],
+  ['973', 'BH', 'Bahrain'], ['61', 'AU', 'Australia'], ['64', 'NZ', 'New Zealand'], ['65', 'SG', 'Singapore'],
+  ['60', 'MY', 'Malaysia'], ['49', 'DE', 'Germany'], ['33', 'FR', 'France'], ['31', 'NL', 'Netherlands'],
+  ['353', 'IE', 'Ireland'], ['39', 'IT', 'Italy'], ['34', 'ES', 'Spain'], ['41', 'CH', 'Switzerland'],
+  ['46', 'SE', 'Sweden'], ['47', 'NO', 'Norway'], ['45', 'DK', 'Denmark'], ['358', 'FI', 'Finland'],
+  ['48', 'PL', 'Poland'], ['81', 'JP', 'Japan'], ['82', 'KR', 'South Korea'], ['86', 'CN', 'China'],
+  ['852', 'HK', 'Hong Kong'], ['66', 'TH', 'Thailand'], ['62', 'ID', 'Indonesia'], ['63', 'PH', 'Philippines'],
+  ['84', 'VN', 'Vietnam'], ['977', 'NP', 'Nepal'], ['880', 'BD', 'Bangladesh'], ['94', 'LK', 'Sri Lanka'],
+  ['27', 'ZA', 'South Africa'], ['234', 'NG', 'Nigeria'], ['254', 'KE', 'Kenya'], ['20', 'EG', 'Egypt'],
+];
+function abroad_(phone) {
+  if (!phone || phone.indexOf('91') === 0 && phone.length === 12) return '';
+  var best = null;
+  ABROAD.forEach(function (c) { if (phone.indexOf(c[0]) === 0 && (!best || c[0].length > best[0].length)) best = c; });
+  if (!best) return 'From abroad (+' + phone.slice(0, 3) + '…)';
+  var flag = String.fromCodePoint(0x1F1E6 + best[1].charCodeAt(0) - 65, 0x1F1E6 + best[1].charCodeAt(1) - 65);
+  return flag + ' ' + best[2];
 }
 
 /** Why a number was refused, in words the sheet's owner can act on. */

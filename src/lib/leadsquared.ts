@@ -14,6 +14,7 @@
 // failure — including permanent rejections, which in practice mean the CRM-side
 // config needs a human (see flushCrmSessions).
 
+import { foreignCountry } from "./country";
 import { errorMessage } from "./errors";
 import { lsqApiHost } from "./lsqhost";
 import { db } from "./supabase";
@@ -343,6 +344,33 @@ export function waLeadAttribution(p: {
  *
  * Never throws: a missing label must not fail the lead or the activity push.
  */
+/**
+ * Fill LeadSquared's Country for a lead from outside India, so a counsellor
+ * sees where they are before calling.
+ *
+ * Only when the field is empty: a counsellor's own entry, or a form's, wins.
+ * Indian numbers are left alone (most leads are Indian and already blank or
+ * set by forms; writing "India" on thousands of leads helps nobody). The value
+ * is an exact option of the mx_Country dropdown (country.ts), never free text.
+ *
+ * Once per number per server instance: the lead is re-read only the first time.
+ */
+const countryDone = new Set<string>();
+export async function setLeadCountry(leadId: string, phone: string): Promise<void> {
+  const c = foreignCountry(phone);
+  const key = phone.replace(/\D/g, "");
+  if (!leadId || !c?.lsq || countryDone.has(key)) return;
+  countryDone.add(key);
+  try {
+    const held = String((await retrieveLead(phone).catch(() => null))?.mx_Country ?? "").trim();
+    if (held && held !== "-") return;
+    await setLeadField(leadId, "mx_Country", c.lsq);
+  } catch (err) {
+    countryDone.delete(key);
+    console.error("[leadsquared] mx_Country write failed:", errorMessage(err));
+  }
+}
+
 export async function setLeadTypeFilter(leadId: string, label: string, opts: { phone?: string | null } = {}): Promise<boolean> {
   const value = (label ?? "").trim();
   if (!leadId || !value) return false;
@@ -1382,8 +1410,11 @@ async function tryWaActivity(p: WaActivityInput): Promise<PushResult> {
       if (p.typeFilter) await setLeadTypeFilter(leadId, p.typeFilter, { phone: p.phone });
     }
     if (!leadId) return { ok: true }; // phone not in CRM — nothing to attach to
+    if (p.direction === "inbound") await setLeadCountry(leadId, p.phone);
 
-    const arrow = p.direction === "inbound" ? "⬅️ Lead"
+    // A lead outside India carries their flag on every line of the timeline.
+    const abroad = foreignCountry(p.phone);
+    const arrow = p.direction === "inbound" ? `⬅️ Lead${abroad ? ` ${abroad.flag} ${abroad.name}` : ""}`
       : "➡️ " + (p.via === "bot" ? "AI Assistant" : p.via === "crm" ? "Sales (CRM)" : p.via === "campaign" ? "Campaign" : "Agent");
     return await bufferSessionLine("wa", p.phone.replace(/\D/g, ""), "", leadId, `${arrow}: ${p.body}`.slice(0, 1800));
   } catch (err) {
@@ -1427,7 +1458,9 @@ async function tryChatActivity(p: ChatActivityInput): Promise<PushResult> {
     if (!leadId) return { ok: true }; // can't match this contact to a CRM lead — skip
 
     const who = p.via === "bot" ? "AI Assistant" : p.via === "agent" ? "Agent" : "Sales";
-    const arrow = p.direction === "inbound" ? `⬅️ Lead (${p.channel})` : `➡️ ${who} (${p.channel})`;
+    if (leadId && p.phone && p.direction === "inbound") await setLeadCountry(leadId, p.phone);
+    const abroad = foreignCountry(p.phone);
+    const arrow = p.direction === "inbound" ? `⬅️ Lead${abroad ? ` ${abroad.flag} ${abroad.name}` : ""} (${p.channel})` : `➡️ ${who} (${p.channel})`;
     const bufferPhone = p.phone ? p.phone.replace(/\D/g, "") : `handle:${p.handle}`;   // phone-less IG lead keyed by handle
     return await bufferSessionLine("chat", bufferPhone, p.channel, leadId, `${arrow}: ${p.body}`.slice(0, 1800));
   } catch (err) {
