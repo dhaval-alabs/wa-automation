@@ -487,6 +487,25 @@ function withVars(send: FlowSender, c: ContactVars | null): FlowSender {
 // Normalize a typed answer to a 10-digit Indian mobile, or null. "98765 43210",
 // "098765 43210" and "+91 98765 43210" are all the same number; anything that
 // doesn't reduce to 10 digits starting 6-9 is rejected so the bot re-asks.
+/**
+ * A number from outside India, written with its country code: "+1 415 555 0123",
+ * "0044 7700 900123", "+971 50 123 4567". Returns the digits, or null.
+ *
+ * The flow's phone question only accepted Indian mobiles, so a lead abroad who
+ * typed their own number correctly was told it was wrong and asked again, for
+ * good. The "+" (or "00") is required: without it, "4155550123" cannot be told
+ * apart from a mistyped Indian number.
+ */
+export function internationalMobile(text: string): string | null {
+  const s = (text || "").trim();
+  if (!/^(\+|00)/.test(s)) return null;
+  let d = s.replace(/\D/g, "");
+  if (s.startsWith("00")) d = d.slice(2);
+  if (d.length < 10 || d.length > 15 || d.startsWith("0")) return null;
+  if (d.startsWith("91")) return /^91[6-9]\d{9}$/.test(d) ? d : null;
+  return d;
+}
+
 export function tenDigitMobile(text: string): string | null {
   let d = (text || "").replace(/\D/g, "");
   if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
@@ -513,7 +532,7 @@ export async function validateInput(type: string, text: string): Promise<boolean
     // 91-prefixed. Always a subset of the CRM-landing gates (10..15 digits),
     // so everything accepted here actually lands; the old >=7 check thanked
     // the visitor then silently dropped the lead (web-chat tester, 2026-07-17).
-    case "phone": return tenDigitMobile(t) !== null;
+    case "phone": return tenDigitMobile(t) !== null || internationalMobile(t) !== null;
     case "number": return /^[\d\s,.\-+]+$/.test(t) && /\d/.test(t);
     case "city": return await looksLikeCity(t);
     default: return true;

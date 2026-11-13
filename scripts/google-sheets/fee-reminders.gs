@@ -188,7 +188,7 @@ function run_() {
     s.fingerprint = fingerprint;
     s.phone = waNumber_(s.phoneRaw);
     var amount = indianAmount_(s.amount);
-    if (!s.phone) { mark_(sheet, col, s.sheetRow, 'Not sent: "' + s.phoneRaw + '" is not a 10-digit mobile number', '', ''); continue; }
+    if (!s.phone) { mark_(sheet, col, s.sheetRow, numberProblem_(s.phoneRaw), '', ''); continue; }
     if (!amount) { mark_(sheet, col, s.sheetRow, 'Not sent: "' + s.amount + '" is not an amount', '', ''); continue; }
     // The approved template (en_US) has three: {{1}} first name, {{2}} amount, {{3}} due date.
     // Its variable count must match exactly, or Meta refuses every send (#132000).
@@ -305,12 +305,42 @@ function call_(url, key, payload) {
 
 function clean_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
 
-/** "9876500001" / "09876500001" / "+91 98765 00001" → "919876500001"; "" if not an Indian mobile. */
+/**
+ * The number WhatsApp needs: country code + number, digits only. "" if it
+ * cannot be a mobile.
+ *
+ *   India, as before    "9876500001" / "09876500001" / "+91 98765 00001" → "919876500001"
+ *   Other countries     "+1 415 555 0123" / "001 415 555 0123" / "14155550123" → "14155550123"
+ *                       "+44 7700 900123" → "447700900123"
+ *
+ * A number from outside India must carry its country code. Sheets often drops
+ * the "+" and keeps the digits, which is fine: 11 to 15 digits that are not an
+ * Indian number are read as already including a country code.
+ *
+ * A bare 10-digit number is read as Indian. One that cannot be an Indian mobile
+ * (it starts with 1 to 5, like a US number written without +1) is refused with
+ * a note asking for the country code, rather than sent to a wrong number.
+ */
 function waNumber_(raw) {
-  var d = raw.replace(/\D/g, '');
-  if (d.length === 11 && d.charAt(0) === '0') d = d.slice(1);
-  if (d.length === 10) d = '91' + d;
-  return /^91[6-9]\d{9}$/.test(d) ? d : '';
+  var s = String(raw).trim();
+  var intl = s.charAt(0) === '+' || s.indexOf('00') === 0;
+  var d = s.replace(/\D/g, '');
+  if (s.indexOf('00') === 0) d = d.slice(2);
+  if (!intl) {
+    if (d.length === 11 && d.charAt(0) === '0') d = d.slice(1);
+    if (d.length === 10) d = '91' + d;
+  }
+  if (d.length < 10 || d.length > 15 || d.charAt(0) === '0') return '';
+  // Anything that claims to be Indian must be a real Indian mobile.
+  if (d.indexOf('91') === 0 && d.length === 12) return /^91[6-9]\d{9}$/.test(d) ? d : '';
+  return d;
+}
+
+/** Why a number was refused, in words the sheet's owner can act on. */
+function numberProblem_(raw) {
+  var d = String(raw).replace(/\D/g, '');
+  if (d.length === 10 && /^[1-5]/.test(d)) return 'Not sent: "' + raw + '" is not an Indian mobile. If it is from another country, add the country code, e.g. +1 for the US';
+  return 'Not sent: "' + raw + '" is not a mobile number. Use 10 digits for India, or the country code first for other countries (e.g. +1 415 555 0123)';
 }
 
 /** "TANVI SHAH" → "Tanvi". */
