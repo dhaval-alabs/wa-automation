@@ -11,7 +11,7 @@ describe("template builder number picker", () => {
   it("is inside the builder, locked while editing", () => {
     const head = builder.slice(0, 2500);
     expect(head).toContain("Create on number");
-    expect(head).toMatch(/<ChannelSelect value=\{channelId\} disabled=\{!!editing\}/);
+    expect(head).toMatch(/<ChannelSelect pickPrimary value=\{channelId\} disabled=\{!!editing\}/);
   });
   it("sends the chosen number and says which one it used", () => {
     expect(page).toMatch(/exampleValues: exampleList,\s+channelId,/);
@@ -27,5 +27,21 @@ describe("copy a template to another number", () => {
   });
   it("refuses the number it is already on", () => {
     expect(page).toContain("disabled={moveTo === channelId}");
+  });
+});
+
+describe("the primary number is picked by its id, and listed once", () => {
+  const sel = page.slice(page.indexOf("function ChannelSelect("), page.indexOf("function ChannelSelect(") + 3000);
+  it("drops the blank 'Default' option and selects the primary where sending is concerned", () => {
+    expect(sel).toContain("{!autoPick && <option value=\"\">{defaultLabel}</option>}");
+    expect(sel).toMatch(/if \(autoPick && !value && primary\) onChange\(primary\.id\)/);
+    // the hook runs before any early return (rules of hooks)
+    expect(sel.indexOf("useEffect(")).toBeLessThan(sel.indexOf("if (!channels.length) return null;"));
+  });
+  it("is used by broadcast, templates, copy, forms and sequences", () => {
+    expect((page.match(/<ChannelSelect pickPrimary /g) ?? []).length).toBe(6);
+  });
+  it("the template builder cannot push the preview off screen", () => {
+    expect(page).toContain("lg:grid-cols-[minmax(0,1fr)_300px]");
   });
 });

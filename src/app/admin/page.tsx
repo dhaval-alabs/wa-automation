@@ -570,10 +570,9 @@ function ChannelNameBadge({ channelId }: { channelId: string }) {
 // single-number env mode). `kind` scopes the options so an Instagram sequence
 // lists IG accounts, not WhatsApp numbers (default stays "whatsapp" for the
 // WA-only surfaces: broadcasts, templates, forms, API rules).
-function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp", disabled }: { disabled?: boolean; value: string | null; onChange: (v: string | null) => void; allLabel?: string; className?: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat" }) {
+function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp", disabled, pickPrimary }: { disabled?: boolean; pickPrimary?: boolean; value: string | null; onChange: (v: string | null) => void; allLabel?: string; className?: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat" }) {
   const all = useChannelList();
   const channels = all.filter(c => (c.kind ?? "whatsapp") === kind);
-  if (!channels.length) return null;
   // "Default number" never said WHICH number, and the answer is not obvious:
   // it is the one flagged primary if there is one, otherwise the number in the
   // environment config — which on this account is a DIFFERENT WhatsApp Business
@@ -581,6 +580,16 @@ function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp"
   // templates. Someone leaving the picker alone had no way to know that, so a
   // template chosen from one list went out from an account that never had it.
   const primary = channels.find(c => c.isDefault && c.active);
+  // pickPrimary: where "default" can only ever mean the primary number (sending,
+  // templates, forms), pick it by its id. Left blank, the template list was read
+  // from the environment's WhatsApp account while the send went out from the
+  // primary's, so the broadcast was refused; and the primary showed up twice,
+  // once as "Default: X (primary)" and once as "X · primary".
+  const autoPick = !!pickPrimary && kind === "whatsapp" && !!primary;
+  useEffect(() => {
+    if (autoPick && !value && primary) onChange(primary.id);
+  }, [autoPick, value, primary, onChange]);
+  if (!channels.length) return null;
   const defaultLabel = kind !== "whatsapp"
     ? (allLabel ?? "Default")
     : primary
@@ -595,7 +604,7 @@ function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp"
       title={kind === "instagram" ? "Instagram account" : kind === "messenger" ? "Facebook Page" : kind === "webchat" ? "Web-chat site"
         : primary ? `Default sends go out from ${primary.name}` : "No primary number is set, so sends use the number in the environment config — a different WhatsApp Business Account with its own templates. Pick a number explicitly to be sure."}
     >
-      <option value="">{defaultLabel}</option>
+      {!autoPick && <option value="">{defaultLabel}</option>}
       {channels.map(c => <option key={c.id} value={c.id}>{c.name}{c.isDefault ? " · primary" : ""}</option>)}
     </select>
   );
@@ -1651,7 +1660,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <p className="text-xs font-bold text-slate-400 uppercase">Message (approved template)</p>
-          <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Send from: default number" className={`${inp} !py-1.5 text-xs`} />
+          <ChannelSelect pickPrimary value={channelId} onChange={setChannelId} allLabel="Send from: default number" className={`${inp} !py-1.5 text-xs`} />
         </div>
         {/* A dropdown of the selected number's approved templates only — no typed
             names: a template has to exist on the number that sends it. */}
@@ -3986,7 +3995,7 @@ function SamplePicker({ accept, fileName, uploading, previewUrl, hint, onFile }:
     <label className="flex items-center gap-3 border border-dashed border-slate-300 rounded-lg px-3 py-2 cursor-pointer hover:border-brand-dark/50 bg-slate-50">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       {previewUrl ? <img src={previewUrl} alt="" className="w-10 h-10 rounded object-cover" /> : <UploadCloud className="w-5 h-5 text-slate-400 shrink-0" />}
-      <span className="text-xs text-slate-500 flex-1 truncate">
+      <span className="text-xs text-slate-500 flex-1 min-w-0 break-words">
         {uploading ? "Uploading sample to Meta…" : fileName ? `✓ ${fileName} — sample uploaded` : hint}
       </span>
       {uploading && <Loader2 className="w-4 h-4 animate-spin text-slate-400 shrink-0" />}
@@ -4322,7 +4331,7 @@ function TemplatesTab() {
           <p className="text-sm text-slate-500">Build templates per Meta&apos;s guidelines — text, media headers, buttons, or carousels. Only APPROVED templates can be broadcast.</p>
         </div>
         <div className="flex gap-2 shrink-0 items-center">
-          <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Number: default" className={`${inp} !py-2 text-xs`} />
+          <ChannelSelect pickPrimary value={channelId} onChange={setChannelId} allLabel="Number: default" className={`${inp} !py-2 text-xs`} />
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync Status
           </button>
@@ -4352,8 +4361,8 @@ function TemplatesTab() {
           <button onClick={closeBuilder} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
           {msg && <span className="text-xs text-amber-700 font-semibold min-w-0">{msg}</span>}
         </>}>
-      <div className="grid lg:grid-cols-[1fr_300px] gap-5 items-start">
-        <section className="space-y-4">
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start">
+        <section className="space-y-4 min-w-0">
           {/* Which WhatsApp number's account the template is created on. This
               used to live only on the list behind this panel, so a template was
               silently created on the default number. A template belongs to the
@@ -4362,7 +4371,7 @@ function TemplatesTab() {
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <label className="flex items-center gap-2 text-xs font-bold text-slate-400 uppercase">
               Create on number
-              <ChannelSelect value={channelId} disabled={!!editing} onChange={v => { setChannelId(v); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl(""); }} allLabel="Default number" className={`${inp} !py-1.5 text-xs normal-case font-medium`} />
+              <ChannelSelect pickPrimary value={channelId} disabled={!!editing} onChange={v => { setChannelId(v); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl(""); }} allLabel="Default number" className={`${inp} !py-1.5 text-xs normal-case font-medium`} />
             </label>
             <div className="flex gap-1.5">
               <button className={segBtn(mode === "standard")} disabled={!!editing} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />Standard</button>
@@ -4551,7 +4560,7 @@ function TemplatesTab() {
           {moveTo === channelId && <span className="text-xs text-amber-700 font-semibold">Pick a different number.</span>}
         </>}>
         <label className="block text-xs font-bold text-slate-400 uppercase mb-1.5">Copy to</label>
-        <ChannelSelect value={moveTo} onChange={setMoveTo} allLabel="Default number" className={`${inp} w-full`} />
+        <ChannelSelect pickPrimary value={moveTo} onChange={setMoveTo} allLabel="Default number" className={`${inp} w-full`} />
       </Modal>
 
       {viewing && (
@@ -4883,7 +4892,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <p className="text-[13px] text-ink-400">Native forms that open inside WhatsApp — collect name, email, choices and dates without the customer leaving the chat. Answers save to contact attributes automatically.</p>
         </div>
         <div className="flex gap-2 shrink-0 items-center">
-          <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Number: default" className={`${inp} !py-2 text-xs`} />
+          <ChannelSelect pickPrimary value={channelId} onChange={setChannelId} allLabel="Number: default" className={`${inp} !py-2 text-xs`} />
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-control border border-brand-700 text-brand-700 text-[13px] font-semibold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-50">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync
           </button>
@@ -7756,7 +7765,7 @@ function ApiBroadcasting() {
           <div className="grid grid-cols-1 sm:grid-cols-[14rem_1fr] gap-2">
             <div>
               <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send from</p>
-              <ChannelSelect value={editing.channelId} onChange={v => setEd({ channelId: v })} allLabel="Default number" className={`${inp} w-full`} />
+              <ChannelSelect pickPrimary value={editing.channelId} onChange={v => setEd({ channelId: v })} allLabel="Default number" className={`${inp} w-full`} />
             </div>
             <div className="min-w-0">
               <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template</p>
