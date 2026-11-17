@@ -7581,11 +7581,15 @@ type UiRule = {
   headerImageUrl: string | null; delayValue: number; delayUnit: string;
   windowStartHour: number | null; windowEndHour: number | null; frequencyCapHours: number;
   channelId: string | null;
+  // Timed from a time in the event ("1 day before mc_session_at"), and the
+  // last-moment re-check of the conditions (apirules.ts, migration 0122).
+  anchorField?: string | null; anchorDirection?: "before" | "after" | null; recheckAtSend?: boolean;
 };
 const NEW_RULE: UiRule = {
   name: "", active: true, eventKey: "", conditions: [], templateName: "", languageCode: "en_US",
   variables: [], headerImageUrl: null, delayValue: 0, delayUnit: "minutes",
   windowStartHour: null, windowEndHour: null, frequencyCapHours: 0, channelId: null,
+  anchorField: null, anchorDirection: null, recheckAtSend: false,
 };
 const COND_SOURCES: { v: UiCond["source"]; label: string }[] = [
   { v: "payload", label: "Event data" },
@@ -7762,6 +7766,23 @@ function ApiBroadcasting() {
               </div>
             </div>
             <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Counted from</p>
+              <div className="flex gap-1.5 items-center">
+                <select className={inp} value={editing.anchorField ? (editing.anchorDirection ?? "before") : ""}
+                  onChange={e => setEd(e.target.value === ""
+                    ? { anchorField: null, anchorDirection: null }
+                    : { anchorDirection: e.target.value as "before" | "after", anchorField: editing.anchorField || "mc_session_at" })}>
+                  <option value="">the event arriving (after)</option>
+                  <option value="before">before a time in the event</option>
+                  <option value="after">after a time in the event</option>
+                </select>
+                {editing.anchorField !== null && editing.anchorField !== undefined && (
+                  <input className={`${inp} w-40 font-mono`} placeholder="mc_session_at" value={editing.anchorField}
+                    onChange={e => setEd({ anchorField: e.target.value })} title="The event field holding the time, e.g. mc_session_at" />
+                )}
+              </div>
+            </div>
+            <div>
               <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send window (IST)</p>
               <div className="flex gap-1.5 items-center">
                 <select className={inp} value={editing.windowStartHour ?? ""} onChange={e => setEd({ windowStartHour: e.target.value === "" ? null : parseInt(e.target.value, 10) })}>
@@ -7782,6 +7803,10 @@ function ApiBroadcasting() {
                 <span className="text-xs text-slate-400">hours (0 = off)</span>
               </div>
             </div>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer self-center" title="When the message comes due, check the conditions against the contact as it is then, and cancel if they no longer hold">
+              <input type="checkbox" checked={!!editing.recheckAtSend} onChange={e => setEd({ recheckAtSend: e.target.checked })} />
+              Check conditions again just before sending
+            </label>
             <div>
               <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send from</p>
               <ChannelSelect value={editing.channelId} onChange={v => setEd({ channelId: v })} allLabel="Default number" />
@@ -7811,7 +7836,10 @@ function ApiBroadcasting() {
                 <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-slate-500">{r.eventKey}</span>
                 {" → "}<span className="font-mono">{r.templateName}</span>
                 {r.conditions.length > 0 && ` · ${r.conditions.length} condition${r.conditions.length > 1 ? "s" : ""}`}
-                {r.delayValue > 0 && ` · after ${r.delayValue} ${r.delayUnit}`}
+                {r.anchorField
+                  ? ` · ${r.delayValue} ${r.delayUnit} ${r.anchorDirection === "after" ? "after" : "before"} ${r.anchorField}`
+                  : r.delayValue > 0 && ` · after ${r.delayValue} ${r.delayUnit}`}
+                {r.recheckAtSend && " · re-checked before sending"}
                 {r.windowStartHour !== null && r.windowEndHour !== null && ` · ${r.windowStartHour}:00–${r.windowEndHour}:00 IST`}
                 {r.frequencyCapHours > 0 && ` · max 1/${r.frequencyCapHours}h`}
               </p>
