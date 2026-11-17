@@ -15,7 +15,7 @@ function load(channelId: string | null, fresh = false) {
   if (!cache.has(k)) {
     cache.set(k, fetch(`/api/admin/templates${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`)
       .then(r => r.json())
-      .then(d => ({ templates: (d.templates ?? []) as TemplateLite[], notice: d.notice as string | undefined }))
+      .then(d => ({ templates: (d.templates ?? []) as TemplateLite[], notice: (d.notice ?? d.error) as string | undefined }))
       .catch(() => { cache.delete(k); return { templates: [], notice: "Could not load templates." }; }));
   }
   return cache.get(k)!;
