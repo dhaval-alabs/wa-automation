@@ -33,6 +33,13 @@ export interface ApiRule {
   windowEndHour: number | null;
   frequencyCapHours: number;
   channelId: string | null;     // which WhatsApp number this rule sends from
+  // Timed from a time in the event instead of from its arrival: the delay is
+  // then sent `before`/`after` payload[anchorField] ("1 day before mc_session_at").
+  anchorField: string | null;
+  anchorDirection: "before" | "after" | null;
+  // Check the rule's conditions again just before sending, and cancel if they
+  // no longer hold ("still not verified" when the nudge comes due).
+  recheckAtSend: boolean;
   createdAt: string;
 }
 
@@ -54,6 +61,9 @@ function mapRule(r: Record<string, unknown>): ApiRule {
     windowEndHour: (r.window_end_hour as number | null) ?? null,
     frequencyCapHours: (r.frequency_cap_hours as number) ?? 0,
     channelId: (r.channel_id as string | null) ?? null,
+    anchorField: (r.anchor_field as string | null) || null,
+    anchorDirection: r.anchor_direction === "before" || r.anchor_direction === "after" ? r.anchor_direction : null,
+    recheckAtSend: r.recheck_at_send === true,
     createdAt: r.created_at as string,
   };
 }
@@ -97,11 +107,23 @@ export async function saveRule(input: Partial<ApiRule> & { name: string; eventKe
     frequency_cap_hours: input.frequencyCapHours ?? 0,
     channel_id: input.channelId ?? null,
     ...(campaignId ? { campaign_id: campaignId } : {}),
+    // Written only when used, so rules keep saving before 0122 is applied.
+    ...(input.anchorField?.trim() ? {
+      anchor_field: input.anchorField.trim(),
+      anchor_direction: input.anchorDirection === "after" ? "after" : "before",
+    } : input.id ? { anchor_field: null, anchor_direction: null } : {}),
+    ...(input.recheckAtSend ? { recheck_at_send: true } : input.id ? { recheck_at_send: false } : {}),
   };
-  const q = input.id
-    ? db().from("wa_api_rules").update(row).eq("id", input.id).select().single()
-    : db().from("wa_api_rules").insert(row).select().single();
-  const { data, error } = await q;
+  const write = (r: Record<string, unknown>) => input.id
+    ? db().from("wa_api_rules").update(r).eq("id", input.id).select().single()
+    : db().from("wa_api_rules").insert(r).select().single();
+  let { data, error } = await write(row);
+  // Before 0122 the timing columns do not exist. A rule that does not use them
+  // still saves; one that does fails here with the database's own message.
+  if (error && (error.code === "PGRST204" || error.code === "42703") && !input.anchorField?.trim() && !input.recheckAtSend) {
+    const { anchor_field: _a, anchor_direction: _d, recheck_at_send: _r, ...rest } = row as Record<string, unknown>;
+    ({ data, error } = await write(rest));
+  }
   if (error) throw error;
   return mapRule(data as Record<string, unknown>);
 }
@@ -193,6 +215,80 @@ export function computeSendAfter(rule: Pick<ApiRule, "delayValue" | "delayUnit" 
   return new Date(t).toISOString();
 }
 
+// ── Timed from a time in the event ──────────────────────────────────────────
+
+/**
+ * A moment carried in an event, as epoch ms. ISO with a zone is taken as is;
+ * ISO without one, and a bare date, are IST (the masterclass and every Indian
+ * booking system send local times); numbers are unix seconds or ms. Anything
+ * else is null — the caller skips rather than guessing.
+ */
+export function parseAnchor(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v < 1e12 ? v * 1000 : v;
+  if (typeof v !== "string" || !v.trim()) return null;
+  const s = v.trim();
+  if (/^\d{9,13}$/.test(s)) return parseAnchor(Number(s));
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return Date.parse(`${s}T00:00:00+05:30`);
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) return Date.parse(`${s.replace(" ", "T")}+05:30`);
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(s)) return null;
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : null;
+}
+
+type TimingRule = Pick<ApiRule, "delayValue" | "delayUnit" | "windowStartHour" | "windowEndHour" | "anchorField" | "anchorDirection">;
+
+const delayMs = (r: Pick<ApiRule, "delayValue" | "delayUnit">) =>
+  Math.max(0, r.delayValue) * (r.delayUnit === "days" ? 86_400_000 : r.delayUnit === "hours" ? 3_600_000 : 60_000);
+
+/**
+ * When a rule's message should go, or why it should not. A rule without a time
+ * field keeps today's "delay after the event arrives". With one:
+ * - no usable time in the event → skipped (never sent at once by mistake);
+ * - `before`: the reminder time already gone → skipped; outside the send
+ *   window it moves EARLIER (to the window's close that day, or the day before),
+ *   since a reminder after the thing it reminds about is useless;
+ * - `after`: a time in the past sends now; the window moves it later.
+ */
+export function computeRuleSchedule(rule: TimingRule, payload: Json, now = Date.now()): { sendAfter: string } | { skip: string } {
+  if (!rule.anchorField) return { sendAfter: computeSendAfter(rule, now) };
+  const anchor = parseAnchor(dig(payload, rule.anchorField));
+  if (anchor === null) return { skip: `no usable ${rule.anchorField} in the event` };
+  if (rule.anchorDirection === "after") {
+    const t = Math.max(now, anchor + delayMs(rule));
+    return { sendAfter: computeSendAfter({ ...rule, delayValue: 0 }, t) };
+  }
+  let t = anchor - delayMs(rule);
+  const start = rule.windowStartHour, end = rule.windowEndHour;
+  if (start !== null && end !== null && start < end) {
+    const ist = new Date(t + IST_OFFSET_MS);
+    const hour = ist.getUTCHours() + ist.getUTCMinutes() / 60 + ist.getUTCSeconds() / 3600;
+    if (hour >= end) t -= (hour - end) * 3600_000;                 // back to today's close
+    else if (hour < start) t -= (hour + 24 - end) * 3600_000;      // back to yesterday's close
+  }
+  if (t <= now) return { skip: `too late: the ${rule.anchorField} reminder time has passed` };
+  return { sendAfter: new Date(t).toISOString() };
+}
+
+/**
+ * Last look before a queued message goes out. A `before` reminder that waited
+ * past its time is skipped; a rule that asked for it has its conditions checked
+ * again against the contact as it is now.
+ */
+export function sendTimeVerdict(
+  rule: TimingRule & Pick<ApiRule, "recheckAtSend" | "conditions">,
+  payload: Json, contact: Contact | null, now = Date.now(),
+): { send: true } | { status: "skipped" | "cancelled"; detail: string } {
+  if (rule.anchorField && rule.anchorDirection !== "after") {
+    const anchor = parseAnchor(dig(payload, rule.anchorField));
+    if (anchor !== null && now >= anchor) return { status: "skipped", detail: `too late: ${rule.anchorField} has passed` };
+  }
+  if (rule.recheckAtSend) {
+    const cond = evaluateConditions(rule.conditions, { payload, contact });
+    if (!cond.pass) return { status: "cancelled", detail: `condition no longer holds: ${cond.failed}` };
+  }
+  return { send: true };
+}
+
 // ── Event processing ─────────────────────────────────────────────────────────
 
 export interface RuleFireResult {
@@ -236,7 +332,9 @@ export async function processEvent(params: {
     }
 
     const variables = resolveVariables(rule.variables, { payload, contact, phone: params.phone, name: params.name ?? "" });
-    const sendAfter = computeSendAfter(rule);
+    const schedule = computeRuleSchedule(rule, payload);
+    if ("skip" in schedule) { results.push({ ...base, outcome: "skipped", detail: schedule.skip }); continue; }
+    const sendAfter = schedule.sendAfter;
 
     if (params.dryRun) { results.push({ ...base, outcome: "dry_run_match", sendAfter, variables }); continue; }
 
@@ -359,6 +457,10 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
 
     if (!rule) { await finish("failed", "rule deleted"); out.failed++; continue; }
     if (!rule.active) { await finish("cancelled", "rule deactivated"); out.skipped++; continue; }
+
+    const contactNow = rule.recheckAtSend ? await getContactByPhone(row.phone as string).catch(() => null) : null;
+    const verdict = sendTimeVerdict(rule, (row.payload as Json) ?? {}, contactNow);
+    if (!("send" in verdict)) { await finish(verdict.status, verdict.detail); out.skipped++; continue; }
 
     try {
       // One-recipient campaign send → logs under the rule's hidden campaign,
