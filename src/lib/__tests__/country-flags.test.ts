@@ -31,6 +31,14 @@ describe("country of a number", () => {
   });
 });
 
+describe("a bare 10-digit number", () => {
+  it("is Indian, not read as another country's code (9016048785 is not Turkey)", () => {
+    expect(countryOfPhone("9016048785")).toBeNull();
+    expect(foreignCountry("9016048785")).toBeNull();
+    expect(countryOfPhone("+9016048785")?.iso).toBe("TR");
+  });
+});
+
 describe("wired in", () => {
   const read = (p: string) => readFileSync(`${process.cwd()}/${p}`, "utf8");
   it("LeadSquared: fills Country only when empty, and flags the timeline", () => {

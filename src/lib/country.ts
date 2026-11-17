@@ -55,6 +55,9 @@ export function countryOfPhone(phone: string | null | undefined): Country | null
   if (!raw || /^(web|wa|ig|fb|handle):/i.test(raw)) return null;
   const d = raw.replace(/\D/g, "");
   if (d.length < 10 || d.length > 15) return null;
+  // A bare 10-digit number is an Indian mobile typed without 91 (a web chat
+  // visitor's "9016048785"); it must not be read as "+90 ..." (Turkey).
+  if (d.length === 10 && !raw.startsWith("+") && !raw.startsWith("00")) return null;
   const hit = BY_LENGTH.find(([code]) => d.startsWith(code));
   if (!hit) return null;
   let iso = hit[1];
