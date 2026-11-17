@@ -71,8 +71,12 @@ describe("the template field is a picker, not a free-text box", () => {
     expect(picker).toMatch(/onChange\(\{ templateName: t\?\.name \?\? "", languageCode: t\?\.language \?\? "", params: \[\] \}\)/);
   });
 
-  it("still allows typing a name, for a template Meta has not listed yet", () => {
-    expect(picker).toContain("Type a name instead");
+  // Owner's call (2026-11-17): templates are picked from the number's approved
+  // list everywhere — no typed names — so a step can't name a template its
+  // number doesn't have.
+  it("offers no typed-name escape hatch", () => {
+    expect(picker).not.toContain("Type a name instead");
+    expect(picker).not.toMatch(/placeholder="Template name"/);
   });
 });
 

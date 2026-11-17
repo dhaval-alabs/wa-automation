@@ -28,6 +28,10 @@ type NodeData = Record<string, unknown>;
 // Per-node validation problems, provided by the editor so each block can show
 // its own red outline + plain-English fix text.
 const IssuesContext = createContext<Record<string, string[]>>({});
+// The number this flow sends from (its first chosen channel; null = the default
+// number). Template steps list THAT number's approved templates — a template
+// exists only on the WhatsApp account it was approved on.
+const FlowChannelContext = createContext<string | null>(null);
 const inp = "nodrag border border-line rounded-lg px-2 py-1.5 text-xs w-full bg-white text-ink-900 placeholder:text-ink-400";
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -455,17 +459,26 @@ function ProductListNode({ id, type, selected, data }: NodeProps) {
   );
 }
 type CarouselCard = { mediaUrl?: string; kind?: "image" | "video"; bodyParams?: string };
+// The flow number's approved CAROUSEL templates, as a dropdown.
+function CarouselTemplatePick({ name, lang, onPick }: { name: string; lang: string; onPick: (name: string, lang: string) => void }) {
+  const carousels = useFlowTemplates().filter(t => t.components?.some(c => c.type === "CAROUSEL"));
+  const sel = carousels.find(t => t.name === name && (!lang || t.language === lang));
+  return (
+    <select className={inp} value={sel ? `${sel.name}|||${sel.language}` : ""} onChange={e => { const [n, l] = e.target.value.split("|||"); onPick(n ?? "", l ?? ""); }}>
+      <option value="">{carousels.length ? "— pick an approved carousel template —" : "No approved carousel templates on this number"}</option>
+      {!!name && !sel && <option value="">⚠ {name} — not approved on this number</option>}
+      {carousels.map(t => <option key={t.name + t.language} value={`${t.name}|||${t.language}`}>{t.name} · {t.language}</option>)}
+    </select>
+  );
+}
 function CarouselTemplateNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
   const cards = (data.cards as CarouselCard[]) ?? [{ kind: "image" }, { kind: "image" }];
   const setCard = (i: number, patch: Partial<CarouselCard>) => set({ cards: cards.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
   return (
     <Shell id={id} type={type} selected={selected} foot="Pick an APPROVED carousel template. Supply each card's media link (Meta needs it at send) + any {{1}} values.">
-      <input className={inp} placeholder="Approved template name" value={str(data.templateName)} onChange={e => set({ templateName: e.target.value })} />
-      <div className="flex items-center gap-1.5">
-        <input className={`${inp} !w-24`} placeholder="en_US" value={str(data.lang) || ""} onChange={e => set({ lang: e.target.value })} />
-        <input className={inp} placeholder="Bubble {{1}},{{2}}… (optional)" value={str(data.bubbleParams)} onChange={e => set({ bubbleParams: e.target.value })} />
-      </div>
+      <CarouselTemplatePick name={str(data.templateName)} lang={str(data.lang)} onPick={(n, l) => set({ templateName: n, lang: l })} />
+      <input className={inp} placeholder="Bubble {{1}},{{2}}… (optional)" value={str(data.bubbleParams)} onChange={e => set({ bubbleParams: e.target.value })} />
       {cards.map((c, i) => (
         <div key={i} className="border border-line rounded-lg p-1.5 space-y-1 bg-canvas/50">
           <div className="flex items-center gap-1.5">
@@ -489,20 +502,27 @@ function CarouselTemplateNode({ id, type, selected, data }: NodeProps) {
     </Shell>
   );
 }
-// Module-level approved-template list, shared by all TemplateNode instances.
-let TEMPLATE_CACHE: { name: string; language: string; status: string; components?: { type: string; format?: string; text?: string }[] }[] | null = null;
-async function loadTemplates(): Promise<NonNullable<typeof TEMPLATE_CACHE>> {
-  if (!TEMPLATE_CACHE) {
-    TEMPLATE_CACHE = await fetch("/api/admin/templates").then(r => r.json())
-      .then(d => ((d.templates ?? []) as NonNullable<typeof TEMPLATE_CACHE>).filter(t => t.status === "APPROVED"))
-      .catch(() => []);
+// Approved templates per number, shared by every template step on the canvas.
+type FlowTpl = { name: string; language: string; status: string; components?: { type: string; format?: string; text?: string }[] };
+const TEMPLATE_CACHE = new Map<string, Promise<FlowTpl[]>>();
+function loadTemplates(channelId: string | null): Promise<FlowTpl[]> {
+  const k = channelId ?? "";
+  if (!TEMPLATE_CACHE.has(k)) {
+    TEMPLATE_CACHE.set(k, fetch(`/api/admin/templates${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""}`).then(r => r.json())
+      .then(d => ((d.templates ?? []) as FlowTpl[]).filter(t => t.status === "APPROVED"))
+      .catch(() => { TEMPLATE_CACHE.delete(k); return []; }));
   }
-  return TEMPLATE_CACHE ?? [];
+  return TEMPLATE_CACHE.get(k)!;
+}
+function useFlowTemplates(): FlowTpl[] {
+  const channelId = useContext(FlowChannelContext);
+  const [tpls, setTpls] = useState<FlowTpl[]>([]);
+  useEffect(() => { let live = true; void loadTemplates(channelId).then(t => { if (live) setTpls(t); }); return () => { live = false; }; }, [channelId]);
+  return tpls;
 }
 function TemplateNode({ id, type, selected, data }: NodeProps) {
   const set = useSet(id);
-  const [tpls, setTpls] = useState<NonNullable<typeof TEMPLATE_CACHE>>([]);
-  useEffect(() => { loadTemplates().then(setTpls); }, []);
+  const tpls = useFlowTemplates();
   const sel = tpls.find(t => t.name === str(data.templateName) && t.language === str(data.lang));
   const bodyText = sel?.components?.find(c => c.type === "BODY")?.text ?? "";
   // Positional ({{1}}) OR named ({{customer_name}}) — see template-params.ts.
@@ -519,7 +539,8 @@ function TemplateNode({ id, type, selected, data }: NodeProps) {
   return (
     <Shell id={id} type={type} selected={selected} foot="Sends an APPROVED template. WhatsApp only — create/approve templates in the Templates tab.">
       <select className={inp} value={sel ? `${sel.name}|||${sel.language}` : ""} onChange={e => { const [n, l] = e.target.value.split("|||"); set({ templateName: n, lang: l, bodyParams: [] }); }}>
-        <option value="">{tpls.length ? "— pick an approved template —" : "No approved templates yet"}</option>
+        <option value="">{tpls.length ? "— pick an approved template —" : "No approved templates on this number yet"}</option>
+        {!!str(data.templateName) && !sel && <option value="">⚠ {str(data.templateName)} — not approved on this number</option>}
         {tpls.map(t => <option key={t.name + t.language} value={`${t.name}|||${t.language}`}>{t.name} · {t.language}{t.components?.some(c => c.type === "CAROUSEL") ? " · carousel" : ""}</option>)}
       </select>
       {isCarousel ? (
@@ -1118,6 +1139,7 @@ function Editor({ flowId }: { flowId: string }) {
 
         {/* Canvas */}
         <div className="flex-1" onDrop={onDrop} onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}>
+          <FlowChannelContext.Provider value={channelIds.find(cid => channels.find(c => c.id === cid)?.kind === "whatsapp") ?? null}>
           <IssuesContext.Provider value={issuesByNode}>
             <ReactFlow
               nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
@@ -1131,6 +1153,7 @@ function Editor({ flowId }: { flowId: string }) {
               <MiniMap pannable zoomable nodeColor={() => "#DCFCE7"} nodeStrokeColor={() => "#15803D"} maskColor="rgba(244,245,247,0.7)" />
             </ReactFlow>
           </IssuesContext.Provider>
+          </FlowChannelContext.Provider>
         </div>
 
         {/* Simulator */}

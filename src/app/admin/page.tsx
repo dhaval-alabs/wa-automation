@@ -1,5 +1,6 @@
 "use client";
 
+import { TemplateSelect } from "@/components/template-select";
 import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
@@ -1308,7 +1309,6 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const [flows, setFlows] = useState<{ id: string; name: string; active: boolean; triggerKeywords?: string[] }[]>([]);
   const [templates, setTemplates] = useState<{ name: string; status: string; language: string; category: string; components?: { type: string; format?: string; text?: string }[] }[]>([]);
   const [templatesLoaded, setTemplatesLoaded] = useState(false);
-  const [manualTemplate, setManualTemplate] = useState(false);
   const [count, setCount] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -1484,7 +1484,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   // Selected template details — drive the variable inputs and header field so
   // the form can only produce payloads Meta will accept (no #132018).
   const approved = templates.filter(t => t.status === "APPROVED");
-  const selected = !manualTemplate ? approved.find(t => t.name === templateName && t.language === languageCode) : undefined;
+  const selected = approved.find(t => t.name === templateName && t.language === languageCode);
   const comps = selected?.components ?? [];
   const headerFormat = comps.find(c => c.type === "HEADER")?.format ?? null;
   const needsImage = headerFormat === "IMAGE";
@@ -1508,17 +1508,14 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   // minutes after the composer said "Sent to 1,224 recipients." Nothing arrives
   // and nothing on screen admits it. Caught here it is a sentence, before a send.
   //
-  // Skipped in manual mode (where not being in the list is the entire point —
-  // the server re-checks that against Meta) and while the list is loading.
-  const templateOffAccount = !manualTemplate && templatesLoaded && !!templateName.trim() && !selected;
+  // Skipped while the list is loading.
+  const templateOffAccount = templatesLoaded && !!templateName.trim() && !selected;
   // Named separately from the blocking check so the banner can name the number.
   const sendingFromName = channelId
     ? (channelRows.find(c => c.id === channelId)?.name ?? "the selected number")
     : "the default number";
 
   function pickTemplate(value: string) {
-    if (value === "__manual") { setManualTemplate(true); setTemplateName(""); return; }
-    setManualTemplate(false);
     const [n, l] = value.split("|");
     setTemplateName(n ?? ""); setLanguageCode(l || "en_US");
     setHeaderImageUrl("");                       // never carry a header into a template that lacks one
@@ -1655,7 +1652,9 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
           <p className="text-xs font-bold text-slate-400 uppercase">Message (approved template)</p>
           <ChannelSelect value={channelId} onChange={setChannelId} allLabel="Send from: default number" className={`${inp} !py-1.5 text-xs`} />
         </div>
-        {!manualTemplate ? (
+        {/* A dropdown of the selected number's approved templates only — no typed
+            names: a template has to exist on the number that sends it. */}
+        {(
           <select className={`${inp} w-full`} value={selected ? `${selected.name}|${selected.language}` : ""} onChange={e => pickTemplate(e.target.value)}>
             <option value="">{approved.length ? "Choose an approved template…" : "No approved templates yet — create one in Templates"}</option>
             {approved.map(t => (
@@ -1663,14 +1662,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
                 {t.name} · {t.language} · {t.category}{t.components?.some(c => c.type === "HEADER" && c.format === "IMAGE") ? " · 🖼 image" : ""}
               </option>
             ))}
-            <option value="__manual">Other — type a template name manually…</option>
           </select>
-        ) : (
-          <div className="grid grid-cols-[1fr_7rem_auto] gap-2 items-center">
-            <input className={inp} placeholder="template name" value={templateName} onChange={e => setTemplateName(e.target.value)} />
-            <input className={inp} placeholder="en_US" value={languageCode} onChange={e => setLanguageCode(e.target.value)} />
-            <button onClick={() => { setManualTemplate(false); setTemplateName(""); }} className="text-xs font-bold text-brand-700 hover:underline">use list</button>
-          </div>
         )}
 
         {/* The wrong-number trap, called out where it happens rather than at
@@ -1689,14 +1681,6 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
               Pick a template from this number&apos;s list above, or switch the number back.
             </p>
           </div>
-        )}
-
-        {/* Manual mode can't be checked against the list — that's its purpose —
-            so say what will check it instead of implying nothing does. */}
-        {manualTemplate && !!templateName.trim() && (
-          <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-control px-3 py-2">
-            Typed by hand, so it isn&apos;t checked against this number&apos;s list. It&apos;s verified against Meta when you send — if it isn&apos;t approved on {sendingFromName}, the send is refused rather than silently failing.
-          </p>
         )}
 
         {selected && bodyPreview && (
@@ -7606,7 +7590,6 @@ function ApiBroadcasting() {
   const ask = useConfirm();
   const [rules, setRules] = useState<UiRule[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [templates, setTemplates] = useState<{ name: string; status: string; language: string }[]>([]);
   const [editing, setEditing] = useState<UiRule | null>(null);
   const [varsText, setVarsText] = useState("");
   const [saving, setSaving] = useState(false);
@@ -7626,7 +7609,6 @@ function ApiBroadcasting() {
     fetch("/api/admin/api-rules").then(r => r.json()).then(d => { setRules(d.rules ?? []); setNotice(d.notice ?? null); }).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTemplates(d.templates ?? [])).catch(() => {}); }, []);
 
   function openEdit(r?: UiRule) {
     const rule = r ?? NEW_RULE;
@@ -7737,15 +7719,17 @@ function ApiBroadcasting() {
               className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline"><Plus className="w-3.5 h-3.5" /> Add condition</button>
           </div>
 
-          <div className="grid grid-cols-[1fr_7rem] gap-2">
+          {/* Number first, then its templates: a template only exists on the
+              WhatsApp account of the number that sends it. */}
+          <div className="grid grid-cols-1 sm:grid-cols-[14rem_1fr] gap-2">
             <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template</p>
-              <input className={`${inp} w-full`} list="rule-tpls" placeholder="approved template name" value={editing.templateName} onChange={e => setEd({ templateName: e.target.value })} />
-              <datalist id="rule-tpls">{templates.filter(t => t.status === "APPROVED").map(t => <option key={`${t.name}-${t.language}`} value={t.name} />)}</datalist>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send from</p>
+              <ChannelSelect value={editing.channelId} onChange={v => setEd({ channelId: v })} allLabel="Default number" className={`${inp} w-full`} />
             </div>
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Language</p>
-              <input className={`${inp} w-full`} value={editing.languageCode} onChange={e => setEd({ languageCode: e.target.value })} />
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template</p>
+              <TemplateSelect channelId={editing.channelId} name={editing.templateName} language={editing.languageCode} className={`${inp} w-full`}
+                onChange={t => setEd({ templateName: t.name, languageCode: t.language || "en_US" })} />
             </div>
           </div>
 
@@ -7807,10 +7791,6 @@ function ApiBroadcasting() {
               <input type="checkbox" checked={!!editing.recheckAtSend} onChange={e => setEd({ recheckAtSend: e.target.checked })} />
               Check conditions again just before sending
             </label>
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send from</p>
-              <ChannelSelect value={editing.channelId} onChange={v => setEd({ channelId: v })} allLabel="Default number" />
-            </div>
             <div className="flex-1" />
             <div className="flex gap-2">
               <button onClick={save} disabled={saving} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
@@ -7888,6 +7868,7 @@ function AutomationsTab() {
   const [trigger, setTrigger] = useState("api_event");
   const [triggerKey, setTriggerKey] = useState("");
   const [templateName, setTemplateName] = useState("");
+  const [tplLanguage, setTplLanguage] = useState("en_US");
   const [delayValue, setDelayValue] = useState(0);
   const [delayUnit, setDelayUnit] = useState("minutes");
   const [variables, setVariables] = useState("{name}");
@@ -7900,7 +7881,7 @@ function AutomationsTab() {
     if (!templateName.trim()) return;
     setSaving(true);
     try {
-      await mutate("/api/admin/automations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trigger, triggerKey: triggerKey.trim() || null, templateName: templateName.trim(), variables: variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean), delayValue, delayUnit }) });
+      await mutate("/api/admin/automations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trigger, triggerKey: triggerKey.trim() || null, templateName: templateName.trim(), languageCode: tplLanguage, variables: variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean), delayValue, delayUnit }) });
       setTemplateName(""); setTriggerKey(""); load();
     } finally { setSaving(false); }
   }
@@ -7922,7 +7903,10 @@ function AutomationsTab() {
           </select>
           <input className={inp} placeholder="event name (for api_event)" value={triggerKey} onChange={e => setTriggerKey(e.target.value)} disabled={trigger !== "api_event"} />
         </div>
-        <input className={`${inp} w-full`} placeholder="approved template name" value={templateName} onChange={e => setTemplateName(e.target.value)} />
+        {/* These send from the default number, so its approved templates. */}
+        <TemplateSelect channelId={null} name={templateName} language={tplLanguage} className={`${inp} w-full`}
+          placeholder="Choose an approved template (default number)…"
+          onChange={t => { setTemplateName(t.name); setTplLanguage(t.language || "en_US"); }} />
         <textarea className={`${inp} w-full font-mono`} rows={2} placeholder="{name}" value={variables} onChange={e => setVariables(e.target.value)} />
         <div className="flex items-center gap-2 text-sm">
           <span className="text-xs font-semibold text-slate-500">Delay</span>
@@ -12298,7 +12282,6 @@ function SeqTemplatePicker({ channelId, action, onChange }: {
 }) {
   const [tpls, setTpls] = useState<SeqTpl[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [manual, setManual] = useState(false);
 
   useEffect(() => {
     // Reset first: while the new number's list is in flight the OLD list is
@@ -12317,18 +12300,6 @@ function SeqTemplatePicker({ channelId, action, onChange }: {
   const unknown = !!name && loaded && !chosen;
   const varCount = chosen ? tplVarCount(chosen) : 0;
   const params = action.params ?? [];
-
-  if (manual) {
-    return (
-      <div className="space-y-2">
-        <div className="grid grid-cols-2 gap-2">
-          <input className={inp} placeholder="Template name" value={name} onChange={e => onChange({ templateName: e.target.value })} />
-          <input className={inp} placeholder="Language (e.g. en_US)" value={lang} onChange={e => onChange({ languageCode: e.target.value })} />
-        </div>
-        <button type="button" onClick={() => setManual(false)} className="text-[11px] font-bold text-brand-700 hover:text-brand-600">Choose from the approved list instead</button>
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-2">
@@ -12385,10 +12356,6 @@ function SeqTemplatePicker({ channelId, action, onChange }: {
           ))}
         </div>
       )}
-
-      <button type="button" onClick={() => setManual(true)} className="text-[11px] font-bold text-brand-700 hover:text-brand-600">
-        Type a name instead
-      </button>
     </div>
   );
 }
@@ -12556,8 +12523,10 @@ function LeadWelcomePanel() {
         <label className="flex items-center gap-1.5 text-xs font-semibold text-ink-700 cursor-pointer shrink-0"><input type="checkbox" className="accent-brand-700" checked={cfg.enabled} onChange={e => set({ enabled: e.target.checked })} /> On</label>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <input className={`${inp} !py-1.5 text-xs`} placeholder="Approved template name" value={cfg.templateName} onChange={e => set({ templateName: e.target.value })} />
-        <input className={`${inp} !py-1.5 text-xs`} placeholder="Template language (e.g. en / en_US)" value={cfg.languageCode} onChange={e => set({ languageCode: e.target.value })} />
+        {/* The welcome sends from the default number, so its approved templates. */}
+        <TemplateSelect channelId={null} name={cfg.templateName} language={cfg.languageCode} className={`${inp} !py-1.5 text-xs w-full`}
+          placeholder="Choose the welcome template (default number)…"
+          onChange={t => set({ templateName: t.name, languageCode: t.language })} />
         <select className={`${inp} !py-1.5 text-xs`} value={cfg.flowId} onChange={e => set({ flowId: e.target.value })}>
           <option value="">Pick the question flow…</option>
           {flows.map(f => <option key={f.id} value={f.id}>{f.name}{f.active ? "" : " (inactive)"}</option>)}
