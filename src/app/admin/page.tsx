@@ -570,7 +570,7 @@ function ChannelNameBadge({ channelId }: { channelId: string }) {
 // single-number env mode). `kind` scopes the options so an Instagram sequence
 // lists IG accounts, not WhatsApp numbers (default stays "whatsapp" for the
 // WA-only surfaces: broadcasts, templates, forms, API rules).
-function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp" }: { value: string | null; onChange: (v: string | null) => void; allLabel?: string; className?: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat" }) {
+function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp", disabled }: { disabled?: boolean; value: string | null; onChange: (v: string | null) => void; allLabel?: string; className?: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat" }) {
   const all = useChannelList();
   const channels = all.filter(c => (c.kind ?? "whatsapp") === kind);
   if (!channels.length) return null;
@@ -590,6 +590,7 @@ function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp"
     <select
       className={className ?? inp}
       value={value ?? ""}
+      disabled={disabled}
       onChange={e => onChange(e.target.value || null)}
       title={kind === "instagram" ? "Instagram account" : kind === "messenger" ? "Facebook Page" : kind === "webchat" ? "Web-chat site"
         : primary ? `Default sends go out from ${primary.name}` : "No primary number is set, so sends use the number in the environment config — a different WhatsApp Business Account with its own templates. Pick a number explicitly to be sure."}
@@ -4099,6 +4100,10 @@ function TemplatesTab() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [showBuilder, setShowBuilder] = useState(false);
+  const channelRows0 = useChannelList();
+  // The template being moved to another number, and the number picked.
+  const [moving, setMoving] = useState<WaTemplateRow | null>(null);
+  const [moveTo, setMoveTo] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusTab, setStatusTab] = useState<"ALL" | "PENDING" | "APPROVED" | "ACTION">("ALL");
   const [favs, setFavs] = useState<string[]>([]);
@@ -4119,9 +4124,11 @@ function TemplatesTab() {
 
   // Prefill the builder from an existing template (media samples must be re-uploaded).
   // As a copy it gets a new name; to edit, it keeps its own and its samples.
-  function copyTemplate(t: WaTemplateRow, asEdit = false) {
+  // `to` set = moving it to another number: it keeps its own name (the other
+  // number's account has no such template) and the builder is pointed there.
+  function copyTemplate(t: WaTemplateRow, asEdit = false, to?: { id: string | null; name: string }) {
     const comps = t.components ?? [];
-    setName(asEdit ? t.name : `${t.name}_copy`); setLanguage(t.language);
+    setName(asEdit || to ? t.name : `${t.name}_copy`); setLanguage(t.language);
     setCategory(t.category === "UTILITY" ? "UTILITY" : "MARKETING");
     setEditing(asEdit ? t : null);
     const body = comps.find(c => c.type === "BODY");
@@ -4151,9 +4158,12 @@ function TemplatesTab() {
     }
     setClickTracking(false);
     const media = comps.some(c => c.type === "CAROUSEL" || (c.type === "HEADER" && c.format && c.format !== "TEXT"));
+    if (to) setChannelId(to.id);
     setMsg(asEdit
       ? `Editing "${t.name}".${media ? " Upload the media sample again before submitting." : ""}`
-      : `Copied "${t.name}" — media samples need a fresh upload before submitting.`);
+      : to
+        ? `Copying "${t.name}" to ${to.name}. Check it, then submit. Meta reviews it again on that number.${media ? " Upload the media sample again first." : ""}`
+        : `Copied "${t.name}" — media samples need a fresh upload before submitting.`);
     setShowBuilder(true);
   }
 
@@ -4263,7 +4273,7 @@ function TemplatesTab() {
         // template now appears in the list.
         setFlash(editing
           ? `Changes sent — Meta is re-reviewing "${editing.name}" (usually minutes). Hit Sync Status to check.`
-          : `Submitted "${name.trim()}" — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Sync Status to check.`);
+          : `Submitted "${name.trim()}" on ${channelRows0.find(c => c.id === channelId)?.name ?? "the default number"} — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Sync Status to check.`);
         closeBuilder();
         load();
       }
@@ -4344,7 +4354,16 @@ function TemplatesTab() {
         </>}>
       <div className="grid lg:grid-cols-[1fr_300px] gap-5 items-start">
         <section className="space-y-4">
-          <div className="flex items-center justify-end">
+          {/* Which WhatsApp number's account the template is created on. This
+              used to live only on the list behind this panel, so a template was
+              silently created on the default number. A template belongs to the
+              WhatsApp Business Account of the number it is created on, and can
+              only be sent from numbers on that account. */}
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-400 uppercase">
+              Create on number
+              <ChannelSelect value={channelId} disabled={!!editing} onChange={v => { setChannelId(v); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl(""); }} allLabel="Default number" className={`${inp} !py-1.5 text-xs normal-case font-medium`} />
+            </label>
             <div className="flex gap-1.5">
               <button className={segBtn(mode === "standard")} disabled={!!editing} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />Standard</button>
               <button className={segBtn(mode === "carousel")} disabled={!!editing} onClick={() => setMode("carousel")}><GalleryHorizontalEnd className="w-3.5 h-3.5 inline mr-1" />Carousel</button>
@@ -4509,6 +4528,7 @@ function TemplatesTab() {
               {t.id && EDITABLE_TPL_STATUSES.includes(t.status) && (
                 <button onClick={() => copyTemplate(t, true)} title="Edit this template" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Pencil className="w-4 h-4" /></button>
               )}
+              <button onClick={() => { setMoving(t); setMoveTo(null); }} title="Copy to another number" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><ArrowRight className="w-4 h-4" /></button>
               <button onClick={() => copyTemplate(t)} title="Duplicate into builder" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
               <button onClick={() => remove(t.name)} title="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
               </div>
@@ -4521,6 +4541,18 @@ function TemplatesTab() {
           )}
         </div>
       </div>
+
+      <Modal open={!!moving} onClose={() => setMoving(null)} size="sm" title="Copy to another number"
+        subtitle={moving ? `"${moving.name}" is on ${channelRows0.find(c => c.id === channelId)?.name ?? "the default number"}. A template belongs to one WhatsApp account, so this makes a new copy on the number you pick and Meta reviews it again.` : undefined}
+        footer={<>
+          <button disabled={moveTo === channelId} onClick={() => { if (!moving) return; copyTemplate(moving, false, { id: moveTo, name: channelRows0.find(c => c.id === moveTo)?.name ?? "the default number" }); setMoving(null); }}
+            className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">Continue</button>
+          <button onClick={() => setMoving(null)} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+          {moveTo === channelId && <span className="text-xs text-amber-700 font-semibold">Pick a different number.</span>}
+        </>}>
+        <label className="block text-xs font-bold text-slate-400 uppercase mb-1.5">Copy to</label>
+        <ChannelSelect value={moveTo} onChange={setMoveTo} allLabel="Default number" className={`${inp} w-full`} />
+      </Modal>
 
       {viewing && (
         <TemplateViewer t={viewing} type={tplType(viewing)} onClose={() => setViewing(null)}
