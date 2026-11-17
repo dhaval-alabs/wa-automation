@@ -97,6 +97,39 @@ export async function createBatch(p: {
   return rowToBatch(data);
 }
 
+/**
+ * The live batches with these names, created as static batches where missing.
+ * Keyed by trimmed lower-case name — batch names are unique per workspace
+ * regardless of case (0087), so "Masterclass" and "masterclass" are one batch.
+ * Two requests creating the same name at once is not an error: the loser of the
+ * unique index re-reads the winner's batch.
+ */
+export async function ensureBatchIds(names: string[], createdBy: string | null = "api"): Promise<Map<string, string>> {
+  const wanted = new Map<string, string>();   // lower → name as first given
+  for (const n of names) { const t = n.trim(); if (t && !wanted.has(t.toLowerCase())) wanted.set(t.toLowerCase(), t); }
+  const out = new Map<string, string>();
+  if (!wanted.size) return out;
+  const live = async () => {
+    const { data, error } = await db().from("wa_batches").select("id, name").is("archived_at", null);
+    if (error) throw error;
+    for (const r of (data ?? []) as { id: string; name: string }[]) {
+      const k = r.name.trim().toLowerCase();
+      if (wanted.has(k)) out.set(k, r.id);
+    }
+  };
+  await live();
+  for (const [k, name] of wanted) {
+    if (out.has(k)) continue;
+    try { out.set(k, (await createBatch({ name, kind: "static", createdBy })).id); }
+    catch (e) {
+      if (!/already exists/.test(e instanceof Error ? e.message : "")) throw e;
+      await live();
+      if (!out.has(k)) throw e;
+    }
+  }
+  return out;
+}
+
 export async function updateBatch(id: string, patch: {
   name?: string; description?: string | null; filter?: BatchFilter;
 }): Promise<void> {

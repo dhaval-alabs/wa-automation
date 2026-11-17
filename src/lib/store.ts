@@ -113,7 +113,7 @@ export async function upsertContacts(
   // does not send are kept). Off by default: an import fills, it does not
   // overwrite. The fee-reminder sheet sets it — a corrected amount must land.
   opts: { overwriteAttributes?: boolean } = {},
-): Promise<{ inserted: number; updated: number; skipped: number }> {
+): Promise<{ inserted: number; updated: number; skipped: number; insertedPhones: string[] }> {
   // channelId = first-touch attribution: stamped on NEW contacts only (updates
   // never touch it), recording which number/account produced the lead.
   const clean = rows
@@ -131,7 +131,7 @@ export async function upsertContacts(
       ...(channelId ? { channel_id: channelId } : {})
     }))
     .filter(r => r.phone.length >= 10);
-  if (clean.length === 0) return { inserted: 0, updated: 0, skipped: rows.length };
+  if (clean.length === 0) return { inserted: 0, updated: 0, skipped: rows.length, insertedPhones: [] };
 
   // Collapse country-code variants of the SAME person within this batch — the
   // longest (country-coded) number wins so sends/conversations stay consistent.
@@ -158,6 +158,7 @@ export async function upsertContacts(
     for (const e of (ex ?? []) as Row[]) { const k = digits(e.phone).slice(-10); const a = byKey.get(k) ?? []; a.push(e); byKey.set(k, a); }
 
     let inserted = 0;
+    const insertedPhones: string[] = [];
     let updated = 0;
     const toInsert: typeof clean = [];
     for (const r of batch) {
@@ -194,25 +195,26 @@ export async function upsertContacts(
       }
     }
     if (toInsert.length) {
-      let { data, error } = await db().from("contacts").upsert(toInsert, { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id");
+      let { data, error } = await db().from("contacts").upsert(toInsert, { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id, phone");
       // Pre-migration safety (0057): contacts.channel_id missing → retry without it.
       if (error && channelId && (error.code === "42703" || error.code === "PGRST204")) {
-        ({ data, error } = await db().from("contacts").upsert(toInsert.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id"));
+        ({ data, error } = await db().from("contacts").upsert(toInsert.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id, phone"));
       }
       if (error) throw error;
       inserted = data?.length ?? 0;
+      insertedPhones.push(...((data ?? []) as { phone: string }[]).map(r => r.phone));
     }
-    return { inserted, updated, skipped: rows.length - (inserted + updated) };
+    return { inserted, updated, skipped: rows.length - (inserted + updated), insertedPhones };
   } catch (err) {
     // Dedup failed (e.g. an oversized lookup) — fall back to a plain upsert so
     // the import still lands; the unique phone constraint dedups exact matches.
     console.error("[contacts] dedup failed, plain upsert:", err);
-    let { data, error } = await db().from("contacts").upsert(batch, { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id");
+    let { data, error } = await db().from("contacts").upsert(batch, { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id, phone");
     if (error && channelId && (error.code === "42703" || error.code === "PGRST204")) {
-      ({ data, error } = await db().from("contacts").upsert(batch.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id"));
+      ({ data, error } = await db().from("contacts").upsert(batch.map(({ channel_id: _c, ...rest }) => rest), { onConflict: "tenant_id,phone", ignoreDuplicates: true }).select("id, phone"));
     }
     if (error) throw error;
-    return { inserted: data?.length ?? 0, updated: 0, skipped: rows.length - (data?.length ?? 0) };
+    return { inserted: data?.length ?? 0, updated: 0, skipped: rows.length - (data?.length ?? 0), insertedPhones: ((data ?? []) as { phone: string }[]).map(r => r.phone) };
   }
 }
 
@@ -405,6 +407,27 @@ export async function getContactByPhone(phone: string, tenantId?: string | null)
 // stored as WhatsApp's 919876543210 found from an LSQ webhook's 9876543210 and
 // vice versa). Exact match wins; else the suffix-related candidate with the
 // longest (country-coded) number. Input is digits-only ≥10 (else null).
+/**
+ * Contact ids for many phones in one query, keyed by the phone as given (digits
+ * only). A phone stored in another shape (with or without the country code) is
+ * found by the loose match, one lookup per miss — misses are rare, since the
+ * caller has just upserted these phones.
+ */
+export async function contactIdsForPhones(phones: string[]): Promise<Map<string, string>> {
+  const want = [...new Set(phones.map(digits).filter(p => p.length >= 10))];
+  const out = new Map<string, string>();
+  if (!want.length) return out;
+  const { data, error } = await db().from("contacts").select("id, phone").in("phone", want);
+  if (error) throw error;
+  for (const r of (data ?? []) as { id: string; phone: string }[]) out.set(r.phone, r.id);
+  for (const p of want) {
+    if (out.has(p)) continue;
+    const c = await getContactByPhoneLoose(p);
+    if (c) out.set(p, c.id);
+  }
+  return out;
+}
+
 export async function getContactByPhoneLoose(phone: string): Promise<Contact | null> {
   const p = digits(phone);
   if (p.length < 10) return null;

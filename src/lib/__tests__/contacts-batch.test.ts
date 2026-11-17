@@ -29,7 +29,7 @@ vi.mock("next/server", async (orig) => {
 });
 
 vi.mock("../../lib/store", () => ({
-  upsertContacts: async (rows: unknown[]) => { h.upserted.push(rows); return { inserted: rows.length, skipped: 0 }; },
+  upsertContacts: async (rows: { phone: string }[]) => { h.upserted.push(rows); return { inserted: rows.length, skipped: 0, insertedPhones: rows.map(r => r.phone) }; },
   getContactByPhone: async (phone: string) => { h.lookups += 1; return { id: `c_${phone}`, phone, name: "", source: "api" }; },
 }));
 vi.mock("../../lib/autosend", () => ({ fireTrigger: async () => true }));
