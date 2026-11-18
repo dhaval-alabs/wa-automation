@@ -11,6 +11,9 @@
 //   • lead_id    — the lead came from a Facebook / Instagram Instant Form. Meta's
 //     "Conversions API for CRM" (Conversion Leads): the stage label is the event
 //     name, action_source "system_generated", custom_data.event_source "crm".
+//   • fbclid     — the lead clicked a Meta ad to a website and then reached us.
+//     Same CRM route; with no lead_id Meta's guide says to send hashed email
+//     and/or phone plus fbc ("fb.1.<first seen ms>.<fbclid>", not hashed).
 //
 // Neither route can be used without that identifier, so a lead that did not come
 // from a Meta ad is skipped (not an error: most leads are not).
@@ -25,6 +28,7 @@
 // Not verified against live traffic: that is what Events Manager's dataset view
 // is for, and the panel's event log keeps Meta's answer for every send.
 
+import { createHash } from "node:crypto";
 import { DeliveryError, failed, unreachable, type OutboundEvent, type OutboundProvider } from "../delivery";
 
 const GRAPH = () => `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
@@ -61,13 +65,32 @@ export function waEventName(name: string): string | null {
   return WA_NAMES.get(name.trim().toLowerCase()) ?? null;
 }
 
-export type Route = "whatsapp" | "crm";
+export type Route = "whatsapp" | "crm" | "web";
 
 /** Which of Meta's routes this lead can use, from the identifiers on file. */
 export function routeFor(ids: OutboundEvent["ids"]): Route | null {
   if (ids?.ctwaClid) return "whatsapp";
   if (ids?.metaLeadId) return "crm";
+  if (ids?.fbclid) return "web";
   return null;
+}
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** Meta's normalisation before hashing: email trimmed and lowercased; phone digits with country code, no leading zeros. */
+export function hashedEmail(email: string | undefined): string | null {
+  const e = (email ?? "").trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? sha256(e) : null;
+}
+export function hashedPhone(phone: string | undefined): string | null {
+  const d = (phone ?? "").replace(/\D/g, "").replace(/^0+/, "");
+  return d.length >= 10 && d.length <= 15 ? sha256(d) : null;
+}
+
+/** Meta's fbc: "fb.1.<creation time in ms>.<fbclid>", sent as is. */
+export function fbcFor(fbclid: string, firstSeenMs: number | undefined, nowMs = Date.now()): string {
+  const at = firstSeenMs && firstSeenMs > 0 && firstSeenMs <= nowMs ? Math.floor(firstSeenMs) : nowMs;
+  return `fb.1.${at}.${fbclid.trim()}`;
 }
 
 export interface BuiltEvent { route: Route; event: Record<string, unknown> }
@@ -81,12 +104,15 @@ export function buildEvent(
 ): BuiltEvent | { skip: string } {
   const route = routeFor(e.ids);
   if (!route) return { skip: "This lead did not come from a Meta ad (no click id or lead id on file), so there is nothing to credit." };
+  if (route === "web" && !hashedEmail(e.email) && !hashedPhone(e.phone)) {
+    return { skip: "A website lead needs an email or phone number to match with Meta, and this one has neither." };
+  }
 
   const map = parseStageMap(config.stageMap);
   const label = (e.key === "lead.created" ? NEW_LEAD : (e.stage ?? "")).trim().toLowerCase();
   let name = map.get(label);
   // The raw lead event an Instant Form route needs first, even when unmapped.
-  if (!name && route === "crm" && e.key === "lead.created") name = "Lead";
+  if (!name && route !== "whatsapp" && e.key === "lead.created") name = "Lead";
   if (!name) return { skip: label && label !== NEW_LEAD ? `The stage "${e.stage}" is not in your stage map, so it is not sent to Meta.` : "No event is mapped for a new lead." };
 
   if (route === "whatsapp") {
@@ -100,12 +126,17 @@ export function buildEvent(
     if (official === "Purchase" && value) ev.custom_data = { currency: (e.currency || config.currency || "INR").toUpperCase(), value };
     return { route, event: ev };
   }
+  const custom_data = { event_source: "crm", lead_event_source: (config.leadSource || "Mindbird").slice(0, 60) };
+  if (route === "crm") {
+    return { route, event: { event_name: name, event_time: nowSeconds, action_source: "system_generated", user_data: { lead_id: e.ids!.metaLeadId }, custom_data } };
+  }
+  const em = hashedEmail(e.email), ph = hashedPhone(e.phone);
   return {
     route,
     event: {
       event_name: name, event_time: nowSeconds, action_source: "system_generated",
-      user_data: { lead_id: e.ids!.metaLeadId },
-      custom_data: { event_source: "crm", lead_event_source: (config.leadSource || "Mindbird").slice(0, 60) },
+      user_data: { ...(em ? { em: [em] } : {}), ...(ph ? { ph: [ph] } : {}), fbc: fbcFor(e.ids!.fbclid!, e.ids!.fbclidAt, nowSeconds * 1000) },
+      custom_data,
     },
   };
 }
@@ -132,10 +163,24 @@ export const metaConversionsProvider: OutboundProvider = {
   async connect({ config, secrets }) {
     const token = (secrets.accessToken ?? "").trim();
     if (!token) return { ok: false, detail: "Paste the access token." };
-    const datasetId = (config.datasetId ?? "").trim();
-    if (!/^\d{5,20}$/.test(datasetId)) return { ok: false, detail: "The dataset ID is the number shown in Events Manager, Data sources. Digits only." };
+    let datasetId = (config.datasetId ?? "").trim();
     const waba = (config.wabaId ?? "").trim();
     if (waba && !/^\d{5,20}$/.test(waba)) return { ok: false, detail: "The WhatsApp Business Account ID is digits only." };
+    let created = "";
+    if (!datasetId && waba) {
+      // Meta's Business Messaging guide: POST /{waba_id}/dataset returns the
+      // account's dataset, creating one if there is none.
+      try {
+        const res = await graph(`/${waba}/dataset`, token, { method: "POST" });
+        const text = await res.text().catch(() => "");
+        if (!res.ok) return { ok: false, detail: refusal(res.status, text) };
+        datasetId = String((JSON.parse(text) as { id?: string }).id ?? "");
+        created = " Mindbird found your WhatsApp account's dataset and saved its ID.";
+      } catch (err) {
+        return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    if (!/^\d{5,20}$/.test(datasetId)) return { ok: false, detail: "The dataset ID is the number shown in Events Manager, Data sources. Digits only. Or leave it empty and give your WhatsApp Business Account ID, and Mindbird will find it." };
     const bad = [...parseStageMap(config.stageMap).values()].filter(n => !waEventName(n));
     try {
       const res = await graph(`/${datasetId}?fields=id,name`, token);
@@ -147,7 +192,7 @@ export const metaConversionsProvider: OutboundProvider = {
       waba ? "" : " Add your WhatsApp Business Account ID to send Click-to-WhatsApp results.",
       bad.length ? ` Used for lead forms only: ${bad.join(", ")} (Meta accepts only its own event names for WhatsApp ads).` : "",
     ].join("");
-    return { ok: true, detail: `Connected to your Meta dataset.${notes}` };
+    return { ok: true, detail: `Connected to your Meta dataset.${created}${notes}`, ...(created ? { config: { ...config, datasetId } } : {}) };
   },
 
   async send({ event, config, secrets }) {
@@ -171,6 +216,7 @@ export const metaConversionsProvider: OutboundProvider = {
     let received = 1;
     try { received = Number((JSON.parse(text) as { events_received?: number }).events_received ?? 1); } catch { /* keep 1 */ }
     if (!received) throw new DeliveryError("Meta accepted the request but received no event. Check the event in Events Manager, Test events.");
-    return { sent: true, detail: `Sent ${String(built.event.event_name)} to Meta (${built.route === "whatsapp" ? "Click-to-WhatsApp" : "lead form"}).` };
+    const via = built.route === "whatsapp" ? "Click-to-WhatsApp" : built.route === "crm" ? "lead form" : "website click";
+    return { sent: true, detail: `Sent ${String(built.event.event_name)} to Meta (${via}).` };
   },
 };

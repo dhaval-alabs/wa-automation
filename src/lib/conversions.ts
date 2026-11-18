@@ -2,9 +2,10 @@
 // from one of its ads.
 //
 // Called from every place a stage changes: the portal pipeline and the
-// LeadSquared sync (webhook and poll). It only SPEAKS when Mindbird holds Meta's
-// identifier for the lead's ad click or lead form, because without one there is
-// nothing for Meta to credit. That keeps a business's organic leads, and every
+// LeadSquared sync (webhook and poll). It only SPEAKS when Mindbird holds an ad
+// platform's identifier for the lead: a Meta click id (WhatsApp ad or website),
+// a Meta lead-form id, or a Google click id. Without one there is nothing to
+// credit. That keeps a business's organic leads, and every
 // tenant without the Meta connection, entirely untouched.
 //
 // Never throws and never waits on Meta: it hands the event to the outbound
@@ -22,13 +23,20 @@ export async function announceStage(phone: string, stage: string): Promise<void>
     if (!name || !phone) return;
     const c = await getContactByPhoneLoose(phone).catch(() => null);
     if (!c) return;
-    const ctwaClid = (c.attributes?.ctwa_clid ?? "").trim();
-    const metaLeadId = (c.attributes?.meta_lead_id ?? "").trim();
-    if (!ctwaClid && !metaLeadId) return;   // not from a Meta ad: nothing to tell Meta
+    const a = c.attributes ?? {};
+    const pick = (k: string) => (a[k] ?? "").trim();
+    const ctwaClid = pick("ctwa_clid"), metaLeadId = pick("meta_lead_id"), fbclid = pick("fbclid"), gclid = pick("gclid");
+    if (!ctwaClid && !metaLeadId && !fbclid && !gclid) return;   // from no ad: nothing to credit
+    // When the click was first seen. Stamped with the click id where we know it;
+    // otherwise the contact's creation is the closest honest bound.
+    const seen = Number(pick("fbclid_at")) || Date.parse(c.createdAt) || undefined;
     announce({
       key: "lead.stage_changed", channelId: c.channelId ?? null, platform: "whatsapp",
-      phone: onlyDigits(c.phone), name: c.name || "", stage: name,
-      ids: { ...(ctwaClid ? { ctwaClid } : {}), ...(metaLeadId ? { metaLeadId } : {}) },
+      phone: onlyDigits(c.phone), name: c.name || "", email: c.email ?? undefined, stage: name,
+      ids: {
+        ...(ctwaClid ? { ctwaClid } : {}), ...(metaLeadId ? { metaLeadId } : {}),
+        ...(fbclid ? { fbclid, fbclidAt: seen } : {}), ...(gclid ? { gclid } : {}),
+      },
       dedupeKey: `${onlyDigits(c.phone)}:${name.toLowerCase()}`,
     });
   } catch { /* an announcement must never break the stage change */ }

@@ -35,6 +35,8 @@ describe("parseLsqWebhook", () => {
       city: null,
       pageUrl: null,
       campaign: null,
+      fbclid: null,
+      gclid: null,
     });
   });
 

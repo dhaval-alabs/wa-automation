@@ -109,6 +109,7 @@ export function utmAttributes(u: UtmSet): Record<string, string> {
   put("utm_term", u.term);
   put("utm_content", u.content);
   put("fbclid", u.fbclid);
+  put("gclid", u.gclid);   // what a Google Ads conversion is credited to
   // Only worth stamping when something was actually known.
   if (Object.keys(out).length || u.gclid) {
     const o = deriveOrigin(u);

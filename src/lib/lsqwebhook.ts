@@ -41,6 +41,9 @@ export interface LsqEvent {
    */
   pageUrl?: string | null;     // mx_Page_Url
   campaign?: string | null;    // mx_mx_UTM_Campaign / SourceCampaign
+  /** Ad click ids the landing page put on the lead, for sending conversions back. */
+  fbclid?: string | null;      // mx_FBCLID
+  gclid?: string | null;       // mx_gclid
 }
 
 const digits = (v: string) => v.replace(/\D/g, "");
@@ -143,5 +146,7 @@ export function parseLsqWebhook(body: unknown): LsqEvent {
     city: pick(rec, [/^mx_city$/i, /^city$/i, /^mx_city_name$/i]),
     pageUrl: pick(rec, [/^mx_page_url$/i, /^page_?url$/i]),
     campaign: pick(rec, [/^mx_mx_utm_campaign$/i, /^sourcecampaign$/i, /^utm_campaign$/i]),
+    fbclid: pick(rec, [/^mx_fbclid$/i, /^fbclid$/i]),
+    gclid: pick(rec, [/^mx_gclid$/i, /^gclid$/i]),
   };
 }

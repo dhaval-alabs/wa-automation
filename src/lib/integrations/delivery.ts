@@ -36,7 +36,13 @@ export interface OutboundEvent {
    * Meta's identifiers for the click or form this lead came from. Present only
    * for leads that came from a Meta ad; without one there is nothing to credit.
    */
-  ids?: { ctwaClid?: string; metaLeadId?: string };
+  ids?: {
+    ctwaClid?: string; metaLeadId?: string;
+    /** Meta's website click id, and when we first saw it (ms) — Meta's fbc needs both. */
+    fbclid?: string; fbclidAt?: number;
+    /** Google's ad click id. */
+    gclid?: string;
+  };
   /**
    * Set when the same thing must reach a tool only once (a conversion told to an
    * ad platform). A second event with the same key is dropped, not re-sent.

@@ -26,6 +26,7 @@ import { pipedriveProvider } from "./connectors/pipedrive";
 import { freshsalesProvider } from "./connectors/freshsales";
 import { googleSheetsProvider } from "./google/sheets";
 import { metaConversionsProvider } from "./connectors/metaconversions";
+import { googleAdsConversionsProvider } from "./connectors/googleadsconversions";
 
 export { DeliveryError, failed } from "./delivery";
 export type { OutboundEvent, OutboundContext, OutboundProvider, SendOutcome } from "./delivery";
@@ -37,6 +38,7 @@ export const OUTBOUND_PROVIDERS: Record<string, OutboundProvider> = {
   freshsales: freshsalesProvider,
   google_sheets: googleSheetsProvider,
   meta_conversions: metaConversionsProvider,
+  google_ads_conversions: googleAdsConversionsProvider,
 };
 
 /** The catalogue's outbound tools that have a provider. */

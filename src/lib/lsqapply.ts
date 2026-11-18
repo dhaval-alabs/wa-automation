@@ -100,6 +100,10 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
   if (ev.ownerEmail || ev.ownerName) attrs.lsq_owner = ev.ownerName ?? ev.ownerEmail!;
   if (ev.source) attrs.lsq_source = ev.source;
   if (ev.leadScore) attrs.lsq_lead_score = ev.leadScore;
+  // Ad click ids: first touch wins (fill only when empty), so a later visit
+  // cannot move the credit to a different click.
+  if (ev.fbclid && !existing?.attributes?.fbclid) { attrs.fbclid = ev.fbclid.slice(0, 256); attrs.fbclid_at = String(Date.now()); }
+  if (ev.gclid && !existing?.attributes?.gclid) attrs.gclid = ev.gclid.slice(0, 256);
 
   // ── The course and city the drip is addressed by ──────────────────────────
   //
