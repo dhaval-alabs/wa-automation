@@ -7,6 +7,7 @@ import { db } from "./supabase";
 import { addContactTag } from "./store";
 import { enroll } from "./sequences";
 import { getLeadIdByPhone, updateLeadStage, lsqConfigured } from "./leadsquared";
+import { announceStage } from "./conversions";
 
 export interface PipelineStage {
   id: string;
@@ -151,6 +152,7 @@ export async function applyStageEffects(contactId: string, stageId: string): Pro
   if (!stage) return;
   if (stage.onEnterTag) await addContactTag(phone, stage.onEnterTag).catch(() => {});
   if (stage.onEnterSequenceId) await enroll(stage.onEnterSequenceId, { phone, platform: "whatsapp" }).catch(() => {});
+  await announceStage(phone, stage.name);   // the connected ad platform, for leads that came from its ads
   if (stage.lsqStage && await lsqConfigured()) {
     const leadId = await getLeadIdByPhone(phone).catch(() => null);
     if (leadId) await updateLeadStage(leadId, stage.lsqStage).catch(() => {});

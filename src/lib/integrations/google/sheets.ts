@@ -97,6 +97,7 @@ const EVENT_WORDS: Record<OutboundEvent["key"], string> = {
   "lead.created": "New lead",
   "chat.escalated": "Needs a person",
   "contact.opted_out": "Opted out",
+  "lead.stage_changed": "Stage changed",
 };
 
 /** The row an event becomes, in LEAD_HEADERS order. */

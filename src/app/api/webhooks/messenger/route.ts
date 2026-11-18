@@ -175,6 +175,7 @@ async function handleLeadgen(channel: Channel, value: Record<string, unknown>) {
 
   const attributes: Record<string, string> = { source: "Meta Lead Ad" };
   if (lead.formId) attributes.meta_form_id = lead.formId;
+  attributes.meta_lead_id = leadgenId;   // Meta's id for this lead: what a conversion is credited to
   if (value?.ad_id) attributes.ad_id = String(value.ad_id);
   if (lead.city) attributes.city = lead.city;
   await upsertContacts([{ phone: lead.phone, name: lead.fullName || undefined, email: lead.email || undefined, tags: ["meta-lead-ad"], attributes }], "meta_lead_ad").catch(() => {});
@@ -182,6 +183,7 @@ async function handleLeadgen(channel: Channel, value: Record<string, unknown>) {
   emitOutbound({
     key: "lead.created", channelId: channel.id, platform: "messenger", leadForm: true,
     phone: phoneDigits(lead.phone), name: lead.fullName || "", email: lead.email || undefined,
+    ids: { metaLeadId: leadgenId }, dedupeKey: `lead:${leadgenId}`,
   });
   await createOrUpdateLead({
     phone: lead.phone, name: lead.fullName || undefined, source: "Meta Lead Ad",

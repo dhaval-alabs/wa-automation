@@ -45,12 +45,13 @@ export interface CatalogEvent {
  * What happens in Mindbird that a tool can be TOLD about — the other direction
  * from CatalogEvent. Slack posts it; a CRM files the person and a note.
  */
-export type OutboundEventKey = "lead.created" | "chat.escalated" | "contact.opted_out";
+export type OutboundEventKey = "lead.created" | "chat.escalated" | "contact.opted_out" | "lead.stage_changed";
 
 export const OUTBOUND_EVENTS: { key: OutboundEventKey; label: string; hint: string }[] = [
   { key: "lead.created", label: "A new lead arrives", hint: "Their first message on any channel, or a Facebook / Instagram lead form" },
   { key: "chat.escalated", label: "A chat needs a person", hint: "The assistant hands the conversation to your team" },
   { key: "contact.opted_out", label: "Someone opts out", hint: "They reply STOP, or are opted out in Mindbird" },
+  { key: "lead.stage_changed", label: "A lead moves to a new stage", hint: "In the pipeline, or in LeadSquared. Only leads that came from a Meta ad are sent to Meta." },
 ];
 
 export interface CatalogEntry {
@@ -427,6 +428,26 @@ export const CATALOG: CatalogEntry[] = [
     sends: ["lead.created", "chat.escalated", "contact.opted_out"],
     fields: [
       { key: "webhookUrl", label: "Slack webhook URL", secret: true, required: true, placeholder: "https://hooks.slack.com/services/…", hint: "In Slack: create an app at api.slack.com/apps → Incoming Webhooks → Add New Webhook → pick the channel → copy the URL." },
+    ],
+  },
+  {
+    id: "meta_conversions", name: "Meta Ads conversions", category: "leads", color: "#0866FF", logo: "/integrations/meta_lead_ads.svg", availability: "available",
+    blurb: "Send what happens after the click back to Meta, so your campaigns learn which leads become customers and find more of them.",
+    gives: [
+      "Leads from Click-to-WhatsApp ads: tell Meta when a chat becomes a qualified lead or a sale",
+      "Leads from Facebook and Instagram lead forms: tell Meta each stage the lead reaches",
+      "Each lead is sent once per stage, and every send is kept in the log with Meta's answer",
+    ],
+    docsUrl: "https://developers.facebook.com/documentation/ads-commerce/conversions-api/business-messaging",
+    showsWebhookUrl: false,
+    sends: ["lead.stage_changed", "lead.created"],
+    fields: [
+      { key: "datasetId", label: "Dataset ID", required: true, placeholder: "1234567890123456", hint: "Meta Events Manager, Data sources: the number under your dataset's name." },
+      { key: "accessToken", label: "Access token", secret: true, required: true, placeholder: "EAAB…", hint: "A system-user token with access to that dataset. Create it in Events Manager, Settings." },
+      { key: "wabaId", label: "WhatsApp Business Account ID", placeholder: "1234567890123456", hint: "Needed for Click-to-WhatsApp ads. In WhatsApp Manager, or your Meta Business settings." },
+      { key: "stageMap", label: "Stages to send", placeholder: "Qualified = QualifiedLead, Enrolled = Purchase", hint: "Your stage name = Meta event name. For WhatsApp ads Meta accepts only its own names: QualifiedLead, LeadSubmitted, Purchase and a few more. Lead forms take any label." },
+      { key: "purchaseValue", label: "Value of a sale (optional)", placeholder: "20000", hint: "Sent with Purchase events when no amount is known." },
+      { key: "currency", label: "Currency", placeholder: "INR", hint: "Three letters. INR for India, AED for the UAE." },
     ],
   },
 ];

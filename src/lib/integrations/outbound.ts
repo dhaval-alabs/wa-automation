@@ -25,6 +25,7 @@ import { slackProvider } from "./connectors/slack";
 import { pipedriveProvider } from "./connectors/pipedrive";
 import { freshsalesProvider } from "./connectors/freshsales";
 import { googleSheetsProvider } from "./google/sheets";
+import { metaConversionsProvider } from "./connectors/metaconversions";
 
 export { DeliveryError, failed } from "./delivery";
 export type { OutboundEvent, OutboundContext, OutboundProvider, SendOutcome } from "./delivery";
@@ -35,6 +36,7 @@ export const OUTBOUND_PROVIDERS: Record<string, OutboundProvider> = {
   pipedrive: pipedriveProvider,
   freshsales: freshsalesProvider,
   google_sheets: googleSheetsProvider,
+  meta_conversions: metaConversionsProvider,
 };
 
 /** The catalogue's outbound tools that have a provider. */
@@ -95,7 +97,11 @@ export async function dispatchOutbound(event: OutboundEvent, knownTenant: string
 
 async function deliverOne(row: Integration, secrets: IntegrationSecrets, event: OutboundEvent, portalUrl: string | null, retryDelayMs: number): Promise<DeliveryResult> {
   const provider = OUTBOUND_PROVIDERS[row.kind];
-  const logId = await claimEvent(row, { externalId: null, eventKey: event.key, phone: event.phone }).catch(() => null);
+  const logId = await claimEvent(row, { externalId: event.dedupeKey ?? null, eventKey: event.key, phone: event.phone }).catch(() => null);
+  // A conversion told to an ad platform goes once. The claim fails when this
+  // key was already delivered (and did not fail); sending again would count the
+  // same customer twice in the advertiser's results.
+  if (event.dedupeKey && !logId) return { kind: row.kind, outcome: "ignored", detail: "Already sent to this connection." };
   const ctx: OutboundContext = { event, config: row.config, secrets, portalUrl };
   let result: DeliveryResult;
   try {

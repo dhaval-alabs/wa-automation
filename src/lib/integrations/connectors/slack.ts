@@ -40,6 +40,8 @@ export function slackText(e: OutboundEvent, portalUrl: string | null): string {
       return `:raising_hand: *A chat needs a person*: ${who}${phone} on ${where(e)}${quote}${link}`;
     case "contact.opted_out":
       return `:no_entry_sign: *Opted out*: ${who}${phone}${e.reason ? ` (${escapeSlack(e.reason)})` : ""}. They are left out of broadcasts from now on.${link}`;
+    case "lead.stage_changed":
+      return `:arrows_counterclockwise: *Stage changed*: ${who}${phone}${e.stage ? ` is now "${escapeSlack(e.stage)}"` : ""}${link}`;
   }
 }
 

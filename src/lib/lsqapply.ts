@@ -20,6 +20,7 @@
 // owner that matches does nothing, and a welcome that already went does
 // nothing. That property is what makes polling safe at all, so it is tested
 // rather than assumed.
+import { announceStage } from "./conversions";
 import {
   upsertContacts, setContactAttributes, getContactByPhoneLoose, optoutSet, armFlow,
 } from "./store";
@@ -149,6 +150,9 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
   if (ev.city && !String(existingAttrs.city ?? "").trim()) attrs.city = ev.city.trim();
 
   if (Object.keys(attrs).length) await setContactAttributes(canonical, attrs).catch(() => undefined);
+  // A stage the lead has just reached (not one it already held): tell the
+  // connected ad platform if the lead came from its ad. Skips leads from no ad.
+  if (ev.stage && ev.stage !== prevStage) await announceStage(canonical, ev.stage);
 
   // 2a-ii) A counsellor just took this lead. Stop the marketing nurture.
   //

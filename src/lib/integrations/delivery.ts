@@ -27,6 +27,21 @@ export interface OutboundEvent {
   text?: string;
   /** Why it happened, when there is more to say: "replied STOP". */
   reason?: string;
+  /** lead.stage_changed: the stage the lead has just reached, as the business names it. */
+  stage?: string;
+  /** What the lead is worth, when known (a purchase). */
+  valueAmount?: number;
+  currency?: string;
+  /**
+   * Meta's identifiers for the click or form this lead came from. Present only
+   * for leads that came from a Meta ad; without one there is nothing to credit.
+   */
+  ids?: { ctwaClid?: string; metaLeadId?: string };
+  /**
+   * Set when the same thing must reach a tool only once (a conversion told to an
+   * ad platform). A second event with the same key is dropped, not re-sent.
+   */
+  dedupeKey?: string;
 }
 
 export interface OutboundContext {
