@@ -47,7 +47,12 @@ describe("where each credential comes from", () => {
     const { COMPANY_TENANT_ID } = await import("../tenant");
     const s = await secretStates(COMPANY_TENANT_ID);
     expect(s.filter(x => x.key.startsWith("LSQ_")).map(x => x.source)).toEqual(["server", "server", "server"]);
-    expect(s.find(x => x.key === "GEMINI_API_KEY")!.source).toBe("platform");
+    expect(s.find(x => x.key === "GEMINI_API_KEY")!.source).toBe("server");
+  });
+
+  it("another business with no Gemini key has AI off, not on the platform's key", async () => {
+    const { secretStates } = await import("../tenantsecrets");
+    expect((await secretStates("t-other")).find(x => x.key === "GEMINI_API_KEY")!.source).toBe("none");
   });
 
   it("another business never falls back to the company's LeadSquared keys", async () => {

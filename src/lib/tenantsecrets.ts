@@ -11,16 +11,17 @@
 //
 // So the fallback is a per-secret POLICY, not a single rule:
 //
-//   • "platform" — when a tenant has not set their own, use the platform's.
-//     Correct for Gemini: an AI reply failing is worse for the customer than an
-//     AI reply the platform paid for. This is what already happens; declaring
-//     it makes it a decision rather than an accident.
-//
 //   • "company-only" — the env value IS the company's own credential, so only
-//     the company may fall back to it. Correct for LeadSquared: a tenant who
-//     has not configured it has the integration switched OFF, because the
-//     alternative is writing their customers into someone else's CRM. Failing
-//     closed here is the whole point.
+//     the company may fall back to it. Every secret uses this now. LeadSquared:
+//     a tenant who has not configured it has the integration switched OFF,
+//     because the alternative is writing their customers into someone else's
+//     CRM. Gemini (since 2026-11-18): Mindbird is a Meta Tech Provider selling a
+//     subscription only, so a tenant brings their own key and pays Google
+//     directly; without one their AI is off and chats wait for a person.
+//
+//   • "platform" — when a tenant has not set their own, use the platform's.
+//     Kept as an option for a future secret that is genuinely ours to give, but
+//     nothing uses it today. It was the policy for Gemini until 2026-11-18.
 import { createCipheriv, createDecipheriv, randomBytes } from "crypto";
 import { deriveKey, TENANT_SECRET_KEY_INFO } from "./keys";
 import { db } from "./supabase";
@@ -48,8 +49,12 @@ export const SECRETS: SecretDef[] = [
     label: "LeadSquared secret key", hint: "Issued alongside the access key" },
   { key: "LSQ_API_HOST", env: "LSQ_API_HOST", fallback: "company-only",
     label: "LeadSquared API host", hint: "e.g. https://api-in21.leadsquared.com" },
-  { key: "GEMINI_API_KEY", env: "GEMINI_API_KEY", fallback: "platform",
-    label: "Gemini API key", hint: "Leave blank to use Mindbird's key — billed to the platform" },
+  // company-only since 2026-11-18: Mindbird is a Meta Tech Provider and sells
+  // a subscription only, so a customer's AI is theirs to pay for. A tenant with
+  // no key of their own has AI switched off (replies wait for a person); only
+  // the company's own tenant falls back to the deployment's key.
+  { key: "GEMINI_API_KEY", env: "GEMINI_API_KEY", fallback: "company-only",
+    label: "Gemini API key", hint: "Needed for AI replies, the knowledge base and voice notes. Google bills you directly. Get one free at aistudio.google.com/apikey" },
 ];
 
 export const SECRET_BY_KEY = new Map(SECRETS.map(s => [s.key, s]));

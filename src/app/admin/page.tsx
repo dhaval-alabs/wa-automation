@@ -16115,6 +16115,7 @@ function CredentialsPanel() {
             {s.source === "tenant" ? `Set${s.updatedBy ? ` by ${s.updatedBy}` : ""}. Enter a new value to replace it.`
              : s.source === "server" ? "Your own key, set in this deployment's environment settings. Saving one here replaces it for this workspace."
              : s.source === "platform" ? "Using Mindbird's key — billed to the platform. Add your own to use your account."
+             : s.key === "GEMINI_API_KEY" ? "No key yet, so AI replies, the knowledge base and voice notes are switched off. Chats wait for your team. Add your own Gemini key to turn them on; Google bills you directly."
              : "Not configured, so this integration is switched off for you."}
           </p>
 

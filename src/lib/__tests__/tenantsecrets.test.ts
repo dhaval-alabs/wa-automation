@@ -107,11 +107,20 @@ describe("LeadSquared — fails CLOSED", () => {
   });
 });
 
-describe("Gemini — falls back on purpose", () => {
-  it("a tenant without a key uses the platform's", async () => {
+describe("Gemini — every tenant brings their own", () => {
+  // Mindbird is a Meta Tech Provider and sells a subscription only, so a
+  // customer's AI is theirs to pay for. No key = AI off, never the platform's.
+  it("a tenant without a key gets none, not the platform's", async () => {
     process.env.GEMINI_API_KEY = "platform-key";
     const { tenantSecret } = await import("../tenantsecrets");
     tenantId = OTHER;
+    expect(await tenantSecret("GEMINI_API_KEY")).toBe("");
+  });
+
+  it("only the company's own tenant falls back to the deployment's key", async () => {
+    process.env.GEMINI_API_KEY = "platform-key";
+    const { tenantSecret } = await import("../tenantsecrets");
+    tenantId = COMPANY;
     expect(await tenantSecret("GEMINI_API_KEY")).toBe("platform-key");
   });
 
@@ -143,14 +152,14 @@ describe("the registry", () => {
     await expect(tenantSecret("AWS_SECRET")).rejects.toThrow(/unknown tenant secret/i);
   });
 
-  it("every LeadSquared secret is company-only and Gemini is not", async () => {
+  it("every secret is company-only: no tenant is ever served the platform's credential", async () => {
     // Pins the policy itself: flipping one would otherwise only show up as a
     // customer's leads arriving in the wrong CRM.
     const { SECRETS } = await import("../tenantsecrets");
     for (const s of SECRETS) {
-      expect(s.fallback, s.key).toBe(s.key.startsWith("LSQ_") ? "company-only" : "platform");
+      expect(s.fallback, s.key).toBe("company-only");
     }
     expect(SECRETS.some(s => s.key.startsWith("LSQ_"))).toBe(true);
-    expect(SECRETS.some(s => s.fallback === "platform")).toBe(true);
+    expect(SECRETS.some(s => s.key === "GEMINI_API_KEY")).toBe(true);
   });
 });
