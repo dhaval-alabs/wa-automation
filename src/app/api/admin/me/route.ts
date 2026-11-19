@@ -1,3 +1,4 @@
+import { entitlementsFor } from "@/lib/entitlements";
 import { NextResponse } from "next/server";
 import { currentUser, isPlatformOwner } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
@@ -21,5 +22,10 @@ export const GET = scoped(async () => {
   // companyWorkspace: whether this is the company's own workspace, which has a
   // few screens written for its business alone. Display only; every such
   // route checks the tenant itself.
-  return NextResponse.json({ user, isOwner: await isPlatformOwner(), companyWorkspace: isCompanyTenant(aiTenantId()) });
+  // plan: what this business's plan includes, so the portal can show an upgrade
+  // card instead of a screen whose saves would be refused. Display only; every
+  // gated route checks the plan itself (featuregate.ts).
+  const ent = user.tenantId ? await entitlementsFor(user.tenantId) : null;
+  const plan = ent ? { tier: ent.tier, source: ent.source, features: [...ent.features], seats: ent.seats, numbers: ent.numbers, flows: ent.flows, rules: ent.rules } : null;
+  return NextResponse.json({ user, isOwner: await isPlatformOwner(), companyWorkspace: isCompanyTenant(aiTenantId()), plan });
 });

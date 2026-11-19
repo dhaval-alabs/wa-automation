@@ -1,6 +1,9 @@
 export const maxDuration = 300;
+import { COMPANY_TENANT_ID } from "@/lib/tenant";
+import { entitlementsFor, type Feature } from "@/lib/entitlements";
 import { NextResponse } from "next/server";
 import { cronOk } from "@/lib/apiauth";
+import { runStorageHousekeeping } from "@/lib/retention";
 import { getDueScheduledCampaigns, campaignsWithPending, conversationsAwaitingReply, reflagReply, pruneEphemeral } from "@/lib/store";
 import { fireScheduledCampaign, drainQueue, drainAutoSends } from "@/lib/campaign";
 import { drainRuleSends } from "@/lib/apirules";
@@ -43,7 +46,12 @@ export async function GET(req: Request) {
 // Every db() call in here is confined to whichever tenant the caller opened a
 // context for, so each drain sees only that tenant's rows and behaves exactly
 // as it did when there was one business.
-async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
+async function runPass(deadlineAt: number, tenantId: string | null = null): Promise<Record<string, unknown>> {
+    // Plan features (entitlements.ts): jobs for a feature this business's plan
+    // does not include are skipped, so drips, follow-ups, rules and the rest
+    // stop after a downgrade. Broadcasts, flows and replies are on every plan.
+    const ent = await entitlementsFor(tenantId ?? COMPANY_TENANT_ID);
+    const can = (f: Feature) => ent.features.has(f);
     let scheduledFired = 0;
     for (const c of await getDueScheduledCampaigns(25)) {
     if (Date.now() > deadlineAt) break;
@@ -64,7 +72,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // API broadcasting rules — due rule-sends (delay/window elapsed).
     let ruleSends = { sent: 0, failed: 0, skipped: 0 };
     if (Date.now() < deadlineAt) {
-    try { ruleSends = await drainRuleSends(); } catch (e) { console.error("[cron] rulesends", e); }
+    if (can("rules")) try { ruleSends = await drainRuleSends(); } catch (e) { console.error("[cron] rulesends", e); }
     }
 
     // Flow no-reply reminders (waiting blocks with a reminder configured).
@@ -76,13 +84,13 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // Automated ad rules — budget/lead guardians against live insights.
     let adRules = { checked: 0, triggered: 0 };
     if (Date.now() < deadlineAt) {
-    try { adRules = await drainAdRules(); } catch (e) { console.error("[cron] adrules", e); }
+    if (can("ads")) try { adRules = await drainAdRules(); } catch (e) { console.error("[cron] adrules", e); }
     }
 
     // Abandoned carts → enroll into the cart-recovery sequence (before draining).
     let cartRecoveries = 0;
     if (Date.now() < deadlineAt) {
-    try { cartRecoveries = await drainAbandonedCarts(60); } catch (e) { console.error("[cron] cartrecovery", e); }
+    if (can("catalog")) try { cartRecoveries = await drainAbandonedCarts(60); } catch (e) { console.error("[cron] cartrecovery", e); }
     }
 
     // Rows added to a connected Google Sheet → that business's Messages.
@@ -96,13 +104,13 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // can fire on this same tick).
     let inactiveNudges = 0;
     if (Date.now() < deadlineAt) {
-    try { inactiveNudges = await drainInactiveLeads(100); } catch (e) { console.error("[cron] inactivity", e); }
+    if (can("drips")) try { inactiveNudges = await drainInactiveLeads(100); } catch (e) { console.error("[cron] inactivity", e); }
     }
 
     // Drip sequences — advance due enrollments one step (follow-ups, cart recovery).
     let sequences = 0;
     if (Date.now() < deadlineAt) {
-    try { sequences = await drainSequences(100); } catch (e) { console.error("[cron] sequences", e); }
+    if (can("drips")) try { sequences = await drainSequences(100); } catch (e) { console.error("[cron] sequences", e); }
     }
 
     // AI follow-ups — re-engage chats that have gone quiet (the bot spoke last and
@@ -110,7 +118,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // 24h window only. All channels; stops on reply / human takeover / opt-out.
     let aiFollowups = 0;
     if (Date.now() < deadlineAt) {
-    try { aiFollowups = await drainAiFollowups(50); } catch (e) { console.error("[cron] aifollowups", e); }
+    if (can("ai_followups")) try { aiFollowups = await drainAiFollowups(50); } catch (e) { console.error("[cron] aifollowups", e); }
     }
 
     // Fallback: AI replies whose fire-and-forget job was dropped OR died mid-flight
@@ -161,7 +169,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // CRM sync queue — replay LeadSquared pushes that failed retriably (outage,
     // rate limit, expired key) and pace campaign-blast timeline records.
     let crmSync = { replayed: 0, deferred: 0, dead: 0, pending: 0, deadTotal: 0 };
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && can("integrations")) {
     try {
       const r = await drainCrmSync(100, deadlineAt);
       const stats = await crmSyncStats();   // backlog visibility — dead rows must not be invisible
@@ -174,7 +182,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // of one timeline entry per message.
     let crmSessions = { flushed: 0, deferred: 0 };
     if (Date.now() < deadlineAt) {
-    try { crmSessions = await flushCrmSessions(100, deadlineAt); } catch (e) { console.error("[cron] crmsessions", e); }
+    if (can("integrations")) try { crmSessions = await flushCrmSessions(100, deadlineAt); } catch (e) { console.error("[cron] crmsessions", e); }
     }
 
     // LeadSquared ownership sweep — mirror who owns each lead in the CRM onto
@@ -185,7 +193,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // Settings — it moves conversations between teams' inboxes.
     let crmOwners = { ran: false, checked: 0, moved: 0 } as Awaited<ReturnType<typeof drainCrmOwnerSync>>;
     if (Date.now() < deadlineAt) {
-    try { crmOwners = await drainCrmOwnerSync(15); } catch (e) { console.error("[cron] crmowners", e); }
+    if (can("integrations")) try { crmOwners = await drainCrmOwnerSync(15); } catch (e) { console.error("[cron] crmowners", e); }
     }
 
     // LeadSquared stage poll — ask the CRM which leads reached the hand-off
@@ -196,7 +204,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // configured with a stage.
     let stagePoll = { ran: false } as Awaited<ReturnType<typeof runStagePoll>>;
     if (Date.now() < deadlineAt) {
-    try { stagePoll = await runStagePoll(); } catch (e) { console.error("[cron] stagepoll", e); }
+    if (can("integrations")) try { stagePoll = await runStagePoll(); } catch (e) { console.error("[cron] stagepoll", e); }
     }
 
     // Ad archive — copy Meta's daily ad insights into our own table, so the
@@ -206,7 +214,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // switched on in the Ads tab.
     let adsArchive = { ran: false, stored: 0 } as Awaited<ReturnType<typeof drainAdsSnapshot>>;
     if (Date.now() < deadlineAt) {
-    try { adsArchive = await drainAdsSnapshot(); } catch (e) { console.error("[cron] adsarchive", e); }
+    if (can("ads")) try { adsArchive = await drainAdsSnapshot(); } catch (e) { console.error("[cron] adsarchive", e); }
     }
 
     // Hourly health sweep — Meta token/webhook-subscription checks + CRM backlog;
@@ -235,7 +243,7 @@ async function runPass(deadlineAt: number): Promise<Record<string, unknown>> {
     // per business day after its hour (digest.ts).
     let dailyDigest: { sent: number; reason?: string } = { sent: 0 };
     if (Date.now() < deadlineAt) {
-    try { dailyDigest = await drainDailyDigest(); } catch (e) { console.error("[cron] dailydigest", e); }
+    if (can("ai_assist")) try { dailyDigest = await drainDailyDigest(); } catch (e) { console.error("[cron] dailydigest", e); }
     }
   return { scheduledFired, queuesDrained, sent, autoSends, ruleSends, flowReminders, adRules, cartRecoveries, sheetRows, inactiveNudges, sequences, aiFollowups, aiReplies, kbSync, igTokens, crmSync, crmSessions, crmOwners, stagePoll, adsArchive, health, escalationSweep, botResume, dailyDigest };
 }
@@ -267,7 +275,7 @@ export async function POST(req: Request) {
 
       const id = tenants[i];
       const r = id
-        ? await withTenantIfEnabled(id, () => runPass(deadlineAt))
+        ? await withTenantIfEnabled(id, () => runPass(deadlineAt, id))
         : await runPass(deadlineAt);
       passes.push(r);
       if (id) perTenant.push({ tenantId: id, ...r });
@@ -278,6 +286,12 @@ export async function POST(req: Request) {
     // inside a pass would either repeat the same work N times or, under a
     // confined client with no policy for them, silently prune nothing.
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
+
+    // Storage and database housekeeping, once a day and unscoped for the same
+    // reason: files past each business's retention, voice notes, send records
+    // rolled into daily totals, stale AI cache, OTP records, idle flow
+    // sessions, unfinished browser uploads (retention.ts). Bounded by time.
+    try { await runStorageHousekeeping({ deadlineAt: startedAt + 55_000 }); } catch (e) { console.error("[cron] housekeeping", e); }
 
     // Billing lifecycle, also once and unscoped: it reads the tenant REGISTER,
     // which is platform-level, and its whole job is to act on tenants the

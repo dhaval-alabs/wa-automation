@@ -40,6 +40,7 @@ import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 import { BrandMark } from "@/components/brand-mark";
 import { useTabInUrl } from "@/lib/tab-url";
+import { uploadFile } from "@/lib/clientupload";
 
 
 
@@ -106,6 +107,27 @@ const TAB_TITLES: Record<Tab, string> = {
 // Every section the address bar may name (?tab=…).
 const ALL_TABS = Object.keys(TAB_TITLES) as Tab[];
 
+// Screens that belong to a plan feature (entitlements.ts). A screen not listed
+// is on every plan. The server refuses the saves anyway; this only avoids
+// showing a screen that cannot be used.
+const TAB_FEATURE: Partial<Record<Tab, string>> = {
+  ads: "ads", sequences: "drips", forms: "drips", catalog: "catalog", handlehub: "links", growth: "links", team: "teams",
+};
+const FEATURE_PLAN_NAME: Record<string, string> = {
+  ads: "Growth", drips: "Growth", catalog: "Growth", links: "Growth", teams: "Scale",
+};
+
+function PlanUpgradeCard({ feature, title }: { feature: string; title: string }) {
+  const plan = FEATURE_PLAN_NAME[feature] ?? "Growth";
+  return (
+    <div className="bg-white rounded-card border border-line p-8 text-center">
+      <p className="text-sm font-semibold text-ink-900">{title} is part of the {plan} plan</p>
+      <p className="text-xs text-ink-400 mt-1.5 max-w-md mx-auto">Your current plan does not include this screen. Anything you set up here before is kept, and comes back as soon as you upgrade.</p>
+      <p className="text-xs text-ink-600 mt-3">Contact us to move to {plan}.</p>
+    </div>
+  );
+}
+
 export default function Admin() {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("home");
@@ -128,6 +150,9 @@ export default function Admin() {
   // The browser has no way to know which account this deployment treats as the
   // owner, and a second copy of that rule is a second thing to get wrong.
   const [isOwner, setIsOwner] = useState(false);
+  // What this business's plan includes (entitlements.ts, via /me). null until
+  // known: nothing is hidden on a guess.
+  const [planFeatures, setPlanFeatures] = useState<{ tier: string | null; source: string; features: string[] } | null>(null);
   // Whether /me has answered. Until it has, the role is unknown, and a section
   // restored from the URL must wait rather than show "isn't part of your
   // portal" to an admin for the half-second the answer takes.
@@ -146,6 +171,7 @@ export default function Admin() {
       }
       const d = await r.json();
       setMe(d.user ?? null); setIsOwner(d.isOwner === true);
+      if (d.plan) setPlanFeatures({ tier: d.plan.tier ?? null, source: d.plan.source ?? "", features: d.plan.features ?? [] });
     }).catch(() => {}).finally(() => setMeLoaded(true));
   }, [router]);
 
@@ -298,11 +324,14 @@ export default function Admin() {
         </header>
 
         <main className="flex-1 p-6 overflow-x-hidden">
+          {isAdmin && <StorageNotice />}
           {/* One guard for every route into a tab — goTo, the topbar button, and
               anything added later. Hiding the nav item is presentation; this is
               what actually stops a member rendering an admin screen. */}
           {!canOpen(tab) && !meLoaded ? (
             <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-ink-300" /></div>
+          ) : planFeatures && TAB_FEATURE[tab] && !planFeatures.features.includes(TAB_FEATURE[tab]!) ? (
+            <PlanUpgradeCard feature={TAB_FEATURE[tab]!} title={TAB_TITLES[tab]} />
           ) : !canOpen(tab) ? (
             <div className="bg-white rounded-card border border-line p-8 text-center">
               <p className="text-sm font-semibold text-ink-900">{TAB_TITLES[tab]} isn&apos;t part of your portal</p>
@@ -1773,14 +1802,19 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
 
 function ImageUpload({ onUploaded }: { onUploaded: (url: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   return (
-    <label className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-slate-300 text-sm cursor-pointer ${busy ? "opacity-60" : ""}`}>
-      {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Upload
-      <input type="file" accept="image/*" className="hidden" onChange={async e => {
-        const f = e.target.files?.[0]; if (!f) return; setBusy(true);
-        try { const fd = new FormData(); fd.append("file", f); const r = await fetch("/api/upload", { method: "POST", body: fd }); const d = await r.json(); if (d.url) onUploaded(d.url); } finally { setBusy(false); e.currentTarget.value = ""; }
-      }} />
-    </label>
+    <span className="inline-flex flex-col gap-1">
+      <label className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-slate-300 text-sm cursor-pointer ${busy ? "opacity-60" : ""}`}>
+        {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} Upload
+        <input type="file" accept="image/*" className="hidden" onChange={async e => {
+          const input = e.currentTarget;
+          const f = input.files?.[0]; if (!f) return; setBusy(true); setErr("");
+          try { const d = await uploadFile(f); if (d.url) onUploaded(d.url); else setErr(d.error || "Upload failed. Try again."); } finally { setBusy(false); input.value = ""; }
+        }} />
+      </label>
+      {err && <span role="alert" className="text-[11px] text-red-600 max-w-[220px]">{err}</span>}
+    </span>
   );
 }
 
@@ -1954,7 +1988,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   );
 }
 
-type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; metaMessageId?: string | null };
+type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; mediaRemovedAt?: string | null; metaMessageId?: string | null };
 // One step in a lead's ownership trail (which number owned it, and who moved it).
 type OwnerHistoryRow = { id: string; channelId: string | null; changedBy: string; reason: string | null; createdAt: string };
 // "20 Aug, 6:21 am" — compact absolute stamp for the ownership trail, where the
@@ -2836,8 +2870,8 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : "document";
     setUploading(true); setActError("");
     try {
-      const fd = new FormData(); fd.append("file", file);
-      const up = await fetch("/api/upload", { method: "POST", body: fd }).then(r => r.json()).catch(() => ({}));
+      // purpose "chat": a Live Chat attachment follows the plan's retention.
+      const up = await uploadFile(file, "chat");
       if (!up.url) { setActError(up.error || "Upload failed"); return; }
       const ok = await act({ action: "media", url: up.url, kind, mediaType: file.type, caption: reply.trim() || undefined });
       if (ok) setReply("");
@@ -2965,6 +2999,12 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                         <audio controls preload="none" src={m.mediaUrl!} className="h-10 w-[240px] max-w-full" />
                       </>}
                       {isFile && <a href={m.mediaUrl!} target="_blank" rel="noreferrer" className="flex items-center gap-2 text-brand-700 underline text-[13px] font-semibold"><FileText className="w-4 h-4" /> Download file</a>}
+                      {!m.mediaUrl && m.mediaRemovedAt && (
+                        <p className="flex items-center gap-2 text-[12px] text-slate-500 italic">
+                          <FileText className="w-4 h-4 shrink-0" />
+                          {(mt.startsWith("image/") ? "Photo" : mt.startsWith("video/") ? "Video" : mt.startsWith("audio/") ? "Voice note" : "File")} removed on {new Date(m.mediaRemovedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} under your plan&apos;s file retention.
+                        </p>
+                      )}
                       {hasCaption && <p className={`whitespace-pre-wrap break-words text-[13px] ${isAudio ? "text-ink-500 italic" : ""}`}>{isAudio ? `“${body}”` : linkify(body)}</p>}
                     </div>
                   ) : submitted ? (
@@ -11505,6 +11545,99 @@ function healthGroups(checks: HealthCheckRow[]): { name: string; prefix: string;
     .sort((a, b) => rank(a.checks) - rank(b.checks));   // problems first; otherwise the order checks came in
 }
 
+// ── Files and storage (Settings) ─────────────────────────────────────────────
+// What the plan allows, how much this business stores, and the add-ons it can
+// buy. Read-only: add-ons are granted by billing, not from this screen.
+type StorageInfo = {
+  plan: { tier: string; name: string } | null;
+  limits: { source: "company" | "plan" | "default"; storageBytes: number | null; maxPhotoBytes: number | null; maxFileBytes: number | null; fileRetentionMonths: number | null; fastSearchMonths: number | null; voiceRetentionDays: number | null };
+  storage: { usedBytes: number; limitBytes: number | null; pct: number | null; level: "ok" | "warn" | "full" };
+  offers: { code: string; name: string; kind: "storage" | "history"; storage_gb: number | null; history_months: number | null; price_monthly_paise: number | null; aed_price_monthly_fils: number | null }[];
+  active: { addon_code: string; quantity: number; ends_at: string | null }[];
+};
+const fmtBytes = (b: number) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(b >= 10 * 1024 ** 3 ? 0 : 1)} GB` : b >= 1024 ** 2 ? `${Math.round(b / 1024 ** 2)} MB` : `${Math.max(0, Math.round(b / 1024))} KB`;
+const fmtRupees = (paise: number | null) => paise === null ? "Quoted" : `Rs ${Math.round(paise / 100).toLocaleString("en-IN")}`;
+
+function StorageCard() {
+  const [info, setInfo] = useState<StorageInfo | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    fetch("/api/admin/storage").then(r => r.json()).then(d => { if (d.error) setErr(d.error); else setInfo(d); }).catch(() => setErr("Could not load storage. Try again."));
+  }, []);
+  if (err) return <section className="bg-white rounded-card border border-line p-5"><p className="text-xs text-red-600">{err}</p></section>;
+  if (!info) return <section className="bg-white rounded-card border border-line p-5"><Loader2 className="w-4 h-4 animate-spin text-slate-300" /></section>;
+  const { limits, storage } = info;
+  const months = (m: number | null) => m === null ? "Kept forever" : `${m} months`;
+  const bar = storage.level === "full" ? "bg-red-500" : storage.level === "warn" ? "bg-amber-500" : "bg-brand-600";
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-4">
+      <div>
+        <p className="text-xs font-bold text-slate-400 uppercase">Files and storage</p>
+        <p className="text-xs text-slate-500 mt-0.5">{info.plan ? `${info.plan.name} plan.` : limits.source === "company" ? "Your own account: no storage limit." : "No plan yet: the Inbox limits apply."} Messages are always kept. Only files follow the limits below, and a file sent again is stored once.</p>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between text-sm">
+          <span className="font-bold text-ink-900">{fmtBytes(storage.usedBytes)} used</span>
+          <span className="text-xs text-slate-500">{storage.limitBytes === null ? "No limit" : `of ${fmtBytes(storage.limitBytes)}`}</span>
+        </div>
+        {storage.limitBytes !== null && (
+          <div className="h-2 rounded-full bg-slate-100 overflow-hidden" role="progressbar" aria-valuenow={storage.pct ?? 0} aria-valuemin={0} aria-valuemax={100} aria-label="Storage used">
+            <div className={`h-full ${bar}`} style={{ width: `${Math.min(100, storage.pct ?? 0)}%` }} />
+          </div>
+        )}
+        {storage.level === "warn" && <p className="text-xs font-semibold rounded-control px-3 py-2 bg-amber-50 text-amber-800">You have used {storage.pct}% of your file storage. Add a storage pack below before it fills up.</p>}
+        {storage.level === "full" && <p className="text-xs font-semibold rounded-control px-3 py-2 bg-red-50 text-red-700">Your file storage is full. Customers&apos; messages and files still arrive, but new uploads from the portal are paused until you add a storage pack or old files are removed.</p>}
+      </div>
+
+      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs">
+        <div className="flex justify-between gap-3"><dt className="text-slate-500">Largest photo you can upload</dt><dd className="font-semibold text-ink-900">{limits.maxPhotoBytes === null ? "No limit" : fmtBytes(limits.maxPhotoBytes)}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-slate-500">Largest document or video</dt><dd className="font-semibold text-ink-900">{limits.maxFileBytes === null ? "No limit" : fmtBytes(limits.maxFileBytes)}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-slate-500">Chat files kept for</dt><dd className="font-semibold text-ink-900">{months(limits.fileRetentionMonths)}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-slate-500">Voice note audio kept for</dt><dd className="font-semibold text-ink-900">{limits.voiceRetentionDays === null ? "Kept forever" : `${limits.voiceRetentionDays} days (the transcript stays)`}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-slate-500">Chats in fast search</dt><dd className="font-semibold text-ink-900">{months(limits.fastSearchMonths)}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-slate-500">Uploaded brochures and media</dt><dd className="font-semibold text-ink-900">Kept until you remove them</dd></div>
+      </dl>
+
+      {info.offers.length > 0 && limits.source !== "company" && (
+        <div className="space-y-2">
+          <p className="text-xs font-bold text-slate-400 uppercase">Add-ons</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {info.offers.map(o => {
+              const have = info.active.find(a => a.addon_code === o.code);
+              return (
+                <div key={o.code} className="rounded-control border border-line px-3 py-2.5">
+                  <p className="text-sm font-semibold text-ink-900">{o.name}</p>
+                  <p className="text-xs text-slate-500">{o.kind === "storage" ? `${o.storage_gb} GB more file storage` : `Chat files and fast search kept ${o.history_months} months longer`}</p>
+                  <p className="text-xs font-bold text-ink-900 mt-1">{fmtRupees(o.price_monthly_paise)}{o.price_monthly_paise !== null && " a month"}{o.aed_price_monthly_fils ? ` · AED ${Math.round(o.aed_price_monthly_fils / 100)}` : ""} <span className="font-normal text-slate-400">+ tax</span></p>
+                  {have && <p className="text-[11px] font-bold text-brand-700 mt-1">Active{have.quantity > 1 ? ` × ${have.quantity}` : ""}</p>}
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-400">To add one, contact us and it is added to your next bill. Yearly plans get the same 20% off.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Shown at the top of every screen to admins when file storage is at 80% or full.
+function StorageNotice() {
+  const [s, setS] = useState<StorageInfo["storage"] | null>(null);
+  useEffect(() => {
+    fetch("/api/admin/storage").then(r => r.ok ? r.json() : null).then(d => setS(d?.storage ?? null)).catch(() => undefined);
+  }, []);
+  if (!s || s.level === "ok") return null;
+  return (
+    <div role="status" className={`mb-4 rounded-control px-4 py-2.5 text-xs font-semibold ${s.level === "full" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"}`}>
+      {s.level === "full"
+        ? "Your file storage is full. Messages still arrive, but uploads from the portal are paused. See Settings > Files and storage."
+        : `You have used ${s.pct}% of your file storage. See Settings > Files and storage to add space.`}
+    </div>
+  );
+}
+
 function SystemHealthCard() {
   const [checks, setChecks] = useState<HealthCheckRow[] | null>(null);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -12213,15 +12346,12 @@ function SeqMediaPicker({ action, onChange }: {
   async function upload(file: File) {
     setBusy(true); setErr(null);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const r = await fetch("/api/upload", { method: "POST", body: fd });
-      const d = await r.json().catch(() => ({}));
+      const d = await uploadFile(file);
       // The refusal messages are prose written for whoever is standing here
       // ("SVG images can carry scripts — export it as a PNG"). Swallowing
       // them, as the older upload buttons do, leaves the field empty with no
       // reason given and the person re-picking the same file.
-      if (!r.ok || !d.url) setErr(d.error || "Upload failed. Try again.");
+      if (!d.url) setErr(d.error || "Upload failed. Try again.");
       else onChange({ url: d.url });
     } catch {
       setErr("Upload failed. Try again.");
@@ -15747,9 +15877,9 @@ function WebchatCard() {
     if (!file || !form) return;
     setIconBusy(true); setMsg(null);
     try {
-      const fd = new FormData(); fd.append("file", file);
-      const up = await fetch("/api/upload", { method: "POST", body: fd }).then(r => r.json()).catch(() => ({}));
-      if (up.url) setForm(f => (f ? { ...f, iconUrl: up.url } : f));
+      const up = await uploadFile(file);
+      const iconUrl = up.url;
+      if (iconUrl) setForm(f => (f ? { ...f, iconUrl } : f));
       else setMsg(up.error || "Icon upload failed");
     } finally { setIconBusy(false); }
   }
@@ -16150,12 +16280,13 @@ function CredentialsPanel() {
 // few numbers and a team, finding the away message meant scrolling past
 // hundreds of health rows. Now one section shows at a time, chosen from a bar
 // at the top, and remembered in the address (?section=) so a refresh keeps it.
-type SettingsSection = "numbers" | "health" | "team" | "crm" | "automation" | "replies";
+type SettingsSection = "numbers" | "health" | "team" | "crm" | "storage" | "automation" | "replies";
 const SETTINGS_SECTIONS: { key: SettingsSection; label: string; adminOnly: boolean }[] = [
   { key: "numbers", label: "WhatsApp numbers", adminOnly: true },
   { key: "health", label: "System health", adminOnly: true },
   { key: "team", label: "Team", adminOnly: true },
   { key: "crm", label: "CRM & keys", adminOnly: true },
+  { key: "storage", label: "Files and storage", adminOnly: true },
   { key: "automation", label: "Automatic messages", adminOnly: false },
   { key: "replies", label: "Quick replies", adminOnly: false },
 ];
@@ -16373,7 +16504,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex-1 min-w-0 max-w-2xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Settings</h2>
-        <p className="text-sm text-slate-500">Numbers, health, team, CRM and automatic messages. Pick a section below.</p>
+        <p className="text-sm text-slate-500">Numbers, health, team, CRM, files and storage, and automatic messages. Pick a section below.</p>
       </div>
 
       <SettingsSectionBar section={section} onPick={setSection} isAdmin={isAdmin} failing={healthFailing} />
@@ -16384,6 +16515,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {section === "team" && isAdmin && <TeamManager />}
 
       {section === "crm" && isAdmin && <CredentialsPanel />}
+      {section === "storage" && isAdmin && <StorageCard />}
 
       {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}
       {section === "crm" && isAdmin && (

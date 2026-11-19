@@ -1,3 +1,4 @@
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { requireRoleAdmin } from "@/lib/auth";
 import { askData } from "@/lib/askdata";
@@ -13,6 +14,8 @@ export const maxDuration = 60; // up to five model rounds, each with a count
 // version would have to thread that scope through every tool.
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
+  { const gate = await featureGate("ai_assist"); if (gate) return gate; }
   let body: { question?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {

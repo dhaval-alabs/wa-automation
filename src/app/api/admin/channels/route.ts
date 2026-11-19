@@ -1,3 +1,4 @@
+import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, type Channel } from "@/lib/channels";
 import { subscribeWaba } from "@/lib/embeddedsignup";
@@ -38,6 +39,11 @@ export const POST = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim() || !body.phoneId?.trim() || !body.wabaId?.trim()) {
     return NextResponse.json({ error: "name, phoneId and wabaId are required" }, { status: 400 });
+  }
+  // Plan limit on WhatsApp numbers (entitlements.ts): only a NEW number counts.
+  if (!body.id) {
+    const full = await countGate("numbers", await tenantRowCount("wa_channels", { kind: "whatsapp", active: true }));
+    if (full) return full;
   }
   try {
     let token = (body.token ?? "").trim();

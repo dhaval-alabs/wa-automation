@@ -1,6 +1,12 @@
 // The two doors: where tools deliver (/api/integrations/<token>) and where a
 // business connects them (/api/admin/integrations).
 import { describe, it, expect, vi, beforeEach } from "vitest";
+// Plan gates are tested in entitlements.test.ts; these tests are about the route itself.
+vi.mock("../featuregate", () => ({
+  featureGate: async () => null, countGate: async () => null, tenantRowCount: async () => 0,
+  trialRecipientsLeft: async () => null, callerEntitlements: async () => null,
+}));
+
 import { createHmac } from "crypto";
 
 const h = vi.hoisted(() => ({

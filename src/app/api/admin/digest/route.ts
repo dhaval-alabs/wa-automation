@@ -1,3 +1,4 @@
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getDigestConfig, setDigestConfig, digestRecipients, drainDailyDigest } from "@/lib/digest";
@@ -28,6 +29,8 @@ export const GET = scoped(async () => {
 // POST { sendNow: true }   → send to the recipients now (does not count as today's digest)
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
+  { const gate = await featureGate("ai_assist"); if (gate) return gate; }
   let body: { enabled?: boolean; hour?: number; sendNow?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {

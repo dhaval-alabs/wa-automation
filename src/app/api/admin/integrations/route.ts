@@ -1,3 +1,4 @@
+import { featureGate } from "@/lib/featuregate";
 import { lsqConfigured } from "@/lib/leadsquared";
 import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
@@ -82,6 +83,8 @@ export const POST = scoped(async (req: Request) => {
   const outbound = OUTBOUND_PROVIDERS[kind];
   const linked = LINKED_PROVIDERS[kind];
   if (!entry || !(provider || outbound || linked) || !CONNECTABLE.has(kind)) return NextResponse.json({ error: "That integration can't be connected yet." }, { status: 400 });
+  // Plan gate: Google Sheets is on every plan; every other connector needs Growth.
+  if (kind !== "google_sheets") { const gate = await featureGate("integrations"); if (gate) return gate; }
 
   // Only a tool that sends us events needs Mindbird's public address.
   const base = origin(req);

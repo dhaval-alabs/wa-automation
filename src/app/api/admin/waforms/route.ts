@@ -1,4 +1,5 @@
 export const maxDuration = 60;
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { buildFlowJson, createWaForm, publishWaForm, listWaForms, deleteWaForm, getWaFormDef, updateWaFormJson, renameWaForm, type WaFormField } from "@/lib/waforms";
 import { credsFor, listChannels } from "@/lib/channels";
@@ -29,6 +30,8 @@ export const GET = scoped(async (req: Request) => {
 // Create: { name, title, fields: WaFormField[], publish? }
 // Publish: { id, publish: true }
 export const POST = scoped(async (req: Request) => {
+  // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
+  { const gate = await featureGate("drips"); if (gate) return gate; }
   let body: { id?: string; name?: string; title?: string; fields?: WaFormField[]; publish?: boolean; publishToAll?: boolean; rename?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const channel = await credsFor(body.channelId);

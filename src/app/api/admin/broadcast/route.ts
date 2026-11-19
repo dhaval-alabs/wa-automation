@@ -1,4 +1,6 @@
 export const maxDuration = 300;
+import { trialRecipientsLeft } from "@/lib/featuregate";
+import { callerTenantId } from "@/lib/tenantstore";
 import { NextResponse } from "next/server";
 import { runBroadcast, BroadcastError, type BroadcastInput } from "@/lib/broadcast";
 import { recipientsForAudience } from "@/lib/store";
@@ -51,7 +53,7 @@ export const POST = scoped(async (req: Request) => {
   let body: BroadcastInput;
   try { body = (await req.json()) as BroadcastInput; } catch { return NextResponse.json({ success: false, error: "Invalid JSON" }, { status: 400 }); }
   try {
-    const result = await runBroadcast(body);
+    const result = await runBroadcast(body, { recipientsLeft: await trialRecipientsLeft(callerTenantId()) });
     logActivity(await currentUser(), "broadcast.send", `${body.templateName ?? "campaign"} → ${result.totalRecipients ?? 0} recipients (${result.status ?? ""})`);
     return NextResponse.json(result);
   } catch (err) {

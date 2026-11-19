@@ -33,6 +33,7 @@
 // a caller here is wrong, which is the only kind of guard worth having in
 // front of an irreversible delete.
 
+import { deleteTenantFiles } from "./mediastore";
 import { serviceDb } from "./supabase";
 import { recordTenantAudit } from "./tenantadmin";
 import { COMPANY_TENANT_ID, type Tenant } from "./tenant";
@@ -184,6 +185,10 @@ export interface PurgeReport {
 export async function purgeTenant(tenantId: string, actor: string, force = false): Promise<PurgeReport> {
   guardCompany(tenantId);
 
+  // Files first: older ones are only findable through the rows about to go.
+  // A storage error stops the purge here, so it can be retried intact.
+  const filesDeleted = await deleteTenantFiles(tenantId);
+
   const { data, error } = await serviceDb().rpc("mindbird_purge_tenant", {
     p_tenant: tenantId,
     p_force: force,
@@ -204,6 +209,7 @@ export async function purgeTenant(tenantId: string, actor: string, force = false
     forced: force,
     totalRows: report.totalRows,
     tables: report.tables,
+    filesDeleted,
   });
   return report;
 }

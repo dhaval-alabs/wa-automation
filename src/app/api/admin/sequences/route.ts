@@ -1,3 +1,4 @@
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listSequences, getSequenceSteps, createSequence, updateSequence, deleteSequence, setSequenceSteps, type SequenceTriggerKind, type SequenceStepAction } from "@/lib/sequences";
@@ -24,6 +25,8 @@ export const GET = scoped(async () => {
 // POST — create/update a sequence + its steps.
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
+  { const gate = await featureGate("drips"); if (gate) return gate; }
   let body: { id?: string; name?: string; platform?: "whatsapp" | "instagram"; triggerKind?: SequenceTriggerKind; triggerValue?: string | null; channelId?: string | null; active?: boolean; team?: string | null; aidaStage?: string | null; steps?: { delayMinutes: number; action: SequenceStepAction; audience?: unknown }[] };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "Name is required" }, { status: 400 });

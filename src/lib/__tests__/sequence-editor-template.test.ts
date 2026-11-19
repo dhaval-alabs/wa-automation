@@ -106,9 +106,9 @@ describe("a media step can be uploaded, not just linked", () => {
     expect(page).toContain("<SeqMediaPicker");
   });
 
-  it("offers an upload that posts to the shared upload route", () => {
-    expect(media).toContain('fetch("/api/upload"');
-    expect(media).toContain("FormData");
+  it("offers an upload through the shared browser upload helper (no 4.5 MB function limit)", () => {
+    expect(media).toContain("uploadFile(");
+    expect(media).not.toContain('fetch("/api/upload"');
   });
 
   it("keeps the URL box — a hosted asset is a real answer", () => {

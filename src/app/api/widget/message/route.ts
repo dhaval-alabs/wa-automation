@@ -1,4 +1,5 @@
 export const maxDuration = 180;   // runs an LLM reply (match the WhatsApp webhook so a slow turn isn't killed)
+import { aiChannel } from "@/lib/entitlements";
 import { db } from "@/lib/supabase";
 import { NextResponse, after } from "next/server";
 import { getChannelBySiteKey, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
@@ -180,7 +181,7 @@ export async function POST(req: Request) {
     // Same resolution chain as WhatsApp: conversation pin / flow-stamped KB tag
     // first, then this widget's own persona + allocated KB, then global (this
     // route used to hardcode a null KB scope and skip the conversation pin).
-    const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), false, "webchat");
+    const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, await aiChannel(channel)), effectiveKbTag(conv, await aiChannel(channel)), false, "webchat");
     if (!r.reply || r.escalate) return closeOut();
 
     const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot", channelId: channel.id });

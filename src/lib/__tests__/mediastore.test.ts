@@ -17,6 +17,7 @@ function fakeBackend(name: BackendName = "supabase") {
     name,
     async put(path, data) { puts++; if (objects.has(path)) return "exists"; objects.set(path, data); return "stored"; },
     publicUrl(path) { return `https://files.test/${path}`; },
+    async remove(paths) { for (const p of paths) objects.delete(p); },
     objects, puts: () => puts,
   };
   return b;
@@ -38,7 +39,7 @@ function fakeLedger(opts: { unavailable?: boolean } = {}) {
 }
 
 const input = (data: Uint8Array, tenantId: string | null, name = "brochure.pdf") =>
-  ({ data, contentType: "application/pdf", mime: "application/pdf", name, tenantId });
+  ({ data, contentType: "application/pdf", mime: "application/pdf", name, tenantId, source: "chat" as const });
 
 describe("store each file once per business", () => {
   it("the same brochure sent 755 times is stored once", async () => {
@@ -189,7 +190,8 @@ describe("every route stores through mediastore with the right business", () => 
   it("portal uploads take the business from the session, never the request body", () => {
     const r = read("app/api/upload/route.ts");
     expect(r).toContain('from "@/lib/mediastore"');
-    expect(r).toContain("uploadPublic(file as File)");
+    expect(r).toContain("uploadPublic(file as File, undefined,");
+    expect(r).not.toMatch(/tenantId|tenant_id/);
     expect(r).toContain("scoped(");
   });
   it("the ledger function is not callable from a browser session", () => {

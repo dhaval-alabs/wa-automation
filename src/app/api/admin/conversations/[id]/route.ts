@@ -1,4 +1,5 @@
 export const maxDuration = 60;   // the "suggest" action runs an LLM call — must outlast the default
+import { aiChannel } from "@/lib/entitlements";
 import { NextResponse, after } from "next/server";
 import {
   getConversation, getConvHistory, appendConvMessage, touchOutbound,
@@ -112,7 +113,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       // Same resolution as the live bot (conversation pin → channel default →
       // global) so the draft matches what the bot itself would have said.
       const suggestCh = conv.channelId ? await getChannel(conv.channelId) : null;
-      const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, suggestCh), effectiveKbTag(conv, suggestCh), false, conv.platform);
+      const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, await aiChannel(suggestCh)), effectiveKbTag(conv, await aiChannel(suggestCh)), false, conv.platform);
       return NextResponse.json({ suggestion: r.reply ?? "", escalate: r.escalate });
     }
     if (body.action === "reply") {

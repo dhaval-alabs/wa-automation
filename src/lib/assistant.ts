@@ -1,3 +1,4 @@
+import { aiChannel } from "./entitlements";
 import {
   getConversation, getConvHistory, appendConvMessage, touchOutbound, setConversationStatus,
   claimReply, reflagReply, optoutSet, dailySentCount,
@@ -140,12 +141,12 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // FAQ/cache replies also speak in the right persona and the conversation
     // switches the moment the topic changes. One embedding call, reused by the
     // semantic-cache layer below.
-    let agentId = effectiveAgentId(conv, channel);
+    let agentId = effectiveAgentId(conv, await aiChannel(channel));
     // KB scope for this reply: flow-stamped conversation tag → the channel's
     // allocated KB → global. Threaded through the router (cache suppression),
     // RAG retrieval, and the cache write below so a channel-scoped answer can
     // never leak into (or out of) the global semantic cache.
-    const kbTag = effectiveKbTag(conv, channel);
+    const kbTag = effectiveKbTag(conv, await aiChannel(channel));
     let queryEmbedding: number[] | null = null;
     try {
       if (lastUserMsg && await isAutoRouteEnabled()) {

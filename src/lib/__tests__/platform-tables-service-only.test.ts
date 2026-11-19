@@ -38,6 +38,7 @@ const PLATFORM_TABLES = [
   "wa_user_recovery",
   "tenants",
   "wa_plans",
+  "wa_addons",
   "tenant_audit",
   "wa_rate_limits",
 ];

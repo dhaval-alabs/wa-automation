@@ -308,6 +308,8 @@ function Drawer({ id, onClose, onSaved, ask }: {
               ))}
             </section>
 
+            <AddonsSection tenantId={id} plan={tenant.plan} />
+
             <section>
               <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide mb-2">Notes</div>
               <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={3}
@@ -437,6 +439,85 @@ function Drawer({ id, onClose, onSaved, ask }: {
         )}
       </div>
     </div>
+  );
+}
+
+// Storage packs, Extended history and Enterprise limits for one business.
+// Granted here by billing; the business sees them in Settings > Files and storage.
+type AddonGrant = { id: string; addon_code: string; quantity: number; starts_at: string; ends_at: string | null };
+type AddonOffer = { code: string; name: string; kind: "storage" | "history"; storage_gb: number | null; history_months: number | null; plan_tier: string | null; price_monthly_paise: number | null };
+const LIMIT_FIELDS: [string, string][] = [
+  ["storage_gb", "Storage (GB)"], ["max_file_mb", "Largest document/video (MB)"], ["max_photo_mb", "Largest photo (MB)"],
+  ["file_retention_months", "Chat files kept (months)"], ["fast_search_months", "Fast search (months)"], ["voice_retention_days", "Voice audio kept (days)"],
+];
+
+function AddonsSection({ tenantId, plan }: { tenantId: string; plan: string | null }) {
+  const [grants, setGrants] = useState<AddonGrant[]>([]);
+  const [offers, setOffers] = useState<AddonOffer[]>([]);
+  const [override, setOverride] = useState<Record<string, string>>({});
+  const [code, setCode] = useState("");
+  const [qty, setQty] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  const load = useCallback(async () => {
+    const r = await fetch(`/api/owner/tenants/${tenantId}/addons`, { cache: "no-store" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setMsg(j.error || `HTTP ${r.status}`); return; }
+    setGrants(j.grants ?? []); setOffers(j.catalogue ?? []);
+    setOverride(Object.fromEntries(Object.entries(j.override ?? {}).map(([k, v]) => [k, v === null ? "" : String(v)])));
+  }, [tenantId]);
+  useEffect(() => { void load(); }, [load]);
+
+  const post = async (body: Record<string, unknown>, done: string) => {
+    setBusy(true); setMsg("");
+    try {
+      const r = await fetch(`/api/owner/tenants/${tenantId}/addons`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setMsg(done); await load();
+    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+
+  const now = Date.now();
+  const live = grants.filter(g => !g.ends_at || Date.parse(g.ends_at) > now);
+  const usable = offers.filter(o => o.kind === "storage" || !o.plan_tier || o.plan_tier === plan);
+  const nameOf = (c: string) => offers.find(o => o.code === c)?.name ?? c;
+  return (
+    <section className="space-y-2">
+      <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide">Storage add-ons</div>
+      {live.length === 0 && <p className="text-xs text-ink-400">None. The plan&apos;s own limits apply.</p>}
+      {live.map(g => (
+        <div key={g.id} className="flex items-center justify-between gap-2 text-sm">
+          <span className="text-ink-900">{nameOf(g.addon_code)}{g.quantity > 1 ? ` × ${g.quantity}` : ""}{g.ends_at ? <span className="text-ink-400"> (until {new Date(g.ends_at).toLocaleDateString("en-IN")})</span> : null}</span>
+          <button disabled={busy} onClick={() => post({ action: "end", grantId: g.id }, "Add-on ended.")} className="text-xs px-2 py-1 rounded-control border border-line text-ink-600 disabled:opacity-40">End</button>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={code} onChange={e => setCode(e.target.value)} className="border border-line rounded-control px-2 py-1.5 text-sm text-ink-900">
+          <option value="">Add an add-on…</option>
+          {usable.map(o => <option key={o.code} value={o.code}>{o.name}{o.price_monthly_paise !== null ? ` (Rs ${Math.round(o.price_monthly_paise / 100).toLocaleString("en-IN")}/mo)` : " (quoted)"}</option>)}
+        </select>
+        <input type="number" min={1} max={100} value={qty} onChange={e => setQty(Math.max(1, Math.min(100, Number(e.target.value) || 1)))} aria-label="Quantity" className="w-16 border border-line rounded-control px-2 py-1.5 text-sm" />
+        <button disabled={busy || !code} onClick={() => post({ action: "grant", code, quantity: qty }, "Add-on granted.")} className="text-xs px-3 py-1.5 rounded-control bg-ink-900 text-white font-medium disabled:opacity-40">Grant</button>
+      </div>
+      {plan === "enterprise" && (
+        <div className="space-y-1.5 pt-1">
+          <div className="text-[11px] text-ink-400">Enterprise limits for this business. Empty uses the plan; these win over it.</div>
+          <div className="grid grid-cols-2 gap-2">
+            {LIMIT_FIELDS.map(([k, label]) => (
+              <label key={k} className="text-[11px] text-ink-400">{label}
+                <input inputMode="numeric" value={override[k] ?? ""} onChange={e => setOverride(o => ({ ...o, [k]: e.target.value.replace(/\D/g, "") }))}
+                  className="mt-0.5 w-full border border-line rounded-control px-2 py-1 text-sm text-ink-900" />
+              </label>
+            ))}
+          </div>
+          <button disabled={busy} onClick={() => post({ action: "override", limits: Object.fromEntries(Object.entries(override).filter(([, v]) => v !== "").map(([k, v]) => [k, Number(v)])) }, "Limits saved.")}
+            className="text-xs px-3 py-1.5 rounded-control bg-ink-900 text-white font-medium disabled:opacity-40">Save limits</button>
+        </div>
+      )}
+      {msg && <p className="text-xs text-ink-600">{msg}</p>}
+    </section>
   );
 }
 

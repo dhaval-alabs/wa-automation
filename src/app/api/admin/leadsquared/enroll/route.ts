@@ -1,4 +1,5 @@
 export const maxDuration = 300;
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { fetchLeads, type LeadCond } from "@/lib/leadsquared";
@@ -16,6 +17,7 @@ const last10 = (p: string) => p.replace(/\D/g, "").slice(-10);
 //   enroll  → pulls matching LeadSquared leads and enrolls them into the drip
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  { const gate = await featureGate("integrations"); if (gate) return gate; }
   let body: { action?: string; conditions?: LeadCond[]; sequenceId?: string; max?: number };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const conditions = (body.conditions ?? []).filter(c => c?.field?.trim() && c?.value?.trim());

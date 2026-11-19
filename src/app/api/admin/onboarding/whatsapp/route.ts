@@ -1,3 +1,4 @@
+import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { exchangeSignupCode, subscribeWaba, registerPhone } from "@/lib/embeddedsignup";
@@ -45,6 +46,13 @@ export const POST = scoped(async (req: Request) => {
     existing = (await listWhatsappChannelsStrict()).find(c => c.phoneId === phoneNumberId);
   } catch {
     return NextResponse.json({ error: "Could not check the existing numbers (database hiccup) — nothing was saved. Try again." }, { status: 503 });
+  }
+
+  // Plan limit on WhatsApp numbers (entitlements.ts). A reconnect of a number
+  // already here is not a new number. Checked before the single-use code is spent.
+  if (!existing) {
+    const full = await countGate("numbers", await tenantRowCount("wa_channels", { kind: "whatsapp", active: true }));
+    if (full) return full;
   }
 
   // 1. code → business access token

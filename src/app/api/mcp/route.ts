@@ -4,6 +4,7 @@
 // resolve the key, rate-limit it, confine the database client — written out
 // here rather than reused wholesale because the SCOPE a call needs is only
 // known after the body is parsed, and keyScoped takes one scope up front.
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { resolveAnyKey } from "@/lib/apikeys";
 import { rateLimit, apiPerKey } from "@/lib/ratelimit";
@@ -64,6 +65,11 @@ export async function POST(req: Request) {
     }, { status: 503 });
   }
 
+  // AI-agent access is a Scale feature (entitlements.ts).
+  {
+    const planGate = await featureGate("mcp", principal.tenantId);
+    if (planGate) return planGate;
+  }
   const gate = await rateLimit(`mcp:${principal.keyId ?? principal.tenantId}`, apiPerKey());
   if (!gate.allowed) return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
 

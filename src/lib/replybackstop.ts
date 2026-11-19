@@ -23,6 +23,7 @@
 //    knowledge base, delivered the channel's own way. Website chat has nothing
 //    to send — the reply is added to the chat and the widget's poll shows it.
 
+import { aiChannel } from "./entitlements";
 import { getConversation, getConvHistory, appendConvMessage, touchOutbound, escalateConversation, claimReply, reflagReply, optoutSet, logSendFailure, type Conversation } from "./store";
 import { getChannel, effectiveAgentId, effectiveKbTag, type Channel } from "./channels";
 import { generateReply, deferredToTeam } from "./llm";
@@ -96,7 +97,7 @@ export async function answerUnanswered(conversationId: string, now = Date.now())
   try {
     const r = await generateReply(
       history.map(h => ({ role: h.role as "user" | "assistant", body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })),
-      conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel),
+      conv.phone, effectiveAgentId(conv, await aiChannel(channel)), effectiveKbTag(conv, await aiChannel(channel)),
       platform === "instagram" && !conv.leadPhone, platform,
     );
     if (!r.reply || r.escalate) {

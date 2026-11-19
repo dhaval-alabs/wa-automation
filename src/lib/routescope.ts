@@ -37,6 +37,7 @@
 // 2FA and passkey routes be wrapped uniformly rather than carved out: before a
 // session exists currentUser() returns null, the wrapper passes straight
 // through, and the request behaves exactly as it does today.
+import { featureGate } from "./featuregate";
 import { NextResponse } from "next/server";
 import { currentUser } from "./auth";
 import { withTenantIfEnabled } from "./tenantcontext";
@@ -209,6 +210,11 @@ export function keyScoped<A extends [Request, ...unknown[]], R>(
         { status: 429, headers: { "Retry-After": String(gate.retryAfterSec) } },
       );
     }
+
+    // Sending through the API (broadcast, events, OTP) is a Growth feature.
+    // The platform's own credential is the company's, which has everything.
+    const planGate = await featureGate("api", principal.tenantId);
+    if (planGate) return planGate;
 
     return withTenantIfEnabled(principal.tenantId, () => handler(...args));
   };

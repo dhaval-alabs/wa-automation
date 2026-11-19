@@ -1,3 +1,4 @@
+import { featureGate, countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { listRules, saveRule, setRuleActive, deleteRule, type ApiRule } from "@/lib/apirules";
 import { currentUser } from "@/lib/auth";
@@ -18,6 +19,8 @@ export const GET = scoped(async () => {
 
 // POST — create/update a rule, or toggle with { id, active }.
 export const POST = scoped(async (req: Request) => {
+  // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
+  { const gate = await featureGate("rules"); if (gate) return gate; }
   let body: Partial<ApiRule> & { name?: string; eventKey?: string; templateName?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {
@@ -28,6 +31,10 @@ export const POST = scoped(async (req: Request) => {
     }
     if (!body.name?.trim() || !body.eventKey?.trim() || !body.templateName?.trim()) {
       return NextResponse.json({ error: "name, eventKey and templateName are required" }, { status: 400 });
+    }
+    if (!body.id) {
+      const full = await countGate("rules", await tenantRowCount("wa_api_rules"));
+      if (full) return full;
     }
     const rule = await saveRule(body as Parameters<typeof saveRule>[0]);
     logActivity(await currentUser(), "rule.save", `${rule.name} (${rule.eventKey})`);

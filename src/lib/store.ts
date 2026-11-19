@@ -1187,6 +1187,7 @@ export interface ConvMessage {
   channelId?: string | null;   // which number/account it arrived on / went out from
   mediaUrl?: string | null;    // e.g. an inbound voice note, playable in Live Chat
   mediaType?: string | null;   // its MIME type, e.g. "audio/ogg"
+  mediaRemovedAt?: string | null;  // the file was removed under the plan's retention (0125); the message stays
   metaMessageId?: string | null;   // Meta's wamid — needed to target a reaction at this message
 }
 
@@ -1705,9 +1706,10 @@ export async function getConvHistory(conversationId: string, limit = 20): Promis
       .order("created_at", { ascending: false }).limit(limit);
     return { data: (data ?? []) as unknown as Record<string, unknown>[], error };
   };
-  let { data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type, channel_id, meta_message_id");
-  // Pre-migration safety: drop the newest optional column (channel 0057), then
-  // fall back to the columns that always exist (0038).
+  let { data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type, media_removed_at, channel_id, meta_message_id");
+  // Pre-migration safety: drop the newest optional columns (removed-file 0125,
+  // then channel 0057), then fall back to the columns that always exist (0038).
+  if (error && (error as { code?: string }).code === "42703") ({ data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type, channel_id, meta_message_id"));
   if (error && (error as { code?: string }).code === "42703") ({ data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type, meta_message_id"));
   if (error && (error as { code?: string }).code === "42703") ({ data } = await fetchRows("id, role, body, source, created_at, meta_message_id"));
   const rows = data.reverse();
@@ -1716,6 +1718,7 @@ export async function getConvHistory(conversationId: string, limit = 20): Promis
     source: (r.source as ConvMessage["source"]) ?? "bot", createdAt: r.created_at as string,
     channelId: (r.channel_id as string | null) ?? null,
     mediaUrl: (r.media_url as string | null) ?? null, mediaType: (r.media_type as string | null) ?? null,
+    mediaRemovedAt: (r.media_removed_at as string | null) ?? null,
     metaMessageId: (r.meta_message_id as string | null) ?? null,
   }));
 }
@@ -2280,7 +2283,21 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
   // empty buckets stretching back to whenever the account was created.
   // Rows are newest-first, so the oldest is last. Fall back to now when the log
   // is empty, or when the oldest row has no timestamp to start from.
-  const oldestIso = logRows[logRows.length - 1]?.sent_at ?? now.toISOString();
+  // Send records older than 180 days are rolled up into daily totals by the
+  // housekeeping job (wa_send_daily, 0125). Read them for old dates so charts
+  // and "all time" totals do not change when the detail is deleted. A day is
+  // an India business day; noon IST puts it in the right bucket.
+  const dailyRows = await (async () => {
+    try {
+      let q = db().from("wa_send_daily").select("day, sent, delivered, read, failed");
+      if (sinceIso) q = q.gte("day", sinceIso.slice(0, 10));
+      const { data, error } = await q.order("day", { ascending: true }).limit(2000);
+      return error ? [] : ((data ?? []) as { day: string; sent: number; delivered: number; read: number; failed: number }[]);
+    } catch { return []; }
+  })();
+  const dayIso = (day: string) => new Date(`${day}T12:00:00+05:30`).toISOString();
+  const oldestLog = logRows[logRows.length - 1]?.sent_at ?? now.toISOString();
+  const oldestIso = dailyRows.length && dayIso(dailyRows[0].day) < oldestLog ? dayIso(dailyRows[0].day) : oldestLog;
   const from = since ?? new Date(oldestIso);
   const spanDays = Math.max(1, Math.ceil((now.getTime() - from.getTime()) / 86400_000));
   const granularity = granularityFor(spanDays);
@@ -2302,6 +2319,14 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
     else if (s === "sent") inc("sent");
     else if (s === "failed") inc("failed");
     if (s !== "failed" && s !== "skipped" && new Date(r.sent_at) >= todayStart) sentToday++;
+  }
+  for (const d of dailyRows) {
+    const bucket = byDay.get(bucketKey(dayIso(d.day), granularity));
+    for (const k of ["sent", "delivered", "read", "failed"] as const) {
+      const n = Number(d[k]) || 0;
+      if (bucket) bucket[k] += n;
+      totals[k] += n;
+    }
   }
 
   // Storyline metrics: engagement, conversation health, automation, growth.

@@ -1,3 +1,4 @@
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -29,6 +30,8 @@ export const GET = scoped(async () => {
 // POST — mint. The plaintext key is in this response and NOWHERE else, ever.
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return DENY;
+  // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
+  { const gate = await featureGate("api"); if (gate) return gate; }
   let body: { name?: string; scopes?: string[] };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 

@@ -1,4 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+// Plan gates are tested in entitlements.test.ts; these tests are about the route itself.
+vi.mock("../featuregate", () => ({
+  featureGate: async () => null, countGate: async () => null, tenantRowCount: async () => 0,
+  trialRecipientsLeft: async () => null, callerEntitlements: async () => null,
+}));
+
 
 const h = vi.hoisted(() => ({
   principal: { tenantId: "t1", keyId: "k1", source: "tenant-key", scopes: ["contacts"] } as Record<string, unknown> | null,

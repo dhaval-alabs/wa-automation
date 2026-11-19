@@ -1,3 +1,4 @@
+import { aiChannel } from "@/lib/entitlements";
 import { NextResponse } from "next/server";
 import { getConversationByPhone, getConvHistory } from "@/lib/store";
 import { getChannel, effectiveAgentId, effectiveKbTag } from "@/lib/channels";
@@ -23,7 +24,7 @@ export const POST = keyScoped("crm", async (req: Request) => {
     // Match the live bot's resolution (conversation pin → channel default →
     // global) so the drafted reply speaks with the same persona + knowledge.
     const channel = conv.channelId ? await getChannel(conv.channelId) : null;
-    const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), false, conv.platform);
+    const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), phone, effectiveAgentId(conv, await aiChannel(channel)), effectiveKbTag(conv, await aiChannel(channel)), false, conv.platform);
     return NextResponse.json({ suggestion: r.reply ?? "", escalate: r.escalate });
   } catch (err) {
     const msg = err instanceof Error && /GEMINI_API_KEY/.test(err.message) ? "AI isn't configured." : "Could not draft a reply.";

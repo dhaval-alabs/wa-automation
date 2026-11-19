@@ -1,4 +1,6 @@
 export const maxDuration = 180;   // inline transcription + LLM reply — match WhatsApp so a slow turn isn't killed
+import { entitlementsFor } from "@/lib/entitlements";
+import { aiChannel } from "@/lib/entitlements";
 import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import { getChannelByIgId, repairIgChannelId, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
@@ -133,7 +135,8 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
       const media = await downloadRemoteMedia(url);
       if (media) {
         if (att.type === "audio") {
-          const t = await transcribeAudio(media);
+          // Voice-note transcription is a Scale feature (entitlements.ts).
+          const t = (await entitlementsFor(channel.tenantId)).features.has("voice") ? await transcribeAudio(media) : null;
           if (t) text = t;
           mediaUrl = await uploadAudio(media.data, media.mimeType, { tenantId: channel.tenantId });
         } else {
@@ -248,7 +251,7 @@ async function aiRespond(channel: Channel, conv: Conversation, userText: string,
   const askPhone = !commentId && !conv.leadPhone;
   // Conversation pin / flow-stamped KB tag → this IG account's persona +
   // allocated KB → global (used to hardcode a null KB scope and skip the pin).
-  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, channel), effectiveKbTag(conv, channel), askPhone, "instagram");
+  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, await aiChannel(channel)), effectiveKbTag(conv, await aiChannel(channel)), askPhone, "instagram");
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
   if (!(await deliver(r.reply))) return;

@@ -1,3 +1,4 @@
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { listCommentRules, saveCommentRule, deleteCommentRule } from "@/lib/fbcomments";
 import { listChannels } from "@/lib/channels";
@@ -20,6 +21,8 @@ export const GET = scoped(async () => {
 // POST — create or update a rule.
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
+  { const gate = await featureGate("comment_rules"); if (gate) return gate; }
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 

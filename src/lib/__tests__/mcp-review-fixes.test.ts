@@ -4,6 +4,12 @@
 // finding they came from rather than by module, because what makes them
 // worth keeping is the failure they describe, not where the code lives.
 import { describe, it, expect, vi, beforeEach } from "vitest";
+// Plan gates are tested in entitlements.test.ts; these tests are about the route itself.
+vi.mock("../featuregate", () => ({
+  featureGate: async () => null, countGate: async () => null, tenantRowCount: async () => 0,
+  trialRecipientsLeft: async () => null, callerEntitlements: async () => null,
+}));
+
 import { untrusted } from "../mcp/untrusted";
 
 const h = vi.hoisted(() => ({

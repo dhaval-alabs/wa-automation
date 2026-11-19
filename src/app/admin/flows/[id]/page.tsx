@@ -15,6 +15,7 @@ import {
   type Node, type Edge, type Connection, type NodeProps, type EdgeProps, type FinalConnectionState,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { uploadFile } from "@/lib/clientupload";
 import {
   ArrowLeft, Loader2, Play, Save, Trash2, FlaskConical, Search, MessageSquare, Send,
   Image as ImageIcon, HelpCircle, GitBranch, Clock, Tag as TagIcon, Webhook as WebhookIcon,
@@ -39,14 +40,19 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 // hands the resulting URL back, so users never have to host an image themselves.
 function NodeUpload({ onUploaded, accept = "image/*" }: { onUploaded: (url: string) => void; accept?: string }) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   return (
-    <label className={`nodrag shrink-0 flex items-center gap-1 px-2 py-1.5 rounded-lg border border-dashed border-line text-xs text-ink-600 cursor-pointer hover:border-brand-500 hover:text-brand-700 ${busy ? "opacity-60" : ""}`} title="Upload an image">
-      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />} Upload
-      <input type="file" accept={accept} className="hidden" onChange={async e => {
-        const f = e.target.files?.[0]; if (!f) return; setBusy(true);
-        try { const fd = new FormData(); fd.append("file", f); const r = await fetch("/api/upload", { method: "POST", body: fd }); const d = await r.json(); if (d.url) onUploaded(d.url); } finally { setBusy(false); e.currentTarget.value = ""; }
-      }} />
-    </label>
+    <span className="inline-flex flex-col gap-1">
+      <label className={`nodrag shrink-0 flex items-center gap-1 px-2 py-1.5 rounded-lg border border-dashed border-line text-xs text-ink-600 cursor-pointer hover:border-brand-500 hover:text-brand-700 ${busy ? "opacity-60" : ""}`} title="Upload a file">
+        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />} Upload
+        <input type="file" accept={accept} className="hidden" onChange={async e => {
+          const input = e.currentTarget;
+          const f = input.files?.[0]; if (!f) return; setBusy(true); setErr("");
+          try { const d = await uploadFile(f); if (d.url) onUploaded(d.url); else setErr(d.error || "Upload failed. Try again."); } finally { setBusy(false); input.value = ""; }
+        }} />
+      </label>
+      {err && <span role="alert" className="nodrag text-[11px] text-red-600 max-w-[200px]">{err}</span>}
+    </span>
   );
 }
 

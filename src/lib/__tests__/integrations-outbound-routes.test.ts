@@ -2,6 +2,12 @@
 // /api/admin/integrations: checked live before anything is saved, only the
 // events it supports, no webhook URL, and a test the admin can run.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+// Plan gates are tested in entitlements.test.ts; these tests are about the route itself.
+vi.mock("../featuregate", () => ({
+  featureGate: async () => null, countGate: async () => null, tenantRowCount: async () => 0,
+  trialRecipientsLeft: async () => null, callerEntitlements: async () => null,
+}));
+
 
 const h = vi.hoisted(() => ({
   saved: [] as { kind: string; config: Record<string, string>; secrets: Record<string, string> }[],

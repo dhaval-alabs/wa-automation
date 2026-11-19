@@ -1,3 +1,4 @@
+import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { campaignFunnel, retargetRecipients, getCampaign, campaignFailureReasons, listSeriesRuns, type RetargetSegment } from "@/lib/store";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
@@ -46,6 +47,9 @@ async function scopeFor(id: string): Promise<Scope | null> {
 // page). Passing ?segment= additionally returns retargetable recipients for
 // that segment.
 export const GET = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  // Read, click and reply rates and the re-queue list are a Growth feature
+  // (entitlements.ts). Delivery counts stay on every plan, on the campaign itself.
+  { const gate = await featureGate("broadcast_insights"); if (gate) return gate; }
   const { id } = await params;
   const segment = new URL(req.url).searchParams.get("segment") as RetargetSegment | null;
   try {

@@ -36,6 +36,13 @@ function chain() {
 }
 vi.mock("../supabase", () => ({ serviceDb: () => chain(), db: () => chain() }));
 
+// The files are deleted before the rows (mediastore.deleteTenantFiles); its own
+// behaviour is tested in storage-retention.test.ts. Here: that it runs, first.
+const fileDeletes: string[] = [];
+vi.mock("../mediastore", () => ({
+  deleteTenantFiles: async (tenantId: string) => { fileDeletes.push(tenantId); return 3; },
+}));
+
 const audits: { actor: string; action: string; tenantId: string | null; detail: Record<string, unknown> }[] = [];
 vi.mock("../tenantadmin", () => ({
   recordTenantAudit: async (actor: string, action: string, tenantId: string | null, detail: Record<string, unknown>) => {
@@ -47,7 +54,7 @@ beforeEach(() => {
   updateResult = { data: [{ id: ACME }], error: null };
   selectResult = { data: null, error: null };
   rpcResult = { data: [], error: null };
-  rpcCalls = []; calls = []; audits.length = 0; throwOnSelect = false;
+  rpcCalls = []; calls = []; audits.length = 0; fileDeletes.length = 0; throwOnSelect = false;
 });
 
 const t = (deletedAt: string | null, purgeAfter: string | null) => ({ id: ACME, deletedAt, purgeAfter });
@@ -164,6 +171,8 @@ describe("stage 2 — the purge", () => {
     expect(report.tables).toHaveLength(2);
     expect(audits[0].action).toBe("tenant.deletion.purge");
     expect(audits[0].detail.totalRows).toBe(2671);
+    expect(audits[0].detail.filesDeleted).toBe(3);
+    expect(fileDeletes).toEqual([ACME]);
   });
 
   it("passes force through rather than deciding the window itself", async () => {

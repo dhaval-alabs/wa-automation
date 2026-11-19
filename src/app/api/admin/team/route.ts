@@ -1,3 +1,4 @@
+import { featureGate, countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser, isPlatformOwner, mayManageAccount } from "@/lib/auth";
 import { listUsers, saveUser, deleteUser, logActivity, memberById } from "@/lib/team";
@@ -41,6 +42,16 @@ export const POST = scoped(async (req: Request) => {
     if (isOwnerAddress(body.email) && !isOwnerAddress(target.email)) return NextResponse.json({ error: "That email address is reserved. Use a different one." }, { status: 400 });
   }
   const me = await currentUser();
+  // Plan limits (entitlements.ts): a new person needs a free seat; teams and
+  // the lead role are part of Scale. Editing an existing person never needs a seat.
+  if (!body.id) {
+    const full = await countGate("seats", await tenantRowCount("wa_users", { active: true }));
+    if (full) return full;
+  }
+  if ((body.team ?? null) !== null || body.role === "lead") {
+    const gate = await featureGate("teams");
+    if (gate) return gate;
+  }
   try {
     const user = await saveUser({
       id: body.id,

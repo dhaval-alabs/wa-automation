@@ -9,7 +9,8 @@ export const POST = scoped(async (req: Request) => {
     const form = await req.formData();
     const file = form.get("file");
     if (!file || typeof file === "string") return NextResponse.json({ error: "No file" }, { status: 400 });
-    const url = await uploadPublic(file as File);
+    // "chat" marks a Live Chat attachment (retention applies); anything else is a portal asset.
+    const url = await uploadPublic(file as File, undefined, { source: form.get("purpose") === "chat" ? "chat" : "upload" });
     return NextResponse.json({ url });
   } catch (err) {
     // A refused file is the caller's problem and the message is written for

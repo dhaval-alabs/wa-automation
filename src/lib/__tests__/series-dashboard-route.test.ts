@@ -3,6 +3,12 @@
 // It must read every run of the series as one campaign — never only the latest
 // run, and never a run of a different series.
 import { describe, it, expect, vi, beforeEach } from "vitest";
+// Plan gates are tested in entitlements.test.ts; these tests are about the route itself.
+vi.mock("../featuregate", () => ({
+  featureGate: async () => null, countGate: async () => null, tenantRowCount: async () => 0,
+  trialRecipientsLeft: async () => null, callerEntitlements: async () => null,
+}));
+
 
 const run = (id: string, at: string, total: number) => ({
   id, name: `Fee reminders · ${at}`, templateName: "fee_installment_reminder", status: "sent",

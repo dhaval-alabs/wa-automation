@@ -54,7 +54,20 @@ function validVariables(v: unknown): v is string[] {
   return Array.isArray(v) && v.length <= MAX_VARS && v.every(x => typeof x === "string" && x.length <= MAX_VAR_LEN);
 }
 
-export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResult> {
+// A trial business may send to TRIAL_RECIPIENT_CAP people in total
+// (entitlements.ts); the route passes how many are left. Checked once the
+// recipients are known and before anything is created or queued.
+function capCheck(count: number, recipientsLeft: number | null | undefined): void {
+  if (recipientsLeft === null || recipientsLeft === undefined || count <= recipientsLeft) return;
+  throw new BroadcastError(
+    recipientsLeft <= 0
+      ? "Your trial's 200 recipients are used. Pick a plan to keep sending."
+      : `Your trial can send to ${recipientsLeft} more ${recipientsLeft === 1 ? "person" : "people"}, and this broadcast has ${count}. Choose a smaller audience, or pick a plan.`,
+    402,
+  );
+}
+
+export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft?: number | null } = {}): Promise<BroadcastResult> {
   assert(input && typeof input === "object", "Body must be a JSON object.");
   assert(["campaign", "audience", "recipients"].includes(input.mode), 'mode must be "campaign", "audience", or "recipients".');
 
@@ -66,6 +79,7 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
     const aud = campaign!.audience;
     assert(aud && aud.mode !== "recipients", "Campaign has no audience filter to recompute.");
     const recipients = await recipientsForAudience({ mode: aud!.mode as "all" | "tag" | "attribute" | "batch", tag: aud!.tag, key: aud!.key, value: aud!.value, batchIds: audienceBatchIds(aud) });
+    capCheck(recipients.length, opts.recipientsLeft);
     const r = await startSend(campaign!, recipients);
     return { success: true, campaignId: campaign!.id, status: r.status, totalRecipients: recipients.length, sent: r.sentNow, queuedRemaining: r.queuedRemaining, message: r.message };
   }
@@ -106,6 +120,7 @@ export async function runBroadcast(input: BroadcastInput): Promise<BroadcastResu
   }
 
   assert(recipients.length > 0, "No recipients matched.");
+  capCheck(recipients.length, opts.recipientsLeft);
 
   // Pre-flight the template against the number it will actually leave from.
   //
