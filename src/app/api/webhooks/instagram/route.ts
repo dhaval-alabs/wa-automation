@@ -10,7 +10,7 @@ import { pushIgActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsqu
 import { generateReply, deferredToTeam } from "@/lib/llm";
 import { isAiEnabled } from "@/lib/messaging-settings";
 import { downloadRemoteMedia, transcribeAudio } from "@/lib/voice";
-import { uploadAudio, uploadMedia } from "@/lib/supabase";
+import { uploadAudio, uploadMedia } from "@/lib/mediastore";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
 import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
 import { handleFlowMessage } from "@/lib/flowengine";
@@ -135,9 +135,9 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
         if (att.type === "audio") {
           const t = await transcribeAudio(media);
           if (t) text = t;
-          mediaUrl = await uploadAudio(media.data, media.mimeType);
+          mediaUrl = await uploadAudio(media.data, media.mimeType, { tenantId: channel.tenantId });
         } else {
-          mediaUrl = await uploadMedia(media.data, media.mimeType);
+          mediaUrl = await uploadMedia(media.data, media.mimeType, { tenantId: channel.tenantId });
         }
         mediaType = mediaUrl ? media.mimeType : null;
       }

@@ -131,6 +131,18 @@ function normaliseMime(type: string): string {
  * "brochure.pdf" from colliding, and upsert is off.
  */
 export function safeStorageName(name: string, type: string): string {
+  return `${Date.now()}_${storageBaseName(name, type)}`;
+}
+
+/**
+ * The same cleaned, readable name as safeStorageName, without the timestamp.
+ *
+ * For content-addressed storage (mediastore.ts), where the folder is already
+ * unique per file. The name is still what a customer sees: a document is sent
+ * to WhatsApp by link with no filename, so the last part of the link is the
+ * name on their phone.
+ */
+export function storageBaseName(name: string, type: string): string {
   const ext = ALLOWED[normaliseMime(type)] ?? "bin";
 
   const base = (name || "")
@@ -142,7 +154,7 @@ export function safeStorageName(name: string, type: string): string {
     .replace(/^[._]+/, "")                   // no hidden files, no leading junk
     .slice(0, 80);
 
-  return `${Date.now()}_${base || "file"}.${ext}`;
+  return `${base || "file"}.${ext}`;
 }
 
 // Types a browser will EXECUTE when it opens the URL, rather than display.

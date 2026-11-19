@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
-import { uploadPublic, UploadRefused } from "@/lib/supabase";
+import { uploadPublic, UploadRefused } from "@/lib/mediastore";
 import { scoped } from "@/lib/routescope";
 
 export const POST = scoped(async (req: Request) => {

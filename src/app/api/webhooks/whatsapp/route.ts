@@ -18,7 +18,7 @@ import { getOpenCart, checkoutCart } from "@/lib/commerce";
 import { sendText, sendTypingIndicator, downloadMedia, WA_NOT_ON_WHATSAPP } from "@/lib/whatsapp";
 import { transcribeAudio } from "@/lib/voice";
 import { formAnswers, messageText } from "@/lib/wa-message";
-import { uploadAudio, uploadMedia } from "@/lib/supabase";
+import { uploadAudio, uploadMedia } from "@/lib/mediastore";
 import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
@@ -69,9 +69,15 @@ async function rehostMedia(m: Record<string, unknown>, channel?: Channel): Promi
     console.warn(JSON.stringify({ tag: "media_download_failed", type, mediaId: !!mediaId }));
     return null;
   }
+  // Stored once per business, by content (mediastore.ts): the same brochure
+  // echoed back 700 times is one stored file. The owner follows the same rule
+  // as the rest of this webhook: the channel's business, else the company
+  // (the env-configured number is not a wa_channels row).
+  const tenantId = channel?.tenantId ?? COMPANY_TENANT_ID;
+  const filename = (m[type] as Record<string, unknown> | undefined)?.filename as string | undefined;
   const url = type === "audio"
-    ? await uploadAudio(media.data, media.mimeType)
-    : await uploadMedia(media.data, media.mimeType);
+    ? await uploadAudio(media.data, media.mimeType, { tenantId })
+    : await uploadMedia(media.data, media.mimeType, { tenantId, filename });
   return url ? { url, mime: media.mimeType } : null;
 }
 
@@ -205,7 +211,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     if (media && transcript) {
       text = transcript;
       // Re-host the clip so the agent can replay it next to the transcript.
-      mediaUrl = await uploadAudio(media.data, media.mimeType);
+      mediaUrl = await uploadAudio(media.data, media.mimeType, { tenantId: channel?.tenantId ?? COMPANY_TENANT_ID });
       mediaType = mediaUrl ? media.mimeType : null;
       console.log(JSON.stringify({ tag: "voice_transcribed", from: `…${from.slice(-4)}`, chars: transcript.length, stored: !!mediaUrl }));
     } else if (manual) {
@@ -213,7 +219,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
       // got it) so the voice note still lands in Live Chat / the CRM, then let
       // it fall through to storage — the after() block won't run any automation.
       text = "🎤 Voice note";
-      if (media) { mediaUrl = await uploadAudio(media.data, media.mimeType); mediaType = mediaUrl ? media.mimeType : null; }
+      if (media) { mediaUrl = await uploadAudio(media.data, media.mimeType, { tenantId: channel?.tenantId ?? COMPANY_TENANT_ID }); mediaType = mediaUrl ? media.mimeType : null; }
     } else {
       await sendText(from, "Sorry, I couldn't quite catch that voice note — could you type your question?", channel);
       return;
