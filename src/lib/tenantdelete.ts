@@ -34,6 +34,7 @@
 // front of an irreversible delete.
 
 import { deleteTenantFiles } from "./mediastore";
+import { deleteTenantArchive } from "./messagearchive";
 import { serviceDb } from "./supabase";
 import { recordTenantAudit } from "./tenantadmin";
 import { COMPANY_TENANT_ID, type Tenant } from "./tenant";
@@ -188,6 +189,8 @@ export async function purgeTenant(tenantId: string, actor: string, force = false
   // Files first: older ones are only findable through the rows about to go.
   // A storage error stops the purge here, so it can be retried intact.
   const filesDeleted = await deleteTenantFiles(tenantId);
+  // Archived messages (R2 archive bucket) go too, before the index rows do.
+  await deleteTenantArchive(tenantId);
 
   const { data, error } = await serviceDb().rpc("mindbird_purge_tenant", {
     p_tenant: tenantId,

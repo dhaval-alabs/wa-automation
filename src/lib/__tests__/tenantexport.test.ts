@@ -19,10 +19,14 @@ function chain() {
   const o: Record<string, unknown> = {};
   o.from = (t: string) => { table = t; return o; };
   o.select = () => o;
-  o.eq = async (column: string, value: unknown) => {
+  o.eq = (column: string, value: unknown) => {
     queries.push({ table, column, value });
+    return o;
+  };
+  // Paged like PostgREST: the export must read past the 1,000-row cap.
+  o.range = async (from: number, to: number) => {
     if (failFor === table) return { data: null, error: { message: "permission denied" } };
-    return { data: rows[table] ?? [], error: null };
+    return { data: (rows[table] ?? []).slice(from, to + 1), error: null };
   };
   return o;
 }
@@ -116,5 +120,14 @@ describe("when a table cannot be read", () => {
     expect(dump.errors).toEqual([{ table: "wa_conv_messages", error: "permission denied" }]);
     expect(dump.data.contacts).toHaveLength(1);
     expect(dump.manifest.find(m => m.table === "wa_conv_messages")).toBeUndefined();
+  });
+});
+
+describe("large businesses", () => {
+  it("exports every row past PostgREST's 1,000-row cap, not just the first page", async () => {
+    rows = { wa_conv_messages: Array.from({ length: 2500 }, (_, i) => ({ id: `m${i}`, tenant_id: TENANT })) };
+    const { exportTenant } = await import("../tenantexport");
+    const out = await exportTenant(TENANT);
+    expect((out.data.wa_conv_messages as unknown[]).length).toBe(2500);
   });
 });

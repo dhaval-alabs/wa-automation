@@ -23,6 +23,7 @@ import { limitsFor, type Limits } from "./planlimits";
 import { backendFor, removeBackupCopies, supabaseBackend, MEDIA_BUCKET, STAGING_BUCKET, type BackendName } from "./mediastore";
 import { encodeKey } from "./objectstore";
 import { runMediaBackup } from "./mediabackup";
+import { runMessageArchive } from "./messagearchive";
 
 const DAY = 86_400_000;
 const LAST_RUN_KEY = "storage_housekeeping_last_run";
@@ -60,9 +61,10 @@ export interface HousekeepingReport {
   filesRemoved: number; messagesMarked: number; fileErrors: number;
   sendRowsRolledUp: number; aiCacheDeleted: number; otpDeleted: number; flowSessionsDeleted: number; stagingCleared: number;
   backupCopied: number; backupErrors: number; backupSkipped?: string;
+  messagesArchived: number; archiveErrors: number;
 }
 
-const empty = (): HousekeepingReport => ({ ran: false, filesRemoved: 0, messagesMarked: 0, fileErrors: 0, sendRowsRolledUp: 0, aiCacheDeleted: 0, otpDeleted: 0, flowSessionsDeleted: 0, stagingCleared: 0, backupCopied: 0, backupErrors: 0 });
+const empty = (): HousekeepingReport => ({ ran: false, filesRemoved: 0, messagesMarked: 0, fileErrors: 0, sendRowsRolledUp: 0, aiCacheDeleted: 0, otpDeleted: 0, flowSessionsDeleted: 0, stagingCleared: 0, backupCopied: 0, backupErrors: 0, messagesArchived: 0, archiveErrors: 0 });
 
 async function expiredFiles(tenantId: string, cut: { files: Date | null; voice: Date | null }, limit: number): Promise<FileRow[]> {
   const db = serviceDb();
@@ -149,6 +151,12 @@ export async function runStorageHousekeeping(opts: { now?: number; force?: boole
     report.backupCopied = b.copied; report.backupErrors = b.errors + b.mismatched;
     if (b.reason) report.backupSkipped = b.reason;
   } catch { report.backupErrors++; }
+
+  // ── Old messages to the archive (off until MESSAGE_ARCHIVE=on) ──
+  try {
+    const a = await runMessageArchive({ now, deadlineAt: opts.deadlineAt });
+    report.messagesArchived = a.messages; report.archiveErrors = a.errors;
+  } catch { report.archiveErrors++; }
 
   // ── Database ──
   const ago = (days: number) => new Date(now - days * DAY).toISOString();

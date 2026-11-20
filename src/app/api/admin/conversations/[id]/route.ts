@@ -23,6 +23,7 @@ import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { contactIdForPhone, batchesForContact, addBatchMembers, removeBatchMembers, getBatch } from "@/lib/audience";
 import { scoped } from "@/lib/routescope";
+import { historyWithArchive } from "@/lib/messagearchive";
 
 export const dynamic = "force-dynamic";
 
@@ -67,7 +68,7 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
     if (!canSeeConversation(await visibleChannelIds(await currentUser()), conversation.channelId ?? null)) {
       return NextResponse.json({ error: "That chat belongs to another team" }, { status: 403 });
     }
-    const messages = await getConvHistory(id, 200);
+    const messages = await historyWithArchive(id, 200);
     // Ownership trail — where the lead came from and who has had it since.
     const ownerHistory = await getOwnerHistory(id);
     // Which broadcast batches this lead is in, so an agent can put a live chat

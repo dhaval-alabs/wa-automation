@@ -1491,6 +1491,8 @@ export async function mergeConversations(fromId: string, intoId: string): Promis
   const f = from.data as Record<string, unknown>, t = into.data as Record<string, unknown>;
   // 1) Move the message history to the canonical conversation.
   await db().from("wa_conv_messages").update({ conversation_id: intoId }).eq("conversation_id", fromId).then(() => {}, () => {});
+  // …and its archived history (0128), or deleting the source would cascade the index away.
+  await db().from("wa_message_archive").update({ conversation_id: intoId }).eq("conversation_id", fromId).then(() => {}, () => {});
   // 2) Delete the source (its messages are gone, so nothing cascades away).
   await db().from("wa_conversations").delete().eq("id", fromId).then(() => {}, () => {});
   // 3) Backfill fields the canonical record was missing (source now gone → no index clash).
@@ -1698,6 +1700,8 @@ export async function groundingStats(sinceDays = 7): Promise<{ deferred: number;
   return { deferred: def, flagged: flag, audited: aud };
 }
 
+// Database rows only. Screens that show a full history use
+// historyWithArchive (messagearchive.ts, server only), which tops this up.
 export async function getConvHistory(conversationId: string, limit = 20): Promise<ConvMessage[]> {
   const fetchRows = async (cols: string) => {
     const { data, error } = await db().from("wa_conv_messages")
@@ -1713,14 +1717,19 @@ export async function getConvHistory(conversationId: string, limit = 20): Promis
   if (error && (error as { code?: string }).code === "42703") ({ data, error } = await fetchRows("id, role, body, source, created_at, media_url, media_type, meta_message_id"));
   if (error && (error as { code?: string }).code === "42703") ({ data } = await fetchRows("id, role, body, source, created_at, meta_message_id"));
   const rows = data.reverse();
-  return rows.map(r => ({
+  return rows.map(r => convMessageOf(r));
+}
+
+/** A message row (database or archive file) as the app's ConvMessage. */
+export function convMessageOf(r: Record<string, unknown>): ConvMessage {
+  return ({
     id: r.id as string, role: r.role as "user" | "assistant", body: r.body as string,
     source: (r.source as ConvMessage["source"]) ?? "bot", createdAt: r.created_at as string,
     channelId: (r.channel_id as string | null) ?? null,
     mediaUrl: (r.media_url as string | null) ?? null, mediaType: (r.media_type as string | null) ?? null,
     mediaRemovedAt: (r.media_removed_at as string | null) ?? null,
     metaMessageId: (r.meta_message_id as string | null) ?? null,
-  }));
+  });
 }
 
 // Messages newer than a timestamp (oldest-first) — drives the web-chat widget's

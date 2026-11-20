@@ -100,15 +100,26 @@ export async function exportTenant(tenantId: string): Promise<TenantExport> {
 
   for (const spec of EXPORTED) {
     try {
-      const { data, error } = await serviceDb()
-        .from(spec.table)
-        .select("*")
-        .eq("tenant_id", tenantId);
-      if (error) {
-        out.errors.push({ table: spec.table, error: error.message });
+      // Paged: PostgREST returns at most 1,000 rows per request, so a single
+      // select silently cut every table at 1,000 — a business with more
+      // messages than that got a partial history with no error.
+      const all: Record<string, unknown>[] = [];
+      let failed: string | null = null;
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await serviceDb()
+          .from(spec.table)
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .range(from, from + 999);
+        if (error) { failed = error.message; break; }
+        all.push(...(((data as Record<string, unknown>[]) ?? [])));
+        if (!data || data.length < 1000) break;
+      }
+      if (failed) {
+        out.errors.push({ table: spec.table, error: failed });
         continue;
       }
-      const rows = ((data as Record<string, unknown>[]) ?? []).map(r => {
+      const rows = all.map(r => {
         if (!spec.omit?.length) return r;
         const copy = { ...r };
         for (const k of spec.omit) delete copy[k];
@@ -125,5 +136,22 @@ export async function exportTenant(tenantId: string): Promise<TenantExport> {
       out.errors.push({ table: spec.table, error: e instanceof Error ? e.message : String(e) });
     }
   }
+
+  // Messages moved out of the database by the archive (messagearchive.ts) are
+  // still this business's history and belong in the file.
+  try {
+    const { allArchivedMessages } = await import("./messagearchive");
+    const { rows, unreadable } = await allArchivedMessages(tenantId);
+    if (rows.length || unreadable) {
+      out.data[ARCHIVED_MESSAGES] = rows;
+      out.manifest.push({ table: ARCHIVED_MESSAGES, describes: "Older messages kept in the archive (same fields as wa_conv_messages)", rows: rows.length });
+    }
+    if (unreadable) out.errors.push({ table: ARCHIVED_MESSAGES, error: `${unreadable} archive file(s) could not be read` });
+  } catch (e) {
+    out.errors.push({ table: ARCHIVED_MESSAGES, error: e instanceof Error ? e.message : String(e) });
+  }
   return out;
 }
+
+/** Where archived messages appear in the export file. */
+export const ARCHIVED_MESSAGES = "wa_conv_messages_archived";
