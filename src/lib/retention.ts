@@ -20,7 +20,9 @@
 import { serviceDb } from "./supabase";
 import { getPlatformSetting, setPlatformSetting } from "./platformsettings";
 import { limitsFor, type Limits } from "./planlimits";
-import { backendFor, MEDIA_BUCKET, STAGING_BUCKET, type BackendName } from "./mediastore";
+import { backendFor, removeBackupCopies, supabaseBackend, MEDIA_BUCKET, STAGING_BUCKET, type BackendName } from "./mediastore";
+import { encodeKey } from "./objectstore";
+import { runMediaBackup } from "./mediabackup";
 
 const DAY = 86_400_000;
 const LAST_RUN_KEY = "storage_housekeeping_last_run";
@@ -57,9 +59,10 @@ export interface HousekeepingReport {
   ran: boolean; reason?: string;
   filesRemoved: number; messagesMarked: number; fileErrors: number;
   sendRowsRolledUp: number; aiCacheDeleted: number; otpDeleted: number; flowSessionsDeleted: number; stagingCleared: number;
+  backupCopied: number; backupErrors: number; backupSkipped?: string;
 }
 
-const empty = (): HousekeepingReport => ({ ran: false, filesRemoved: 0, messagesMarked: 0, fileErrors: 0, sendRowsRolledUp: 0, aiCacheDeleted: 0, otpDeleted: 0, flowSessionsDeleted: 0, stagingCleared: 0 });
+const empty = (): HousekeepingReport => ({ ran: false, filesRemoved: 0, messagesMarked: 0, fileErrors: 0, sendRowsRolledUp: 0, aiCacheDeleted: 0, otpDeleted: 0, flowSessionsDeleted: 0, stagingCleared: 0, backupCopied: 0, backupErrors: 0 });
 
 async function expiredFiles(tenantId: string, cut: { files: Date | null; voice: Date | null }, limit: number): Promise<FileRow[]> {
   const db = serviceDb();
@@ -79,15 +82,32 @@ async function expiredFiles(tenantId: string, cut: { files: Date | null; voice: 
   return out;
 }
 
+/** A value inside a PostgREST or() filter: double-quoted, so commas and brackets in a name cannot break the filter. */
+export function quoted(v: string): string {
+  return `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 /** Remove one file for one business. Returns how many messages were marked, or null if the delete failed. */
 async function removeFile(tenantId: string, row: FileRow, nowIso: string): Promise<number | null> {
   const backend = backendFor(row.backend);
   if (!backend) return null;
-  try { await backend.remove([row.path]); } catch { return null; }
+  try {
+    await backend.remove([row.path]);
+    // A file moved to R2 keeps its Supabase copy until every old link has
+    // been re-pointed, and old messages still open it there. Expiring the
+    // file removes that copy too, or it would outlive the plan's retention.
+    if (row.backend === "r2") await supabaseBackend.remove([row.path]);
+  } catch { return null; }
+  // The backup copy follows the original: a file removed under the plan's
+  // retention must not live on in the backup.
+  await removeBackupCopies([row.path]);
   const db = serviceDb();
+  // A message may link to either copy: …/wa-uploads/<path> on Supabase, or
+  // https://media.<domain>/<path> on R2. Both links end with the same path.
   const { data } = await db.from("wa_conv_messages")
     .update({ media_url: null, media_removed_at: nowIso })
-    .eq("tenant_id", tenantId).like("media_url", `%/${MEDIA_BUCKET}/${row.path}`)
+    .eq("tenant_id", tenantId)
+    .or(`media_url.like.${quoted(`%/${MEDIA_BUCKET}/${row.path}`)},media_url.like.${quoted(`%/${encodeKey(row.path)}`)}`)
     .select("id");
   await db.from("wa_media_files").delete().eq("tenant_id", tenantId).eq("sha256", row.sha256);
   return data?.length ?? 0;
@@ -122,6 +142,13 @@ export async function runStorageHousekeeping(opts: { now?: number; force?: boole
       else { report.filesRemoved++; report.messagesMarked += marked; }
     }
   }
+
+  // ── Backup copy to B2 (after removals, so nothing just removed is copied) ──
+  try {
+    const b = await runMediaBackup({ deadlineAt: opts.deadlineAt, now });
+    report.backupCopied = b.copied; report.backupErrors = b.errors + b.mismatched;
+    if (b.reason) report.backupSkipped = b.reason;
+  } catch { report.backupErrors++; }
 
   // ── Database ──
   const ago = (days: number) => new Date(now - days * DAY).toISOString();

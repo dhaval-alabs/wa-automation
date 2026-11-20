@@ -103,7 +103,7 @@ describe("browser uploads", () => {
     const src = read("src/lib/mediastore.ts");
     expect(src).toContain('createBucket(STAGING_BUCKET, { public: false');
     const fin = src.slice(src.indexOf("export async function finishUpload"));
-    for (const s of ["stagingPathBelongs(", "uploadProblem({ type: input.type, size: data.byteLength", "uploadLimitProblem(", "fingerprint(data) !== input.sha256", "storedContentType(input.type)", "staging.remove("]) expect(fin).toContain(s);
+    for (const s of ["stagingPathBelongs(", "uploadProblem({ type: input.type, size: data.byteLength", "uploadLimitProblem(", "fingerprint(data) !== input.sha256", "storedContentType(input.type)", "staged.remove("]) expect(fin).toContain(s);
   });
   it("routes are admin-only and take the business from the session", () => {
     for (const r of ["src/app/api/upload/sign/route.ts", "src/app/api/upload/complete/route.ts"]) {

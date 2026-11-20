@@ -16,7 +16,7 @@ export const POST = scoped(async (req: Request) => {
   };
   try {
     const r = await prepareUpload(file);
-    return NextResponse.json(r.kind === "exists" ? { url: r.url } : { uploadUrl: r.uploadUrl, stagingPath: r.stagingPath });
+    return NextResponse.json(r.kind === "exists" ? { url: r.url } : { uploadUrl: r.uploadUrl, stagingPath: r.stagingPath, uploadHeaders: r.uploadHeaders });
   } catch (err) {
     if (err instanceof UploadRefused) return NextResponse.json({ error: err.message }, { status: 400 });
     console.error("[upload/sign] failed", err);

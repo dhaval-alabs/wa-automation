@@ -33,6 +33,7 @@ import { serviceDb } from "./supabase";
 import { callerTenantId } from "./tenantstore";
 import { uploadProblem, storageBaseName, storedContentType, inertContentType } from "./uploadguard";
 import { limitsFor, storageUsedBytes, effectiveLimits, uploadLimitProblem } from "./planlimits";
+import { r2Target, r2PublicBase, b2Target, encodeKey, headObject, putObject, getObject, deleteObjects, listKeys, presignPut } from "./objectstore";
 
 export const MEDIA_BUCKET = "wa-uploads";
 export const UNASSIGNED = "unassigned";
@@ -213,9 +214,49 @@ export const supabaseBackend: MediaBackend = {
   },
 };
 
-/** The backend that holds a ledger row's file. R2 joins here when its keys exist. */
+// ── Cloudflare R2 backend ───────────────────────────────────────────────────
+//
+// Same contract as Supabase: a content path, a public link on our own domain
+// (R2_PUBLIC_BASE_URL, e.g. https://media.mindbird.ai), a one-year cache.
+// Available as soon as its keys exist, so files already moved there can be
+// read and removed; NEW files go to it only when MEDIA_BACKEND=r2 (see
+// activeBackend), which is switched on after a live check, not by the keys
+// appearing.
+
+export const r2Backend: MediaBackend = {
+  name: "r2",
+  async put(path, data, contentType) {
+    const t = r2Target("media");
+    if (!t) throw new Error("R2 is not configured");
+    if (await headObject(t, path)) return "exists";
+    await putObject(t, path, data, { contentType, cacheControl: `public, max-age=${IMMUTABLE_CACHE_SECONDS}, immutable` });
+    return "stored";
+  },
+  publicUrl(path) {
+    return `${r2PublicBase()}/${encodeKey(path)}`;
+  },
+  async remove(paths) {
+    const t = r2Target("media");
+    if (!t) throw new Error("R2 is not configured");
+    await deleteObjects(t, paths);
+  },
+};
+
+/** R2 can serve and remove files: keys, bucket and public domain all set. */
+export function r2Ready(): boolean {
+  return !!r2Target("media") && !!r2PublicBase();
+}
+
+/** The backend that holds a ledger row's file. */
 export function backendFor(name: BackendName): MediaBackend | null {
-  return name === "supabase" ? supabaseBackend : null;
+  if (name === "supabase") return supabaseBackend;
+  if (name === "r2") return r2Ready() ? r2Backend : null;
+  return null;
+}
+
+/** Where NEW files are written. Supabase until MEDIA_BACKEND=r2 and R2 is ready. */
+export function activeBackend(): MediaBackend {
+  return (process.env.MEDIA_BACKEND ?? "").trim() === "r2" && r2Ready() ? r2Backend : supabaseBackend;
 }
 
 // The ledger is read and written with the service client and an explicit
@@ -245,7 +286,12 @@ export const supabaseLedger: MediaLedger = {
   },
 };
 
-const storeDefault = createMediaStore({ backend: supabaseBackend, ledger: supabaseLedger });
+// Built per call: the write target can change (MEDIA_BACKEND) without a cold
+// start, and a file already in either backend is always reusable.
+const storeDefault = (input: StoreInput) => {
+  const others = [supabaseBackend, ...(r2Ready() ? [r2Backend] : [])];
+  return createMediaStore({ backend: activeBackend(), ledger: supabaseLedger, others })(input);
+};
 
 function resolveOwner(explicit?: string | null): string | null {
   return ownerOf(explicit ?? callerTenantId());
@@ -327,7 +373,13 @@ async function ensureStaging(): Promise<void> {
 
 export type Prepared =
   | { kind: "exists"; url: string }
-  | { kind: "upload"; uploadUrl: string; stagingPath: string };
+  /** uploadHeaders: exactly what the browser must send with its PUT (each store wants different ones). */
+  | { kind: "upload"; uploadUrl: string; stagingPath: string; uploadHeaders: Record<string, string> };
+
+/** Staging lives with the active backend: R2's private staging bucket once files go to R2. */
+function r2Staging() {
+  return activeBackend().name === "r2" ? r2Target("staging") : null;
+}
 
 /**
  * Check a file the browser is about to upload, before any bytes move. If this
@@ -350,11 +402,34 @@ export async function prepareUpload(file: { name: string; type: string; size: nu
     if (hit && hit !== "unavailable" && where) return { kind: "exists", url: where.publicUrl(hit.path) };
   }
 
-  await ensureStaging();
   const stagingPath = `${owner ?? UNASSIGNED}/${crypto.randomUUID()}/${storageBaseName(file.name, file.type)}`;
+  const contentType = file.type || "application/octet-stream";
+  const r2 = r2Staging();
+  if (r2) {
+    // The bucket's CORS rule allows PUT with content-type only, from the portal's own origins.
+    return { kind: "upload", uploadUrl: await presignPut(r2, stagingPath, 900), stagingPath, uploadHeaders: { "Content-Type": contentType } };
+  }
+  await ensureStaging();
   const { data, error } = await serviceDb().storage.from(STAGING_BUCKET).createSignedUploadUrl(stagingPath);
   if (error || !data?.signedUrl) throw new Error(`signed upload url: ${error?.message ?? "none"}`);
-  return { kind: "upload", uploadUrl: data.signedUrl, stagingPath };
+  return { kind: "upload", uploadUrl: data.signedUrl, stagingPath, uploadHeaders: { "Content-Type": contentType, "x-upsert": "false" } };
+}
+
+/**
+ * The staged bytes, from whichever staging store holds them. R2 first when it
+ * is active; Supabase as well, so an upload started just before a switch-over
+ * still finishes. Returns a remover for that same copy.
+ */
+async function readStaged(stagingPath: string): Promise<{ data: Uint8Array; remove: () => Promise<void> } | null> {
+  const r2 = r2Staging();
+  if (r2) {
+    const data = await getObject(r2, stagingPath).catch(() => null);
+    if (data) return { data, remove: () => deleteObjects(r2, [stagingPath]) };
+  }
+  const staging = serviceDb().storage.from(STAGING_BUCKET);
+  const { data: blob, error } = await staging.download(stagingPath);
+  if (error || !blob) return null;
+  return { data: new Uint8Array(await blob.arrayBuffer()), remove: async () => { await staging.remove([stagingPath]); } };
 }
 
 /** Is this staged path one this business was given? Stops a caller finishing another business's upload. */
@@ -368,11 +443,10 @@ export function stagingPathBelongs(stagingPath: string, owner: string | null): b
 export async function finishUpload(input: { stagingPath: string; name: string; type: string; sha256?: string; source?: FileSource }, tenantId?: string | null): Promise<string> {
   const owner = resolveOwner(tenantId);
   if (!stagingPathBelongs(input.stagingPath, owner)) throw new UploadRefused("That upload is not yours. Try again.");
-  const staging = serviceDb().storage.from(STAGING_BUCKET);
-  const { data: blob, error } = await staging.download(input.stagingPath);
-  if (error || !blob) throw new UploadRefused("The upload did not arrive. Try again.");
+  const staged = await readStaged(input.stagingPath);
+  if (!staged) throw new UploadRefused("The upload did not arrive. Try again.");
   try {
-    const data = new Uint8Array(await blob.arrayBuffer());
+    const data = staged.data;
     const problem = uploadProblem({ type: input.type, size: data.byteLength, name: input.name });
     if (problem) throw new UploadRefused(problem);
     const limits = owner ? await limitsFor(owner) : effectiveLimits({ tenantId: "", plan: null });
@@ -385,18 +459,30 @@ export async function finishUpload(input: { stagingPath: string; name: string; t
     });
     return url;
   } finally {
-    await staging.remove([input.stagingPath]).then(undefined, () => undefined);
+    await staged.remove().then(undefined, () => undefined);
   }
 }
 
 // ── Deleting a business's files (tenant purge) ──────────────────────────────
 
-/** The bucket path in one of our public links, or null for any other link. */
+/** The bucket path in one of our Supabase links, or null for any other link. */
 export function bucketPathOf(url: string | null | undefined): string | null {
   const marker = `/${MEDIA_BUCKET}/`;
   const i = (url || "").indexOf(marker);
   if (i < 0) return null;
   try { return decodeURIComponent(url!.slice(i + marker.length).split("?")[0]) || null; } catch { return null; }
+}
+
+/** The object key in one of our R2 links (R2_PUBLIC_BASE_URL/...), or null for any other link. */
+export function r2PathOf(url: string | null | undefined, base: string | null = r2PublicBase()): string | null {
+  if (!base || !url || !url.startsWith(`${base}/`)) return null;
+  try { return decodeURIComponent(url.slice(base.length + 1).split("?")[0]) || null; } catch { return null; }
+}
+
+/** Remove the backup copies of these paths (best-effort: a backup must never block a delete). */
+export async function removeBackupCopies(paths: string[]): Promise<void> {
+  const b2 = b2Target();
+  if (b2 && paths.length) await deleteObjects(b2, paths).catch(() => undefined);
 }
 
 /**
@@ -409,21 +495,30 @@ export async function deleteTenantFiles(tenantId: string): Promise<number> {
   const owner = ownerOf(tenantId);
   if (!owner) return 0;
   const db = serviceDb();
-  const paths = new Set<string>();
+  const paths = new Set<string>();     // Supabase
+  const r2Paths = new Set<string>();   // Cloudflare R2
+  const r2 = r2Ready() ? r2Target("media") : null;
 
   const page = async (table: string, col: string, filter: (q: ReturnType<ReturnType<typeof db.from>["select"]>) => typeof q) => {
     for (let from = 0; ; from += 1000) {
       const { data, error } = await filter(db.from(table).select(col)).range(from, from + 999);
       if (error) throw new Error(`${table}: ${error.message}`);
       for (const r of (data ?? []) as unknown as Record<string, string | null>[]) {
+        if (col === "path,backend") {
+          const p = r.path, where = r.backend;
+          if (p) (where === "r2" ? r2Paths : paths).add(p);
+          continue;
+        }
         const v = r[col];
-        const p = col === "path" ? v : bucketPathOf(v);
-        if (p) paths.add(p);
+        const sp = bucketPathOf(v);
+        if (sp) paths.add(sp);
+        const rp = r2PathOf(v);
+        if (rp) r2Paths.add(rp);
       }
       if (!data || data.length < 1000) break;
     }
   };
-  await page("wa_media_files", "path", q => q.eq("tenant_id", owner));
+  await page("wa_media_files", "path,backend", q => q.eq("tenant_id", owner));
   await page("wa_conv_messages", "media_url", q => q.eq("tenant_id", owner).not("media_url", "is", null));
   await page("wa_campaigns", "header_image_url", q => q.eq("tenant_id", owner).not("header_image_url", "is", null));
 
@@ -434,12 +529,23 @@ export async function deleteTenantFiles(tenantId: string): Promise<number> {
     const files = await bucket.list(`t/${owner}/${folder.name}`, { limit: 100 });
     for (const f of files.data ?? []) paths.add(`t/${owner}/${folder.name}/${f.name}`);
   }
+  if (r2) for (const k of await listKeys(r2, `t/${owner}/`)) r2Paths.add(k);
 
   // Never another business's folder, whatever a link says.
-  const mine = [...paths].filter(p => !p.startsWith("t/") || p.startsWith(`t/${owner}/`));
+  const isMine = (p: string) => !p.startsWith("t/") || p.startsWith(`t/${owner}/`);
+  const mine = [...paths].filter(isMine);
   for (let i = 0; i < mine.length; i += 100) {
     const { error } = await bucket.remove(mine.slice(i, i + 100));
     if (error) throw new Error(`storage: ${error.message}`);
   }
-  return mine.length;
+  // R2 objects are only ever written under t/<business>/, so a key outside
+  // this business's folder is never deleted here, even if a link points at it.
+  const mineR2 = [...r2Paths].filter(p => p.startsWith(`t/${owner}/`));
+  if (mineR2.length) {
+    if (!r2) throw new Error("storage: R2 files exist for this business but R2 is not configured");
+    await deleteObjects(r2, mineR2);
+  }
+  // The backup copies go too: a deleted business's customers' files must not live on in a backup.
+  await removeBackupCopies([...new Set([...mine, ...mineR2])]);
+  return mine.length + mineR2.length;
 }

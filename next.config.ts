@@ -7,8 +7,11 @@ const supabaseHost = (() => {
   try { return new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").hostname || undefined; }
   catch { return undefined; }
 })();
+// Our files' own domain on Cloudflare R2 (R2_PUBLIC_BASE_URL), when set.
+const r2Host = (() => { try { return new URL((process.env.R2_PUBLIC_BASE_URL ?? "").trim()).hostname || null; } catch { return null; } })();
 const IMAGE_HOSTS = [
   ...(supabaseHost ? [{ protocol: "https" as const, hostname: supabaseHost }] : []),
+  ...(r2Host ? [{ protocol: "https" as const, hostname: r2Host }] : []),
   { protocol: "https" as const, hostname: "**.cdninstagram.com" },
   { protocol: "https" as const, hostname: "**.fbcdn.net" },
 ];
@@ -149,6 +152,10 @@ const FRAME_PROTECTED = `/((?!${FRAMEABLE.map(p => `${p}(?:/|$)`).join("|")}).*)
 // documented or somebody else's script, and both are worth a look.
 const SUPA = supabaseHost ? [`https://${supabaseHost}`, `wss://${supabaseHost}`] : ["https://*.supabase.co", "wss://*.supabase.co"];
 const META_CDN = ["https://*.cdninstagram.com", "https://*.fbcdn.net"];
+// Cloudflare R2: files are shown from our media domain, and the browser PUTs
+// uploads straight to the private staging bucket on the account's S3 endpoint.
+const R2_PUBLIC = /^https:\/\/[a-z0-9.-]+$/i.test((process.env.R2_PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "")) ? [(process.env.R2_PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "")] : [];
+const R2_UPLOAD = /^[0-9a-f]{32}$/i.test((process.env.R2_ACCOUNT_ID ?? "").trim()) ? [`https://${(process.env.R2_ACCOUNT_ID ?? "").trim()}.r2.cloudflarestorage.com`] : [];
 
 const CSP_REPORT_ONLY = [
   "default-src 'self'",
@@ -159,9 +166,9 @@ const CSP_REPORT_ONLY = [
   "script-src 'self' 'unsafe-inline'",     // 'unsafe-inline': Next's own bootstrap; see above
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
-  `img-src 'self' data: blob: https://*.basemaps.cartocdn.com ${[...SUPA.filter(u => u.startsWith("https")), ...META_CDN].join(" ")}`,
-  `media-src 'self' data: blob: ${SUPA.filter(u => u.startsWith("https")).join(" ")}`,
-  `connect-src 'self' ${SUPA.join(" ")}`,
+  `img-src 'self' data: blob: https://*.basemaps.cartocdn.com ${[...SUPA.filter(u => u.startsWith("https")), ...R2_PUBLIC, ...META_CDN].join(" ")}`,
+  `media-src 'self' data: blob: ${[...SUPA.filter(u => u.startsWith("https")), ...R2_PUBLIC].join(" ")}`,
+  `connect-src 'self' ${[...SUPA, ...R2_UPLOAD].join(" ")}`,
   "report-uri /api/csp-report",
 ].join("; ");
 

@@ -33,9 +33,12 @@ export async function uploadFile(file: File, purpose: UploadPurpose = "asset"): 
     if (!signRes.ok) return { error: (sign.error as string) || "Upload failed. Try again." };
     if (typeof sign.url === "string") return { url: sign.url };              // already stored: nothing to send
 
-    const put = await fetch(sign.uploadUrl as string, {
-      method: "PUT", headers: { "Content-Type": file.type || "application/octet-stream", "x-upsert": "false" }, body: file,
-    });
+    // The server names the headers: Supabase staging and Cloudflare R2 staging
+    // want different ones, and R2's CORS rule refuses any header it was not told about.
+    const headers = sign.uploadHeaders && typeof sign.uploadHeaders === "object"
+      ? sign.uploadHeaders as Record<string, string>
+      : { "Content-Type": file.type || "application/octet-stream" };
+    const put = await fetch(sign.uploadUrl as string, { method: "PUT", headers, body: file });
     if (!put.ok) return { error: "Upload failed. Check your connection and try again." };
 
     const doneRes = await fetch("/api/upload/complete", {
