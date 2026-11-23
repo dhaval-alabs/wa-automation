@@ -40,7 +40,7 @@ export async function embedTexts(texts: string[], taskType: "RETRIEVAL_DOCUMENT"
   const out: number[][] = [];
   for (let i = 0; i < texts.length; i += 100) {
     const batch = texts.slice(i, i + 100);
-    const res = await (await genai()).models.embedContent({
+    const res = await (await genai("embed")).models.embedContent({
       model: EMBED_MODEL,
       contents: batch,
       config: { taskType, outputDimensionality: EMBED_DIM },

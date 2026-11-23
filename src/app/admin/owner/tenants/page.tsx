@@ -27,7 +27,7 @@ type Tenant = {
   deletedAt: string | null; purgeAfter: string | null;
 };
 type Audit = { id: string; tenantId: string | null; actorEmail: string; action: string; detail: Record<string, unknown>; at: string };
-type Stats = { channels: number; members: number; conversations: number; messages30d: number; aiCalls: number; aiLimit: number; partial: boolean };
+type Stats = { channels: number; members: number; conversations: number; messages30d: number; aiCredits: number; aiAllowance: number | null; partial: boolean };
 
 const COMPANY = "00000000-0000-0000-0000-000000000001";
 
@@ -296,11 +296,11 @@ function Drawer({ id, onClose, onSaved, ask }: {
               {([["Plan", tenant.plan ?? "—"], ["Trial ends", shortDate(tenant.trialEndsAt)],
                  ["Renews", shortDate(tenant.renewsAt)], ["Grace until", shortDate(tenant.graceUntil)],
                  ["GSTIN", tenant.gstin || "—"],
-                 // Charged to MINDBIRD's Gemini key. A tenant with their own key
-                 // is billed by Google directly and never appears here, which is
-                 // why zero can mean "not metered" as well as "not used".
-                 ["AI this month", stats
-                    ? `${stats.aiCalls}${stats.aiLimit > 0 ? ` of ${stats.aiLimit}` : " (no ceiling)"}`
+                 // Credits on MINDBIRD's Gemini key. A business on its own key
+                 // is billed by its provider and uses none, which is why zero
+                 // can mean "own key" as well as "not used". AI spend has both.
+                 ["AI credits this month", stats
+                    ? `${stats.aiCredits.toLocaleString("en-IN")}${stats.aiAllowance === null ? " (no ceiling)" : ` of ${stats.aiAllowance.toLocaleString("en-IN")}`}`
                     : "—"]] as [string, string][]).map(([l, v]) => (
                 <div key={l} className="flex justify-between text-sm">
                   <span className="text-ink-400">{l}</span><span className="text-ink-900">{v}</span>

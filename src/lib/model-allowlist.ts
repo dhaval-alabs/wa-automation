@@ -81,3 +81,21 @@ export function isModelAllowed(model: string | null | undefined, kind: ModelKind
   const m = (model ?? "").trim();
   return m.length > 0 && allowed(kind).includes(m);
 }
+
+// ── A business's OWN key on another provider (aiproviders.ts) ───────────────
+//
+// The business pays its provider directly, so this list is not a spend control
+// for us; it keeps the choice to models whose request shape the adapter is
+// written and tested for, and whose price the spend view knows. The first
+// entry is the default. LIGHT is used for the small calls (question rewrite,
+// flow checks, answer checks), as Flash-Lite is on Gemini.
+export const OWN_KEY_MODELS = {
+  anthropic: { models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"], light: "claude-haiku-5-5" },
+  openai: { models: ["gpt-5-mini", "gpt-5.1"], light: "gpt-5-mini" },
+} as const;
+
+export type OwnKeyProvider = keyof typeof OWN_KEY_MODELS;
+
+export function isOwnKeyModel(provider: OwnKeyProvider, model: string | null | undefined): boolean {
+  return (OWN_KEY_MODELS[provider].models as readonly string[]).includes((model ?? "").trim());
+}

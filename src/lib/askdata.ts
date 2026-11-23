@@ -60,19 +60,19 @@ export async function askData(question: string, now = Date.now()): Promise<AskRe
   };
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const res = await withTimeout((await genai()).models.generateContent({ model: ASK_DATA_MODEL, contents, config }));
+    const res = await withTimeout((await genai("askdata")).models.generateContent({ model: ASK_DATA_MODEL, contents, config }));
     const calls = res.functionCalls ?? [];
     if (!calls.length) {
       const answer = (res.text ?? "").trim();
       return { answer: answer || "I couldn't work that out — try asking it a different way.", steps };
     }
-    contents.push({ role: "model", parts: calls.map(c => ({ functionCall: { name: c.name, args: c.args } })) });
+    contents.push({ role: "model", parts: calls.map(c => ({ functionCall: { id: c.id, name: c.name, args: c.args } })) });
     const responses: Part[] = [];
     for (const c of calls) {
       const name = c.name ?? "";
       const r = await runTool(name, (c.args ?? {}) as Record<string, unknown>);
       steps.push({ tool: name, description: r.ok ? r.description : `Could not count: ${r.error}` });
-      responses.push({ functionResponse: { name, response: r.ok ? r.result : { error: r.error } } });
+      responses.push({ functionResponse: { id: c.id, name, response: r.ok ? r.result : { error: r.error } } });
     }
     contents.push({ role: "user", parts: responses });
   }

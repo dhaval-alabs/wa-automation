@@ -50,9 +50,18 @@ describe("where each credential comes from", () => {
     expect(s.find(x => x.key === "GEMINI_API_KEY")!.source).toBe("server");
   });
 
-  it("another business with no Gemini key has AI off, not on the platform's key", async () => {
+  it("another business with no Gemini key runs on Mindbird AI (0129), shown as ours rather than off", async () => {
     const { secretStates } = await import("../tenantsecrets");
-    expect((await secretStates("t-other")).find(x => x.key === "GEMINI_API_KEY")!.source).toBe("none");
+    expect((await secretStates("t-other")).find(x => x.key === "GEMINI_API_KEY")!.source).toBe("platform");
+  });
+
+  it("other providers' keys never fall back to anything: off until the business saves its own", async () => {
+    process.env.AI_ANTHROPIC_API_KEY = "company-only-value";
+    const { secretStates } = await import("../tenantsecrets");
+    const s = await secretStates("t-other");
+    expect(s.find(x => x.key === "AI_ANTHROPIC_API_KEY")!.source).toBe("none");
+    expect(s.find(x => x.key === "AI_OPENAI_API_KEY")!.source).toBe("none");
+    delete process.env.AI_ANTHROPIC_API_KEY;
   });
 
   it("another business never falls back to the company's LeadSquared keys", async () => {

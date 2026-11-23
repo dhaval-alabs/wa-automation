@@ -12,7 +12,7 @@
 // building for it.
 
 import { db } from "./supabase";
-import { usageFor, monthlyLimit } from "./aibudget";
+import { aiUsageFor } from "./aibudget";
 
 export interface TenantStats {
   channels: number;
@@ -26,16 +26,15 @@ export interface TenantStats {
   // than a zero, because "no conversations" and "we could not ask" are
   // different facts and only one of them is reassuring.
   partial: boolean;
-  /** AI operations charged to the PLATFORM's key this month. */
-  aiCalls: number;
-  /** The monthly ceiling. 0 = none.
-   *  A tenant on their own key is never charged against it. */
-  aiLimit: number;
+  /** Mindbird AI credits used this month (on OUR key; a business on its own key uses none). */
+  aiCredits: number;
+  /** The monthly allowance in credits. null = no ceiling. */
+  aiAllowance: number | null;
 }
 
 const EMPTY: TenantStats = {
   channels: 0, members: 0, conversations: 0, escalated: 0,
-  needsReply: 0, messages30d: 0, lastInboundAt: null, aiCalls: 0, aiLimit: 0, partial: true,
+  needsReply: 0, messages30d: 0, lastInboundAt: null, aiCredits: 0, aiAllowance: 0, partial: true,
 };
 
 // Filters as data rather than a callback, so the Supabase builder's types are
@@ -69,10 +68,10 @@ export async function tenantStats(tenantId: string): Promise<TenantStats> {
     lastInboundAt(tenantId),
   ]);
 
-  // What this tenant has spent of the platform's AI allowance this month.
-  // Zero is the honest answer for a tenant on their own key as well as for one
-  // that has not used any — they are not metered, because Google bills them.
-  const aiCalls = await usageFor(tenantId);
+  // What this tenant has spent of Mindbird's AI this month. Zero is the honest
+  // answer for a business on its own key as well as for one that used none:
+  // its provider bills it. The owner's AI spend page shows both.
+  const ai = await aiUsageFor(tenantId);
 
   const counts = [channels, members, conversations, escalated, needsReply, messages30d];
   return {
@@ -83,8 +82,8 @@ export async function tenantStats(tenantId: string): Promise<TenantStats> {
     needsReply: needsReply ?? 0,
     messages30d: messages30d ?? 0,
     lastInboundAt: lastInbound,
-    aiCalls,
-    aiLimit: monthlyLimit(),
+    aiCredits: ai.usedCredits,
+    aiAllowance: ai.allowanceCredits,
     partial: counts.some(c => c === null),
   };
 }

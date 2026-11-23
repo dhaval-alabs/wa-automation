@@ -325,6 +325,7 @@ export default function Admin() {
 
         <main className="flex-1 p-6 overflow-x-hidden">
           {isAdmin && <StorageNotice />}
+          {isAdmin && <AiCreditsNotice />}
           {/* One guard for every route into a tab — goTo, the topbar button, and
               anything added later. Hiding the nav item is presentation; this is
               what actually stops a member rendering an admin screen. */}
@@ -11622,6 +11623,186 @@ function StorageCard() {
   );
 }
 
+// ── Settings > AI ────────────────────────────────────────────────────────────
+// Which AI answers this business's customers, and how much of the month's AI
+// credits it has used. Keys are saved in CRM & keys (the encrypted store); this
+// card chooses between them. See src/app/api/admin/ai/route.ts.
+type AiProviderKey = "gemini" | "anthropic" | "openai";
+type AiInfo = {
+  company: boolean;
+  choice: { provider: AiProviderKey; model: string | null };
+  running: "mindbird" | "own-gemini" | "company" | "anthropic" | "openai";
+  keys: Record<AiProviderKey, boolean>;
+  models: { anthropic: { models: readonly string[]; light: string }; openai: { models: readonly string[]; light: string } };
+  usage: { usedCredits: number; allowanceCredits: number | null; pct: number | null; level: "ok" | "warn" | "full"; resetsOn: string };
+  creditPaise: number;
+  packs: { offers: { code: string; name: string; ai_credits: number | null; price_monthly_paise: number | null }[]; active: { addon_code: string; quantity: number }[] };
+  lastError: { provider: string; status: number; at: string; message: string } | null;
+};
+const AI_MODEL_NAMES: Record<string, string> = {
+  "claude-opus-5-5": "Claude Opus 5.5 (most capable)", "claude-sonnet-5-5": "Claude Sonnet 5.5 (balanced)", "claude-haiku-5-5": "Claude Haiku 5.5 (fastest, lowest cost)",
+  "gpt-5.1": "GPT-5.1 (most capable)", "gpt-5-mini": "GPT-5 mini (fast, lower cost)",
+};
+const fmtDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+
+function AiSettingsCard() {
+  const [info, setInfo] = useState<AiInfo | null>(null);
+  const [err, setErr] = useState("");
+  const [pick, setPick] = useState<{ provider: AiProviderKey; model: string }>({ provider: "gemini", model: "" });
+  const [busy, setBusy] = useState<"" | "save" | "test">("");
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const apply = useCallback((d: AiInfo) => {
+    setInfo(d);
+    setPick({ provider: d.choice.provider, model: d.choice.model ?? (d.choice.provider === "gemini" ? "" : d.models[d.choice.provider].models[0]) });
+  }, []);
+  useEffect(() => {
+    fetch("/api/admin/ai").then(r => r.json()).then(d => { if (d.error) setErr(d.error); else apply(d); }).catch(() => setErr("Could not load AI settings. Try again."));
+  }, [apply]);
+
+  async function save() {
+    setBusy("save"); setErr(""); setTest(null);
+    try {
+      const r = await fetch("/api/admin/ai", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: pick.provider, model: pick.model || null }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      apply(d);
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(""); }
+  }
+  async function runTest() {
+    setBusy("test"); setTest(null);
+    try {
+      const r = await fetch("/api/admin/ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: pick.provider, model: pick.model || null }) });
+      const d = await r.json();
+      setTest(d.ok ? { ok: true, text: `Working. ${d.model} answered.` } : { ok: false, text: d.error || "No answer came back." });
+    } catch { setTest({ ok: false, text: "The test could not run. Try again." }); }
+    finally { setBusy(""); }
+  }
+
+  if (err && !info) return <section className="bg-white rounded-card border border-line p-5"><p className="text-xs text-red-600">{err}</p></section>;
+  if (!info) return <section className="bg-white rounded-card border border-line p-5"><Loader2 className="w-4 h-4 animate-spin text-slate-300" /></section>;
+
+  const u = info.usage;
+  const onCredits = info.running === "mindbird";
+  const bar = u.level === "full" ? "bg-red-500" : u.level === "warn" ? "bg-amber-500" : "bg-brand-600";
+  const runningText = info.running === "anthropic" ? `Claude, on your own Anthropic key (${AI_MODEL_NAMES[info.choice.model ?? ""] ?? info.choice.model}). Anthropic bills you directly.`
+    : info.running === "openai" ? `GPT, on your own OpenAI key (${AI_MODEL_NAMES[info.choice.model ?? ""] ?? info.choice.model}). OpenAI bills you directly.`
+    : info.running === "own-gemini" ? "Gemini, on your own Google key. Google bills you directly, with no credit limit."
+    : info.running === "company" ? "Gemini, on your own key."
+    : "Mindbird AI (Gemini), included with your plan's monthly AI credits.";
+  const needsKey = pick.provider !== "gemini" && !info.keys[pick.provider];
+  const changed = pick.provider !== info.choice.provider || (pick.provider !== "gemini" && pick.model !== (info.choice.model ?? ""));
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-5">
+      <div>
+        <p className="text-xs font-bold text-slate-400 uppercase">AI</p>
+        <p className="text-sm text-ink-900 mt-1"><b>Your AI replies run on:</b> {runningText}</p>
+      </div>
+
+      {info.lastError && (
+        <p className="text-xs font-semibold rounded-control px-3 py-2 bg-red-50 text-red-700">
+          {info.lastError.provider === "anthropic" ? "Anthropic" : "OpenAI"} refused your key on {new Date(info.lastError.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })} ({info.lastError.status}). Chats are waiting for your team. Replace the key in CRM &amp; keys, or switch back to Mindbird AI below.
+        </p>
+      )}
+
+      {!info.company && (
+        <div className="space-y-1.5">
+          <div className="flex items-baseline justify-between text-sm">
+            <span className="font-bold text-ink-900">{u.usedCredits.toLocaleString("en-IN")} AI credits used this month</span>
+            <span className="text-xs text-slate-500">{u.allowanceCredits === null ? "No limit" : `of ${u.allowanceCredits.toLocaleString("en-IN")} · renews ${fmtDay(u.resetsOn)}`}</span>
+          </div>
+          {u.allowanceCredits !== null && u.allowanceCredits > 0 && (
+            <div className="h-2 rounded-full bg-slate-100 overflow-hidden" role="progressbar" aria-valuenow={u.pct ?? 0} aria-valuemin={0} aria-valuemax={100} aria-label="AI credits used">
+              <div className={`h-full ${bar}`} style={{ width: `${Math.min(100, u.pct ?? 0)}%` }} />
+            </div>
+          )}
+          <p className="text-xs text-slate-500">
+            One AI credit is about one AI reply. {onCredits ? "Replies, follow-ups, briefs, knowledge-base search and voice notes all use credits." : "On your own key, only knowledge-base search and voice notes use credits (a small amount); your replies are billed by your provider."}
+          </p>
+          {u.allowanceCredits === 0 && <p className="text-xs font-semibold rounded-control px-3 py-2 bg-slate-50 text-slate-600">Mindbird AI is not included in your plan. Add AI credits below, or use your own AI key.</p>}
+          {u.level === "warn" && <p className="text-xs font-semibold rounded-control px-3 py-2 bg-amber-50 text-amber-800">You have used {u.pct}% of this month&apos;s AI credits. Add more below before they run out.</p>}
+          {u.level === "full" && <p className="text-xs font-semibold rounded-control px-3 py-2 bg-red-50 text-red-700">This month&apos;s AI credits are used up, so the AI assistant has stopped answering and chats wait for your team. Messages still arrive and nothing is lost. Credits renew on {fmtDay(u.resetsOn)}.</p>}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <p className="text-xs font-bold text-slate-400 uppercase">Choose your AI</p>
+        {([
+          ["gemini", info.company ? "Gemini" : "Mindbird AI (recommended)", info.company ? "Your own Google key." : "Gemini, run by us. No key needed; uses your AI credits. To use your own Google key instead, add it in CRM & keys."],
+          ["anthropic", "Claude, with your own Anthropic key", "Anthropic bills you directly. No AI credit limit on replies."],
+          ["openai", "GPT, with your own OpenAI key", "OpenAI bills you directly. No AI credit limit on replies."],
+        ] as [AiProviderKey, string, string][]).map(([key, label, sub]) => (
+          <label key={key} className={`flex items-start gap-3 rounded-control border px-3 py-2.5 cursor-pointer ${pick.provider === key ? "border-brand-500 bg-brand-50/40" : "border-line"}`}>
+            <input type="radio" name="ai-provider" className="mt-1" checked={pick.provider === key}
+              onChange={() => setPick({ provider: key, model: key === "gemini" ? "" : (info.choice.provider === key && info.choice.model ? info.choice.model : info.models[key].models[0]) })} />
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold text-ink-900">{label}</span>
+              <span className="block text-xs text-slate-500">{sub}</span>
+              {key !== "gemini" && !info.keys[key] && <span className="block text-[11px] text-amber-700 mt-0.5">No {key === "anthropic" ? "Anthropic" : "OpenAI"} key saved yet: add it in CRM &amp; keys first.</span>}
+            </span>
+          </label>
+        ))}
+        {pick.provider !== "gemini" && (
+          <select value={pick.model} onChange={e => setPick(p => ({ ...p, model: e.target.value }))} aria-label="Model"
+            className="w-full border border-line rounded-control px-3 py-2 text-sm text-ink-900 bg-white">
+            {info.models[pick.provider].models.map(m => <option key={m} value={m}>{AI_MODEL_NAMES[m] ?? m}</option>)}
+          </select>
+        )}
+        {err && <p className="text-xs text-red-700 bg-red-50 rounded-control px-3 py-2">{err}</p>}
+        {test && <p className={`text-xs rounded-control px-3 py-2 ${test.ok ? "bg-brand-50 text-brand-700" : "bg-red-50 text-red-700"}`}>{test.text}</p>}
+        <div className="flex gap-2">
+          <button onClick={save} disabled={!!busy || !changed || needsKey}
+            className="px-3 py-2 rounded-control bg-ink-900 text-white text-xs font-semibold disabled:opacity-40 flex items-center gap-1.5">
+            {busy === "save" && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Save
+          </button>
+          <button onClick={runTest} disabled={!!busy || needsKey}
+            className="px-3 py-2 rounded-control border border-line bg-white text-xs font-semibold text-ink-900 disabled:opacity-40 flex items-center gap-1.5">
+            {busy === "test" && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Test
+          </button>
+        </div>
+      </div>
+
+      {!info.company && info.packs.offers.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs font-bold text-slate-400 uppercase">More AI credits</p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {info.packs.offers.map(o => {
+              const have = info.packs.active.find(a => a.addon_code === o.code);
+              return (
+                <div key={o.code} className="rounded-control border border-line px-3 py-2.5">
+                  <p className="text-sm font-semibold text-ink-900">{(o.ai_credits ?? 0).toLocaleString("en-IN")} a month</p>
+                  <p className="text-xs font-bold text-ink-900 mt-1">{fmtRupees(o.price_monthly_paise)}{o.price_monthly_paise !== null && " a month"} <span className="font-normal text-slate-400">+ tax</span></p>
+                  {have && <p className="text-[11px] font-bold text-brand-700 mt-1">Active{have.quantity > 1 ? ` × ${have.quantity}` : ""}</p>}
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-400">To add credits, contact us and they are added to your next bill. Unused credits do not carry over.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Shown at the top of every screen to admins when the month's AI credits are at 80% or used up.
+function AiCreditsNotice() {
+  const [u, setU] = useState<AiInfo["usage"] | null>(null);
+  const [onCredits, setOnCredits] = useState(false);
+  useEffect(() => {
+    fetch("/api/admin/ai").then(r => r.ok ? r.json() : null).then(d => { setU(d?.usage ?? null); setOnCredits(d?.running === "mindbird"); }).catch(() => undefined);
+  }, []);
+  if (!u || !onCredits || u.level === "ok") return null;
+  return (
+    <div role="status" className={`mb-4 rounded-control px-4 py-2.5 text-xs font-semibold ${u.level === "full" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"}`}>
+      {u.level === "full"
+        ? `This month's AI credits are used up, so the AI assistant has stopped answering and chats wait for your team. See Settings > AI.`
+        : `You have used ${u.pct}% of this month's AI credits. See Settings > AI to add more.`}
+    </div>
+  );
+}
+
 // Shown at the top of every screen to admins when file storage is at 80% or full.
 function StorageNotice() {
   const [s, setS] = useState<StorageInfo["storage"] | null>(null);
@@ -16235,7 +16416,7 @@ function CredentialsPanel() {
               s.source === "tenant" || s.source === "server" ? "bg-brand-50 text-brand-700"
               : s.source === "platform" ? "bg-blue-50 text-blue-700"
               : "bg-ink-100 text-ink-500"}`}>
-              {s.source === "tenant" ? "saved here" : s.source === "server" ? "set on the server" : s.source === "platform" ? "Mindbird's" : "not set"}
+              {s.source === "tenant" ? "saved here" : s.source === "server" ? "set on the server" : s.source === "platform" ? (s.key === "GEMINI_API_KEY" ? "Mindbird AI" : "Mindbird's") : "not set"}
             </span>
           </div>
 
@@ -16244,8 +16425,10 @@ function CredentialsPanel() {
           <p className="text-xs text-ink-400 mt-1.5">
             {s.source === "tenant" ? `Set${s.updatedBy ? ` by ${s.updatedBy}` : ""}. Enter a new value to replace it.`
              : s.source === "server" ? "Your own key, set in this deployment's environment settings. Saving one here replaces it for this workspace."
+             : s.source === "platform" && s.key === "GEMINI_API_KEY" ? "Using Mindbird AI, inside your plan's monthly AI credits (see Settings > AI). Add your own key to have Google bill you directly with no credit limit."
              : s.source === "platform" ? "Using Mindbird's key — billed to the platform. Add your own to use your account."
-             : s.key === "GEMINI_API_KEY" ? "No key yet, so AI replies, the knowledge base and voice notes are switched off. Chats wait for your team. Add your own Gemini key to turn them on; Google bills you directly."
+             : s.key === "GEMINI_API_KEY" ? "Mindbird AI is not available on this deployment yet. Add your own Gemini key to turn on AI replies; Google bills you directly."
+             : s.key.startsWith("AI_") ? "Optional. Only needed if you choose this provider in Settings > AI."
              : "Not configured, so this integration is switched off for you."}
           </p>
 
@@ -16280,12 +16463,13 @@ function CredentialsPanel() {
 // few numbers and a team, finding the away message meant scrolling past
 // hundreds of health rows. Now one section shows at a time, chosen from a bar
 // at the top, and remembered in the address (?section=) so a refresh keeps it.
-type SettingsSection = "numbers" | "health" | "team" | "crm" | "storage" | "automation" | "replies";
+type SettingsSection = "numbers" | "health" | "team" | "crm" | "ai" | "storage" | "automation" | "replies";
 const SETTINGS_SECTIONS: { key: SettingsSection; label: string; adminOnly: boolean }[] = [
   { key: "numbers", label: "WhatsApp numbers", adminOnly: true },
   { key: "health", label: "System health", adminOnly: true },
   { key: "team", label: "Team", adminOnly: true },
   { key: "crm", label: "CRM & keys", adminOnly: true },
+  { key: "ai", label: "AI", adminOnly: true },
   { key: "storage", label: "Files and storage", adminOnly: true },
   { key: "automation", label: "Automatic messages", adminOnly: false },
   { key: "replies", label: "Quick replies", adminOnly: false },
@@ -16515,6 +16699,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {section === "team" && isAdmin && <TeamManager />}
 
       {section === "crm" && isAdmin && <CredentialsPanel />}
+      {section === "ai" && isAdmin && <AiSettingsCard />}
       {section === "storage" && isAdmin && <StorageCard />}
 
       {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}

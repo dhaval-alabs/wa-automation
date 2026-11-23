@@ -40,7 +40,7 @@ export function visionInlineMime(mime?: string | null): string | null {
 // Transcribe an inbound voice note to text. Returns null on any failure.
 export async function transcribeAudio(audio: InboundAudio): Promise<string | null> {
   try {
-    const res = await (await genai()).models.generateContent({
+    const res = await (await genai("voice")).models.generateContent({
       model: TRANSCRIBE_MODEL,
       contents: [{ role: "user", parts: [
         { inlineData: { mimeType: baseMime(audio.mimeType), data: audio.data.toString("base64") } },

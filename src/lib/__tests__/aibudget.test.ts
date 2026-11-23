@@ -1,190 +1,252 @@
-// A ceiling on what one tenant can spend of the platform's AI budget.
-//
-// tenantsecrets.ts calls this "the cost leak" in its own comments: every AI
-// reply, embedding and transcription for every tenant was billed to one Google
-// account, unmetered. The widget made it concrete — public, an LLM turn per
-// message, and one scraped site key was an open tap on somebody else's bill.
+// Mindbird AI for businesses: who pays, what a call cost, and a cap that
+// actually stops something (0129).
 //
 // The failures worth driving:
-//
-//   • metering the wrong people — a tenant paying Google directly, or the
-//     company paying the platform's own bill, counted against the platform
-//   • a cap that does not actually stop anything
-//   • a meter that fails CLOSED and silently switches off every tenant's AI
+//   • a business on its own key, or the company, checked against our cap
+//   • a business with no key of its own left with no AI (the old behaviour)
+//   • a cap that is written but never consulted by genai()
+//   • an unapplied migration silently giving every business unmetered AI
+//   • a call's cost recorded against the wrong business, model or key
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const COMPANY = "00000000-0000-0000-0000-000000000001";
 const ACME = "22222222-2222-2222-2222-222222222222";
 
-let rpcResult: { data: unknown; error: unknown } = { data: [{ allowed: true, used: 1 }], error: null };
+let rpcResult: { data: unknown; error: unknown } = { data: [{ allowed: true, reason: null, used_micros: 1 }], error: null };
 let rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
 let rpcThrows = false;
 let tenant: string | null = ACME;
+let ownKey = "";
+let credits: number | null = 1000;
+const genCalls: { apiKey: string; params: unknown }[] = [];
 
 vi.mock("../supabase", () => ({
   serviceDb: () => ({
     rpc: async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
       if (rpcThrows) throw new Error("connection reset");
-      return rpcResult;
+      return fn === "ai_spend_record" ? { data: null, error: null } : rpcResult;
     },
-    from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { calls: 42 } }) }) }) }) }),
   }),
   db: () => ({}),
 }));
 vi.mock("../tenantstore", () => ({ currentTenantId: () => tenant }));
-// genai() resolves the key through this; returning the platform's value is
-// what makes the tenant "on the platform key" and therefore metered.
-vi.mock("../tenantsecrets", () => ({ tenantSecret: async () => process.env.GEMINI_API_KEY ?? "" }));
+// The company (and no-tenant work) gets the deployment key from tenantSecret;
+// any other business gets only what it saved itself.
+vi.mock("../tenantsecrets", () => ({
+  tenantSecret: async () => (!tenant || tenant === COMPANY ? process.env.GEMINI_API_KEY ?? "" : ownKey),
+}));
+vi.mock("../planlimits", () => ({ aiCreditsFor: async () => credits }));
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    apiKey: string;
+    constructor(o: { apiKey: string }) { this.apiKey = o.apiKey; }
+    models = {
+      generateContent: async (params: unknown) => {
+        genCalls.push({ apiKey: this.apiKey, params });
+        return { text: "ok", usageMetadata: { promptTokenCount: 5000, cachedContentTokenCount: 2000, candidatesTokenCount: 100, thoughtsTokenCount: 100 } };
+      },
+      embedContent: async (params: unknown) => { genCalls.push({ apiKey: this.apiKey, params }); return { embeddings: [{ values: [0.1] }] }; },
+    };
+  },
+}));
+
+const spend = () => rpcCalls.filter(c => c.fn === "ai_spend_record");
+const checks = () => rpcCalls.filter(c => c.fn === "ai_meter_check");
 
 beforeEach(() => {
-  rpcResult = { data: [{ allowed: true, used: 1 }], error: null };
-  rpcCalls = []; rpcThrows = false; tenant = ACME;
-  delete process.env.AI_MONTHLY_CALL_LIMIT;
+  rpcResult = { data: [{ allowed: true, reason: null, used_micros: 1 }], error: null };
+  rpcCalls = []; rpcThrows = false; tenant = ACME; ownKey = ""; credits = 1000; genCalls.length = 0;
+  process.env.GEMINI_API_KEY = "company-key";
+  delete process.env.MANAGED_GEMINI_API_KEY;
+  delete process.env.AI_PLATFORM_MONTHLY_BUDGET_INR;
+  delete process.env.AI_BURST_PER_10_MIN;
+  delete process.env.USD_INR_RATE;
+  delete process.env.AI_CREDIT_PAISE;
+  vi.resetModules();
   vi.restoreAllMocks();
 });
 
-describe("who is not metered", () => {
-  it("a tenant using their OWN key — Google bills them directly", async () => {
-    const { chargeAiCall } = await import("../aibudget");
-    const v = await chargeAiCall(false);
-    expect(v).toEqual({ allowed: true, exempt: "own-key" });
-    expect(rpcCalls, "a tenant on their own key must not even be counted").toHaveLength(0);
+describe("whose key a call runs on", () => {
+  it("a business with no key of its own gets Mindbird AI, not silence", async () => {
+    const { resolveGeminiKey } = await import("../genai");
+    expect(await resolveGeminiKey()).toMatchObject({ keySource: "platform", apiKey: "company-key" });
   });
 
-  it("the company — it operates the platform and pays that bill", async () => {
-    // Counting it would be counting its own money against itself, and a low
-    // default would switch off the AI in the portal this was built for.
+  it("on a separate Google project once MANAGED_GEMINI_API_KEY is set", async () => {
+    process.env.MANAGED_GEMINI_API_KEY = "managed-key";
+    const { genai } = await import("../genai");
+    await (await genai("reply")).models.generateContent({ model: "gemini-3.5-flash", contents: "hi" });
+    expect(genCalls[0].apiKey).toBe("managed-key");
+  });
+
+  it("a business that saved its own key uses it, and is never checked against our cap", async () => {
+    ownKey = "acme-own-key";
+    rpcResult = { data: [{ allowed: false, reason: "allowance", used_micros: 9e9 }], error: null };
+    const { genai } = await import("../genai");
+    const g = await genai("reply");
+    expect(g.keySource).toBe("own");
+    await g.models.generateContent({ model: "gemini-3.5-flash", contents: "hi" });
+    expect(genCalls[0].apiKey).toBe("acme-own-key");
+    expect(checks()).toHaveLength(0);
+  });
+
+  it("the company runs on its own key and is never capped", async () => {
     tenant = COMPANY;
-    const { chargeAiCall } = await import("../aibudget");
-    expect(await chargeAiCall(true)).toEqual({ allowed: true, exempt: "company" });
-    expect(rpcCalls).toHaveLength(0);
+    rpcResult = { data: [{ allowed: false, reason: "allowance", used_micros: 9e9 }], error: null };
+    const { genai } = await import("../genai");
+    expect((await genai("reply")).keySource).toBe("company");
+    expect(checks()).toHaveLength(0);
   });
 
-  it("work with no tenant at all — a cron sweep is the platform's own", async () => {
+  it("platform work with no tenant is the company's", async () => {
     tenant = null;
-    const { chargeAiCall } = await import("../aibudget");
-    expect(await chargeAiCall(true)).toEqual({ allowed: true, exempt: "no-tenant" });
-  });
-
-  it("anybody, when the ceiling is switched off", async () => {
-    process.env.AI_MONTHLY_CALL_LIMIT = "0";
-    const { chargeAiCall } = await import("../aibudget");
-    expect((await chargeAiCall(true)).exempt).toBe("unmetered");
-    expect(rpcCalls).toHaveLength(0);
+    const { genai } = await import("../genai");
+    expect((await genai("embed")).keySource).toBe("company");
   });
 });
 
-describe("metering a tenant on the platform's key", () => {
-  it("counts the call and lets it through under the ceiling", async () => {
-    rpcResult = { data: [{ allowed: true, used: 500 }], error: null };
-    const { chargeAiCall, currentPeriod } = await import("../aibudget");
-    const v = await chargeAiCall(true);
-
-    expect(v.allowed).toBe(true);
-    expect(v.used).toBe(500);
-    expect(rpcCalls[0].fn).toBe("ai_usage_hit");
-    expect(rpcCalls[0].args).toMatchObject({ p_tenant: ACME, p_period: currentPeriod(), p_limit: 10_000 });
+describe("the cap", () => {
+  it("refuses once the allowance is spent, with a message a person can act on", async () => {
+    rpcResult = { data: [{ allowed: false, reason: "allowance", used_micros: 7_000_000 }], error: null };
+    const { genai, AiBudgetError } = await import("../genai");
+    const err = await genai("reply").catch(e => e);
+    expect(err).toBeInstanceOf(AiBudgetError);
+    expect(err.message).toMatch(/used its 1000 AI credits/);
+    expect(err.message).toMatch(/your own AI key/);
+    expect(genCalls).toHaveLength(0);
   });
 
-  it("REFUSES once the ceiling is passed", async () => {
-    // The cap has to actually stop something. A warning costs money in exactly
-    // the case the cap exists for.
-    rpcResult = { data: [{ allowed: false, used: 10_001 }], error: null };
-    const { chargeAiCall, overBudgetMessage } = await import("../aibudget");
-    const v = await chargeAiCall(true);
-
-    expect(v.allowed).toBe(false);
-    // And says something a person can act on, not just "quota exceeded".
-    expect(overBudgetMessage(v)).toMatch(/10001 of 10000/);
-    expect(overBudgetMessage(v)).toMatch(/Gemini API key/);
+  it("lets the call through under the allowance (the control)", async () => {
+    const { genai } = await import("../genai");
+    await expect(genai("reply")).resolves.toBeTruthy();
   });
 
-  it("counts a single operation exactly once", async () => {
-    const { chargeAiCall } = await import("../aibudget");
-    await chargeAiCall(true);
-    expect(rpcCalls).toHaveLength(1);
+  it("checks the allowance as MONEY: credits × credit value, in micro-USD", async () => {
+    process.env.USD_INR_RATE = "100";
+    process.env.AI_CREDIT_PAISE = "60";
+    credits = 1000;                 // 1000 × ₹0.60 = ₹600 = $6 = 6,000,000 micro-USD
+    const { checkAiBudget, currentPeriod } = await import("../aibudget");
+    await checkAiBudget(ACME, "platform");
+    expect(checks()[0].args).toMatchObject({ p_tenant: ACME, p_period: currentPeriod(), p_cost_limit: 6_000_000, p_burst_limit: 300, p_platform_limit: null });
   });
 
-  it("takes the ceiling from the environment", async () => {
-    process.env.AI_MONTHLY_CALL_LIMIT = "250";
-    const { chargeAiCall, monthlyLimit } = await import("../aibudget");
-    expect(monthlyLimit()).toBe(250);
-    await chargeAiCall(true);
-    expect(rpcCalls[0].args.p_limit).toBe(250);
+  it("a plan or override with 0 credits means no Mindbird AI, without asking the database", async () => {
+    credits = 0;
+    const { checkAiBudget } = await import("../aibudget");
+    expect(await checkAiBudget(ACME, "platform")).toMatchObject({ allowed: false, reason: "not-included" });
+    expect(checks()).toHaveLength(0);
   });
 
-  it("ignores a nonsense ceiling rather than becoming unlimited", async () => {
-    for (const bad of ["abc", "-5", ""]) {
-      process.env.AI_MONTHLY_CALL_LIMIT = bad;
-      vi.resetModules();
-      const { monthlyLimit } = await import("../aibudget");
-      expect(monthlyLimit(), bad).toBe(10_000);
+  it("no ceiling (null credits) still passes the burst and platform limits", async () => {
+    credits = null;
+    process.env.AI_PLATFORM_MONTHLY_BUDGET_INR = "50000";
+    process.env.USD_INR_RATE = "100";
+    const { checkAiBudget } = await import("../aibudget");
+    await checkAiBudget(ACME, "platform");
+    expect(checks()[0].args).toMatchObject({ p_cost_limit: null, p_platform_limit: 500_000_000 });
+  });
+
+  it("a nonsense burst limit falls back to the default, never to unlimited", async () => {
+    for (const bad of ["abc", "-5", "1.5"]) {
+      process.env.AI_BURST_PER_10_MIN = bad;
+      const { burstLimit } = await import("../aibudget");
+      expect(burstLimit(), bad).toBe(300);
     }
+    process.env.AI_BURST_PER_10_MIN = "0";
+    const { burstLimit } = await import("../aibudget");
+    expect(burstLimit()).toBe(0);
   });
 });
 
 describe("when the meter cannot run", () => {
-  it("lets the call through, and says so", async () => {
-    // Failing closed would let an unapplied migration silently switch off
-    // every tenant's AI — a worse and much less visible outcome than a few
-    // uncounted calls.
+  it("fails CLOSED when 0129 is not applied: otherwise every business gets unmetered AI", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    rpcResult = { data: null, error: { code: "PGRST202", message: "Could not find the function public.ai_meter_check" } };
+    const { checkAiBudget } = await import("../aibudget");
+    expect(await checkAiBudget(ACME, "platform")).toMatchObject({ allowed: false, reason: "meter-missing" });
+  });
+
+  it("fails OPEN on a transient database error, and says so", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    rpcResult = { data: null, error: { message: "function ai_usage_hit does not exist" } };
-    const { chargeAiCall } = await import("../aibudget");
-    expect((await chargeAiCall(true)).allowed).toBe(true);
+    rpcResult = { data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } };
+    const { checkAiBudget } = await import("../aibudget");
+    expect((await checkAiBudget(ACME, "platform")).allowed).toBe(true);
     expect(err).toHaveBeenCalled();
   });
 
-  it("lets the call through when the meter throws", async () => {
+  it("fails OPEN when the meter throws", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     rpcThrows = true;
-    const { chargeAiCall } = await import("../aibudget");
-    expect((await chargeAiCall(true)).allowed).toBe(true);
+    const { checkAiBudget } = await import("../aibudget");
+    expect((await checkAiBudget(ACME, "platform")).allowed).toBe(true);
   });
 });
 
-describe("genai() actually enforces it", () => {
-  // A meter that is written but never consulted leaves the tap exactly as open
-  // as before, while looking solved in review. genai() is the single place a
-  // Gemini client is obtained — replies, embeddings, transcription — so this
-  // is the only wiring that matters.
-  beforeEach(() => {
-    process.env.GEMINI_API_KEY = "platform-key";
-    vi.resetModules();
-  });
-
-  it("refuses to hand out a client once the tenant is over", async () => {
-    rpcResult = { data: [{ allowed: false, used: 10_001 }], error: null };
-    const { genai, AiBudgetError } = await import("../genai");
-    await expect(genai()).rejects.toBeInstanceOf(AiBudgetError);
-  });
-
-  it("hands one out when the tenant is under", async () => {
-    // The control. A gate that refused everything would pass the test above
-    // while silently switching off every tenant's AI.
-    rpcResult = { data: [{ allowed: true, used: 3 }], error: null };
+describe("what every call cost is recorded", () => {
+  it("against the business, the model, the purpose and whose key, priced from Google's token counts", async () => {
     const { genai } = await import("../genai");
-    await expect(genai()).resolves.toBeTruthy();
+    await (await genai("reply")).models.generateContent({ model: "gemini-3.5-flash", contents: "hi" });
+    await new Promise(r => setTimeout(r, 0));
+    expect(spend()).toHaveLength(1);
+    // 3000 plain × 1.50 + 2000 cached × 0.15 + 200 out × 9.00 = 4500 + 300 + 1800
+    expect(spend()[0].args).toMatchObject({
+      p_tenant: ACME, p_provider: "google", p_model: "gemini-3.5-flash", p_purpose: "reply", p_key_source: "platform",
+      p_input: 5000, p_cached: 2000, p_output: 200, p_cost: 6600,
+    });
   });
 
-  it("never counts the company against itself, even through genai()", async () => {
-    // The exemption has to survive the wiring, not just exist in the meter.
-    // If it did not, a low default would switch off the AI in the portal this
-    // was built for.
+  it("the company's and own-key calls are recorded too, under their own key source", async () => {
     tenant = COMPANY;
-    rpcResult = { data: [{ allowed: false, used: 99_999 }], error: null };
+    let { genai } = await import("../genai");
+    await (await genai("brief")).models.generateContent({ model: "gemini-2.5-flash-lite", contents: "x" });
+    tenant = ACME; ownKey = "acme-own-key"; vi.resetModules();
+    ({ genai } = await import("../genai"));
+    await (await genai("reply")).models.generateContent({ model: "gemini-3.5-flash", contents: "x" });
+    await new Promise(r => setTimeout(r, 0));
+    expect(spend().map(c => [c.args.p_tenant, c.args.p_key_source])).toEqual([[COMPANY, "company"], [ACME, "own"]]);
+  });
+
+  it("an embedding is recorded from an estimate of its text", async () => {
     const { genai } = await import("../genai");
-    await expect(genai()).resolves.toBeTruthy();
-    expect(rpcCalls).toHaveLength(0);
+    await (await genai("embed")).models.embedContent({ model: "gemini-embedding-001", contents: ["x".repeat(400)] });
+    await new Promise(r => setTimeout(r, 0));
+    expect(spend()[0].args).toMatchObject({ p_purpose: "embed", p_input: 100, p_output: 0, p_cost: 15 });
+  });
+
+  it("a failed ledger write never fails the call", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    rpcThrows = true;
+    tenant = COMPANY;   // no budget check, so only the ledger write throws
+    const { genai } = await import("../genai");
+    await expect((await genai("reply")).models.generateContent({ model: "gemini-3.5-flash", contents: "x" })).resolves.toMatchObject({ text: "ok" });
+  });
+});
+
+describe("every Gemini call site says what it is spending on", () => {
+  it("no bare genai() anywhere in the app", async () => {
+    const { readFileSync, readdirSync, statSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const root = join(process.cwd(), "src");
+    const offenders: string[] = [];
+    const walk = (d: string) => {
+      for (const e of readdirSync(d)) {
+        const p = join(d, e);
+        if (e === "__tests__" || e === "node_modules") continue;
+        if (statSync(p).isDirectory()) walk(p);
+        else if (/\.(ts|tsx)$/.test(e) && /await genai\(\)/.test(readFileSync(p, "utf8"))) offenders.push(p);
+      }
+    };
+    walk(root);
+    expect(offenders).toEqual([]);
   });
 });
 
 describe("the period", () => {
   it("is the calendar month in UTC, so it does not shift with the host", async () => {
-    const { currentPeriod } = await import("../aibudget");
+    const { currentPeriod, currentDay } = await import("../aibudget");
     expect(currentPeriod(new Date("2026-03-09T23:30:00Z"))).toBe("2026-03");
-    expect(currentPeriod(new Date("2026-12-31T23:59:59Z"))).toBe("2026-12");
     expect(currentPeriod(new Date("2027-01-01T00:00:01Z"))).toBe("2027-01");
+    expect(currentDay(new Date("2026-12-31T23:59:59Z"))).toBe("2026-12-31");
   });
 });

@@ -49,12 +49,18 @@ export const SECRETS: SecretDef[] = [
     label: "LeadSquared secret key", hint: "Issued alongside the access key" },
   { key: "LSQ_API_HOST", env: "LSQ_API_HOST", fallback: "company-only",
     label: "LeadSquared API host", hint: "e.g. https://api-in21.leadsquared.com" },
-  // company-only since 2026-11-18: Mindbird is a Meta Tech Provider and sells
-  // a subscription only, so a customer's AI is theirs to pay for. A tenant with
-  // no key of their own has AI switched off (replies wait for a person); only
-  // the company's own tenant falls back to the deployment's key.
+  // company-only: the DEPLOYMENT's key is the company's own and never reaches
+  // another business. A business without its own key is not left without AI
+  // any more (0129): genai.ts gives it Mindbird's managed key, inside its plan's
+  // AI credits. Saving a key here switches that business to its own bill.
   { key: "GEMINI_API_KEY", env: "GEMINI_API_KEY", fallback: "company-only",
-    label: "Gemini API key", hint: "Needed for AI replies, the knowledge base and voice notes. Google bills you directly. Get one free at aistudio.google.com/apikey" },
+    label: "Gemini API key (optional)", hint: "Leave empty to use Mindbird AI, which comes with your plan's monthly AI credits. Add your own key to have Google bill you directly with no credit limit. Get one at aistudio.google.com/apikey" },
+  // Another provider, chosen in Settings > AI (aiproviders.ts). The business's
+  // own account, billed by that provider; never a deployment fallback.
+  { key: "AI_ANTHROPIC_API_KEY", env: "AI_ANTHROPIC_API_KEY", fallback: "company-only",
+    label: "Anthropic API key (optional)", hint: "To run your AI replies on Claude instead of Mindbird AI. Anthropic bills you directly. Choose the model in Settings > AI." },
+  { key: "AI_OPENAI_API_KEY", env: "AI_OPENAI_API_KEY", fallback: "company-only",
+    label: "OpenAI API key (optional)", hint: "To run your AI replies on GPT instead of Mindbird AI. OpenAI bills you directly. Choose the model in Settings > AI." },
 ];
 
 export const SECRET_BY_KEY = new Map(SECRETS.map(s => [s.key, s]));
@@ -167,10 +173,15 @@ export async function secretStates(tenantId: string): Promise<SecretState[]> {
     const set = !!row;
     const platformHas = !!(process.env[def.env] ?? "").trim();
     const mayFallBack = def.fallback === "platform" || tenantId === COMPANY_TENANT_ID;
+    // Gemini with no key of its own runs on Mindbird AI (0129), so it is not
+    // "off": it is ours, inside the plan's AI credits.
+    const managedAi = def.key === "GEMINI_API_KEY" && tenantId !== COMPANY_TENANT_ID
+      && !!(process.env.MANAGED_GEMINI_API_KEY || process.env.GEMINI_API_KEY || "").trim();
     return {
       ...def,
       set,
       source: set ? "tenant"
+        : managedAi ? "platform"
         : !(mayFallBack && platformHas) ? "none"
         // The company's own CRM keys live in the environment. Calling them
         // "Mindbird's, billed to the platform" told the company its own

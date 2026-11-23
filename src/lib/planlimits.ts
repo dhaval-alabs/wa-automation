@@ -76,7 +76,7 @@ function cleanOverride(raw: unknown): Partial<PlanLimitRow> {
   return out;
 }
 
-function addonActive(a: AddonGrant, now: number): boolean {
+function addonActive(a: Pick<AddonGrant, "starts_at" | "ends_at">, now: number): boolean {
   if (a.starts_at && Date.parse(a.starts_at) > now) return false;
   if (a.ends_at && Date.parse(a.ends_at) <= now) return false;
   return true;
@@ -201,3 +201,90 @@ export async function storageUsedBytes(tenantId: string): Promise<number> {
     return Number(data ?? 0);
   } catch { return 0; }
 }
+
+// ── AI credits (0129) ───────────────────────────────────────────────────────
+//
+// Mindbird's own Gemini, inside a monthly allowance: the plan's credits plus
+// any AI packs, unless the owner set an override. One credit is a fixed amount
+// of real AI cost (aipricing.ts). Read on its own, not inside limitsFor, so an
+// unapplied 0129 can never knock the storage limits back to Inbox.
+
+/** Mirrors the 'inbox' row of 0129: what a business with no plan gets. */
+export const INBOX_AI_CREDITS = 300;
+
+export interface AiAddon { ai_credits: number | null; quantity: number; starts_at: string | null; ends_at: string | null }
+
+/**
+ * Credits per month. null = no ceiling (the company, or a plan or override
+ * that says so). 0 = Mindbird AI is off for this business.
+ *
+ *   override ai_credits_month: null → no ceiling; an integer ≥ 0 → exactly that
+ *   no plan, or a plan we cannot read → the Inbox allowance (fail small, not open)
+ */
+export function effectiveAiCredits(input: {
+  tenantId: string;
+  planCredits: number | null | undefined;
+  planKnown: boolean;
+  override?: unknown;
+  addons?: AiAddon[];
+  now?: number;
+}): number | null {
+  if (input.tenantId === COMPANY_TENANT_ID) return null;
+  const o = input.override && typeof input.override === "object" ? input.override as Record<string, unknown> : {};
+  let base: number | null;
+  if ("ai_credits_month" in o && o.ai_credits_month === null) base = null;
+  else if (typeof o.ai_credits_month === "number" && Number.isInteger(o.ai_credits_month) && o.ai_credits_month >= 0) base = o.ai_credits_month;
+  else if (!input.planKnown) base = INBOX_AI_CREDITS;
+  else base = input.planCredits === undefined ? INBOX_AI_CREDITS : input.planCredits;
+  if (base === null) return null;
+
+  const now = input.now ?? Date.now();
+  let total = base;
+  for (const a of input.addons ?? []) {
+    if (!addonActive(a, now) || !a.ai_credits || a.ai_credits <= 0) continue;
+    total += a.ai_credits * Math.max(1, Math.min(100, Math.floor(a.quantity || 1)));
+  }
+  return total;
+}
+
+const aiCache = new Map<string, { at: number; credits: number | null }>();
+
+/** The business's monthly AI credits. Never throws: a read failure gives the Inbox allowance. */
+export async function aiCreditsFor(tenantId: string): Promise<number | null> {
+  if (tenantId === COMPANY_TENANT_ID) return null;
+  const hit = aiCache.get(tenantId);
+  if (hit && Date.now() - hit.at < TTL_MS) return hit.credits;
+
+  let planCredits: number | null | undefined, planKnown = false, override: unknown = {}, addons: AiAddon[] = [];
+  try {
+    const db = serviceDb();
+    const { data: t } = await db.from("tenants").select("plan, limits_override").eq("id", tenantId).maybeSingle();
+    override = t?.limits_override ?? {};
+    if (t?.plan) {
+      const { data: p, error } = await db.from("wa_plans").select("ai_credits_month").eq("tier", t.plan).maybeSingle();
+      if (!error && p) { planKnown = true; planCredits = (p as { ai_credits_month: number | null }).ai_credits_month; }
+    }
+    const { data: rows, error: addErr } = await db.from("wa_tenant_addons")
+      .select("quantity, starts_at, ends_at, wa_addons(kind, ai_credits)")
+      .eq("tenant_id", tenantId);
+    if (!addErr) {
+      addons = (rows ?? []).flatMap(r => {
+        const embed = (r as unknown as { wa_addons?: unknown }).wa_addons;
+        const a = (Array.isArray(embed) ? embed[0] : embed) as Record<string, unknown> | null | undefined;
+        if (!a || a.kind !== "ai") return [];
+        return [{
+          ai_credits: (a.ai_credits as number | null) ?? null,
+          quantity: Number((r as { quantity?: number }).quantity ?? 1),
+          starts_at: (r as { starts_at?: string | null }).starts_at ?? null,
+          ends_at: (r as { ends_at?: string | null }).ends_at ?? null,
+        }];
+      });
+    }
+  } catch { /* fall through: Inbox allowance */ }
+
+  const credits = effectiveAiCredits({ tenantId, planCredits, planKnown, override, addons });
+  aiCache.set(tenantId, { at: Date.now(), credits });
+  return credits;
+}
+
+export function clearAiCreditsCache(): void { aiCache.clear(); }

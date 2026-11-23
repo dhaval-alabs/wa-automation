@@ -8,7 +8,8 @@ import { readBehavior, behaviorBlock } from "./behavior";
 import { syncLeadProfile } from "./leadsquared";
 import { sanitizeOutbound, PUBLIC_CONTACT_EMAIL, type GroundingAction } from "./guard/sanitize";
 import { channelLabel, supportsAsteriskBold, identityIsPhone, type Platform } from "./channel-label";
-import { genai } from "./genai";
+import { genai, isManagedAi } from "./genai";
+import { conversationAiAllowed, type AiPurpose } from "./aibudget";
 import { aiTenantId, isCompanyTenant } from "./ai-tenant";
 import { fenceData } from "./guard/fence";
 import { RUNTIME_POLICY, RUNTIME_POLICY_VERSION } from "./prompts/runtime-policy";
@@ -37,6 +38,19 @@ const CHAT_THINKING_BUDGET = (() => {
   const n = raw ? Number(raw) : -1;
   return Number.isFinite(n) ? n : -1;
 })();
+
+// ── Mindbird AI cost tuning (0129) ──────────────────────────────────────────
+// A business on Mindbird's key spends our money, and a 3.5 Flash reply as the
+// company runs it (dynamic thinking, 8 chunks) costs about Rs 1.28; capped
+// thinking and 5 chunks bring it to about Rs 0.5 with the answer intact for
+// ordinary questions. The company and businesses on their own key keep the
+// settings above. Tunable without a deploy of code.
+const MANAGED_THINKING_BUDGET = (() => {
+  const raw = process.env.GEMINI_CHAT_THINKING_BUDGET_MANAGED?.trim();
+  const n = raw ? Number(raw) : 256;
+  return Number.isInteger(n) && n >= 0 ? n : 256;
+})();
+const MANAGED_TOP_K = 5;
 
 // Below this cosine similarity, retrieved context is treated as irrelevant.
 // Owned by kb.ts, which applies the same floor when probing coverage and when
@@ -144,10 +158,10 @@ const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 type GenParams = Parameters<GoogleGenAI["models"]["generateContent"]>[0];
 const TRANSIENT = /\b(429|500|503)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|high demand|deadline|timed out|timeout|AI_TIMEOUT|fetch failed|ECONNRESET|ETIMEDOUT/i;
 
-async function generateContentResilient(params: GenParams, tries = 4, perTryMs = 24000) {
+async function generateContentResilient(purpose: AiPurpose, params: GenParams, tries = 4, perTryMs = 24000) {
   for (let attempt = 0; attempt < tries; attempt++) {
     try {
-      const p = (await genai()).models.generateContent(params);
+      const p = (await genai(purpose)).models.generateContent(params);
       p.catch(() => {}); // swallow if it loses the timeout race (avoids unhandled rejection)
       return await Promise.race([
         p,
@@ -156,6 +170,7 @@ async function generateContentResilient(params: GenParams, tries = 4, perTryMs =
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/GEMINI_API_KEY/.test(msg)) throw err;                 // config error — don't retry
+      if ((err as { overBudget?: boolean } | null)?.overBudget) throw err;   // out of AI credits — retrying cannot help
       if (!TRANSIENT.test(msg) || attempt === tries - 1) break;  // non-transient, or last try
       await sleep(500 * (attempt + 1));                          // 0.5s, 1s, 1.5s backoff
     }
@@ -170,7 +185,7 @@ export async function looksLikeCity(text: string): Promise<boolean> {
   const t = (text || "").trim();
   if (t.length < 2 || t.length > 60) return false;
   try {
-    const res = await generateContentResilient({
+    const res = await generateContentResilient("classify", {
       model: BRIEF_MODEL,
       contents: [{ role: "user", parts: [{ text: `Is "${t}" a real city, town, or place name (anywhere in the world)? Answer with only "yes" or "no".` }] }],
       config: { temperature: 0, maxOutputTokens: 5, thinkingConfig: { thinkingBudget: 0 } },
@@ -208,7 +223,7 @@ export async function composeFollowup(
   ].join("\n");
   let res;
   try {
-    res = await generateContentResilient({
+    res = await generateContentResilient("followup", {
       model: BRIEF_MODEL,
       contents: [{ role: "user", parts: [{ text: `${sys}\n\n--- Conversation so far ---\n${convText}\n\n--- Your follow-up nudge ---` }] }],
       config: { temperature: 0.4, maxOutputTokens: 160, thinkingConfig: { thinkingBudget: 0 } },
@@ -470,7 +485,7 @@ export async function standaloneQuestion(history: { role: "user" | "assistant"; 
     .map(m => `${m.role === "user" ? "Customer" : "Us"}: ${m.body.trim().slice(0, 400)}`).join("\n");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const call = (await genai()).models.generateContent({
+    const call = (await genai("rewrite")).models.generateContent({
         model: BRIEF_MODEL,
         contents: [{ role: "user", parts: [{ text: transcript }] }],
         config: {
@@ -509,13 +524,14 @@ export async function retrieveForReply(
   history: { role: "user" | "assistant"; body: string }[],
   primaryKbTag?: string | null,
   query?: string,
+  k = 8,
 ): Promise<{ content: string; similarity: number }[]> {
   const q = query ?? await standaloneQuestion(history);
   const best = (xs: { similarity: number }[]) => xs.reduce((m, c) => Math.max(m, c.similarity), 0);
-  const first = await retrieve(q, 8, primaryKbTag);
+  const first = await retrieve(q, k, primaryKbTag);
   const pattern = retrievalQuery(history);
   if (best(first) >= SOLID_SIMILARITY || !pattern || pattern === q) return first;
-  const second = await retrieve(pattern, 8, primaryKbTag).catch(() => []);
+  const second = await retrieve(pattern, k, primaryKbTag).catch(() => []);
   return best(second) > best(first) ? second : first;
 }
 
@@ -529,6 +545,16 @@ export async function retrieveForReply(
 export async function generateReply(history: { role: "user" | "assistant"; body: string; mediaUrl?: string | null; mediaType?: string | null }[], phone?: string, agentId?: string | null, primaryKbTag?: string | null, askPhone = false, platform: Platform = "whatsapp", query?: string): Promise<ReplyResult> {
   const lastUser = [...history].reverse().find(m => m.role === "user");
   if (!lastUser) return { reply: null, escalate: true, reason: "no user message", usedChunks: 0 };
+
+  // One chat cannot run away (0129): a bot-to-bot loop or a flood of messages
+  // stops getting AI replies after AI_CONV_DAILY_LIMIT a day and goes to the
+  // team, on every key. Counted here because every channel's AI reply comes
+  // through this function.
+  if (phone && !(await conversationAiAllowed(aiTenantId(), `${platform}:${phone}`))) {
+    return { reply: null, escalate: true, reason: "daily AI reply limit for this chat reached", usedChunks: 0 };
+  }
+  // On Mindbird AI the reply is tuned for cost (see MANAGED_* above).
+  const managed = await isManagedAi();
 
   // ── Inbound media (image / PDF / short video) → let the model SEE it. ──
   // Find the newest customer turns that carry a file Gemini can look at. This is
@@ -559,7 +585,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
   // schedule in another) rather than a thin single-chunk summary.
   let chunks: { content: string; similarity: number }[] = [];
   try {
-    chunks = await retrieveForReply(history, primaryKbTag, query);
+    chunks = await retrieveForReply(history, primaryKbTag, query, managed ? MANAGED_TOP_K : 8);
   } catch (err) {
     console.error("[llm] retrieve failed:", err);
   }
@@ -636,7 +662,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
     // Dynamic thinking: the model spends reasoning only when the message needs it
     // (a greeting ≈ 0, a course comparison more). Tunable via env — set
     // GEMINI_CHAT_THINKING_BUDGET=0 to fully disable for the lowest latency.
-    thinkingConfig: { thinkingBudget: CHAT_THINKING_BUDGET },
+    thinkingConfig: { thinkingBudget: managed ? MANAGED_THINKING_BUDGET : CHAT_THINKING_BUDGET },
     ...(tools ? { tools: [tools] } : {}),
   };
 
@@ -650,18 +676,18 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
       // mid-flight, nothing is sent, and (needs_reply already cleared) the cron
       // never retries — a permanently silent chat. Bound each attempt so on
       // give-up we throw and fall through to FALLBACK_REPLY instead of hanging.
-      const res = await generateContentResilient({ model, contents, config }, 2, sawMedia ? 60000 : 24000);
+      const res = await generateContentResilient("reply", { model, contents, config }, 2, sawMedia ? 60000 : 24000);
 
       // Function-calling round: execute each call, feed results back, continue.
       const calls = res.functionCalls ?? [];
       if (calls.length > 0 && round < MAX_TOOL_ROUNDS) {
-        contents.push({ role: "model", parts: calls.map(c => ({ functionCall: { name: c.name, args: c.args } })) });
+        contents.push({ role: "model", parts: calls.map(c => ({ functionCall: { id: c.id, name: c.name, args: c.args } })) });
         const responses = [];
         for (const c of calls) {
           if (c.name === MEMORY_FN) {
             if (phone) await rememberCustomer(phone, (c.args ?? {}) as Record<string, unknown>, { lastUserText: lastUser.body, agentName: agent?.name, existingName: contact?.name, phoneIdentity, tenantId });
             executed.push(MEMORY_FN);
-            responses.push({ functionResponse: { name: c.name ?? "", response: { status: "saved" } } });
+            responses.push({ functionResponse: { id: c.id, name: c.name ?? "", response: { status: "saved" } } });
             continue;
           }
           const fn = functions.find(f => f.name === c.name);
@@ -670,7 +696,7 @@ export async function generateReply(history: { role: "user" | "assistant"; body:
             : { status: "unknown function", escalate: false };
           if (result.escalate) escalateViaFn = true;
           if (fn) executed.push(fn.name);
-          responses.push({ functionResponse: { name: c.name ?? "", response: { status: result.status } } });
+          responses.push({ functionResponse: { id: c.id, name: c.name ?? "", response: { status: result.status } } });
         }
         contents.push({ role: "user", parts: responses });
         continue;
@@ -729,7 +755,7 @@ export async function applyPersonaTone(answer: string, userMessage: string, agen
     const agent = await resolveAgent(agentId ?? null);
     if (!agent?.persona?.trim()) return answer;
 
-    const res = await (await genai()).models.generateContent({
+    const res = await (await genai("tone")).models.generateContent({
       model: resolveModel(agent.model, "chat", CHAT_MODEL, "wa_ai_agents.model"),
       contents: [{ role: "user", parts: [{ text: `CUSTOMER MESSAGE:\n${userMessage}\n\nFACTUAL ANSWER:\n${answer}` }] }],
       config: {
@@ -797,7 +823,7 @@ export async function generateSalesBrief(context: string): Promise<SalesBrief> {
     `waiting on us for hours needs a reply before anything else.\n` +
     `Return ONLY JSON: {"temperature","summary","interestedIn","intent","objections","nextStep","talkingPoints":[],"alreadyTold"}.`;
 
-  const res = await generateContentResilient({
+  const res = await generateContentResilient("brief", {
     model: BRIEF_MODEL,
     contents: [{ role: "user", parts: [{ text: `${prompt}\n\n--- LEAD CONTEXT ---\n${context}` }] }],
     config: { responseMimeType: "application/json", maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
@@ -854,7 +880,7 @@ export async function generateExecutiveBrief(context: string): Promise<Executive
     `the why ties to a metric. Order by impact.\n` +
     `Return ONLY JSON: {"health","headline","working":[],"lacking":[],"steps":[{"action","why"}]}.`;
 
-  const res = await generateContentResilient({
+  const res = await generateContentResilient("brief", {
     model: BRIEF_MODEL,
     contents: [{ role: "user", parts: [{ text: `${prompt}\n\n--- METRICS ---\n${context}` }] }],
     config: { responseMimeType: "application/json", maxOutputTokens: 1536, thinkingConfig: { thinkingBudget: 0 } },
@@ -877,7 +903,7 @@ export async function generateExecutiveBrief(context: string): Promise<Executive
 
 // One-shot text transform for agent assist (tone change, translate, fix, etc).
 export async function transformText(instruction: string, text: string): Promise<string> {
-  const res = await (await genai()).models.generateContent({
+  const res = await (await genai("transform")).models.generateContent({
     model: CHAT_MODEL,
     contents: [{ role: "user", parts: [{ text: `${instruction}\n\nReturn ONLY the rewritten text, no preamble.\n\n--- TEXT ---\n${text}` }] }],
     config: { maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
