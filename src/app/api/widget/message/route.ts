@@ -2,8 +2,9 @@ export const maxDuration = 180;   // runs an LLM reply (match the WhatsApp webho
 import { aiChannel } from "@/lib/entitlements";
 import { db } from "@/lib/supabase";
 import { NextResponse, after } from "next/server";
-import { getChannelBySiteKey, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
-import { getOrCreateConversation, appendConvMessage, touchInbound, touchOutbound, getConvHistory, escalateConversation, getContactByPhone, setConversationLeadPhone, setContactAttributes, landCapturedLead, type Conversation } from "@/lib/store";
+import { getChannelBySiteKey, effectiveAgentId, effectiveKbTag } from "@/lib/channels";
+import { getOrCreateConversation, getConversation, appendConvMessage, touchInbound, touchOutbound, getConvHistory, escalateConversation, getContactByPhone, setConversationLeadPhone, setContactAttributes, landCapturedLead } from "@/lib/store";
+import { mirrorChatToCrm, type CrmLine } from "@/lib/webchatcrm";
 import { generateReply, deferredToTeam } from "@/lib/llm";
 import { isAiEnabled } from "@/lib/messaging-settings";
 import { handleFlowMessage, type WebchatOut } from "@/lib/flowengine";
@@ -24,17 +25,6 @@ function utmSourceLabel(utm?: Record<string, string>): string | undefined {
   if (!utm) return undefined;
   const parts = [utm.utm_source, utm.utm_medium, utm.utm_campaign].map(s => (s || "").trim()).filter(Boolean);
   return parts.length ? parts.join(" / ") : undefined;
-}
-
-// Mirror a web-chat message onto the lead's LeadSquared timeline. Website
-// visitors have no phone, so the lead is matched by a phone shared in chat /
-// captured by a flow. Never throws — CRM sync must not break the widget reply.
-async function syncWebToLsq(channel: Channel, conv: Conversation, body: string, direction: "inbound" | "outbound", via: "lead" | "bot" | "agent", visitSource?: string) {
-  try {
-    const phone = conv.leadPhone || phoneFromAttributes((await getContactByPhone(conv.phone).catch(() => null))?.attributes);
-    if (!phone) return;   // no phone to match a CRM lead — skip
-    await pushChatActivity({ phone, direction, body, via, channel: "Web chat", source: visitSource || channel.crmSource || undefined });
-  } catch { /* CRM sync must never break web-chat handling */ }
 }
 
 export async function OPTIONS(req: Request) {
@@ -93,7 +83,7 @@ export async function POST(req: Request) {
   // The site-key lookup above stays unscoped because it is what establishes
   // which tenant this request belongs to.
   //
-  // The two after() callbacks inside keep the context: Next binds an after
+  // The CRM callback inside keeps the context: Next binds an after
   // callback with AsyncLocalStorage.bind at the point after() is CALLED, which
   // captures every async store including this one. Pinned by a test, because a
   // Next upgrade that changed it would silently move the CRM sync back onto the
@@ -113,7 +103,10 @@ export async function POST(req: Request) {
         conv = { ...conv, country: cc };
       }
     }
-    await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound", channelId: channel.id });
+    // Was a phone already known? If not, nothing of this chat has reached the CRM yet,
+    // and once one is known the earlier part is sent first (webchatcrm.ts).
+    const phoneKnownAtStart = !!(conv.leadPhone || phoneFromAttributes((await getContactByPhone(conv.phone).catch(() => null))?.attributes));
+    const inboundSaved = await appendConvMessage({ conversationId: conv.id, role: "user", body: text.slice(0, 4000), source: "inbound", channelId: channel.id });
     await touchInbound(conv.id, text.slice(0, 200));
     // Capture a phone the visitor types (web chat is anonymous) so the chat can be
     // matched to a CRM lead by phone — now and on later messages.
@@ -140,7 +133,22 @@ export async function POST(req: Request) {
     }
     // Someone new — with a number if their first message had one.
     if (isNewChat) emitOutbound(conversationEvent("lead.created", conv, { text: text.slice(0, 500) }));
-    after(() => syncWebToLsq(channel, conv, text, "inbound", "lead", visitSource));   // mirror to LeadSquared timeline
+    // Every line of this request, in order, goes to the LeadSquared timeline from
+    // ONE callback after the reply: the visitor's message, each flow message, the
+    // AI reply, the hand-off line. Never throws into the widget.
+    const crmLines: CrmLine[] = [{ body: text, direction: "inbound", via: "lead" }];
+    const crmBefore = inboundSaved?.createdAt ?? new Date().toISOString();
+    after(() => mirrorChatToCrm({ channel: "Web chat", lines: crmLines, phoneKnownAtStart, before: crmBefore, source: visitSource || channel.crmSource || undefined }, {
+      // Read again now: a flow question may have captured the number during this request.
+      resolvePhone: async () => (await getConversation(conv.id).catch(() => null))?.leadPhone || conv.leadPhone
+        || phoneFromAttributes((await getContactByPhone(conv.phone).catch(() => null))?.attributes) || null,
+      earlierMessages: async before => {
+        const { data } = await db().from("wa_conv_messages").select("role, source, body, created_at")
+          .eq("conversation_id", conv.id).lt("created_at", before).order("created_at", { ascending: true }).limit(200);
+        return (data ?? []) as { role: string; source: string; body: string; created_at: string }[];
+      },
+      push: pushChatActivity,
+    }));
 
     // Human has taken over (bot off) or cap reached → no AI; the agent replies from
     // the Live Chat inbox and the widget picks it up via polling.
@@ -151,7 +159,7 @@ export async function POST(req: Request) {
     // text bubbles + tappable quick-reply chips — inline so the widget shows them at
     // once. If no flow handles the message, fall through to the AI reply below.
     const flowOut: WebchatOut[] = [];
-    const flowHandled = await handleFlowMessage(conv.id, conv.phone, text, { channel, collector: flowOut }).catch(() => false);
+    const flowHandled = await handleFlowMessage(conv.id, conv.phone, text, { channel, collector: flowOut, onBotMessage: (body: string) => crmLines.push({ body, direction: "outbound", via: "bot" }) }).catch(() => false);
     if (flowHandled && flowOut.length) {
       const at = flowOut[flowOut.length - 1]?.at;
       return NextResponse.json({ ok: true, messages: flowOut, reply: flowOut[0]?.body, at }, { headers: cors });
@@ -160,6 +168,7 @@ export async function POST(req: Request) {
     const closeOut = async () => {
       const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: CLOSING_MSG, source: "bot", channelId: channel.id });
       await touchOutbound(conv.id, CLOSING_MSG);
+      crmLines.push({ body: CLOSING_MSG, direction: "outbound", via: "bot" });
       await escalateConversation(conv.id);
       return NextResponse.json({ ok: true, reply: CLOSING_MSG, messages: [{ id: saved?.id, at: saved?.createdAt, body: CLOSING_MSG, from: "bot" }], escalated: true, id: saved?.id, at: saved?.createdAt }, { headers: cors });
     };
@@ -187,8 +196,7 @@ export async function POST(req: Request) {
     const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot", channelId: channel.id });
     await touchOutbound(conv.id, r.reply);
     if (deferredToTeam(r)) await escalateConversation(conv.id);   // the reply said the team would confirm — tell them
-    const aiReply = r.reply;   // capture (closure loses the non-null narrowing)
-    after(() => syncWebToLsq(channel, conv, aiReply, "outbound", "bot", visitSource));   // AI reply → LeadSquared
+    crmLines.push({ body: r.reply, direction: "outbound", via: "bot" });   // AI reply → LeadSquared, after the lines above
     // Return the saved message's id + timestamp so the widget seeds its dedup state
     // and the next poll won't re-render this same reply (the double-bubble bug).
     return NextResponse.json({ ok: true, reply: r.reply, messages: [{ id: saved?.id, at: saved?.createdAt, body: r.reply, from: "bot" }], id: saved?.id, at: saved?.createdAt }, { headers: cors });

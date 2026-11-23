@@ -973,12 +973,14 @@ export interface WebchatOut { id?: string; at?: string; body: string; options?: 
 // messages to the conversation AND pushes them into `out` for the route to return
 // inline. Menu options become quick-reply chips; the persisted body also lists them
 // as text so the inbox / a reloaded widget still shows the choices.
-function webchatSender(conversationId: string, out: WebchatOut[]): FlowSender {
+function webchatSender(conversationId: string, out: WebchatOut[], onSent?: (body: string) => void): FlowSender {
   const push = async (cleanBody: string, options?: { id: string; title: string }[], mediaUrl?: string, mediaType?: string): Promise<{ id?: string; error?: string }> => {
     const persist = options && options.length ? cleanBody + "\n" + options.map(o => "• " + o.title).join("\n") : cleanBody;
     const saved = await appendConvMessage({ conversationId, role: "assistant", body: (persist || mediaUrl || "").slice(0, 4000), source: "bot", mediaUrl: mediaUrl ?? null, mediaType: mediaType ?? null }).catch(() => null);
     await touchOutbound(conversationId, (persist || mediaUrl || "").slice(0, 200)).catch(() => undefined);
     out.push({ id: saved?.id, at: saved?.createdAt, body: cleanBody, options: options?.map(o => o.title), mediaUrl, mediaType, from: "bot" });
+    // The CRM log too (webchatcrm.ts): the route sends these in order after the reply.
+    onSent?.(persist || mediaUrl || "");
     return { id: saved?.id ?? "wc" };
   };
   return {
@@ -1015,14 +1017,14 @@ export async function handleFlowMessage(
   convKey: string,
   phone: string,
   text: string,
-  opts: { sender?: FlowSender; collector?: WebchatOut[]; onlyFlowId?: string; allowInactive?: boolean; channel?: Channel; adFlowId?: string } = {},
+  opts: { sender?: FlowSender; collector?: WebchatOut[]; onlyFlowId?: string; allowInactive?: boolean; channel?: Channel; adFlowId?: string; onBotMessage?: (body: string) => void } = {},
 ): Promise<boolean> {
   const baseSend = opts.sender ?? (opts.channel?.kind === "instagram"
     ? igSender(convKey, phone, opts.channel)
     : opts.channel?.kind === "messenger"
     ? fbSender(convKey, phone, opts.channel)
     : opts.channel?.kind === "webchat"
-    ? webchatSender(convKey, opts.collector ?? [])
+    ? webchatSender(convKey, opts.collector ?? [], opts.onBotMessage)
     : realSender(convKey, phone, opts.channel));
   const isReal = !opts.sender;
   // Load the contact once so flow text can resolve {{name}}/{{city}}/{{course}}…
