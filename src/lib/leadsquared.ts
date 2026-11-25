@@ -108,7 +108,38 @@ export function resetLsqPauseCache(): void { pauseCache.clear(); }
 // every message posting its own note, which turned a 6-question qualification
 // flow into 12+ tiny timeline entries.
 const SESSION_GAP_MS = Math.max(1, parseInt(process.env.LSQ_SESSION_GAP_MINUTES ?? "10", 10)) * 60_000;
-const SESSION_NOTE_CAP = 8000;
+// LeadSquared refuses an activity whose Notes are over 8,000 characters
+// (MXInvalidDataTypeException, "'Notes' cannot be more than 8000 characters").
+// A long session is posted as several parts, each well under that: the margin
+// covers anything LeadSquared adds when it stores the text.
+export const NOTE_PART_CAP = 7000;
+const PART_HEADER_ROOM = 24;   // "(Part 12 of 12)\n" and then some
+
+/**
+ * A session's lines as the notes to post, in order. One note when it fits;
+ * otherwise "(Part i of n)" notes split on message boundaries, so every message
+ * reaches the timeline whole and nothing is cut away. It used to keep only the
+ * LAST 8,000 characters and put a "[earlier messages truncated]" line in front,
+ * which made the note 8,031 characters and LeadSquared refused it on every retry
+ * (25 Nov 2026, a 118-line chat).
+ */
+export function notePartsFor(lines: string[]): { text: string; lines: number }[] {
+  const budget = NOTE_PART_CAP - PART_HEADER_ROOM;
+  const groups: string[][] = [];
+  let cur: string[] = [];
+  let len = 0;
+  for (const raw of lines) {
+    // A single line longer than a part (rows buffered before lines were capped)
+    // is shortened rather than left to be refused for ever.
+    const l = raw.length > budget ? `${raw.slice(0, budget - 1)}…` : raw;
+    if (cur.length && len + 1 + l.length > budget) { groups.push(cur); cur = []; len = 0; }
+    len += (cur.length ? 1 : 0) + l.length;
+    cur.push(l);
+  }
+  if (cur.length) groups.push(cur);
+  if (groups.length <= 1) return groups.map(g => ({ text: g.join("\n"), lines: g.length }));
+  return groups.map((g, i) => ({ text: `(Part ${i + 1} of ${groups.length})\n${g.join("\n")}`, lines: g.length }));
+}
 // A buffered session holds real customer messages that exist NOWHERE in the CRM
 // yet, so a failing flush must never throw them away — it backs off instead and
 // keeps the row until it lands. Minutes by attempt number, then hourly-ish.
@@ -1621,43 +1652,57 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
         .eq("id", row.id).eq("last_message_at", row.last_message_at).select("id");
       if (!claim.data?.length) continue;   // another tick already claimed it, or a new message just extended the session
 
-      let note = row.lines.join("\n");
-      if (note.length > SESSION_NOTE_CAP) note = "…[earlier messages truncated]…\n" + note.slice(-SESSION_NOTE_CAP);
-      let r = await postActivity(row.lead_id, note);
-
-      // A PERMANENT rejection is usually a dead RelatedProspectId, not a bad
-      // note. lead_id is captured when the FIRST message of a session arrives
-      // and reused at flush time, which can be hours later — and LeadSquared
-      // merges duplicate leads (their Meta lead-form integration creates a
-      // second lead for the same phone, so the same person exists twice). A
-      // merge keeps one ProspectID and discards the other, and if ours was the
-      // discarded one every push for that session fails forever.
-      //
-      // Observed 2 Sep: nine sessions held since 26 Aug, and ALL NINE stored a
-      // ProspectID that no longer matched what LeadSquared returned for the
-      // same phone. Re-resolve and retry ONCE. Only on the non-retriable path,
-      // so the happy case still costs no extra LeadSquared call.
-      //
-      // A merge leaves a different LIVE id behind and the retry lands. A
-      // DELETE leaves nothing at all, and that is the terminal case below.
+      // Each part in order. A part that fails stops the run; the lines already
+      // posted are dropped from the row (below) so a retry continues from the
+      // failed part and never posts one twice.
+      const parts = notePartsFor(row.lines ?? []);
+      let r: PushResult = { ok: true };
+      let leadId = row.lead_id;
+      let postedLines = 0;
       let destinationGone = false;
-      if (!r.ok && !r.retriable) {
-        const { known, leadId: fresh } = await lookupLeadDefinitively(row.phone);
-        if (fresh && fresh !== row.lead_id) {
-          console.warn(`[leadsquared] stale lead id for ${row.phone.slice(-4)} — LSQ now resolves it to a different lead; retrying`);
-          const retry = await postActivity(fresh, note);
-          if (retry.ok) {
-            // Persist it so the next line of this conversation, and any other
-            // session for the same lead, stops using the dead id.
-            await db().from("wa_crm_session").update({ lead_id: fresh }).eq("id", row.id).then(() => {}, () => {});
-            r = retry;
+      for (const part of parts) {
+        r = await postActivity(leadId, part.text);
+
+        // A PERMANENT rejection is usually a dead RelatedProspectId, not a bad
+        // note. lead_id is captured when the FIRST message of a session arrives
+        // and reused at flush time, which can be hours later — and LeadSquared
+        // merges duplicate leads (their Meta lead-form integration creates a
+        // second lead for the same phone, so the same person exists twice). A
+        // merge keeps one ProspectID and discards the other, and if ours was the
+        // discarded one every push for that session fails forever.
+        //
+        // Observed 2 Sep: nine sessions held since 26 Aug, and ALL NINE stored a
+        // ProspectID that no longer matched what LeadSquared returned for the
+        // same phone. Re-resolve and retry ONCE. Only on the non-retriable path,
+        // so the happy case still costs no extra LeadSquared call.
+        //
+        // A merge leaves a different LIVE id behind and the retry lands. A
+        // DELETE leaves nothing at all, and that is the terminal case below.
+        if (!r.ok && !r.retriable) {
+          const { known, leadId: fresh } = await lookupLeadDefinitively(row.phone);
+          if (fresh && fresh !== leadId) {
+            console.warn(`[leadsquared] stale lead id for ${row.phone.slice(-4)} — LSQ now resolves it to a different lead; retrying`);
+            const retry = await postActivity(fresh, part.text);
+            if (retry.ok) {
+              // Persist it so the next line of this conversation, and any other
+              // session for the same lead, stops using the dead id.
+              await db().from("wa_crm_session").update({ lead_id: fresh }).eq("id", row.id).then(() => {}, () => {});
+              leadId = fresh;
+              r = retry;
+            }
           }
+          // Both facts, independently, before anything is given up on: LSQ
+          // rejected the LEAD REFERENCE, and a lookup that genuinely answered
+          // found nobody. Either one alone is not enough — see lsqLeadMissing
+          // and lookupLeadDefinitively.
+          destinationGone = known && !fresh && lsqLeadMissing(r.ok ? "" : r.error);
         }
-        // Both facts, independently, before anything is given up on: LSQ
-        // rejected the LEAD REFERENCE, and a lookup that genuinely answered
-        // found nobody. Either one alone is not enough — see lsqLeadMissing
-        // and lookupLeadDefinitively.
-        destinationGone = known && !fresh && lsqLeadMissing(r.ok ? "" : r.error);
+        if (!r.ok) break;
+        postedLines += part.lines;
+      }
+      if (!r.ok && postedLines > 0) {
+        const remaining = (row.lines ?? []).slice(postedLines);
+        await db().from("wa_crm_session").update({ lines: remaining }).eq("id", row.id).eq("last_message_at", lease);
       }
 
       if (r.ok) {
@@ -1911,8 +1956,8 @@ export async function crmChatStatuses(): Promise<CrmChatStatuses> {
   if (!await lsqConfigured()) return { configured: false, statuses: {}, lastError: "" };
   const statuses: Record<string, ChatCrmStatus> = {};
 
-  // `lines` is deliberately not selected: it is jsonb of up to SESSION_NOTE_CAP
-  // bytes per row and nothing here reads its contents, only whether the row
+  // `lines` is deliberately not selected: it is jsonb of a whole session's
+  // messages per row and nothing here reads its contents, only whether the row
   // exists and whether it has failed.
   const sessions = await pageAll<{ phone: string; attempts: number; last_message_at: string }>(
     () => db().from("wa_crm_session").select("phone, attempts, last_message_at").order("phone"),
