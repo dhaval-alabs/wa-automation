@@ -1346,6 +1346,16 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const [headerImageUrl, setHeaderImageUrl] = useState("");
   const [channelId, setChannelId] = useState<string | null>(null);
   const [replyFlowId, setReplyFlowId] = useState("");
+  // History group (series, 0113): repeated broadcasts folded into ONE History
+  // entry, like the fee reminders. "" = its own entry; "__new" = type a name.
+  const [seriesPick, setSeriesPick] = useState("");
+  const [newSeries, setNewSeries] = useState("");
+  const [seriesList, setSeriesList] = useState<string[]>([]);
+  useEffect(() => {
+    fetch("/api/admin/broadcast/series").then(r => (r.ok ? r.json() : null)).then(d => setSeriesList(d?.series ?? [])).catch(() => undefined);
+  }, []);
+  const seriesSlug = (v: string) => v.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  const seriesKey = seriesPick === "__new" ? seriesSlug(newSeries) : seriesPick;
   const [flows, setFlows] = useState<{ id: string; name: string; active: boolean; triggerKeywords?: string[] }[]>([]);
   const [templates, setTemplates] = useState<{ name: string; status: string; language: string; category: string; components?: { type: string; format?: string; text?: string }[] }[]>([]);
   const [templatesLoaded, setTemplatesLoaded] = useState(false);
@@ -1419,6 +1429,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
     // one: 1,739 duplicate sends and a wrong-WABA template both reached
     // production because nothing ever restated WHAT was about to be sent and
     // FROM WHERE before it went.
+    if (seriesPick === "__new" && !seriesKey) { setError("Name the new History entry (letters or digits), or keep it as its own entry."); return; }
     const typed = audMode === "recipients" ? parseRecipients().length : count;
     const reach = typed == null ? "not counted yet" : `${typed.toLocaleString()} ${typed === 1 ? "person" : "people"}`;
     const from = channelId
@@ -1432,6 +1443,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         : []),
       { label: "Template", value: `${templateName.trim() || "—"} · ${languageCode.trim() || "en_US"}` },
       { label: "From", value: from },
+      ...(seriesKey ? [{ label: "History", value: `added to the "${seriesKey}" entry` }] : []),
     ];
     // A shortfall is the thing most worth seeing here: "500 selected, 320 will
     // actually receive it" is a reason to stop, and it is invisible on the form.
@@ -1458,6 +1470,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         headerImageUrl: headerImageUrl.trim() || null,
         channelId,
         replyFlowId: replyFlowId || null,
+        ...(seriesKey ? { series: seriesKey } : {}),
       };
       if (audMode === "recipients") body.recipients = parseRecipients();
       else body.audience = {
@@ -1784,6 +1797,22 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         )}
         {selected && headerFormat && headerFormat !== "IMAGE" && headerFormat !== "TEXT" && (
           <p className="text-[11px] text-amber-600">This template has a {headerFormat.toLowerCase()} header — broadcasting that header type isn&apos;t supported yet.</p>
+        )}
+      </section>
+
+      <section className="bg-white rounded-card border border-line p-5 space-y-2">
+        <p className="text-xs font-bold text-slate-400 uppercase">History <span className="text-slate-300 normal-case font-normal">(optional)</span></p>
+        <p className="text-xs text-slate-500">Broadcasts you send again and again can share ONE History entry, like the fee reminders: its numbers add up every send, and opening it shows one dashboard over all of them.</p>
+        <select className={`${inp} w-full`} value={seriesPick} onChange={e => setSeriesPick(e.target.value)} aria-label="History entry">
+          <option value="">Its own entry in History</option>
+          {seriesList.map(k => <option key={k} value={k}>Add to the &quot;{k}&quot; entry</option>)}
+          <option value="__new">Start a new shared entry…</option>
+        </select>
+        {seriesPick === "__new" && (
+          <>
+            <input className={`${inp} w-full font-mono`} placeholder="name, e.g. product-launch" value={newSeries} onChange={e => setNewSeries(e.target.value)} />
+            {newSeries.trim() && <p className="text-[11px] text-slate-500">Saved as <span className="font-mono">{seriesSlug(newSeries) || "(letters or digits needed)"}</span>. Pick it here next time to add to the same entry.</p>}
+          </>
         )}
       </section>
 
