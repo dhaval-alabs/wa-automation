@@ -1,6 +1,7 @@
 import { db } from "./supabase";
 import { createCampaign, getContactByPhone, dailySentCount, type Contact } from "./store";
-import { sendCampaign } from "./whatsapp";
+import { sendCampaign, templateHeaderFormat, type TemplateHeader } from "./whatsapp";
+import { alertAdminsOnce } from "./adminalert";
 import { credsFor } from "./channels";
 import { getDailyCap } from "./quota";
 
@@ -40,6 +41,13 @@ export interface ApiRule {
   // Check the rule's conditions again just before sending, and cancel if they
   // no longer hold ("still not verified" when the nudge comes due).
   recheckAtSend: boolean;
+  // Where the header image comes from (0130). "fixed": headerImageUrl, as
+  // before. "creative": the campaign's creatives, chosen when the message is
+  // sent: set creativeSet, round from payload[creativeRefField].
+  headerImageMode: "fixed" | "creative";
+  creativeSet: string | null;
+  creativeRefField: string | null;
+  tenantId: string | null;
   createdAt: string;
 }
 
@@ -64,6 +72,10 @@ function mapRule(r: Record<string, unknown>): ApiRule {
     anchorField: (r.anchor_field as string | null) || null,
     anchorDirection: r.anchor_direction === "before" || r.anchor_direction === "after" ? r.anchor_direction : null,
     recheckAtSend: r.recheck_at_send === true,
+    headerImageMode: r.header_image_mode === "creative" ? "creative" : "fixed",
+    creativeSet: (r.creative_set as string | null) || null,
+    creativeRefField: (r.creative_ref_field as string | null) || null,
+    tenantId: (r.tenant_id as string | null) ?? null,
     createdAt: r.created_at as string,
   };
 }
@@ -99,7 +111,7 @@ export async function saveRule(input: Partial<ApiRule> & { name: string; eventKe
     template_name: input.templateName.trim(),
     language_code: input.languageCode ?? "en_US",
     variables: input.variables ?? [],
-    header_image_url: input.headerImageUrl ?? null,
+    header_image_url: input.headerImageUrl?.trim() || null,
     delay_value: input.delayValue ?? 0,
     delay_unit: input.delayUnit ?? "minutes",
     window_start_hour: input.windowStartHour ?? null,
@@ -113,6 +125,12 @@ export async function saveRule(input: Partial<ApiRule> & { name: string; eventKe
       anchor_direction: input.anchorDirection === "after" ? "after" : "before",
     } : input.id ? { anchor_field: null, anchor_direction: null } : {}),
     ...(input.recheckAtSend ? { recheck_at_send: true } : input.id ? { recheck_at_send: false } : {}),
+    // Written only when used, so rules keep saving before 0130 is applied.
+    ...(input.headerImageMode === "creative" && input.creativeSet?.trim() ? {
+      header_image_mode: "creative",
+      creative_set: input.creativeSet.trim(),
+      creative_ref_field: input.creativeRefField?.trim() || DEFAULT_CREATIVE_REF_FIELD,
+    } : input.id ? { header_image_mode: null, creative_set: null, creative_ref_field: null } : {}),
   };
   const write = (r: Record<string, unknown>) => input.id
     ? db().from("wa_api_rules").update(r).eq("id", input.id).select().single()
@@ -413,6 +431,58 @@ export async function reclaimStalledRuleSends(now = new Date()): Promise<{ reque
 
 // ── Drain (called from the cron) ─────────────────────────────────────────────
 
+// ── Header image (0130) ─────────────────────────────────────────────────────
+
+/** The event field a "creative" rule reads its round from, unless it names another. */
+export const DEFAULT_CREATIVE_REF_FIELD = "mc_session_id";
+
+export interface HeaderDeps {
+  headerFormat: (template: string, language: string, channel: Awaited<ReturnType<typeof credsFor>>) => Promise<TemplateHeader | null>;
+  creativeFor: (tenantId: string, set: string, ref: string | null, template: string) => Promise<{ imageUrl: string } | null>;
+}
+
+/**
+ * The image this send carries, decided when it is SENT.
+ *
+ *   template header is not IMAGE  → never an image (Meta refuses an image on a
+ *                                   TEXT header; this also protects old rules)
+ *   rule uses campaign creatives  → the round's image for the template, else its default
+ *   rule has a fixed image        → that image
+ *   IMAGE header and no image     → missing: the send is NOT made (Meta would
+ *                                   refuse it) and the admins are told
+ *
+ * When the template cannot be looked up, the rule's own setting is used as
+ * before rather than guessing.
+ */
+export async function ruleHeaderImage(
+  rule: Pick<ApiRule, "templateName" | "languageCode" | "headerImageUrl" | "headerImageMode" | "creativeSet" | "creativeRefField" | "tenantId">,
+  payload: Json,
+  channel: Awaited<ReturnType<typeof credsFor>>,
+  deps: HeaderDeps,
+): Promise<{ url: string | null } | { missing: string; ref: string | null }> {
+  const format = await deps.headerFormat(rule.templateName, rule.languageCode, channel);
+  if (format && format !== "IMAGE") return { url: null };
+
+  if (rule.headerImageMode === "creative" && rule.creativeSet && rule.tenantId) {
+    const raw = dig(payload, rule.creativeRefField || DEFAULT_CREATIVE_REF_FIELD);
+    const ref = typeof raw === "string" || typeof raw === "number" ? String(raw).trim() || null : null;
+    const chosen = await deps.creativeFor(rule.tenantId, rule.creativeSet, ref, rule.templateName);
+    if (chosen) return { url: chosen.imageUrl };
+    if (format === "IMAGE") return { missing: `No image for ${rule.templateName} in the ${rule.creativeSet} creatives${ref ? ` (round ${ref})` : " (current round)"}.`, ref };
+    return { url: null };
+  }
+  if (format === "IMAGE" && !rule.headerImageUrl) return { missing: `${rule.templateName} has an image header and this rule has no image.`, ref: null };
+  return { url: rule.headerImageUrl };
+}
+
+const liveHeaderDeps: HeaderDeps = {
+  headerFormat: (t, l, ch) => templateHeaderFormat(t, l, ch),
+  creativeFor: async (tenantId, set, ref, template) => {
+    const { creativeFor } = await import("./creatives");
+    return creativeFor(tenantId, set, ref, template);
+  },
+};
+
 export async function drainRuleSends(max = 100): Promise<{ sent: number; failed: number; skipped: number; requeued: number }> {
   const out = { sent: 0, failed: 0, skipped: 0, requeued: 0 };
 
@@ -462,6 +532,22 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
     const verdict = sendTimeVerdict(rule, (row.payload as Json) ?? {}, contactNow);
     if (!("send" in verdict)) { await finish(verdict.status, verdict.detail); out.skipped++; continue; }
 
+    const channel = await credsFor(rule.channelId);
+    const header = await ruleHeaderImage(rule, (row.payload as Json) ?? {}, channel, liveHeaderDeps).catch(() => ({ url: rule.headerImageUrl }));
+    if ("missing" in header) {
+      await finish("failed", `No image: ${header.missing}`);
+      out.failed++;
+      if (rule.tenantId) {
+        void alertAdminsOnce(rule.tenantId, `creative_missing:${rule.id}:${header.ref ?? "current"}`, {
+          subject: `A WhatsApp message was not sent: "${rule.name}" has no image`,
+          text: `The automatic message "${rule.name}" uses the template ${rule.templateName}, which needs an image, and none was found. ${header.missing}\n\n`
+            + "The message was not sent. Add the image for this template (or a default image) to the campaign's creatives, "
+            + "and the next messages will go out with it. Messages that already failed are not re-sent.",
+        });
+      }
+      continue;
+    }
+
     try {
       // One-recipient campaign send → logs under the rule's hidden campaign,
       // so opt-outs, click tracking, and the funnel dashboard all apply.
@@ -471,8 +557,8 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
         languageCode: rule.languageCode,
         variables: (row.variables as string[]) ?? [],
         recipients: [{ phone: row.phone as string, fullName: (row.recipient_name as string) ?? "" }],
-        headerImageUrl: rule.headerImageUrl,
-        channel: await credsFor(rule.channelId),
+        headerImageUrl: header.url,
+        channel,
       });
       if (r.sentCount > 0) { await finish("sent"); out.sent++; }
       else if (r.skippedCount > 0) { await finish("skipped", "opted out"); out.skipped++; }

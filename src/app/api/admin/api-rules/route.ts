@@ -32,6 +32,11 @@ export const POST = scoped(async (req: Request) => {
     if (!body.name?.trim() || !body.eventKey?.trim() || !body.templateName?.trim()) {
       return NextResponse.json({ error: "name, eventKey and templateName are required" }, { status: 400 });
     }
+    // "From campaign creatives" with no campaign would save as a rule with no
+    // image, and then never send for an image template. Say so now instead.
+    if (body.headerImageMode === "creative" && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(String(body.creativeSet ?? "").trim())) {
+      return NextResponse.json({ error: "Name the campaign whose creatives this rule uses (lowercase letters, digits, - or _)." }, { status: 400 });
+    }
     if (!body.id) {
       const full = await countGate("rules", await tenantRowCount("wa_api_rules"));
       if (full) return full;

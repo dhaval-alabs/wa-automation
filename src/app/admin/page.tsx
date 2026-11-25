@@ -1528,6 +1528,31 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const comps = selected?.components ?? [];
   const headerFormat = comps.find(c => c.type === "HEADER")?.format ?? null;
   const needsImage = headerFormat === "IMAGE";
+
+  // Campaign creatives (0130): a broadcast to one round's batch gets that
+  // round's image for the template by itself. Only an image this filled in is
+  // ever replaced; one the sender typed or uploaded is left alone.
+  const [creativeNote, setCreativeNote] = useState<{ url: string; label: string } | null>(null);
+  useEffect(() => {
+    if (!needsImage || audMode !== "batch" || !batchIds.length || !templateName) { setCreativeNote(null); return; }
+    if (headerImageUrl.trim() && headerImageUrl !== creativeNote?.url) return;
+    let live = true;
+    fetch(`/api/admin/creatives/suggest?template=${encodeURIComponent(templateName)}&batchIds=${encodeURIComponent(batchIds.join(","))}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then((d: { suggestion?: { imageUrl: string; label: string; fromDefault: boolean } | null } | null) => {
+        if (!live) return;
+        const sug = d?.suggestion;
+        if (sug) {
+          setHeaderImageUrl(sug.imageUrl);
+          setCreativeNote({ url: sug.imageUrl, label: `${sug.fromDefault ? "default image" : "image"} from the ${sug.label} creatives` });
+        } else if (creativeNote && headerImageUrl === creativeNote.url) {
+          setHeaderImageUrl(""); setCreativeNote(null);
+        }
+      })
+      .catch(() => undefined);
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsImage, audMode, batchIds, templateName]);
   const bodyPreview = comps.find(c => c.type === "BODY")?.text ?? "";
   // Placeholders may be positional ({{1}}) or NAMED ({{customer_name}}). Only
   // digits were matched before, so a named template read as having no variables
@@ -1752,6 +1777,9 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
               <input className={`${inp} flex-1`} placeholder={needsImage ? "Header image URL (required)" : "Header image URL (only if the template has an image header)"} value={headerImageUrl} onChange={e => setHeaderImageUrl(e.target.value)} />
               <ImageUpload onUploaded={setHeaderImageUrl} />
             </div>
+            {creativeNote && headerImageUrl === creativeNote.url && (
+              <p className="text-[11px] text-brand-700">Filled in: the {creativeNote.label}. Replace it to use a different image.</p>
+            )}
           </div>
         )}
         {selected && headerFormat && headerFormat !== "IMAGE" && headerFormat !== "TEXT" && (
@@ -7650,12 +7678,15 @@ type UiRule = {
   // Timed from a time in the event ("1 day before mc_session_at"), and the
   // last-moment re-check of the conditions (apirules.ts, migration 0122).
   anchorField?: string | null; anchorDirection?: "before" | "after" | null; recheckAtSend?: boolean;
+  // Header image from the campaign's creatives, chosen when the message is sent (0130).
+  headerImageMode?: "fixed" | "creative"; creativeSet?: string | null; creativeRefField?: string | null;
 };
 const NEW_RULE: UiRule = {
   name: "", active: true, eventKey: "", conditions: [], templateName: "", languageCode: "en_US",
   variables: [], headerImageUrl: null, delayValue: 0, delayUnit: "minutes",
   windowStartHour: null, windowEndHour: null, frequencyCapHours: 0, channelId: null,
   anchorField: null, anchorDirection: null, recheckAtSend: false,
+  headerImageMode: "fixed", creativeSet: null, creativeRefField: null,
 };
 const COND_SOURCES: { v: UiCond["source"]; label: string }[] = [
   { v: "payload", label: "Event data" },
@@ -7821,6 +7852,39 @@ function ApiBroadcasting() {
             <p className="text-[11px] text-slate-400 mt-1">Tokens: <code className="bg-slate-100 px-1 rounded">{"{{payload.x}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.name}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.attr.key}}"}</code> — or plain literal text.</p>
           </div>
 
+          <div>
+            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Header image</p>
+            <div className="flex gap-1.5 items-center flex-wrap">
+              <select className={inp} aria-label="Where the header image comes from"
+                value={editing.headerImageMode === "creative" ? "creative" : editing.headerImageUrl ? "fixed" : "none"}
+                onChange={e => setEd(e.target.value === "creative"
+                  ? { headerImageMode: "creative", creativeSet: editing.creativeSet || "", creativeRefField: editing.creativeRefField || "" }
+                  : e.target.value === "fixed"
+                    ? { headerImageMode: "fixed", headerImageUrl: editing.headerImageUrl || "" }
+                    : { headerImageMode: "fixed", headerImageUrl: null })}>
+                <option value="none">None (or the template has no image)</option>
+                <option value="fixed">This image</option>
+                <option value="creative">From campaign creatives</option>
+              </select>
+              {editing.headerImageMode !== "creative" && editing.headerImageUrl !== null && (
+                <input className={`${inp} flex-1 min-w-[220px]`} placeholder="https://… image link" value={editing.headerImageUrl ?? ""}
+                  onChange={e => setEd({ headerImageUrl: e.target.value })} />
+              )}
+              {editing.headerImageMode === "creative" && (<>
+                <input className={`${inp} w-36 font-mono`} placeholder="campaign (e.g. webinar)" value={editing.creativeSet ?? ""}
+                  onChange={e => setEd({ creativeSet: e.target.value.toLowerCase() })} title="The campaign whose creatives to use, as the sending system names it" />
+                <span className="text-xs text-slate-500">round from</span>
+                <input className={`${inp} w-36 font-mono`} placeholder="event field (e.g. session_id)" value={editing.creativeRefField ?? ""}
+                  onChange={e => setEd({ creativeRefField: e.target.value })} title="The event field naming the round (session) the message is about. Left empty, mc_session_id." />
+              </>)}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1">
+              {editing.headerImageMode === "creative"
+                ? "The image for this template in that round (or the round's default) is picked when the message is sent. If none exists, the message is not sent and admins are told."
+                : "Only used when the template has an image header. A template without one never gets an image."}
+            </p>
+          </div>
+
           <div className="flex items-end gap-4 flex-wrap">
             <div>
               <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Delay</p>
@@ -7902,6 +7966,7 @@ function ApiBroadcasting() {
                   ? ` · ${r.delayValue} ${r.delayUnit} ${r.anchorDirection === "after" ? "after" : "before"} ${r.anchorField}`
                   : r.delayValue > 0 && ` · after ${r.delayValue} ${r.delayUnit}`}
                 {r.recheckAtSend && " · re-checked before sending"}
+                {r.headerImageMode === "creative" && ` · image from ${r.creativeSet} creatives`}
                 {r.windowStartHour !== null && r.windowEndHour !== null && ` · ${r.windowStartHour}:00–${r.windowEndHour}:00 IST`}
                 {r.frequencyCapHours > 0 && ` · max 1/${r.frequencyCapHours}h`}
               </p>

@@ -1,0 +1,68 @@
+import { NextResponse } from "next/server";
+import { keyScoped } from "@/lib/routescope";
+import { aiTenantId } from "@/lib/ai-tenant";
+import { parseCreativeSet, saveCreativeSet, roundStatus, missingTemplates, SET_KEY_RE } from "@/lib/creatives";
+import { listWhatsappChannelsStrict, credsFor } from "@/lib/channels";
+import { imageHeaderTemplates } from "@/lib/whatsapp";
+import { COMPANY_TENANT_ID } from "@/lib/tenant";
+
+export const dynamic = "force-dynamic";
+// Up to 40 images downloaded and stored in one save.
+export const maxDuration = 60;
+
+// Campaign creatives (0130). The business is the API key's, never the body's.
+//
+// PUT  /api/creatives  { set, ref, label, startsAt, batchName, setBatchName, current, version, items: [{ template | null, imageUrl }] }
+//      Replaces one round's images. Each comes back stored / unchanged / refused (with the reason).
+// GET  /api/creatives?set=&ref=
+//      What Mindbird holds for the round, every approved image-header template
+//      on the business's numbers, and which of them would have no image.
+
+// The business's OWN active WhatsApp numbers only. The company runs unconfined,
+// so the list is filtered by business explicitly, never trusted from RLS, and
+// no channel id is taken from the request.
+async function imageTemplateNames(tenantId: string): Promise<string[]> {
+  const mine = (await listWhatsappChannelsStrict().catch(() => [])).filter(c => c.active && (c.tenantId ?? null) === tenantId);
+  // The deployment's own number (env) is the company's, so only the company falls back to it.
+  const creds = mine.length ? await Promise.all(mine.map(c => credsFor(c)))
+    : tenantId === COMPANY_TENANT_ID ? [await credsFor(null)] : [];
+  if (!creds.length) return [];
+  return (await imageHeaderTemplates(creds)).map(t => t.name);
+}
+
+export const PUT = keyScoped("creatives", async (req: Request) => {
+  const tenantId = aiTenantId();
+  if (!tenantId) return NextResponse.json({ error: "No business for this key." }, { status: 403 });
+  let body: unknown;
+  try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  const parsed = parseCreativeSet(body);
+  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  try {
+    const r = await saveCreativeSet(tenantId, parsed.value);
+    return NextResponse.json(r);
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : "Could not save the creatives" }, { status: 500 });
+  }
+});
+
+export const GET = keyScoped("creatives", async (req: Request) => {
+  const tenantId = aiTenantId();
+  if (!tenantId) return NextResponse.json({ error: "No business for this key." }, { status: 403 });
+  const q = new URL(req.url).searchParams;
+  const set = (q.get("set") ?? "").trim();
+  const ref = (q.get("ref") ?? "").trim();
+  if (!SET_KEY_RE.test(set)) return NextResponse.json({ error: "set is required" }, { status: 400 });
+  try {
+    const [round, imageTemplates] = await Promise.all([
+      ref ? roundStatus(tenantId, set, ref) : Promise.resolve(null),
+      imageTemplateNames(tenantId),
+    ]);
+    return NextResponse.json({
+      round,
+      imageTemplates,
+      missing: missingTemplates(imageTemplates, round?.items ?? []),
+    });
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : "Could not read the creatives" }, { status: 500 });
+  }
+});

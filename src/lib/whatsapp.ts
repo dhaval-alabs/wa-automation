@@ -1109,6 +1109,44 @@ async function cachedTemplates(channel?: ChannelCreds): Promise<WaTemplate[]> {
   return list;
 }
 
+export type TemplateHeader = "NONE" | "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT" | "LOCATION";
+
+/**
+ * What kind of header a template has, from the 5-minute template cache. null
+ * when the template cannot be found or the list cannot be read: the caller then
+ * keeps its old behaviour rather than guessing.
+ *
+ * Exists so an image is only ever attached to an IMAGE header. Meta refuses the
+ * whole message when a header parameter does not match the template (an image
+ * on a TEXT header, or no image on an IMAGE header).
+ */
+export async function templateHeaderFormat(name: string, language: string | null | undefined, channel?: ChannelCreds): Promise<TemplateHeader | null> {
+  try {
+    const list = await cachedTemplates(channel);
+    const t = list.find(x => x.name === name && (!language || x.language === language)) ?? list.find(x => x.name === name);
+    if (!t) return null;
+    const h = (t.components ?? []).find(c => c.type === "HEADER");
+    return h ? (String(h.format ?? "TEXT").toUpperCase() as TemplateHeader) : "NONE";
+  } catch {
+    return null;
+  }
+}
+
+/** Every approved template with an IMAGE header, across the given numbers' accounts, one row per name. */
+export async function imageHeaderTemplates(channels: (ChannelCreds | undefined)[]): Promise<{ name: string; language: string; category: string }[]> {
+  const seen = new Map<string, { name: string; language: string; category: string }>();
+  for (const ch of channels) {
+    const list = await cachedTemplates(ch).catch(() => [] as WaTemplate[]);
+    for (const t of list) {
+      if (t.status !== "APPROVED") continue;
+      const h = (t.components ?? []).find(c => c.type === "HEADER");
+      if (String(h?.format ?? "").toUpperCase() !== "IMAGE") continue;
+      if (!seen.has(t.name)) seen.set(t.name, { name: t.name, language: t.language, category: t.category });
+    }
+  }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /**
  * The BODY of a sent template, with `params` substituted into {{n}} — or null
  * when the template cannot be found or read. Params must already be resolved
