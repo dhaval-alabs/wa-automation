@@ -1,3 +1,5 @@
+import { consentProblem, grantConsentFromApi, type ApiConsent } from "@/lib/apiconsent";
+import { aiTenantId } from "@/lib/ai-tenant";
 import { NextResponse, after } from "next/server";
 import { upsertContacts, getContactByPhone, contactIdsForPhones } from "@/lib/store";
 import { ensureBatchIds, addBatchMembers } from "@/lib/audience";
@@ -41,7 +43,9 @@ function validAttributes(a: unknown): a is Record<string, string> {
 export const POST = keyScoped("contacts", async (req: Request) => {
   // batches: the batches each contact belongs in, by name ("Masterclass"), made on first use.
   // skipAutomations: an import — save the contacts, fire no 'contact_added' for them.
-  let body: { contacts?: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string>; batches?: string[] }[]; overwriteAttributes?: boolean; skipAutomations?: boolean };
+  // consent: the person's marketing opt-in, collected by the caller's own form
+  // ({ grantedAt, text, method }): recorded once, never withdrawn (apiconsent.ts).
+  let body: { contacts?: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string>; batches?: string[]; consent?: ApiConsent }[]; overwriteAttributes?: boolean; skipAutomations?: boolean };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const rows = Array.isArray(body.contacts) ? body.contacts : [];
   if (rows.length === 0) return NextResponse.json({ error: "contacts[] required" }, { status: 400 });
@@ -73,8 +77,13 @@ export const POST = keyScoped("contacts", async (req: Request) => {
     );
   }
 
+  const badConsent = rows.findIndex(r => consentProblem(r.consent) !== null);
+  if (badConsent >= 0) {
+    return NextResponse.json({ error: `contacts[${badConsent}].${consentProblem(rows[badConsent].consent)}` }, { status: 400 });
+  }
+
   try {
-    const { insertedPhones, ...result } = await upsertContacts(rows.map(({ batches: _b, ...r }) => r), "api", undefined, { overwriteAttributes: body.overwriteAttributes === true });
+    const { insertedPhones, ...result } = await upsertContacts(rows.map(({ batches: _b, consent: _c, ...r }) => r), "api", undefined, { overwriteAttributes: body.overwriteAttributes === true });
 
     // Batches before the response: the caller (a broadcast tomorrow) relies on
     // the contact being in them once this returns. One lookup for every
@@ -95,6 +104,15 @@ export const POST = keyScoped("contacts", async (req: Request) => {
         }
       }
       for (const [bid, ids] of byBatch) { await addBatchMembers(bid, ids, "api"); batched += ids.length; }
+    }
+
+    // Marketing opt-ins collected by the caller's form, before the response so
+    // a broadcast sent straight after can reach them. The business is the
+    // key's, never the body's.
+    let consented = 0;
+    const tenantId = aiTenantId();
+    if (tenantId && rows.some(r => r.consent)) {
+      consented = await grantConsentFromApi(tenantId, rows).catch(e => { console.error("[contacts] consent not recorded", e); return 0; });
     }
 
     // Fire 'contact_added' for the newly inserted contacts — AFTER the response.
@@ -125,7 +143,7 @@ export const POST = keyScoped("contacts", async (req: Request) => {
       }
     });
 
-    return NextResponse.json({ success: true, ...result, batched });
+    return NextResponse.json({ success: true, ...result, batched, consented });
   } catch (err) {
     return apiFailure("contacts", err);
   }
