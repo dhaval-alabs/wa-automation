@@ -18,7 +18,7 @@ import {
 import { sendWaFormMessage, getWaFormDef, fieldSlug } from "./waforms";
 import { sendIgMessage, sendIgQuickReplies } from "./instagram";
 import { sendFbMessage, sendFbMedia, sendFbQuickReplies } from "./messenger";
-import { getChannel, noAutomation, type Channel, type ChannelCreds } from "./channels";
+import { getChannel, noAutomation, whatsappChannelOrMain, type Channel, type ChannelCreds } from "./channels";
 import {
   appendConvMessage, touchOutbound, setConversationStatus,
   setContactAttributes, getContactByPhone, claimReply, setConversationAgent, setConversationKbTag,
@@ -1552,7 +1552,9 @@ export async function drainFlowReminders(max = 50): Promise<number> {
       lastInboundChannelId = (lastIn?.channel_id as string | null) ?? null;
     }
     const sendFrom = flowReminderChannelId(kind, (conv.channel_id as string | null) ?? null, lastInboundChannelId);
-    const channel = sendFrom ? (await getChannel(sendFrom)) ?? undefined : undefined;
+    const channel = kind === "whatsapp"
+      ? await whatsappChannelOrMain(sendFrom)
+      : sendFrom ? (await getChannel(sendFrom)) ?? undefined : undefined;
     if (noAutomation(channel)) continue;
 
     // Atomic claim BEFORE sending — compare-and-swap on the exact updated_at we read.

@@ -139,6 +139,20 @@ export async function getChannelByPhoneNumberId(phoneNumberId: string): Promise<
   } catch { return null; }
 }
 
+/**
+ * The WhatsApp number to send an automatic message from, given a channel id
+ * that may be null. Null means the message was saved with no number: it came in
+ * on the main number from the environment. If that number has an entry in
+ * Settings → Numbers, return the entry, so its settings (switched off,
+ * broadcast-only) apply to it too. Without this, "OFF" held for new messages but
+ * a reminder for one saved earlier still went out from the switched-off number.
+ */
+export async function whatsappChannelOrMain(id: string | null | undefined): Promise<Channel | undefined> {
+  if (id) return (await getChannel(id)) ?? undefined;
+  const mainId = process.env.META_WA_PHONE_NUMBER_ID ?? "";
+  return mainId ? (await getChannelByPhoneNumberId(mainId)) ?? undefined : undefined;
+}
+
 // Inbound IG routing: the webhook entry id is the IG professional account id.
 export async function getChannelByIgId(igUserId: string): Promise<Channel | null> {
   if (!igUserId) return null;

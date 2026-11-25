@@ -33,3 +33,15 @@ describe("the drain", () => {
     expect(fn.indexOf("if (noAutomation(channel)) continue;")).toBeLessThan(fn.indexOf('const claimed = await db().from("wa_flow_sessions")'));
   });
 });
+
+describe("a message saved with no number (the main number) obeys the main number's own entry", () => {
+  it("the drain resolves it to that entry, so a switched-off main number sends no reminder", () => {
+    const src = readFileSync(`${process.cwd()}/src/lib/flowengine.ts`, "utf8");
+    expect(src).toContain('const channel = kind === "whatsapp"\n      ? await whatsappChannelOrMain(sendFrom)');
+    const ch = readFileSync(`${process.cwd()}/src/lib/channels.ts`, "utf8");
+    const fn = ch.slice(ch.indexOf("export async function whatsappChannelOrMain"));
+    expect(fn).toContain("if (id) return (await getChannel(id)) ?? undefined;");
+    expect(fn).toContain("getChannelByPhoneNumberId(mainId)");
+  });
+});
+
