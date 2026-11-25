@@ -1,0 +1,38 @@
+// What one campaign dashboard covers: one campaign, or one History series
+// ("series:<key>", e.g. series:fee-reminders) read as one campaign over all its
+// runs. Shared by the funnel, the recipient list and "Retry failed".
+import { getCampaign, listSeriesRuns } from "./store";
+import { historyRow, isSeriesKey, summariseSeries } from "./series";
+
+export type Scope = {
+  ids: string[];
+  repliedSince: string;
+  info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; series: boolean };
+};
+
+// What a dashboard covers. "series:<key>" (e.g. series:fee-reminders) is the
+// one History entry for a recurring sender: every run, read as one campaign.
+export async function scopeFor(id: string): Promise<Scope | null> {
+  if (id.startsWith("series:")) {
+    const key = id.slice("series:".length);
+    if (!isSeriesKey(key)) return null;
+    const runs = await listSeriesRuns(key);   // newest first
+    if (!runs.length) return null;
+    const s = summariseSeries(runs.map(r => historyRow(r, undefined)))[0];
+    const first = runs[runs.length - 1], latest = runs[0];
+    return {
+      ids: runs.map(r => r.id),
+      repliedSince: first.sentAt ?? first.createdAt,
+      info: { name: s.name ?? key, templateName: s.templateName, sentOn: latest.sentAt ?? latest.createdAt, status: s.status, totalRecipients: s.totalRecipients, series: true },
+    };
+  }
+  const campaign = await getCampaign(id);
+  if (!campaign) return null;
+  const sentOn = campaign.sentAt ?? campaign.createdAt;
+  return {
+    ids: [campaign.id],
+    repliedSince: sentOn,
+    info: { name: campaign.name ?? campaign.templateName, templateName: campaign.templateName, sentOn, status: campaign.status, totalRecipients: campaign.totalRecipients, series: false },
+  };
+}
+

@@ -30,6 +30,11 @@ vi.mock("../links", () => ({
   campaignPerDay: async () => [],
 }));
 vi.mock("../routescope", () => ({ scoped: <T,>(handler: T) => handler }));
+// The per-person read behind "how fast" and the retry count: the same ids, no rows here.
+vi.mock("../campaignrecipients", async (orig) => ({
+  ...(await orig<typeof import("../campaignrecipients")>()),
+  loadLogRows: async (ids: unknown) => { h.asked.push({ logRows: ids }); return []; },
+}));
 
 const { GET } = await import("../../app/api/admin/campaigns/[id]/funnel/route");
 const get = (id: string) => GET(new Request(`http://x/api/admin/campaigns/${id}/funnel`), { params: Promise.resolve({ id }) });

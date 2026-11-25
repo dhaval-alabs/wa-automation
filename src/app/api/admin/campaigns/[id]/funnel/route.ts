@@ -1,46 +1,16 @@
 import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
-import { campaignFunnel, retargetRecipients, getCampaign, campaignFailureReasons, listSeriesRuns, type RetargetSegment } from "@/lib/store";
+import { campaignFunnel, retargetRecipients, campaignFailureReasons, type RetargetSegment } from "@/lib/store";
+import { scopeFor } from "@/lib/campaignscope";
+import { collapseRecipients, loadLogRows, timingOf } from "@/lib/campaignrecipients";
+import { explainSendFailure } from "@/lib/sendfailure";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
-import { historyRow, isSeriesKey, summariseSeries } from "@/lib/series";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
 
 const SEGMENTS: RetargetSegment[] = ["sent_not_delivered", "delivered_not_read", "read", "failed"];
-
-type Scope = {
-  ids: string[];
-  repliedSince: string;
-  info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; series: boolean };
-};
-
-// What a dashboard covers. "series:<key>" (e.g. series:fee-reminders) is the
-// one History entry for a recurring sender: every run, read as one campaign.
-async function scopeFor(id: string): Promise<Scope | null> {
-  if (id.startsWith("series:")) {
-    const key = id.slice("series:".length);
-    if (!isSeriesKey(key)) return null;
-    const runs = await listSeriesRuns(key);   // newest first
-    if (!runs.length) return null;
-    const s = summariseSeries(runs.map(r => historyRow(r, undefined)))[0];
-    const first = runs[runs.length - 1], latest = runs[0];
-    return {
-      ids: runs.map(r => r.id),
-      repliedSince: first.sentAt ?? first.createdAt,
-      info: { name: s.name ?? key, templateName: s.templateName, sentOn: latest.sentAt ?? latest.createdAt, status: s.status, totalRecipients: s.totalRecipients, series: true },
-    };
-  }
-  const campaign = await getCampaign(id);
-  if (!campaign) return null;
-  const sentOn = campaign.sentAt ?? campaign.createdAt;
-  return {
-    ids: [campaign.id],
-    repliedSince: sentOn,
-    info: { name: campaign.name ?? campaign.templateName, templateName: campaign.templateName, sentOn, status: campaign.status, totalRecipients: campaign.totalRecipients, series: false },
-  };
-}
 
 // GET — full stats for one campaign, or one series: delivery funnel +
 // clicked/replied counts + per-day series + campaign info (AiSensy-style detail
@@ -62,12 +32,18 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       return NextResponse.json({ funnel, segment, recipients });
     }
 
-    const [funnel, clicks, replied, failureReasons] = await Promise.all([
+    const [funnel, clicks, replied, rawReasons, logRows] = await Promise.all([
       campaignFunnel(ids),
       campaignClickStats(ids),
       campaignRepliedCount(ids, scope.repliedSince),
       campaignFailureReasons(ids),
+      loadLogRows(ids),
     ]);
+    // Meta's raw text, plus what it means and what to do (sendfailure.ts).
+    const failureReasons = rawReasons.map(r => ({ ...r, ...(({ reason: meaning, fix, retryable }) => ({ meaning, fix, retryable }))(explainSendFailure(r.reason)) }));
+    const recipients = collapseRecipients(logRows);
+    const timing = timingOf(recipients);
+    const retryable = recipients.filter(r => r.status === "failed" && r.retryable).length;
     const perDay = await campaignPerDay(ids, clicks.perDayClicks);
     return NextResponse.json({
       funnel,
@@ -76,6 +52,10 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       perDay,
       // Grouped "why did these fail" — the actionable half of a failure count.
       failureReasons,
+      // How long from sending to delivered and to read, over the people with both times.
+      timing,
+      // Failed people a retry can reach (not "not on WhatsApp" / "stopped marketing").
+      retryable,
       info: {
         ...scope.info,
         ctaUrl: clicks.ctaUrl,

@@ -7266,7 +7266,11 @@ type Funnel = { total: number; sent: number; delivered: number; read: number; fa
 type DayPoint = { date: string; sent: number; delivered: number; read: number; clicked: number };
 type CampaignStats = {
   funnel: Funnel; clicked: number; replied: number; perDay: DayPoint[];
-  failureReasons?: { reason: string; count: number }[];
+  // reason = Meta's own text; meaning/fix = what it is and what to do (sendfailure.ts).
+  failureReasons?: { reason: string; count: number; meaning?: string; fix?: string; retryable?: boolean }[];
+  timing?: { avgToDeliveredMs: number | null; avgToReadMs: number | null; medianToReadMs: number | null; deliveredSamples: number; readSamples: number };
+  /** Failed people a "Retry failed" can reach. */
+  retryable?: number;
   // series: one History entry for every send of a recurring sender (fee reminders).
   info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; ctaUrl: string | null; clickTracking: boolean; series?: boolean };
 };
@@ -7345,6 +7349,100 @@ function PerDayChart({ days }: { days: DayPoint[] }) {
         <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-brand-700 inline-block" /> clicked</span>
         <span className="flex items-center gap-1.5"><span className="w-3 h-1.5 rounded-full bg-brand-500 inline-block" /> read</span>
       </div>
+    </div>
+  );
+}
+
+// "3m", "2h 10m", "1d 4h": how long until delivered / read.
+function fmtDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
+  const m = Math.round(ms / 60_000);
+  if (m < 1) return `${Math.max(1, Math.round(ms / 1000))}s`;
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60), mm = m % 60;
+  if (h < 24) return mm ? `${h}h ${mm}m` : `${h}h`;
+  const d = Math.floor(h / 24), hh = h % 24;
+  return hh ? `${d}d ${hh}h` : `${d}d`;
+}
+
+// Every person a campaign (or History series) went to: their status, when it
+// was sent, delivered and read, and for a failure what it means. Filter, search,
+// page, and download as CSV.
+type RecipientRowUi = { phone: string; name: string; status: "read" | "delivered" | "sent" | "failed" | "skipped"; sentAt: string | null; deliveredAt: string | null; readAt: string | null; reason: string | null; fix: string | null; error: string | null };
+function CampaignRecipients({ campaignId }: { campaignId: string }) {
+  const [status, setStatus] = useState("all");
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [data, setData] = useState<{ total: number; counts: Record<string, number>; rows: RecipientRowUi[] } | null>(null);
+  const [err, setErr] = useState("");
+  const LIMIT = 50;
+  useEffect(() => { const t = setTimeout(() => { setQuery(q); setOffset(0); }, 300); return () => clearTimeout(t); }, [q]);
+  useEffect(() => {
+    let live = true;
+    const qs = new URLSearchParams({ status, q: query, offset: String(offset), limit: String(LIMIT) });
+    fetch(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/recipients?${qs}`).then(r => r.json())
+      .then(d => { if (!live) return; if (d.error) setErr(d.error); else { setData(d); setErr(""); } })
+      .catch(() => live && setErr("Could not load the recipients."));
+    return () => { live = false; };
+  }, [campaignId, status, query, offset]);
+  const at = (v: string | null) => (v ? new Date(v).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
+  const tone: Record<string, string> = { read: "bg-brand-50 text-brand-700", delivered: "bg-emerald-50 text-emerald-700", sent: "bg-slate-100 text-slate-600", failed: "bg-red-50 text-red-700", skipped: "bg-amber-50 text-amber-800" };
+  const CHIPS: [string, string][] = [["all", "All"], ["read", "Read"], ["delivered", "Delivered, not read"], ["sent", "Sent, no receipt"], ["failed", "Failed"], ["skipped", "Skipped"]];
+  const csv = `/api/admin/campaigns/${encodeURIComponent(campaignId)}/recipients?${new URLSearchParams({ status, q: query, format: "csv" })}`;
+  return (
+    <div className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <p className="text-sm font-extrabold text-brand-dark">Recipients</p>
+        <a href={csv} className="text-xs font-semibold text-brand-700 hover:underline flex items-center gap-1"><Download className="w-3.5 h-3.5" /> Download CSV</a>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {CHIPS.map(([k, label]) => (
+          <button key={k} onClick={() => { setStatus(k); setOffset(0); }} aria-pressed={status === k}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${status === k ? "bg-ink-900 border-ink-900 text-white" : "bg-white border-line text-ink-600 hover:border-brand-500"}`}>
+            {label}{data ? ` · ${(data.counts[k] ?? 0).toLocaleString()}` : ""}
+          </button>
+        ))}
+      </div>
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search by name or number" aria-label="Search recipients"
+        className="w-full border border-line rounded-control px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400" />
+      {err && <p className="text-xs text-red-700 bg-red-50 rounded-control px-3 py-2">{err}</p>}
+      {!data && !err ? <div className="py-6 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-slate-300" /></div> : data && (
+        <>
+          {data.rows.length === 0 ? <p className="text-xs text-slate-500 py-3">Nobody here.</p> : (
+            <div className="overflow-x-auto -mx-5">
+              <table className="w-full text-xs">
+                <thead className="text-[10px] uppercase text-slate-400 text-left">
+                  <tr><th className="px-5 py-2 font-bold">Person</th><th className="px-3 py-2 font-bold">Status</th><th className="px-3 py-2 font-bold">Sent</th><th className="px-3 py-2 font-bold">Delivered</th><th className="px-3 py-2 font-bold">Read</th></tr>
+                </thead>
+                <tbody>
+                  {data.rows.map(r => (
+                    <tr key={r.phone} className="border-t border-line align-top">
+                      <td className="px-5 py-2"><p className="font-semibold text-ink-900">{r.name || "—"}</p><p className="text-slate-400 font-mono">{r.phone}</p></td>
+                      <td className="px-3 py-2">
+                        <span className={`inline-block px-2 py-0.5 rounded-full font-semibold ${tone[r.status]}`}>{r.status}</span>
+                        {r.status === "failed" && r.reason && <p className="text-[11px] text-slate-600 mt-1 max-w-[260px]">{r.reason}{r.fix ? ` ${r.fix}` : ""}</p>}
+                      </td>
+                      <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{at(r.sentAt)}</td>
+                      <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{at(r.deliveredAt)}</td>
+                      <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{at(r.readAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {data.total > LIMIT && (
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span>{offset + 1}–{Math.min(offset + LIMIT, data.total)} of {data.total.toLocaleString()}</span>
+              <div className="flex gap-2">
+                <button onClick={() => setOffset(o => Math.max(0, o - LIMIT))} disabled={offset === 0} aria-label="Previous page" className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronLeft className="w-4 h-4" /></button>
+                <button onClick={() => setOffset(o => o + LIMIT)} disabled={offset + LIMIT >= data.total} aria-label="Next page" className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30"><ChevronRight className="w-4 h-4" /></button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -7467,6 +7565,37 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
     } finally { setRetargeting(false); }
   }
 
+  // Send the failed ones again: same template, values, image and number, in
+  // the SAME History entry (the original joins a series if it wasn't in one).
+  // The plan comes first so the confirmation states exact numbers.
+  const [retrying, setRetrying] = useState(false);
+  async function retryFailed(campaignId: string) {
+    setRetrying(true);
+    try {
+      const plan = await fetch(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/retry-failed`).then(r => r.json());
+      if (plan.error) { notify(plan.error); return; }
+      if (!plan.willSend) { notify("Nobody to retry: the failures left are ones a retry can't fix (see the reasons)."); return; }
+      const leftOut = (plan.leftOut ?? []) as { reason: string; count: number }[];
+      const ok = await ask({
+        title: `Send this again to ${plan.willSend.toLocaleString()} ${plan.willSend === 1 ? "person" : "people"}?`,
+        message: "Only people whose send failed, with the same template, values and image, from the same number. It stays in this History entry. Each message is charged by Meta.",
+        facts: [
+          { label: "Sending again to", value: plan.willSend.toLocaleString() },
+          ...leftOut.slice(0, 4).map(l => ({ label: "Left out", value: `${l.count.toLocaleString()}: ${l.reason}` })),
+        ],
+        tone: "caution",
+        confirmLabel: "Retry failed",
+      });
+      if (!ok) return;
+      const d = await fetch(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/retry-failed`, { method: "POST" }).then(r => r.json());
+      if (d.error && !d.totalRecipients) { notify(d.error); return; }
+      notify(d.errors?.length ? `Retry sent to ${d.totalRecipients ?? 0}. ${d.errors[0]}` : `Retrying ${d.totalRecipients ?? 0} failed ${d.totalRecipients === 1 ? "send" : "sends"}. Delivery updates appear here in a few minutes.`, d.errors?.length ? "error" : "ok");
+      setReloadKey(k => k + 1);
+      if (d.dashboardId) openDetail(d.dashboardId);
+    } catch { notify("The retry could not start. Please try again."); }
+    finally { setRetrying(false); }
+  }
+
   // ── Detail view ──
   if (detailId) {
     const f = stats?.funnel;
@@ -7525,12 +7654,31 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
               <PerDayChart days={stats.perDay} />
             </div>
 
+            {stats.timing && (stats.timing.deliveredSamples > 0 || stats.timing.readSamples > 0) && (
+              <div className="bg-white rounded-card border border-line p-5">
+                <p className="text-sm font-extrabold text-brand-dark mb-3">How fast</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">Average time to delivered</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.avgToDeliveredMs)}</p><p className="text-[11px] text-slate-400">over {stats.timing.deliveredSamples.toLocaleString()} delivered</p></div>
+                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">Average time to read</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.avgToReadMs)}</p><p className="text-[11px] text-slate-400">over {stats.timing.readSamples.toLocaleString()} read</p></div>
+                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">Half had read it within</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.medianToReadMs)}</p><p className="text-[11px] text-slate-400">the median, less skewed by late readers</p></div>
+                </div>
+              </div>
+            )}
+
             {/* Why sends failed. A failure count on its own isn't actionable —
                 "number not on WhatsApp" is a list problem, a template or
                 re-engagement error is a configuration one. */}
             {f && f.failed > 0 && (
               <div className="bg-white rounded-card border border-line p-5 space-y-2">
-                <p className="text-sm font-extrabold text-brand-dark flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 text-red-500" /> Why {f.failed.toLocaleString()} failed</p>
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <p className="text-sm font-extrabold text-brand-dark flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 text-red-500" /> Why {f.failed.toLocaleString()} failed</p>
+                  {isAdmin && (stats.retryable ?? 0) > 0 && (
+                    <button disabled={retrying} onClick={() => retryFailed(detailId)}
+                      className="px-3 py-1.5 rounded-control bg-ink-900 text-white text-xs font-semibold disabled:opacity-50 flex items-center gap-1.5">
+                      {retrying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Retry failed ({(stats.retryable ?? 0).toLocaleString()})
+                    </button>
+                  )}
+                </div>
                 {stats.failureReasons?.length ? (
                   <div className="space-y-1.5 pt-1">
                     {stats.failureReasons.map(r => (
@@ -7538,7 +7686,9 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
                         <span className="w-12 shrink-0 text-right text-xs font-bold text-red-600">{rate(r.count, f.failed)}%</span>
                         <div className="flex-1 min-w-0">
                           <div className="h-1.5 rounded-full bg-red-100 overflow-hidden"><div className="h-full bg-red-500" style={{ width: `${rate(r.count, f.failed)}%` }} /></div>
-                          <p className="text-[11px] text-slate-600 mt-1 break-words">{r.reason} <span className="text-slate-400">· {r.count.toLocaleString()}</span></p>
+                          <p className="text-[11px] text-slate-700 mt-1 break-words font-semibold">{r.meaning ?? r.reason} <span className="text-slate-400 font-normal">· {r.count.toLocaleString()}</span></p>
+                          {r.fix && <p className="text-[11px] text-slate-500 break-words">What to do: {r.fix}</p>}
+                          {r.meaning && <p className="text-[10px] text-slate-400 break-words font-mono">{r.reason}</p>}
                         </div>
                       </div>
                     ))}
@@ -7550,6 +7700,8 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
                 )}
               </div>
             )}
+
+            <CampaignRecipients campaignId={detailId} />
 
             <div className="bg-white rounded-card border border-line p-5 space-y-2">
               <p className="text-sm font-extrabold text-brand-dark">Smart retargeting</p>
