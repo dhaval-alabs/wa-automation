@@ -96,8 +96,8 @@ describe("the WhatsApp webhook", () => {
     expect(at("if ((await optoutSet()).has(last10(from))) return;")).toBeLessThan(at("if (OPTIN_REPLY_RE.test(text)) {"));
   });
 
-  it("thanks them only on lines that may send automatically", () => {
-    expect(src).toContain("if (optedIn && !manual) {");
+  it("thanks them on every line except a counsellor's personal one (a broadcast-only line answers their own Opt-In)", () => {
+    expect(src).toContain('if (optedIn && channel?.mode !== "manual") {');
   });
 
   it("keeps the bot from answering \"Opt-In\" as if it were a question", () => {

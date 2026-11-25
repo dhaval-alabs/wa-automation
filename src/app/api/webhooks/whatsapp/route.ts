@@ -20,7 +20,7 @@ import { sendText, sendTypingIndicator, downloadMedia, WA_NOT_ON_WHATSAPP } from
 import { transcribeAudio } from "@/lib/voice";
 import { formAnswers, messageText } from "@/lib/wa-message";
 import { uploadAudio, uploadMedia } from "@/lib/mediastore";
-import { getChannelByPhoneNumberId, type Channel } from "@/lib/channels";
+import { getChannelByPhoneNumberId, noAutomation, type Channel } from "@/lib/channels";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
@@ -174,10 +174,11 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // Replies must go out from the same number; null = env single-number mode.
   const phoneNumberId = ((value.metadata as Record<string, unknown>)?.phone_number_id as string) ?? "";
   const channel: Channel | undefined = (await getChannelByPhoneNumberId(phoneNumberId)) ?? undefined;
-  // Counselor 1:1 line: store + log the inbound as normal, but never run any
-  // bot automation (welcome/away, flow, keyword/inactivity sequence, AI reply,
-  // follow-up). It sends only what a human/template pushes from the portal.
-  const manual = channel?.mode === "manual";
+  // Counselor 1:1 line or broadcast-only line: store + log the inbound as
+  // normal, but never run any bot automation (welcome/away, flow,
+  // keyword/inactivity sequence, AI reply, follow-up). It sends only what a
+  // human/template pushes from the portal.
+  const manual = noAutomation(channel);
 
   // Shared-WABA guard: webhooks arrive for EVERY number on the WABA. Only
   // handle numbers this portal owns (a channel row or the env number) —
@@ -280,7 +281,9 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   if (OPTIN_REPLY_RE.test(text)) {
     await landCapturedLead(from, from, "whatsapp");   // consent sits on the contact, so make sure there is one
     optedIn = await optInReply();
-    if (optedIn && !manual) {
+    // The confirmation answers the person's own Opt-In, so a broadcast-only
+    // line sends it too; a counsellor's personal line stays fully hands-off.
+    if (optedIn && channel?.mode !== "manual") {
       await sendText(from, "Thank you! You're subscribed and will receive our updates on WhatsApp. Reply STOP anytime to opt out.", channel);
     }
   }

@@ -81,8 +81,8 @@ export const POST = scoped(async (req: Request) => {
     // and everything else leaves the column untouched — which both preserves
     // an existing row's setting on reconnect and keeps the key absent for
     // databases missing migration 0060 (saveChannel's PGRST204 guard).
-    const modePatch = (body.mode === "manual" || body.mode === "full")
-      ? { mode: body.mode as "manual" | "full" }
+    const modePatch = (body.mode === "manual" || body.mode === "full" || body.mode === "broadcast")
+      ? { mode: body.mode as "manual" | "full" | "broadcast" }
       : (!existing && coex) ? { mode: "manual" as const } : {};
     const saved = await saveChannel({
       ...(existing ? { id: existing.id } : {}),

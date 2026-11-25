@@ -41,7 +41,11 @@ export interface Channel extends ChannelCreds {
   agentId: string | null;     // default AI persona for conversations on this number
   kbTag: string | null;       // default KB topic for AI answers on this number (null = global KB)
   crmSource: string | null;   // CRM lead Source for NEW leads that arrive on this number (null = "WhatsApp"); e.g. "ppc-whatsapp" so per-number campaigns are attributable
-  mode: "full" | "manual";    // "manual" = counselor line: no AI/flow/welcome/sequence/follow-up
+  // "manual" = counselor line: no AI/flow/welcome/sequence/follow-up, and a
+  // customer writing to it moves their chat to it (store.autoHandoverToCounselorLine).
+  // "broadcast" = campaign number: just as quiet, but SHARED, so a reply to a
+  // campaign never pulls a lead away from the counsellor working it.
+  mode: ChannelMode;
   coex: boolean;              // coexistence: number is ALSO active on the WhatsApp Business phone app
   team: Team | null;          // which team works this number (0073); null = unassigned, visible to everyone
   active: boolean;
@@ -55,6 +59,17 @@ export interface Channel extends ChannelCreds {
   siteKey: string | null;
   allowedOrigins: string[];
   widgetConfig: WebchatConfig;   // look & feel (color, title, welcome, position)
+}
+
+export type ChannelMode = "full" | "manual" | "broadcast";
+
+export function channelModeOf(v: unknown): ChannelMode {
+  return v === "manual" || v === "broadcast" ? v : "full";
+}
+
+/** Nothing automatic answers on this number: a counsellor line or a broadcast-only line. */
+export function noAutomation(c: { mode?: string | null } | null | undefined): boolean {
+  return c?.mode === "manual" || c?.mode === "broadcast";
 }
 
 function mapChannel(r: Record<string, unknown>): Channel {
@@ -72,7 +87,7 @@ function mapChannel(r: Record<string, unknown>): Channel {
     kbTag: (r.kb_tag as string | null) ?? null,
     crmSource: (r.crm_source as string | null) ?? null,
     team: asTeam(r.team),
-    mode: (r.mode as string) === "manual" ? "manual" : "full",
+    mode: channelModeOf(r.mode),
     coex: (r.coex as boolean) ?? false,
     active: (r.active as boolean) ?? true,
     isDefault: (r.is_default as boolean) ?? false,
@@ -257,7 +272,7 @@ export async function saveChannel(input: Partial<Channel> & { name: string; phon
     ...(input.kbTag !== undefined ? { kb_tag: input.kbTag?.trim() || null } : {}),
     ...(input.crmSource !== undefined ? { crm_source: input.crmSource?.trim() || null } : {}),
     ...(input.team !== undefined ? { team: asTeam(input.team) } : {}),
-    ...(input.mode !== undefined ? { mode: input.mode } : {}),
+    ...(input.mode !== undefined ? { mode: channelModeOf(input.mode) } : {}),
     ...(input.coex !== undefined ? { coex: input.coex } : {}),
     active: input.active ?? true,
     is_default: input.isDefault ?? false,

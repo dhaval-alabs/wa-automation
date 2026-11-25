@@ -83,6 +83,15 @@ describe("moves the lead", () => {
 });
 
 describe("leaves the lead alone — the cases the old bug got wrong", () => {
+  it("a BROADCAST-ONLY line never claims a lead either: replies to a campaign stay with the counsellor", async () => {
+    // Quiet like a counsellor line (no AI), but shared like PPC SM: thousands
+    // reply to one broadcast, and none of them may be pulled off their owner.
+    const { autoHandoverToCounselorLine: run } = await load();
+    const out = await run(conv({ channelId: "ch-divesh" }), { id: "ch-masterclass", mode: "broadcast", name: "Masterclass" });
+    expect(out.channelId).toBe("ch-divesh");
+    expect(h.reassigns).toEqual([]);
+  });
+
   it("a SHARED line never claims a lead", async () => {
     // A broadcast reply landing on the marketing number must not pull the lead
     // away from the counsellor working it. This is the whole safety property.

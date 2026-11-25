@@ -41,7 +41,8 @@ vi.mock("../store", () => ({
   getSetting: async (k: string, d: unknown) => (k in h.settings ? h.settings[k] : d),
   setSetting: async (k: string, v: unknown) => { h.settings[k] = v; },
 }));
-vi.mock("../channels", () => ({ listChannels: async () => h.channels }));
+// The real noAutomation, so the test checks the same rule the sweep uses.
+vi.mock("../channels", async (orig) => ({ ...(await orig<typeof import("../channels")>()), listChannels: async () => h.channels }));
 vi.mock("../team", () => ({ logActivity: () => undefined }));
 
 const br = await import("../botresume");
@@ -94,9 +95,10 @@ describe("a pass", () => {
   });
 
   it("filters personal numbers in the query, so they can't crowd out due chats", async () => {
-    h.channels = [{ id: "ch-personal", mode: "manual" }, { id: "ch-1", mode: "full" }];
+    h.channels = [{ id: "ch-personal", mode: "manual" }, { id: "ch-1", mode: "full" }, { id: "ch-campaigns", mode: "broadcast" }];
     await br.drainBotResume(NOW);
-    expect(h.reads[0]).toContainEqual(["or", "", "channel_id.is.null,channel_id.not.in.(ch-personal)"]);
+    // A broadcast-only number is just as quiet as a personal one.
+    expect(h.reads[0]).toContainEqual(["or", "", "channel_id.is.null,channel_id.not.in.(ch-personal,ch-campaigns)"]);
   });
 
   it("does nothing, without an error, before migration 0119", async () => {

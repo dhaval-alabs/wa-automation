@@ -21,7 +21,7 @@
 
 import { db } from "./supabase";
 import { getSetting, setSetting } from "./store";
-import { listChannels } from "./channels";
+import { listChannels, noAutomation } from "./channels";
 import { logActivity } from "./team";
 
 const SETTING_KEY = "bot_auto_resume";
@@ -84,7 +84,7 @@ export function resumedQuiet(c: { bot_resumed_at?: string | null; last_inbound_a
 
 async function manualChannelIds(): Promise<Set<string>> {
   const chans = await listChannels().catch(() => []);
-  return new Set(chans.filter(c => c.mode === "manual").map(c => c.id));
+  return new Set(chans.filter(c => noAutomation(c)).map(c => c.id));
 }
 
 type Row = { id: string; phone: string | null; bot_off_at: string | null; last_outbound_at: string | null; channel_id: string | null };
