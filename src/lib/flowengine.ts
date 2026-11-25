@@ -18,7 +18,7 @@ import {
 import { sendWaFormMessage, getWaFormDef, fieldSlug } from "./waforms";
 import { sendIgMessage, sendIgQuickReplies } from "./instagram";
 import { sendFbMessage, sendFbMedia, sendFbQuickReplies } from "./messenger";
-import { getChannel, type Channel, type ChannelCreds } from "./channels";
+import { getChannel, noAutomation, type Channel, type ChannelCreds } from "./channels";
 import {
   appendConvMessage, touchOutbound, setConversationStatus,
   setContactAttributes, getContactByPhone, claimReply, setConversationAgent, setConversationKbTag,
@@ -1489,6 +1489,17 @@ function reminderSteps(data: Record<string, unknown> | undefined, fallback: { mi
   return fallback;
 }
 
+/**
+ * Which number a flow reminder leaves from. WhatsApp: the number the customer
+ * last wrote to (null = the main number from the environment), because that is
+ * where the flow is running and the only number whose 24-hour window is open.
+ * The chat's OWNER can be a counsellor's personal line the customer never wrote
+ * to this time. Other platforms have one account per chat: the owner.
+ */
+export function flowReminderChannelId(platform: string | null | undefined, ownerChannelId: string | null, lastInboundChannelId: string | null): string | null {
+  return (platform || "whatsapp") === "whatsapp" ? lastInboundChannelId : ownerChannelId;
+}
+
 export async function drainFlowReminders(max = 50): Promise<number> {
   const { data } = await db().from("wa_flow_sessions").select("*").limit(500);
   let sent = 0;
@@ -1530,6 +1541,20 @@ export async function drainFlowReminders(max = 50): Promise<number> {
     // every send, so last_inbound_at > updated_at means "replied since we last acted".
     if (new Date(conv.last_inbound_at as string) > new Date(s.updated_at as string)) continue;
 
+    // The sending number, decided BEFORE the claim so a skip doesn't use up a
+    // step of the chain. Nothing automatic leaves a counsellor's personal line
+    // or a broadcast-only number.
+    const kind = (conv.platform as string) || "whatsapp";
+    let lastInboundChannelId: string | null = null;
+    if (kind === "whatsapp") {
+      const { data: lastIn } = await db().from("wa_conv_messages").select("channel_id")
+        .eq("conversation_id", convKey).eq("source", "inbound").order("created_at", { ascending: false }).limit(1).maybeSingle();
+      lastInboundChannelId = (lastIn?.channel_id as string | null) ?? null;
+    }
+    const sendFrom = flowReminderChannelId(kind, (conv.channel_id as string | null) ?? null, lastInboundChannelId);
+    const channel = sendFrom ? (await getChannel(sendFrom)) ?? undefined : undefined;
+    if (noAutomation(channel)) continue;
+
     // Atomic claim BEFORE sending — compare-and-swap on the exact updated_at we read.
     // Only the cron tick that still sees this timestamp wins, so overlapping ticks
     // (the 1-min pinger + GitHub */5) can't double-send the same nudge. A customer
@@ -1544,11 +1569,9 @@ export async function drainFlowReminders(max = 50): Promise<number> {
       .select("conversation_id");
     if (!claimed.data?.length) continue;                            // another tick won / customer replied
 
-    // Reply on the SAME channel the chat lives on — reminders used to go
-    // through the WhatsApp sender for every platform, so Instagram/Messenger/
-    // web-chat sessions never actually received theirs.
-    const channel = conv.channel_id ? (await getChannel(conv.channel_id as string)) ?? undefined : undefined;
-    const kind = (conv.platform as string) || "whatsapp";
+    // Each platform's own sender (reminders used to go through the WhatsApp
+    // sender for every platform, so Instagram/Messenger/web-chat sessions never
+    // actually received theirs), from the number chosen above.
     let sender: FlowSender;
     if (kind === "instagram") { if (!channel) continue; sender = igSender(convKey, conv.phone as string, channel); }
     else if (kind === "messenger") { if (!channel) continue; sender = fbSender(convKey, conv.phone as string, channel); }

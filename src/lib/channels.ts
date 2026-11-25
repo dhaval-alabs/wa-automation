@@ -67,9 +67,15 @@ export function channelModeOf(v: unknown): ChannelMode {
   return v === "manual" || v === "broadcast" ? v : "full";
 }
 
-/** Nothing automatic answers on this number: a counsellor line or a broadcast-only line. */
-export function noAutomation(c: { mode?: string | null } | null | undefined): boolean {
-  return c?.mode === "manual" || c?.mode === "broadcast";
+/**
+ * Nothing automatic answers on this number: a counsellor line, a broadcast-only
+ * line, or a number that is switched off. A switched-off number's messages are
+ * still saved (nobody's message is lost, and the team sees it in Live Chat),
+ * but no AI, flow, welcome or reminder answers there. The webhook never checked
+ * `active`, so "OFF" in Settings used to change nothing for incoming messages.
+ */
+export function noAutomation(c: { mode?: string | null; active?: boolean | null } | null | undefined): boolean {
+  return c?.mode === "manual" || c?.mode === "broadcast" || c?.active === false;
 }
 
 function mapChannel(r: Record<string, unknown>): Channel {

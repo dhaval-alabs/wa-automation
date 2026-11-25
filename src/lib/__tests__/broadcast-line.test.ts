@@ -22,6 +22,10 @@ describe("the setting", () => {
     expect(noAutomation({ mode: "full" })).toBe(false);
     expect(noAutomation(undefined)).toBe(false);
   });
+  it("a switched-off number is quiet too: its messages are saved, nothing automatic answers", () => {
+    expect(noAutomation({ mode: "full", active: false })).toBe(true);
+    expect(noAutomation({ mode: "full", active: true })).toBe(false);
+  });
 });
 
 describe("where it is enforced", () => {
