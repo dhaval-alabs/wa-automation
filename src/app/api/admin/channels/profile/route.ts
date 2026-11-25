@@ -2,7 +2,8 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getBusinessProfile, updateBusinessProfile, setProfilePicture, type BusinessProfile } from "@/lib/whatsapp";
-import { credsFor } from "@/lib/channels";
+import { credsFor, getChannel } from "@/lib/channels";
+import { getDisplayName, requestDisplayName, applyDisplayName } from "@/lib/displayname";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { adoptProfile } from "@/lib/profileguard";
@@ -21,10 +22,17 @@ const PHOTO_TYPES = new Set(["image/jpeg", "image/png"]);
 export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
-    const channel = await credsFor(new URL(req.url).searchParams.get("channelId"));
-    const r = await getBusinessProfile(channel);
-    if (r.error) return NextResponse.json({ profile: null, notice: r.error });
-    return NextResponse.json({ profile: r.profile });
+    const id = new URL(req.url).searchParams.get("channelId");
+    const channel = await credsFor(id);
+    const [r, dn, full] = await Promise.all([
+      getBusinessProfile(channel),
+      getDisplayName(channel).catch(err => ({ error: errorMessage(err) })),
+      id ? getChannel(id) : Promise.resolve(null),
+    ]);
+    // The name shows even when the profile can't be read, and vice versa.
+    const displayName = "error" in dn ? null : { ...dn, onPhoneApp: !!full?.coex };
+    if (r.error) return NextResponse.json({ profile: null, notice: r.error, displayName });
+    return NextResponse.json({ profile: r.profile, displayName });
   } catch (err) {
     return NextResponse.json({ profile: null, notice: errorMessage(err) });
   }
@@ -54,8 +62,31 @@ export const POST = scoped(async (req: Request) => {
       return NextResponse.json({ success: true });
     }
 
-    const body = (await req.json()) as BusinessProfile & { channelId?: string | null };
+    const body = (await req.json()) as BusinessProfile & { channelId?: string | null; action?: string; displayName?: string; pin?: string };
     const channel = await credsFor(body.channelId ?? null);
+
+    // Display name: Meta reviews the request; once approved, the number is
+    // re-registered with its two-step PIN for the name to show. The PIN goes to
+    // Meta in that one call and is never logged or stored.
+    if (body.action === "requestDisplayName") {
+      const name = (body.displayName ?? "").trim().replace(/\s+/g, " ");
+      const r = await requestDisplayName(name, channel);
+      if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.error.startsWith("A display name") ? 400 : 502 });
+      logActivity(await currentUser(), "channel.displayname", `requested "${name}"`);
+      return NextResponse.json({ success: true });
+    }
+    if (body.action === "applyDisplayName") {
+      const full = body.channelId ? await getChannel(body.channelId) : null;
+      if (full?.coex) return NextResponse.json({ error: "This number is also on the WhatsApp Business app. Re-registering it here would disconnect the app; the approved name applies from the app instead." }, { status: 409 });
+      const dn = await getDisplayName(channel);
+      if ("error" in dn) return NextResponse.json({ error: dn.error }, { status: 502 });
+      if (!dn.canApply) return NextResponse.json({ error: "There is no approved name waiting to be applied." }, { status: 409 });
+      const r = await applyDisplayName(String(body.pin ?? ""), channel);
+      if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.error.includes("6 digits") ? 400 : 502 });
+      logActivity(await currentUser(), "channel.displayname", "applied the approved name");
+      return NextResponse.json({ success: true });
+    }
+
     const fields: BusinessProfile = {
       about: body.about, address: body.address, description: body.description,
       email: body.email, vertical: body.vertical, websites: body.websites,

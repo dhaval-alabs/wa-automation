@@ -335,6 +335,15 @@ export async function runHealthChecks(
   // the company is in scope.
   if (envPhoneId && !all.some(c => c.phoneId === envPhoneId) && platformInScope(tenantId)) {
     targets.push({ id: "", name: "Primary (env)", phoneId: envPhoneId, wabaId: process.env.META_WA_WABA_ID ?? "", token: process.env.META_WA_ACCESS_TOKEN ?? "", appId: process.env.META_WA_APP_ID, tenantId: COMPANY_TENANT_ID });
+    // A number that answers customers but has no entry here is saved with no
+    // number on every message: Live Chat called it "unknown number", hid the
+    // "their last message came in on another number" warning, and the number
+    // filter could not find it. Say so until it is listed.
+    checks.push({
+      key: "env_number_unlisted", label: "Main number listed in Settings → Numbers", ok: true, warn: true,
+      detail: "The main WhatsApp number (from the environment) has no entry in Settings → Numbers, so chats show its messages without a number name. Add it there (not as the default unless it should be), with its name and team.",
+      tenantId: COMPANY_TENANT_ID,
+    } as HealthCheck);
   }
   // Run the Graph checks in PARALLEL — serial 8s timeouts across several
   // numbers would blow the admin route's budget exactly when Meta is down.

@@ -594,7 +594,7 @@ function ChannelNameBadge({ channelId }: { channelId: string }) {
   const channels = useChannelList();
   const c = channels.find(x => x.id === channelId);
   if (!c) return null;
-  return <span className="shrink-0 px-2 py-0.5 rounded-full bg-canvas border border-line text-[10px] font-bold text-ink-500" title="This chat's number/account — replies go out from it">{c.name}</span>;
+  return <span className="shrink-0 px-2 py-0.5 rounded-full bg-canvas border border-line text-[10px] font-bold text-ink-500" title="Replies to this chat go out from this number (it owns the chat)">Replies from · {c.name}</span>;
 }
 
 // Channel picker — renders nothing when no channel of that kind exists (e.g.
@@ -2047,6 +2047,9 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   );
 }
 
+// A message saved with no number arrived on the main number from the
+// environment (one not listed in Settings → Numbers).
+const MAIN_NUMBER = "__main__";
 type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; mediaRemovedAt?: string | null; metaMessageId?: string | null };
 // One step in a lead's ownership trail (which number owned it, and who moved it).
 type OwnerHistoryRow = { id: string; channelId: string | null; changedBy: string; reason: string | null; createdAt: string };
@@ -2541,8 +2544,8 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               available, and grouped by team so the funnel phases are visible. */}
           {numberOptions.length > 1 && (
             <select className={`${inp} w-full !py-1.5 text-xs`} value={channelFilter ?? ""} onChange={e => { setChannelFilter(e.target.value || null); setSelected(null); }}
-              title="Show only the chats that arrived on one number, account or Page">
-              <option value="">{platform === "instagram" ? "All accounts" : platform === "messenger" ? "All Pages" : platform === "webchat" ? "All sites" : platform === "whatsapp" ? "All numbers" : "All numbers & accounts"}</option>
+              title="Show the chats each number owns. A chat stays with its owner even when the customer writes to another number; the chat header shows both.">
+              <option value="">{platform === "instagram" ? "All accounts" : platform === "messenger" ? "All Pages" : platform === "webchat" ? "All sites" : platform === "whatsapp" ? "Owned by any number" : "All numbers & accounts"}</option>
               {numberGroups.map(([team, chans]) => (
                 <optgroup key={team ?? "unassigned"} label={team ? TEAM_LABELS[team] : "No team assigned"}>
                   {chans.map(c => <option key={c.id} value={c.id}>{c.name}{platform === "all" ? ` · ${channelShort((c.kind ?? "whatsapp") as Platform)}` : ""}</option>)}
@@ -2726,6 +2729,9 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   // our numbers/accounts, label each message with the number it went through.
   const channelList = useChannelList();
   const channelName = (cid?: string | null) => channelList.find(c => c.id === cid)?.name ?? null;
+  // A number as people should read it: listed numbers by name, a message saved
+  // with no number as the main number.
+  const numberName = (cid?: string | null) => (!cid || cid === MAIN_NUMBER ? "the main number" : channelName(cid) ?? "a number that was removed");
   // Which of our numbers a message went through, said so it can't be misread.
   // Numbers are often named after the person who works them ("Kushal"), and
   // "via Kushal" under a CUSTOMER's message read as though Kushal had written
@@ -2747,9 +2753,13 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   // The customer is free to message any of our numbers, but ownership is sticky
   // — so flag it when their latest message landed somewhere other than the
   // owner, since that's where a reply would NOT go.
-  const lastChannelMsg = [...messages].reverse().find(m => m.channelId);
-  const offOwnerChannel = conv?.channelId && lastChannelMsg?.channelId && lastChannelMsg.channelId !== conv.channelId
-    ? lastChannelMsg.channelId : null;
+  // The customer's LAST message decides it, including one that arrived on a
+  // number that isn't listed in Settings → Numbers (saved with no number:
+  // that is the main number from the environment). Skipping those hid the
+  // warning exactly when it mattered.
+  const lastInbound = [...messages].reverse().find(m => m.role === "user");
+  const lastInboundOn = lastInbound ? (lastInbound.channelId ?? MAIN_NUMBER) : null;
+  const offOwnerChannel = conv?.channelId && lastInboundOn && lastInboundOn !== conv.channelId ? lastInboundOn : null;
   const [reply, setReply] = useState("");
   const [busy, setBusy] = useState(false);
   const [showButtons, setShowButtons] = useState(false);
@@ -2974,6 +2984,11 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
             {/* Which number/account/Page this chat lives on — replies always
                 leave from it, so the agent should see it at a glance. */}
             {conv?.channelId && <ChannelNameBadge channelId={conv.channelId} />}
+            {/* The customer can write to any number; the chat stays with its
+                owner. Say so when their last message arrived somewhere else. */}
+            {conv && lastInboundOn && lastInboundOn !== conv.channelId && (
+              <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800" title="The number the customer's last message arrived on">Last message on · {numberName(lastInboundOn)}</span>
+            )}
             {/* Has this specific conversation landed on the lead's LeadSquared
                 timeline? The bar above answers it for the whole inbox; sales
                 asks it about the person they're looking at. */}
@@ -3278,14 +3293,16 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                       <div className="mb-2 rounded-control border border-amber-200 bg-amber-50 px-2.5 py-2">
                         <p className="text-[11px] text-amber-900 leading-relaxed">
                           <AlertTriangle className="w-3 h-3 inline -mt-0.5 mr-1" />
-                          Their latest message came in on <b>{channelName(offOwnerChannel) ?? "another number"}</b>, but replies still go out from <b>{channelName(conv.channelId) ?? "the owner"}</b>.
+                          Their latest message came in on <b>{numberName(offOwnerChannel)}</b>, but replies still go out from <b>{channelName(conv.channelId) ?? "the owner"}</b>.
                         </p>
+                        {offOwnerChannel !== MAIN_NUMBER && (
                         <button
                           disabled={busy}
                           onClick={() => act({ action: "reassignChannel", channelId: offOwnerChannel, reason: "Customer moved to this number" })}
                           className="mt-1.5 px-2 py-1 rounded-control bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold disabled:opacity-60">
                           Hand over to {channelName(offOwnerChannel) ?? "that number"}
                         </button>
+                        )}
                       </div>
                     )}
 
@@ -3350,7 +3367,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
 
                     {firstTouch && (
                       <p className="text-[11px] text-ink-400 mt-2">
-                        Came in via <span className="font-semibold text-ink-600">{channelName(firstTouch.channelId) ?? "unknown number"}</span> · {stampShort(firstTouch.createdAt)}
+                        Came in via <span className="font-semibold text-ink-600">{numberName(firstTouch.channelId)}</span> · {stampShort(firstTouch.createdAt)}
                       </p>
                     )}
                     {ownerHistory.length > 1 && (
@@ -3358,7 +3375,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                         {ownerHistory.slice(1).map(h => (
                           <p key={h.id} className="text-[11px] text-ink-400 leading-snug">
                             <ArrowRight className="w-3 h-3 inline -mt-0.5 mr-0.5" />
-                            <span className="font-semibold text-ink-600">{channelName(h.channelId) ?? "unknown number"}</span>
+                            <span className="font-semibold text-ink-600">{numberName(h.channelId)}</span>
                             {h.changedBy !== "system" && <> by {h.changedBy}</>} · {stampShort(h.createdAt)}
                           </p>
                         ))}
@@ -12722,10 +12739,59 @@ function BusinessProfileEditor({ channelId, name, onClose }: { channelId: string
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Display name: the current one, any change under Meta's review, and the
+  // re-register (with the number's two-step PIN) that applies an approved one.
+  type DN = { name: string; status: string; requested: string | null; requestedStatus: string; canApply: boolean; onPhoneApp: boolean };
+  const [dn, setDn] = useState<DN | null>(null);
+  const [newName, setNewName] = useState("");
+  const [pin, setPin] = useState("");
+  const ask = useConfirm();
+  const loadName = useCallback(() => {
+    fetch(`/api/admin/channels/profile?channelId=${encodeURIComponent(channelId)}`).then(r => r.json()).then(d => setDn(d.displayName ?? null)).catch(() => undefined);
+  }, [channelId]);
+
+  async function requestName() {
+    const name = newName.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    const ok = await ask({
+      title: `Ask Meta to change the name to "${name}"?`,
+      message: "Meta reviews every name, usually within 1 to 3 days. The number keeps sending under its current name meanwhile. Once approved, come back here to apply it. Up to 10 requests in 30 days.",
+      facts: [{ label: "Now", value: dn?.name || "—" }, { label: "Requested", value: name }],
+      tone: "caution",
+      confirmLabel: "Send for review",
+    });
+    if (!ok) return;
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/channels/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channelId, action: "requestDisplayName", displayName: name }) });
+      const d = await res.json();
+      setMsg(res.ok ? "Sent to Meta for review ✓" : (d.error || "Request failed"));
+      if (res.ok) { setNewName(""); loadName(); }
+    } finally { setBusy(false); }
+  }
+
+  async function applyName() {
+    const ok = await ask({
+      title: `Apply "${dn?.requested}" now?`,
+      message: "The number is re-registered with its two-step verification PIN so the approved name shows. Sending pauses for a moment while it re-registers. The PIN is sent to Meta only, never saved.",
+      tone: "caution",
+      confirmLabel: "Apply name",
+    });
+    if (!ok) return;
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch("/api/admin/channels/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channelId, action: "applyDisplayName", pin }) });
+      const d = await res.json();
+      setMsg(res.ok ? "New name applied ✓ (it can take a few minutes to show)" : (d.error || "Could not apply the name"));
+      setPin("");
+      if (res.ok) loadName();
+    } finally { setBusy(false); }
+  }
 
   useEffect(() => {
     fetch(`/api/admin/channels/profile?channelId=${encodeURIComponent(channelId)}`)
       .then(r => r.json()).then(d => {
+        setDn(d.displayName ?? null);
         if (d.profile) {
           setP({ about: d.profile.about ?? "", description: d.profile.description ?? "", email: d.profile.email ?? "", address: d.profile.address ?? "", vertical: d.profile.vertical ?? "", website: (d.profile.websites ?? [])[0] ?? "" });
           setPhotoUrl(d.profile.profilePictureUrl ?? "");
@@ -12776,6 +12842,31 @@ function BusinessProfileEditor({ channelId, name, onClose }: { channelId: string
               <button onClick={() => fileRef.current?.click()} disabled={busy} className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas disabled:opacity-60">Change photo</button>
               <p className="text-[10px] text-ink-400 mt-1">Square JPEG/PNG, ≥192px.</p>
             </div>
+          </div>
+          <div className="rounded-control border border-line p-3 space-y-2">
+            <p className="text-xs font-bold text-ink-900">Display name</p>
+            {dn ? (
+              <>
+                <p className="text-sm text-ink-900"><b>{dn.name || "—"}</b> <span className="text-[11px] text-ink-400">({dn.status ? dn.status.toLowerCase().replace(/_/g, " ") : "status unknown"})</span></p>
+                {dn.requested && dn.requested !== dn.name && (
+                  <p className="text-xs text-slate-600">Requested: <b>{dn.requested}</b> — {dn.requestedStatus === "PENDING_REVIEW" ? "Meta is reviewing it" : dn.requestedStatus === "APPROVED" ? "approved, apply it below" : dn.requestedStatus === "DECLINED" ? "declined by Meta; try a name closer to your business name" : dn.requestedStatus.toLowerCase().replace(/_/g, " ")}</p>
+                )}
+                {dn.canApply && (dn.onPhoneApp
+                  ? <p className="text-xs text-amber-700">This number is also on the WhatsApp Business app: the approved name applies from the app.</p>
+                  : (
+                    <div className="flex items-center gap-2">
+                      <input className={`${inp} w-40`} type="password" inputMode="numeric" autoComplete="off" maxLength={6} placeholder="6-digit PIN" aria-label="Two-step verification PIN" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ""))} />
+                      <button onClick={applyName} disabled={busy || pin.length !== 6} className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Apply name</button>
+                      <p className="text-[10px] text-ink-400">Within 14 days of approval. The PIN is set in WhatsApp Manager → Two-step verification.</p>
+                    </div>
+                  ))}
+                <div className="flex items-center gap-2">
+                  <input className={`${inp} flex-1`} placeholder="New display name" maxLength={100} value={newName} onChange={e => setNewName(e.target.value)} />
+                  <button onClick={requestName} disabled={busy || newName.trim().length < 3} className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas disabled:opacity-60">Request change</button>
+                </div>
+                <p className="text-[10px] text-ink-400">Meta approves names that match your business, with its usual capitals.</p>
+              </>
+            ) : <p className="text-xs text-ink-400">The name couldn&apos;t be read for this number.</p>}
           </div>
           <input className={`${inp} w-full`} placeholder="About (status, ≤139 chars)" maxLength={139} value={p.about} onChange={e => setP({ ...p, about: e.target.value })} />
           <textarea className={`${inp} w-full`} rows={2} placeholder="Description (≤512 chars)" maxLength={512} value={p.description} onChange={e => setP({ ...p, description: e.target.value })} />
