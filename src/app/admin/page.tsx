@@ -3306,7 +3306,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                               disabled={busy}
                               onClick={() => handToTeam(to)}
                               title={`Move this lead onto ${targets[0].name}, the ${TEAM_SHORT[to]} number. Replies then go out from there.`}
-                              className="w-full px-2.5 py-1.5 rounded-control bg-ink-900 hover:bg-ink-800 text-white text-[11px] font-bold disabled:opacity-60">
+                              className="w-full px-2.5 py-1.5 rounded-control bg-ink-900 hover:bg-ink-900 text-white text-[11px] font-bold disabled:opacity-60">
                               Hand to {TEAM_SHORT[to]} → {targets[0].name}
                             </button>
                           ) : (
@@ -6467,11 +6467,19 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const PANEL_TITLES: Partial<Record<"filter" | "batches" | "add" | "import", string>> =
     { filter: "Filter contacts", add: "Add a contact" };
 
-  const toolbarBtn = "px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50 flex items-center gap-1.5";
   // An open panel's button reads as PRESSED, not merely highlighted. Filter also
   // highlights when a filter is active but closed, and those two states have to
-  // be tellable apart or the toolbar stops meaning anything.
-  const panelBtnOpen = "bg-ink-950 border-ink-950 text-white hover:bg-ink-800";
+  // be tellable apart or the toolbar stops meaning anything. Each state is a
+  // whole look of its own: layering "open" over "idle" let idle's near-white
+  // hover win, so the open button's white text vanished under the mouse.
+  const toolbarBase = "px-3 py-2 rounded-lg border text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap";
+  const TB_LOOK = {
+    idle: "bg-white border-slate-300 text-slate-600 hover:bg-slate-50",
+    open: "bg-ink-950 border-ink-950 text-white hover:bg-ink-900",
+    active: "border-brand-700 bg-brand-50 text-brand-dark font-bold hover:bg-brand-100",
+  } as const;
+  const tb = (look: keyof typeof TB_LOOK) => `${toolbarBase} ${TB_LOOK[look]}`;
+  const toolbarBtn = tb("idle");
 
   const activeFiltersList: { id: string; label: string; onRemove: () => void }[] = [];
   if (applied.batchId) {
@@ -6605,7 +6613,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           now appear in the selection bar the moment somebody is ticked. */}
       <div className="flex items-center gap-2 flex-wrap">
         <input className={`${inp} w-64`} placeholder="Search name or mobile number" aria-label="Search contacts" value={search} onChange={e => setSearch(e.target.value)} />
-        <button onClick={() => togglePanel("filter")} aria-expanded={showFilter} className={`${toolbarBtn} ${showFilter ? panelBtnOpen : activeFiltersList.length > 0 ? "border-brand-700 bg-brand-50 text-brand-dark font-bold" : ""}`}>
+        <button onClick={() => togglePanel("filter")} aria-expanded={showFilter} className={tb(showFilter ? "open" : activeFiltersList.length > 0 ? "active" : "idle")}>
           <Filter className="w-4 h-4" /> More filters
           {activeFiltersList.length > 0 && (
             <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-brand-700 text-white text-[10px] font-bold leading-none">
@@ -6614,14 +6622,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           )}
         </button>
         <div className="flex-1" />
-        <button onClick={() => togglePanel("columns")} aria-expanded={showColumns} className={`${toolbarBtn} ${showColumns ? panelBtnOpen : shownFields.length ? "border-brand-700 bg-brand-50 text-brand-dark font-bold" : ""}`} title="Show saved details, like city or a score, as columns in the table">
-          <Columns3 className="w-4 h-4" /> Columns{shownFields.length ? ` (${shownFields.length})` : ""}
-        </button>
-        <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={`${toolbarBtn} ${showBatches ? panelBtnOpen : ""}`} title="Saved lists of people you can pick when you send a broadcast">
+        <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={tb(showBatches ? "open" : "idle")} title="Saved lists of people you can pick when you send a broadcast">
           <Users className="w-4 h-4" /> Batches{batches.filter(b => !b.archivedAt).length ? ` (${batches.filter(b => !b.archivedAt).length})` : ""}
         </button>
         <button onClick={exportCsv} className={toolbarBtn} title="Download the ticked contacts, or everyone who matches the filters, as a spreadsheet" disabled={exporting}><Download className="w-4 h-4" /> {exporting ? "Exporting…" : "Export"}</button>
-        <button onClick={() => togglePanel("import")} aria-expanded={showImport} className={`${toolbarBtn} ${showImport ? panelBtnOpen : ""}`} title="Add many people at once from an Excel or CSV file"><UploadCloud className="w-4 h-4" /> Import a list</button>
+        <button onClick={() => togglePanel("import")} aria-expanded={showImport} className={tb(showImport ? "open" : "idle")} title="Add many people at once from an Excel or CSV file"><UploadCloud className="w-4 h-4" /> Import a list</button>
         <button onClick={() => togglePanel("add")} aria-expanded={showAdd} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-1.5 hover:bg-brand-800"><Plus className="w-4 h-4" /> Add contact</button>
       </div>
 
@@ -6632,6 +6637,20 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             {v.label}
           </button>
         ))}
+        <div className="flex-1" />
+        {/* Table view controls: one batch's people, and which saved details show as columns. */}
+        <select aria-label="Show one batch" value={applied.batchId}
+          onChange={e => { setApplied(prev => ({ ...prev, batchId: e.target.value })); setAdv(prev => ({ ...prev, batchId: e.target.value })); }}
+          className={`px-3 py-1.5 rounded-full border text-xs font-semibold max-w-[16rem] ${applied.batchId ? "bg-ink-950 border-ink-950 text-white" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`}>
+          <option value="">All batches</option>
+          {batches.filter(b => !b.archivedAt || b.id === applied.batchId).map(b => (
+            <option key={b.id} value={b.id}>{b.name} ({b.size.toLocaleString()})</option>
+          ))}
+        </select>
+        <button type="button" onClick={() => togglePanel("columns")} aria-expanded={showColumns} title="Show saved details, like city or a score, as columns in the table"
+          className={`px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${showColumns || shownFields.length ? "bg-ink-950 border-ink-950 text-white hover:bg-ink-900" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`}>
+          <Columns3 className="w-3.5 h-3.5" /> Columns{shownFields.length ? ` (${shownFields.length})` : ""}
+        </button>
       </div>
 
       {/* The selection bar: what you can do with the people you ticked. */}
@@ -8481,7 +8500,7 @@ function AdsArchiveCard({ isAdmin, stats, onChanged }: {
       {isAdmin && (
         <div className="flex items-center gap-2 flex-wrap pt-1">
           <button onClick={() => post("backfill")} disabled={!!busy}
-            className="px-3 py-1.5 rounded-control bg-ink-950 hover:bg-ink-800 text-white text-[11px] font-bold disabled:opacity-60">
+            className="px-3 py-1.5 rounded-control bg-ink-950 hover:bg-ink-900 text-white text-[11px] font-bold disabled:opacity-60">
             {busy === "backfill" ? "Backing up… (can take a minute)" : "Back up all history"}
           </button>
           <button onClick={() => post("snapshot")} disabled={!!busy}

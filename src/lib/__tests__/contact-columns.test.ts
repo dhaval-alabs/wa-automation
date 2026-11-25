@@ -44,6 +44,25 @@ describe("remembering the choice", () => {
 describe("the contacts screen", () => {
   const page = readFileSync(`${process.cwd()}/src/app/admin/page.tsx`, "utf8");
   const tab = page.slice(page.indexOf("function ContactsTab({ goTo }"), page.indexOf("function failTone(pct: number)"));
+  const toolbar = tab.slice(tab.indexOf("{/* The toolbar holds only"), tab.indexOf('aria-label="Quick views"'));
+  const viewRow = tab.slice(tab.indexOf('aria-label="Quick views"'), tab.indexOf("{/* The selection bar"));
+  it("the toolbar fits on one line: Columns sits with the table's view controls, not in the toolbar", () => {
+    expect(toolbar).not.toContain('togglePanel("columns")');
+    expect(viewRow).toContain('togglePanel("columns")');
+  });
+  it("pick a batch right above the table and the list shows only its people, at once", () => {
+    expect(viewRow).toContain('aria-label="Show one batch"');
+    expect(viewRow).toContain("value={applied.batchId}");
+    expect(viewRow).toContain("setApplied(prev => ({ ...prev, batchId: e.target.value }))");
+    expect(viewRow).toContain('<option value="">All batches</option>');
+  });
+  it("an open panel's button stays readable when hovered: only colours the theme defines", () => {
+    const styles = tab.slice(tab.indexOf("const toolbarBase"), tab.indexOf("const activeFiltersList"));
+    expect(styles).toContain('open: "bg-ink-950 border-ink-950 text-white hover:bg-ink-900"');
+    expect(tab).not.toMatch(/ink-800/);
+    // The open look is not layered over the idle look, whose pale hover would win.
+    expect(toolbar).not.toMatch(/\$\{toolbarBtn\} \$\{show/);
+  });
   it("picks fields in an overlay, shows each as a column, and exports them", () => {
     expect(tab).toMatch(/<Drawer open=\{showColumns\}/);
     expect(tab).toContain("{shownFields.map(k => <th");
