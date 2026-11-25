@@ -2,7 +2,7 @@ import { insertLog, optoutSet } from "./store";
 import { platformCredsAllowed } from "./platformcreds";
 import { consentMissing } from "./audience";
 import { db } from "./supabase";
-import { templatePlaceholders, bodyParameters, isNamedFormat, bodyVariableError } from "./template-params";
+import { templatePlaceholders, bodyParameters, paramText, isNamedFormat, bodyVariableError } from "./template-params";
 import { fillBody } from "./templatepreview";
 import { getTrackedUrls, mintLinks } from "./links";
 import { enqueueCrmSyncBatch } from "./leadsquared";
@@ -545,7 +545,7 @@ export async function sendCarouselTemplate(
   const usable = cards.filter(c => c.mediaUrl?.trim());
   if (usable.length < 2) return { error: "A carousel template needs at least 2 cards with media" };
   const components: Record<string, unknown>[] = [];
-  if (bubbleParams.length) components.push({ type: "body", parameters: bubbleParams.map(t => ({ type: "text", text: t })) });
+  if (bubbleParams.length) components.push({ type: "body", parameters: bubbleParams.map(t => ({ type: "text", text: paramText(t) })) });
   components.push({
     type: "carousel",
     cards: usable.slice(0, 10).map((c, i) => {
@@ -553,7 +553,7 @@ export async function sendCarouselTemplate(
       const cardComps: Record<string, unknown>[] = [
         { type: "header", parameters: [{ type: kind, [kind]: { link: c.mediaUrl.trim() } }] },
       ];
-      if (c.bodyParams?.length) cardComps.push({ type: "body", parameters: c.bodyParams.map(t => ({ type: "text", text: t })) });
+      if (c.bodyParams?.length) cardComps.push({ type: "body", parameters: c.bodyParams.map(t => ({ type: "text", text: paramText(t) })) });
       return { card_index: i, components: cardComps };
     }),
   });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { templatePlaceholders, isNamedFormat, paramFormat, paramCount, bodyParameters } from "../template-params";
+import { templatePlaceholders, isNamedFormat, paramFormat, paramCount, bodyParameters, paramText } from "../template-params";
 
 // Meta templates declare one of two parameter formats and the send payload is
 // not interchangeable. Everything here matched only /\{\{(\d+)\}\}/ — digits —
@@ -104,6 +104,14 @@ describe("the payload Meta actually accepts", () => {
     // whole message for every recipient.
     expect(bodyParameters(["Priyesh", "stray"], ["customer_name"]))
       .toEqual([{ type: "text", parameter_name: "customer_name", text: "Priyesh" }]);
+  });
+
+  it("a value Meta would refuse (#132018: new line, tab, 5+ spaces) is flattened, not sent as is", () => {
+    // A title pasted with a line break into one field made every reminder fail.
+    expect(bodyParameters(["Excel to AI:\nSkills for 2027\t(Live)     90 min "], ["1"]))
+      .toEqual([{ type: "text", text: "Excel to AI: Skills for 2027 (Live) 90 min" }]);
+    expect(bodyParameters(["a\r\n\r\nb"], ["course"])).toEqual([{ type: "text", parameter_name: "course", text: "a b" }]);
+    expect(paramText("Asha  Rao")).toBe("Asha  Rao");   // ordinary spacing is left alone
   });
 
   it("returns [] for no values so the caller omits the component — Meta rejects an empty array", () => {

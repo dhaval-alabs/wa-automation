@@ -69,8 +69,19 @@ export function paramCount(tokens: string[]): number {
  * Returns [] when there is nothing to send, so callers can skip the component
  * entirely — Meta rejects an empty parameters array.
  */
+/**
+ * A variable's value as Meta accepts it. A text parameter may not hold a new
+ * line, a tab, or more than four spaces in a row (#132018), and one bad value
+ * fails the whole message, so they are flattened to single spaces here: a
+ * title or name pasted with a line break still sends.
+ */
+export function paramText(v: string): string {
+  return String(v ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {5,}/g, " ").replace(/ {2,}(?= *$)/g, "").trim();
+}
+
 export function bodyParameters(values: string[], tokens: string[]): BodyParam[] {
   if (values.length === 0) return [];
+  values = values.map(paramText);
   if (!isNamedFormat(tokens)) return values.map(text => ({ type: "text", text }));
   const out: BodyParam[] = [];
   values.forEach((text, i) => {
