@@ -8,7 +8,8 @@ import dynamic from "next/dynamic";
 import { GENERAL_GUIDE } from "@/lib/kblibrary";
 
 type GuideArea = { slug: string; title: string; description: string; examples: string[] };
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug} from "lucide-react";
+import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug, Columns3} from "lucide-react";
+import { fieldKeysOf, fieldValueText, readShownFields, saveShownFields, MAX_SHOWN_FIELDS } from "@/lib/contactcolumns";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
 import { UNDELETABLE_STATUSES } from "@/lib/series";
@@ -5659,7 +5660,7 @@ function AnalyticsTab({ isAdmin }: { isAdmin: boolean }) {
 }
 
 // ── Contacts ─────────────────────────────────────────────────────────────────
-type ContactRow = { id: string; phone: string; name: string; email: string | null; tags: string[]; status: string; source: string | null; channelId?: string | null; createdAt: string };
+type ContactRow = { id: string; phone: string; name: string; email: string | null; tags: string[]; attributes?: Record<string, string>; status: string; source: string | null; channelId?: string | null; createdAt: string };
 
 // ── Advanced filters (AiSensy-style) ──
 type AttrFilter = { key: string; op: "is" | "is_not" | "contains"; value: string };
@@ -6047,8 +6048,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // opening a second one stacked its card UNDER the first and pushed the contact
   // table off the screen — the page grew instead of changing. One panel at a
   // time, in one slot under the toolbar, so opening a card always looks the same.
-  const [panel, setPanel] = useState<null | "filter" | "batches" | "add" | "import">(null);
-  const togglePanel = (p: "filter" | "batches" | "add" | "import") =>
+  const [panel, setPanel] = useState<null | "filter" | "batches" | "add" | "import" | "columns">(null);
+  const togglePanel = (p: "filter" | "batches" | "add" | "import" | "columns") =>
     setPanel(cur => {
       if (cur === p) return null;
       if (p === "filter") setAdv(applied);
@@ -6056,6 +6057,12 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     });
   const showFilter = panel === "filter";
   const showBatches = panel === "batches";
+  const showColumns = panel === "columns";
+  // Saved fields (attributes) shown as extra columns; remembered per browser.
+  const [shownFields, setShownFields] = useState<string[]>([]);
+  const [fieldDraft, setFieldDraft] = useState("");
+  useEffect(() => { setShownFields(readShownFields(typeof window === "undefined" ? null : window.localStorage)); }, []);
+  const setFields = (next: string[]) => { const v = [...new Set(next)].slice(0, MAX_SHOWN_FIELDS); setShownFields(v); saveShownFields(typeof window === "undefined" ? null : window.localStorage, v); };
   const showAdd = panel === "add";
   const showImport = panel === "import";
   const [offset, setOffset] = useState(0);
@@ -6316,8 +6323,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       // Every cell quoted, and a leading = + - @ neutralised, so a contact's
       // name can never run as a formula when the file is opened.
       const cell = (v: string) => `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`;
-      const body = ["phone,name,email,tags,status,source", ...rows.map(c =>
-        [c.phone, c.name || "", c.email ?? "", c.tags.join(";"), c.status, c.source ?? ""].map(x => cell(String(x))).join(","))].join("\n");
+      // The fields shown as columns go into the file too, so it matches the table.
+      const body = [["phone", "name", "email", "tags", "status", "source", ...shownFields].map(h => cell(h)).join(","), ...rows.map(c =>
+        [c.phone, c.name || "", c.email ?? "", c.tags.join(";"), c.status, c.source ?? "", ...shownFields.map(k => c.attributes?.[k] ?? "")].map(x => cell(String(x))).join(","))].join("\n");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([body], { type: "text/csv" }));
       a.download = "contacts.csv"; a.click(); URL.revokeObjectURL(a.href);
@@ -6606,6 +6614,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           )}
         </button>
         <div className="flex-1" />
+        <button onClick={() => togglePanel("columns")} aria-expanded={showColumns} className={`${toolbarBtn} ${showColumns ? panelBtnOpen : shownFields.length ? "border-brand-700 bg-brand-50 text-brand-dark font-bold" : ""}`} title="Show saved details, like city or a score, as columns in the table">
+          <Columns3 className="w-4 h-4" /> Columns{shownFields.length ? ` (${shownFields.length})` : ""}
+        </button>
         <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={`${toolbarBtn} ${showBatches ? panelBtnOpen : ""}`} title="Saved lists of people you can pick when you send a broadcast">
           <Users className="w-4 h-4" /> Batches{batches.filter(b => !b.archivedAt).length ? ` (${batches.filter(b => !b.archivedAt).length})` : ""}
         </button>
@@ -6802,6 +6813,40 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
         </div>
       )}
+
+      {/* Columns: pick saved details (contact attributes) to show in the table. */}
+      <Drawer open={showColumns} onClose={() => setPanel(null)} width="md" title="Columns"
+        subtitle="Show saved details as columns in the contacts table. Your choice is remembered on this browser.">
+        <div className="space-y-4">
+          {(() => {
+            const keys = fieldKeysOf(contacts, shownFields);
+            return keys.length === 0
+              ? <p className="text-sm text-slate-500">The people on this page have no saved details yet. Details arrive from imports, forms, flows and connected apps.</p>
+              : (
+                <div className="space-y-1 max-h-[60vh] overflow-y-auto pr-1">
+                  {keys.map(k => {
+                    const on = shownFields.includes(k);
+                    return (
+                      <label key={k} className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-slate-50 cursor-pointer">
+                        <input type="checkbox" className="accent-brand-dark" checked={on} disabled={!on && shownFields.length >= MAX_SHOWN_FIELDS}
+                          onChange={() => setFields(on ? shownFields.filter(x => x !== k) : [...shownFields, k])} />
+                        <span className="font-mono text-[13px] text-brand-dark break-all">{k}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              );
+          })()}
+          <div className="flex gap-2">
+            <input className={`${inp} flex-1`} placeholder="Or type a field name" aria-label="Field name" value={fieldDraft} onChange={e => setFieldDraft(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter" && fieldDraft.trim()) { setFields([...shownFields, fieldDraft.trim()]); setFieldDraft(""); } }} />
+            <button type="button" disabled={!fieldDraft.trim() || shownFields.length >= MAX_SHOWN_FIELDS} onClick={() => { setFields([...shownFields, fieldDraft.trim()]); setFieldDraft(""); }}
+              className="px-3 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">Add</button>
+          </div>
+          <p className="text-[11px] text-slate-400">Up to {MAX_SHOWN_FIELDS} columns. Export includes the columns you show. The list comes from the people on this page; filter or pick a batch first to see its fields.</p>
+          {shownFields.length > 0 && <button type="button" onClick={() => setFields([])} className="text-sm font-semibold text-slate-500 underline">Hide all extra columns</button>}
+        </div>
+      </Drawer>
 
       {/* Batches, Add and Import open as overlays, one at a time: the contact
           table stays where it is instead of being pushed down the page. */}
@@ -7206,6 +7251,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {msg && <p className="text-xs text-slate-500">{msg}</p>}
 
       <div className="bg-white rounded-card border border-line overflow-hidden">
+        <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-slate-500 text-left">
             <tr>
@@ -7217,6 +7263,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <th className="px-3 py-2.5 font-semibold" title="The number or account this person first reached you on">Came in on</th>
               <th className="px-3 py-2.5 font-semibold">Status</th>
               <th className="px-3 py-2.5 font-semibold">Added</th>
+              {shownFields.map(k => <th key={k} className="px-3 py-2.5 font-semibold font-mono text-xs whitespace-nowrap">{k}</th>)}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -7237,13 +7284,15 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${c.status === "active" ? "bg-brand-green/15 text-brand-dark" : "bg-red-100 text-red-600"}`}>{c.status === "active" ? "Active" : "Opted out"}</span>
                 </td>
                 <td className="px-3 py-2.5 text-xs text-slate-400">{new Date(c.createdAt).toLocaleDateString()}</td>
+                {shownFields.map(k => <td key={k} className="px-3 py-2.5 text-xs text-slate-600 max-w-[14rem] truncate" title={c.attributes?.[k] ?? ""}>{fieldValueText(c.attributes?.[k])}</td>)}
               </tr>
             ))}
-            {visible.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400 text-sm">{noFilters && !search.trim()
+            {visible.length === 0 && <tr><td colSpan={8 + shownFields.length} className="px-4 py-8 text-center text-slate-400 text-sm">{noFilters && !search.trim()
               ? "No contacts yet. People appear here as soon as they message you. You can also press Add contact or Import a list."
               : <>Nobody matches{search.trim() ? <> &ldquo;{search.trim()}&rdquo;</> : " these filters"}. <button type="button" onClick={() => { clearAllFilters(); setSearch(""); }} className="font-bold text-brand-700 underline">Show everyone</button></>}</td></tr>}
           </tbody>
         </table>
+        </div>
         {profilePhone && <ContactProfile phone={profilePhone} onClose={() => setProfilePhone(null)} onChanged={load} goTo={goTo} />}
         <div className="flex items-center justify-between px-4 py-2.5 border-t border-slate-100 text-xs text-slate-500">
           <span>{total === 0 ? "0" : `${offset + 1}–${Math.min(offset + perPage, total)}`} of {total.toLocaleString()}</span>
