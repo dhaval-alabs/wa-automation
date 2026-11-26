@@ -11738,7 +11738,7 @@ function ChannelsManager() {
                 ? <p className="text-sm font-semibold text-ink-900 truncate">{def.name}{primaryPhone && <span className="font-mono text-[11px] text-ink-400"> · {primaryPhone}</span>} <span className="text-[10px] font-bold text-brand-700">· portal-managed</span></p>
                 : envPrimary?.phoneId
                   ? <p className="text-sm font-semibold text-ink-900 truncate">{primaryPhone ?? "Connected number"} <span className="font-mono text-[11px] text-ink-400">· phone {envPrimary.phoneId}</span> <span className="text-[10px] font-bold text-ink-400">· env-managed</span></p>
-                  : <p className="text-sm text-ink-400">Not configured — add a number below or set your env credentials.</p>}
+                  : <p className="text-sm text-ink-400">No number yet — add one below.</p>}
             </div>
             {!def && envPrimary?.phoneId && !envManaged && (
               <button onClick={managePrimary} title="Add your primary number here (prefilled from env) so you can edit it — token, WABA, AI persona — without touching env vars"

@@ -6,6 +6,7 @@ import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { platformCredsAllowed } from "@/lib/platformcreds";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,14 @@ const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` 
 export const GET = scoped(async () => {
   try {
     const channels = (await listChannels()).map(c => ({ ...c, token: mask(c.token) }));
+    // The env number (META_WA_*) is the COMPANY's own line. Every other
+    // workspace was shown it as its "Connected number · env-managed", with the
+    // company's phone-number id, WABA id and app id, although it can neither
+    // send from it (lib/platformcreds.ts) nor claim it (saving needs a token
+    // Meta accepts for that number). Same rule as the credentials themselves.
+    if (!platformCredsAllowed()) {
+      return NextResponse.json({ channels, envMode: false, envPrimary: null, envManaged: false });
+    }
     const envMode = !!process.env.META_WA_ACCESS_TOKEN && channels.length === 0;
     // The primary number's non-secret identifiers (never the token), so the
     // portal can prefill a channel form to bring the env number under management.
