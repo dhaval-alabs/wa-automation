@@ -96,6 +96,7 @@ const GLOBAL_BY_DESIGN: Record<string, string> = {
   // message twice.
   "wa_channels(phone_number_id)": "Meta's phone number id",
   "wa_channels(ig_user_id)": "Meta's Instagram account id",
+  "wa_channels(page_id)": "Meta's Facebook Page id (messenger rows only, 0133)",
   "wa_conv_messages(meta_message_id)": "Meta's message id — the dedup key",
   "wa_fb_comment_log(comment_id)": "Meta's comment id",
   "wa_ig_comment_log(comment_id)": "Meta's comment id",

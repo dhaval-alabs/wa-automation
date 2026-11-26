@@ -32,7 +32,7 @@ import { createHash } from "node:crypto";
 import { serviceDb } from "./supabase";
 import { callerTenantId } from "./tenantstore";
 import { uploadProblem, storageBaseName, storedContentType, inertContentType } from "./uploadguard";
-import { limitsFor, storageUsedBytes, effectiveLimits, uploadLimitProblem } from "./planlimits";
+import { limitsFor, storageUsedBytesStrict, effectiveLimits, uploadLimitProblem, type Limits } from "./planlimits";
 import { r2Target, r2PublicBase, b2Target, encodeKey, headObject, putObject, getObject, deleteObjects, listKeys, presignPut } from "./objectstore";
 
 export const MEDIA_BUCKET = "wa-uploads";
@@ -297,6 +297,24 @@ function resolveOwner(explicit?: string | null): string | null {
   return ownerOf(explicit ?? callerTenantId());
 }
 
+/** Told to the person when the storage allowance cannot be checked. Retryable, so it says so. */
+export const STORAGE_CHECK_UNAVAILABLE = "We could not check your storage space just now. Please try again in a minute.";
+
+/**
+ * Bytes this business already stores, for an upload check. Fails CLOSED: when
+ * the plan has a storage allowance and the ledger cannot be read, the upload is
+ * refused with a retryable message rather than treated as "nothing stored".
+ * A plan with no allowance (null) never needs the number, so it never fails here.
+ */
+export async function usedBytesForUpload(owner: string | null, limits: Limits): Promise<number> {
+  if (!owner || limits.storageBytes === null) return 0;
+  try {
+    return await storageUsedBytesStrict(owner);
+  } catch {
+    throw new UploadRefused(STORAGE_CHECK_UNAVAILABLE);
+  }
+}
+
 // ── The three entry points the routes use ───────────────────────────────────
 
 /**
@@ -311,7 +329,7 @@ export async function uploadPublic(file: File, tenantId?: string | null, opts: {
   // portal uploads are checked; customer files are never refused. An unknown
   // business gets the strictest plan's limits, not none.
   const limits = owner ? await limitsFor(owner) : effectiveLimits({ tenantId: "", plan: null });
-  const used = owner ? await storageUsedBytes(owner) : 0;
+  const used = await usedBytesForUpload(owner, limits);
   const overLimit = uploadLimitProblem(limits, { type: file.type, size: file.size }, used);
   if (overLimit) throw new UploadRefused(overLimit);
   const data = new Uint8Array(await file.arrayBuffer());
@@ -391,7 +409,7 @@ export async function prepareUpload(file: { name: string; type: string; size: nu
   if (problem) throw new UploadRefused(problem);
   const owner = resolveOwner(tenantId);
   const limits = owner ? await limitsFor(owner) : effectiveLimits({ tenantId: "", plan: null });
-  const overLimit = uploadLimitProblem(limits, file, owner ? await storageUsedBytes(owner) : 0);
+  const overLimit = uploadLimitProblem(limits, file, await usedBytesForUpload(owner, limits));
   if (overLimit) throw new UploadRefused(overLimit);
   const sha = (file.sha256 || "").toLowerCase();
   if (!SHA_RE.test(sha)) throw new UploadRefused("The file could not be read. Try again.");
@@ -407,7 +425,11 @@ export async function prepareUpload(file: { name: string; type: string; size: nu
   const r2 = r2Staging();
   if (r2) {
     // The bucket's CORS rule allows PUT with content-type only, from the portal's own origins.
-    return { kind: "upload", uploadUrl: await presignPut(r2, stagingPath, 900), stagingPath, uploadHeaders: { "Content-Type": contentType } };
+    // Content-Type and Content-Length are SIGNED into the URL, so R2 itself
+    // refuses a body of another size or type than the one checked above. The
+    // browser sets Content-Length from the file; it is not a header it sends by name.
+    const uploadUrl = await presignPut(r2, stagingPath, 900, { contentType, contentLength: file.size });
+    return { kind: "upload", uploadUrl, stagingPath, uploadHeaders: { "Content-Type": contentType } };
   }
   await ensureStaging();
   const { data, error } = await serviceDb().storage.from(STAGING_BUCKET).createSignedUploadUrl(stagingPath);
@@ -416,20 +438,47 @@ export async function prepareUpload(file: { name: string; type: string; size: nu
 }
 
 /**
- * The staged bytes, from whichever staging store holds them. R2 first when it
+ * The staged upload, from whichever staging store holds it. R2 first when it
  * is active; Supabase as well, so an upload started just before a switch-over
- * still finishes. Returns a remover for that same copy.
+ * still finishes.
+ *
+ * Only the SIZE is known here. The bytes are read by `read`, after the caller
+ * has checked that size against every limit, and the read is capped at it, so
+ * an oversized staged object is refused without ever being loaded into memory.
  */
-async function readStaged(stagingPath: string): Promise<{ data: Uint8Array; remove: () => Promise<void> } | null> {
+interface StagedUpload {
+  size: number;
+  read: (maxBytes: number) => Promise<Uint8Array | null>;
+  remove: () => Promise<void>;
+}
+
+async function locateStaged(stagingPath: string): Promise<StagedUpload | null> {
   const r2 = r2Staging();
   if (r2) {
-    const data = await getObject(r2, stagingPath).catch(() => null);
-    if (data) return { data, remove: () => deleteObjects(r2, [stagingPath]) };
+    const head = await headObject(r2, stagingPath).catch(() => null);
+    if (head) {
+      return {
+        size: head.size,
+        read: (maxBytes: number) => getObject(r2, stagingPath, { maxBytes }),
+        remove: () => deleteObjects(r2, [stagingPath]),
+      };
+    }
   }
   const staging = serviceDb().storage.from(STAGING_BUCKET);
-  const { data: blob, error } = await staging.download(stagingPath);
-  if (error || !blob) return null;
-  return { data: new Uint8Array(await blob.arrayBuffer()), remove: async () => { await staging.remove([stagingPath]); } };
+  const { data: info, error: infoErr } = await staging.info(stagingPath).catch(() => ({ data: null, error: true }));
+  const size = Number((info as { size?: number | null } | null)?.size);
+  if (infoErr || !info || !Number.isFinite(size) || size < 0) return null;
+  return {
+    size,
+    // The staging bucket has a 30 MB object limit and a signed upload URL
+    // cannot overwrite (x-upsert false), so the object read is the one sized above.
+    read: async (maxBytes: number) => {
+      const { data: blob, error } = await staging.download(stagingPath);
+      if (error || !blob || blob.size > maxBytes) return null;
+      return new Uint8Array(await blob.arrayBuffer());
+    },
+    remove: async () => { await staging.remove([stagingPath]); },
+  };
 }
 
 /** Is this staged path one this business was given? Stops a caller finishing another business's upload. */
@@ -443,14 +492,24 @@ export function stagingPathBelongs(stagingPath: string, owner: string | null): b
 export async function finishUpload(input: { stagingPath: string; name: string; type: string; sha256?: string; source?: FileSource }, tenantId?: string | null): Promise<string> {
   const owner = resolveOwner(tenantId);
   if (!stagingPathBelongs(input.stagingPath, owner)) throw new UploadRefused("That upload is not yours. Try again.");
-  const staged = await readStaged(input.stagingPath);
+  const staged = await locateStaged(input.stagingPath);
   if (!staged) throw new UploadRefused("The upload did not arrive. Try again.");
   try {
-    const data = staged.data;
+    // Every limit is checked against the staged object's SIZE before a byte is read.
+    const sizeProblem = uploadProblem({ type: input.type, size: staged.size, name: input.name });
+    if (sizeProblem) throw new UploadRefused(sizeProblem);
+    const limits = owner ? await limitsFor(owner) : effectiveLimits({ tenantId: "", plan: null });
+    const used = await usedBytesForUpload(owner, limits);
+    const sizeOverLimit = uploadLimitProblem(limits, { type: input.type, size: staged.size }, used);
+    if (sizeOverLimit) throw new UploadRefused(sizeOverLimit);
+
+    // Read at most what was checked. A different body (replaced between the
+    // size check and the read) is refused, not stored.
+    const data = await staged.read(staged.size).catch(() => null);
+    if (!data || data.byteLength !== staged.size) throw new UploadRefused("The file changed during upload. Try again.");
     const problem = uploadProblem({ type: input.type, size: data.byteLength, name: input.name });
     if (problem) throw new UploadRefused(problem);
-    const limits = owner ? await limitsFor(owner) : effectiveLimits({ tenantId: "", plan: null });
-    const overLimit = uploadLimitProblem(limits, { type: input.type, size: data.byteLength }, owner ? await storageUsedBytes(owner) : 0);
+    const overLimit = uploadLimitProblem(limits, { type: input.type, size: data.byteLength }, used);
     if (overLimit) throw new UploadRefused(overLimit);
     if (input.sha256 && fingerprint(data) !== input.sha256.toLowerCase()) throw new UploadRefused("The file changed during upload. Try again.");
     const { url } = await storeDefault({
@@ -465,18 +524,47 @@ export async function finishUpload(input: { stagingPath: string; name: string; t
 
 // ── Deleting a business's files (tenant purge) ──────────────────────────────
 
-/** The bucket path in one of our Supabase links, or null for any other link. */
-export function bucketPathOf(url: string | null | undefined): string | null {
-  const marker = `/${MEDIA_BUCKET}/`;
-  const i = (url || "").indexOf(marker);
-  if (i < 0) return null;
-  try { return decodeURIComponent(url!.slice(i + marker.length).split("?")[0]) || null; } catch { return null; }
+/**
+ * An object path we are willing to act on, or null. No traversal (`..`), no
+ * `.` or empty segments, no leading slash, no backslashes or control
+ * characters. A path from a link is data a business could have written; this
+ * keeps it from naming anything outside the folder it claims.
+ */
+export function safeObjectPath(p: string | null | undefined): string | null {
+  if (!p || p.length > 1024 || p.startsWith("/") || p.includes("\\") || /[\u0000-\u001f\u007f]/.test(p)) return null;
+  if (p.split("/").some(seg => seg === "" || seg === "." || seg === "..")) return null;
+  return p;
+}
+
+/** This deployment's Supabase origin (scheme://host[:port]), or null when unset. */
+export function supabaseOrigin(): string | null {
+  const raw = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.origin : null;
+  } catch { return null; }
+}
+
+/**
+ * The bucket path in one of OUR Supabase links, or null for any other link.
+ * Only this deployment's Supabase origin and its public wa-uploads path count:
+ * a link on another host that merely contains "/wa-uploads/" is not ours.
+ */
+export function bucketPathOf(url: string | null | undefined, origin: string | null = supabaseOrigin()): string | null {
+  if (!url || !origin) return null;
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  if (u.origin !== origin) return null;
+  const prefix = `/storage/v1/object/public/${MEDIA_BUCKET}/`;
+  if (!u.pathname.startsWith(prefix)) return null;
+  try { return safeObjectPath(decodeURIComponent(u.pathname.slice(prefix.length))); } catch { return null; }
 }
 
 /** The object key in one of our R2 links (R2_PUBLIC_BASE_URL/...), or null for any other link. */
 export function r2PathOf(url: string | null | undefined, base: string | null = r2PublicBase()): string | null {
   if (!base || !url || !url.startsWith(`${base}/`)) return null;
-  try { return decodeURIComponent(url.slice(base.length + 1).split("?")[0]) || null; } catch { return null; }
+  try { return safeObjectPath(decodeURIComponent(url.slice(base.length + 1).split(/[?#]/)[0])); } catch { return null; }
 }
 
 /** Remove the backup copies of these paths (best-effort: a backup must never block a delete). */
@@ -487,9 +575,16 @@ export async function removeBackupCopies(paths: string[]): Promise<void> {
 
 /**
  * Every stored file of one business, deleted. Called by purgeTenant BEFORE the
- * rows go, because older files (stored before the ledger) are only findable
- * through the messages and campaigns that link to them. Throws on a storage
- * error so the purge stops and can be retried with the links still in place.
+ * rows go. Throws on a storage error so the purge stops and can be retried
+ * with the links still in place.
+ *
+ * Only ever paths under t/<this business>/, in Supabase, R2 and the backup.
+ * A chat media_url or a campaign header_image_url is a link the business could
+ * have written itself, so it is never trusted to name a file: it used to be,
+ * for any path outside t/, and a business could point one at the company's
+ * older unprefixed file and have its own purge delete that file and its backup.
+ * Older unprefixed files of the purged business are therefore left in place
+ * and counted in the log line ("skipped"), for a person to review.
  */
 export async function deleteTenantFiles(tenantId: string): Promise<number> {
   const owner = ownerOf(tenantId);
@@ -531,19 +626,24 @@ export async function deleteTenantFiles(tenantId: string): Promise<number> {
   }
   if (r2) for (const k of await listKeys(r2, `t/${owner}/`)) r2Paths.add(k);
 
-  // Never another business's folder, whatever a link says.
-  const isMine = (p: string) => !p.startsWith("t/") || p.startsWith(`t/${owner}/`);
+  // Never anything outside this business's own folder, whatever a link or a row says.
+  const prefix = `t/${owner}/`;
+  const isMine = (p: string) => p.startsWith(prefix) && safeObjectPath(p) === p;
   const mine = [...paths].filter(isMine);
+  const skipped = paths.size - mine.length;
   for (let i = 0; i < mine.length; i += 100) {
     const { error } = await bucket.remove(mine.slice(i, i + 100));
     if (error) throw new Error(`storage: ${error.message}`);
   }
   // R2 objects are only ever written under t/<business>/, so a key outside
   // this business's folder is never deleted here, even if a link points at it.
-  const mineR2 = [...r2Paths].filter(p => p.startsWith(`t/${owner}/`));
+  const mineR2 = [...r2Paths].filter(isMine);
   if (mineR2.length) {
     if (!r2) throw new Error("storage: R2 files exist for this business but R2 is not configured");
     await deleteObjects(r2, mineR2);
+  }
+  if (skipped || r2Paths.size - mineR2.length) {
+    console.log(JSON.stringify({ tag: "tenant_files_purge", tenant: owner, skipped, skippedR2: r2Paths.size - mineR2.length }));
   }
   // The backup copies go too: a deleted business's customers' files must not live on in a backup.
   await removeBackupCopies([...new Set([...mine, ...mineR2])]);

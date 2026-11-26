@@ -43,6 +43,7 @@ function conceptChunks(c: StoredConcept): string[] {
  */
 export async function publishConcepts(opts: { conceptId?: string } = {}): Promise<PublishResult> {
   const out: PublishResult = { concepts: 0, chunks: 0, failed: 0, notes: [] };
+  const touched = new Set<string | null>();
   try {
     const all = await listActiveConcepts();
     const targets = opts.conceptId ? all.filter(c => c.id === opts.conceptId) : all;
@@ -57,12 +58,17 @@ export async function publishConcepts(opts: { conceptId?: string } = {}): Promis
         // by document is the whole point — two concepts from one upload are
         // independent now.
         await db().from("kb_chunks").delete().eq("concept_id", c.id);
+        // The vectors carry their CONCEPT's business, read from the concept
+        // row, rather than the column default — as replaceChunks does for a
+        // document's. Retrieval (0117) requires the two to agree, and the
+        // default is the company whenever the work runs on its context.
         const rows = contents.map((content, i) => ({
           concept_id: c.id,
           document_id: c.documentId,
           chunk_index: i,
           content,
           embedding: embeddings[i],
+          ...(c.tenantId ? { tenant_id: c.tenantId } : {}),
         }));
         for (let i = 0; i < rows.length; i += 100) {
           const { error } = await db().from("kb_chunks").insert(rows.slice(i, i + 100));
@@ -70,6 +76,7 @@ export async function publishConcepts(opts: { conceptId?: string } = {}): Promis
         }
         out.concepts++;
         out.chunks += rows.length;
+        touched.add(c.tenantId);
       } catch (err) {
         out.failed++;
         out.notes.push(`${c.path}: ${errorMessage(err)}`);
@@ -79,6 +86,11 @@ export async function publishConcepts(opts: { conceptId?: string } = {}): Promis
     out.notes.push(errorMessage(err));
     console.error("[kb] publish failed:", errorMessage(err));
   }
-  if (out.chunks > 0) { const { knowledgeChanged } = await import("./kb"); await knowledgeChanged(); }
+  // The cache of the business whose concepts were re-embedded (listActiveConcepts
+  // returns one business's), not merely whoever is asking.
+  if (out.chunks > 0) {
+    const { knowledgeChanged } = await import("./kb");
+    for (const t of touched) await knowledgeChanged(t);
+  }
   return out;
 }

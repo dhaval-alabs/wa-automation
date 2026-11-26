@@ -37,7 +37,7 @@
 
 import { createHash, randomBytes } from "crypto";
 import { db, serviceDb } from "./supabase";
-import { currentTenantId } from "./tenantstore";
+import { currentTenantId, callerTenantId } from "./tenantstore";
 import { queryTokenCandidates } from "./querytoken";
 
 export type ApiScope =
@@ -152,7 +152,7 @@ export async function mintApiKey(name: string, scopes: ApiScope[], by: string): 
   // stamped as the COMPANY's, silently, and switching enforcement on later
   // does not repair the row. Refusing is the right failure: a key nobody can
   // trace to a business is worse than an error somebody has to read.
-  const tenantId = currentTenantId();
+  const tenantId = keyBusiness();
   if (!tenantId) {
     throw new Error("Could not determine which business this key belongs to, so it was not created. This usually means tenant isolation is not enabled on this deployment (MINDBIRD_TENANT_DB).");
   }
@@ -176,11 +176,25 @@ export async function mintApiKey(name: string, scopes: ApiScope[], by: string): 
   return { key: raw, record: mapKey(data as Record<string, unknown>) };
 }
 
+/**
+ * Which business's keys a portal request may see and change: the context
+ * tenant when isolation is on, the recorded caller otherwise. With isolation
+ * off db() is the unconfined service client for everyone, so without an
+ * explicit business filter one business listed — and could revoke — every
+ * business's keys.
+ */
+function keyBusiness(): string | null {
+  return currentTenantId() ?? callerTenantId();
+}
+
 /** Every key for the current tenant, newest first, revoked ones included. */
 export async function listApiKeys(): Promise<ApiKeyRecord[]> {
+  const tenantId = keyBusiness();
+  if (!tenantId) throw new Error("Could not tell which business's keys to show.");
   const { data, error } = await db()
     .from("tenant_api_keys")
     .select("*")
+    .eq("tenant_id", tenantId)
     .order("created_at", { ascending: false });
   if (error) throw new Error(`Could not read the keys: ${error.message}`);
   return ((data as Record<string, unknown>[]) ?? []).map(mapKey);
@@ -193,10 +207,13 @@ export async function listApiKeys(): Promise<ApiKeyRecord[]> {
  * question asked after an incident, and a deleted row cannot answer it.
  */
 export async function revokeApiKey(id: string): Promise<boolean> {
+  const tenantId = keyBusiness();
+  if (!tenantId) throw new Error("Could not tell which business this key belongs to, so it was not revoked.");
   const { data, error } = await db()
     .from("tenant_api_keys")
     .update({ revoked_at: new Date().toISOString() })
     .eq("id", id)
+    .eq("tenant_id", tenantId)
     .is("revoked_at", null)
     .select("id");
   if (error) throw new Error(`Could not revoke the key: ${error.message}`);

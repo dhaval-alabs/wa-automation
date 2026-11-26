@@ -18,6 +18,7 @@ import { foreignCountry } from "./country";
 import { errorMessage } from "./errors";
 import { lsqApiHost } from "./lsqhost";
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { pageAll } from "./pagedselect";
 import { crmChatKey, type ChatCrmStatus } from "./crmkey";
 import type { LsqEvent } from "./lsqwebhook";
@@ -1566,8 +1567,10 @@ export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ 
   if (!await lsqConfigured()) return { replayed, deferred, dead };
   if (await lsqPaused()) return { replayed, deferred, dead };   // rows stay queued
   try {
-    const { data, error } = await db().from("wa_crm_sync")
-      .select("*").eq("status", "pending").lte("next_attempt_at", new Date().toISOString())
+    // ownRows: the cron's company pass is unconfined; without it this took every
+    // business's queued work as the company's (store.ts getDueScheduledCampaigns).
+    const { data, error } = await ownRows(db().from("wa_crm_sync")
+      .select("*")).eq("status", "pending").lte("next_attempt_at", new Date().toISOString())
       .order("next_attempt_at").limit(limit);
     if (error) throw error;
 
@@ -1610,7 +1613,7 @@ export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ 
     }
 
     // Housekeeping: dead rows are kept 14 days for inspection, then pruned.
-    await db().from("wa_crm_sync").delete().eq("status", "dead")
+    await ownRows(db().from("wa_crm_sync").delete()).eq("status", "dead")
       .lt("created_at", new Date(Date.now() - 14 * 86_400_000).toISOString());
   } catch (err) {
     console.error("[leadsquared] drainCrmSync failed:", errorMessage(err));
@@ -1636,11 +1639,13 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
     // Only rows still owed to the CRM. A discarded row (0104) is terminal —
     // its lead was deleted — and re-reading it every tick is what kept the
     // health bar red.
-    let { data, error } = await db().from("wa_crm_session")
-      .select("*").eq("status", "pending").lte("last_message_at", cutoff).order("last_message_at").limit(limit);
+    // ownRows: the cron's company pass is unconfined; without it this took every
+    // business's queued work as the company's (store.ts getDueScheduledCampaigns).
+    let { data, error } = await ownRows(db().from("wa_crm_session")
+      .select("*")).eq("status", "pending").lte("last_message_at", cutoff).order("last_message_at").limit(limit);
     if (error && (error.code === "42703" || error.code === "PGRST204")) {
-      ({ data, error } = await db().from("wa_crm_session")   // pre-0104
-        .select("*").lte("last_message_at", cutoff).order("last_message_at").limit(limit));
+      ({ data, error } = await ownRows(db().from("wa_crm_session")   // pre-0104
+        .select("*")).lte("last_message_at", cutoff).order("last_message_at").limit(limit));
     }
     if (error) throw error;
 
@@ -1777,7 +1782,7 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
 
     // Housekeeping, as wa_crm_sync does for its dead rows: a discarded session
     // is kept for a fortnight so the decision can be inspected, then pruned.
-    await db().from("wa_crm_session").delete().eq("status", "discarded")
+    await ownRows(db().from("wa_crm_session").delete()).eq("status", "discarded")
       .lt("last_attempt_at", new Date(Date.now() - 14 * 86_400_000).toISOString())
       .then(() => {}, () => {});
   } catch (err) {
@@ -2050,10 +2055,11 @@ export async function crmSessionStats(): Promise<{ held: number; lastError: stri
 export async function crmSyncStats(): Promise<{ pending: number; dead: number; deadReason?: string; broken?: string }> {
   try {
     const [p, d, last] = await Promise.all([
-      db().from("wa_crm_sync").select("id", { count: "exact", head: true }).eq("status", "pending"),
-      db().from("wa_crm_sync").select("id", { count: "exact", head: true }).eq("status", "dead"),
+      // ownRows: this business's backlog, not every business's.
+      ownRows(db().from("wa_crm_sync").select("id", { count: "exact", head: true })).eq("status", "pending"),
+      ownRows(db().from("wa_crm_sync").select("id", { count: "exact", head: true })).eq("status", "dead"),
       // The newest give-up's reason, so the status bar says WHY, not just how many.
-      db().from("wa_crm_sync").select("last_error").eq("status", "dead").order("created_at", { ascending: false }).limit(1),
+      ownRows(db().from("wa_crm_sync").select("last_error")).eq("status", "dead").order("created_at", { ascending: false }).limit(1),
     ]);
     const deadReason = ((last.data ?? []) as { last_error: string | null }[])[0]?.last_error ?? undefined;
     return { pending: p.count ?? 0, dead: d.count ?? 0, ...(deadReason ? { deadReason } : {}) };

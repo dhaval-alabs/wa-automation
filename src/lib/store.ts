@@ -9,6 +9,7 @@ import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
 import { announce, conversationEvent, phoneDigits } from "./integrations/delivery";
 import { pgILikeContains } from "./pgfilter";
+import { aiTenantId } from "./ai-tenant";
 import { DEFAULT_RANGE, bucketKey, bucketKeys, granularityFor, rangeLabel, rangeShort, rangeStart, type Granularity, type RangeKey } from "./analytics-range";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -560,10 +561,20 @@ export async function countAutomatedSends(conversationId: string, fromIso: strin
 }
 
 // ── Opt-outs ──────────────────────────────────────────────────────────────────
+//
+// The Do Not Contact list is per business: consent does not transfer (0087).
+// Every read and write below goes through ownRows, because the company runs on
+// the unconfined service client — a STOP sent to the company's number used to
+// suppress the customer for EVERY business, and the company's broadcasts (and
+// counts, and the list screen) read every business's opt-outs. Inside a real
+// tenant's context the confined client already kept them apart; with
+// enforcement off there is no context and every row is the company's by the
+// column default, so nothing changes there (tenantfilter.ts). The upsert is
+// filed by that default too: the confined business, else the company.
 export async function addOptout(phone: string, reason?: string): Promise<void> {
-  const { data: before } = await db().from("wa_optouts").select("phone").eq("phone", last10(phone)).limit(1);
+  const { data: before } = await ownRows(db().from("wa_optouts").select("phone")).eq("phone", last10(phone)).limit(1);
   await db().from("wa_optouts").upsert({ phone: last10(phone), reason: reason ?? null }, { onConflict: "tenant_id,phone" });
-  await db().from("contacts").update({ status: "optedout" }).eq("phone", digits(phone));
+  await ownRows(db().from("contacts").update({ status: "optedout" })).eq("phone", digits(phone));
   // Told to the business's tools once, when it happens — not again for a
   // second STOP from someone already opted out.
   if (!(before ?? []).length) void announceOptout(phone, reason).catch(() => undefined);
@@ -575,7 +586,7 @@ const optoutReason = (reason?: string) => (!reason ? "opted out in Mindbird" : /
 async function announceOptout(phone: string, reason?: string): Promise<void> {
   // The chat it came from: Instagram and Messenger ids are stored verbatim,
   // WhatsApp numbers as digits.
-  const { data } = await db().from("wa_conversations").select("*").in("phone", [...new Set([phone.trim(), digits(phone)])]).limit(1);
+  const { data } = await ownRows(db().from("wa_conversations").select("*")).in("phone", [...new Set([phone.trim(), digits(phone)])]).limit(1);
   const row = (data ?? [])[0] as Record<string, unknown> | undefined;
   announce(row
     ? conversationEvent("contact.opted_out", mapConversation(row), { reason: optoutReason(reason), text: undefined })
@@ -583,12 +594,12 @@ async function announceOptout(phone: string, reason?: string): Promise<void> {
 }
 
 export async function removeOptout(phone: string): Promise<void> {
-  await db().from("wa_optouts").delete().eq("phone", last10(phone));
-  await db().from("contacts").update({ status: "active" }).eq("phone", digits(phone));
+  await ownRows(db().from("wa_optouts").delete()).eq("phone", last10(phone));
+  await ownRows(db().from("contacts").update({ status: "active" })).eq("phone", digits(phone));
 }
 
 export async function listOptouts(): Promise<{ phone: string; reason: string | null; createdAt: string }[]> {
-  const { data } = await db().from("wa_optouts").select("*").order("created_at", { ascending: false });
+  const { data } = await ownRows(db().from("wa_optouts").select("*")).order("created_at", { ascending: false });
   return (data ?? []).map(r => ({ phone: r.phone as string, reason: (r.reason as string | null) ?? null, createdAt: r.created_at as string }));
 }
 
@@ -598,7 +609,7 @@ export async function listOptouts(): Promise<{ phone: string; reason: string | n
 // that the moment the list passed PostgREST's 1,000-row ceiling.
 export async function optoutSet(): Promise<Set<string>> {
   const rows = await pageAll<{ phone: string }>(
-    () => db().from("wa_optouts").select("phone").order("phone"),
+    () => ownRows(db().from("wa_optouts").select("phone")).order("phone"),
     { label: "optouts" },
   ).catch(() => [] as { phone: string }[]);
   return new Set(rows.map(r => last10(r.phone)));
@@ -616,7 +627,7 @@ export async function optoutSet(): Promise<Set<string>> {
 export async function isOptedOut(phone: string): Promise<boolean> {
   const p = last10(phone);
   if (!p) return false;
-  const { data, error } = await db().from("wa_optouts").select("phone").like("phone", `%${p}`).limit(1);
+  const { data, error } = await ownRows(db().from("wa_optouts").select("phone")).like("phone", `%${p}`).limit(1);
   // A failed read is not "not opted out". Throw, so a sender stops rather than
   // messaging someone who said STOP; callers that must not fail catch it.
   if (error) throw error;
@@ -801,7 +812,11 @@ export async function updateCampaign(id: string, p: Partial<{ status: CampaignSt
 }
 
 export async function getDueScheduledCampaigns(limit = 25): Promise<Campaign[]> {
-  const { data } = await db().from("wa_campaigns").select("*").eq("status", "scheduled").lte("scheduled_for", new Date().toISOString()).limit(limit);
+  // ownRows: the cron's company pass runs on the unconfined service client, so
+  // unfiltered this read — and then ran — every business's due work as the
+  // company's (wrong number, wrong opt-outs, wrong plan). Each business has its
+  // own pass (cronpasses.ts); the company's takes the company's rows only.
+  const { data } = await ownRows(db().from("wa_campaigns").select("*")).eq("status", "scheduled").lte("scheduled_for", new Date().toISOString()).limit(limit);
   return (data ?? []).map(r => mapCampaign(r as Record<string, unknown>));
 }
 
@@ -954,7 +969,8 @@ export async function campaignsWithPending(): Promise<string[]> {
   // that one had drained. Ask again, leaving out the campaigns already found.
   const found: string[] = [];
   for (let i = 0; i < 50; i++) {
-    let q = db().from("wa_send_queue").select("campaign_id").eq("status", "pending");
+    // ownRows: see getDueScheduledCampaigns — the company pass drains its own queue only.
+    let q = ownRows(db().from("wa_send_queue").select("campaign_id")).eq("status", "pending");
     if (found.length) q = q.not("campaign_id", "in", `(${found.join(",")})`);
     const { data, error } = await q.limit(1000);
     if (error) break;
@@ -1124,7 +1140,9 @@ export async function dailySentCount(): Promise<number> {
   // The BUSINESS's midnight. The server runs on UTC, so a local-midnight here
   // reset "sent today" at 05:30 IST, in the middle of the working morning.
   const since = startOfDayIn(new Date());
-  const { count } = await db().from("wa_send_log").select("*", { count: "exact", head: true }).gte("sent_at", since.toISOString()).in("status", ["sent", "delivered", "read"]);
+  // ownRows: the daily cap is the business's own. Unfiltered, the company's
+  // headroom was spent by every other business's sends.
+  const { count } = await ownRows(db().from("wa_send_log").select("*", { count: "exact", head: true })).gte("sent_at", since.toISOString()).in("status", ["sent", "delivered", "read"]);
   return count ?? 0;
 }
 
@@ -1137,7 +1155,8 @@ export async function scheduleSend(p: { campaignId: string; contactId: string | 
 }
 
 export async function getDueScheduledSends(limit = 150): Promise<{ id: string; campaignId: string; phone: string; recipientName: string }[]> {
-  const { data } = await db().from("wa_scheduled_sends").select("id, campaign_id, phone, recipient_name").eq("status", "pending").lte("send_after", new Date().toISOString()).order("send_after").limit(limit);
+  // ownRows: see getDueScheduledCampaigns.
+  const { data } = await ownRows(db().from("wa_scheduled_sends").select("id, campaign_id, phone, recipient_name")).eq("status", "pending").lte("send_after", new Date().toISOString()).order("send_after").limit(limit);
   return (data ?? []).map(r => ({ id: r.id as string, campaignId: r.campaign_id as string, phone: r.phone as string, recipientName: (r.recipient_name as string) ?? "" }));
 }
 
@@ -1436,8 +1455,38 @@ export async function getConversationByPhone(phone: string): Promise<Conversatio
 // Exact (un-normalized) lookup — for non-phone identifiers like a web-chat
 // visitor's web:<uuid> key. Read-only; never creates.
 export async function getConversationByExactPhone(phone: string): Promise<Conversation | null> {
-  const { data } = await db().from("wa_conversations").select("*").eq("phone", phone.trim()).maybeSingle();
+  // ownRows: in the company's (unconfined) context, never another business's chat.
+  const { data } = await ownRows(db().from("wa_conversations").select("*")).eq("phone", phone.trim()).maybeSingle();
   return data ? mapConversation(data as Record<string, unknown>) : null;
+}
+
+/**
+ * The website chat a widget may read or write, found by its visitor key
+ * (`web:<visitorId>`).
+ *
+ * The visitor id is whatever the browser sends, and it is the ONLY thing the
+ * conversation is found by. Confinement alone did not bind it: the company's
+ * widget runs on the unconfined client, enforcement-off runs everybody there,
+ * and even a confined business has several widgets. So a visitor id copied from
+ * one site could read (poll) or write into (message) the chat of another
+ * business's — or another channel's — widget.
+ *
+ * A chat belongs to a widget when that widget OWNS it (channel_id), or — after
+ * a deliberate reassign, or on a legacy row with no owner — when the visitor
+ * has actually written to it through that widget (each message records the
+ * channel it arrived on). A foreign widget can never seed that second proof,
+ * because this same check refuses its first message.
+ *
+ * `foreign` is true when a chat exists under the key but is not this widget's;
+ * callers answer exactly as for "no chat", so the key cannot probe for chats.
+ */
+export async function webchatConversationFor(key: string, channelId: string): Promise<{ conv: Conversation | null; foreign: boolean }> {
+  const conv = await getConversationByExactPhone(key);
+  if (!conv) return { conv: null, foreign: false };
+  if (conv.channelId === channelId) return { conv, foreign: false };
+  const { data, error } = await db().from("wa_conv_messages").select("id")
+    .eq("conversation_id", conv.id).eq("role", "user").eq("channel_id", channelId).limit(1);
+  return !error && (data ?? []).length ? { conv, foreign: false } : { conv: null, foreign: true };
 }
 
 // ── WhatsApp username (@handle) identity ─────────────────────────────────────
@@ -1828,8 +1877,9 @@ export async function setConversationStatus(id: string, status: ConvStatus): Pro
 // backfills existing rows so this only affects pre-migration stragglers.
 export async function resetStaleEscalations(olderThanDays: number, limit = 500): Promise<{ id: string; phone: string; name: string }[]> {
   const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60_000).toISOString();
-  const { data: due, error: findErr } = await db().from("wa_conversations")
-    .select("id, phone, name")
+  // ownRows: see getDueScheduledCampaigns.
+  const { data: due, error: findErr } = await ownRows(db().from("wa_conversations")
+    .select("id, phone, name"))
     .eq("status", "escalated")
     .lt("escalated_at", cutoff)
     .limit(limit);
@@ -1967,7 +2017,8 @@ export async function conversationsAwaitingReply(
   const now = Date.now();
   const windowStart = new Date(now - 24 * 60 * 60 * 1000).toISOString();   // still in the 24h window
   const cutoff = new Date(now - minAgeMs).toISOString();                   // settled for ≥ minAgeMs
-  let q = db().from("wa_conversations").select("*")
+  // ownRows: see getDueScheduledCampaigns — the company pass answers its own chats only.
+  let q = ownRows(db().from("wa_conversations").select("*"))
     // active + escalated both qualify — an escalated chat keeps the bot helping
     // until a human takes over (which flips bot_enabled off, excluding it here).
     .in("status", ["active", "escalated"]).eq("bot_enabled", true)
@@ -1998,6 +2049,31 @@ export interface KbDocument {
   contentHash: string | null;
   lastSyncedAt: string | null;
   tag: string | null;
+  /** The business the document belongs to — whose answer cache a change to it invalidates. */
+  tenantId: string | null;
+}
+
+// ── Whose knowledge ──────────────────────────────────────────────────────────
+//
+// Every knowledge-base read and edit names the business it is for. The company
+// runs on the unconfined service client (tenantcontext.ts runAsCompany), and
+// with enforcement off everybody does — so the company's KB screen listed,
+// retagged, reprocessed and DELETED other businesses' documents by id, and a
+// new document was filed by the column default (the company, with enforcement
+// off) whoever uploaded it.
+//
+// The business is ai-tenant.ts aiTenantId() — the SAME answer the AI path
+// searches with, so the screen shows exactly the knowledge the bot answers
+// from. Null (enforcement on and no business at all) reads nothing and
+// writes nothing.
+function kbOwner(): string | null {
+  return aiTenantId();
+}
+
+function kbOwnerOrThrow(): string {
+  const t = kbOwner();
+  if (!t) throw new Error("No business for this request — the knowledge base cannot be changed.");
+  return t;
 }
 
 function mapDocument(r: Record<string, unknown>): KbDocument {
@@ -2013,11 +2089,13 @@ function mapDocument(r: Record<string, unknown>): KbDocument {
     contentHash: (r.content_hash as string | null) ?? null,
     lastSyncedAt: (r.last_synced_at as string | null) ?? null,
     tag: (r.tag as string | null) ?? null,
+    tenantId: (r.tenant_id as string | null) ?? null,
   };
 }
 
 export async function createDocument(p: { title: string; sourceType: KbSourceType; sourceRef?: string | null; tag?: string | null }): Promise<KbDocument> {
-  const row: Record<string, unknown> = { title: p.title, source_type: p.sourceType, source_ref: p.sourceRef ?? null, status: "processing" };
+  // Filed under the business explicitly, not by the column default.
+  const row: Record<string, unknown> = { title: p.title, source_type: p.sourceType, source_ref: p.sourceRef ?? null, status: "processing", tenant_id: kbOwnerOrThrow() };
   if (p.tag?.trim()) row.tag = p.tag.trim();   // optional; column added in 0034
   const { data, error } = await db().from("kb_documents").insert(row).select().single();
   if (error) throw error;
@@ -2028,17 +2106,25 @@ export async function setDocStatus(id: string, status: KbStatus, extra: { chunkC
   const row: Record<string, unknown> = { status };
   if (extra.chunkCount !== undefined) row.chunk_count = extra.chunkCount;
   if (extra.error !== undefined) row.error = extra.error;
-  await db().from("kb_documents").update(row).eq("id", id);
+  // ownRows, not kbOwner(): this is a pipeline step on a document already
+  // resolved by an owner-filtered read (or by the cron's own sweep, which with
+  // enforcement off is one unscoped pass over every business's URL documents).
+  // In any context it is kept to that business.
+  await ownRows(db().from("kb_documents").update(row).eq("id", id));
 }
 
 export async function listDocuments(): Promise<KbDocument[]> {
-  const { data } = await db().from("kb_documents").select("*").order("created_at", { ascending: false }).limit(200);
+  const owner = kbOwner();
+  if (!owner) return [];
+  const { data } = await db().from("kb_documents").select("*").eq("tenant_id", owner).order("created_at", { ascending: false }).limit(200);
   return (data ?? []).map(r => mapDocument(r as Record<string, unknown>));
 }
 
 // Single document by id (used by ingest to read its title for the chunk header).
 export async function getDocument(id: string): Promise<KbDocument | null> {
-  const { data } = await db().from("kb_documents").select("*").eq("id", id).maybeSingle();
+  const owner = kbOwner();
+  if (!owner) return null;
+  const { data } = await db().from("kb_documents").select("*").eq("id", id).eq("tenant_id", owner).maybeSingle();
   return data ? mapDocument(data as Record<string, unknown>) : null;
 }
 
@@ -2056,34 +2142,36 @@ export async function getDocument(id: string): Promise<KbDocument | null> {
  */
 export async function getChunks(documentId: string): Promise<string[]> {
   const rows = await pageAll<{ content: string }>(
-    () => db().from("kb_chunks").select("content").eq("document_id", documentId).order("chunk_index", { ascending: true }),
+    () => ownRows(db().from("kb_chunks").select("content").eq("document_id", documentId)).order("chunk_index", { ascending: true }),
     { cap: 50_000, label: "kb_chunks" },
   );
   return rows.map(r => r.content);
 }
 
 export async function deleteDocument(id: string): Promise<void> {
-  await db().from("kb_documents").delete().eq("id", id);   // chunks cascade
+  await db().from("kb_documents").delete().eq("id", id).eq("tenant_id", kbOwnerOrThrow());   // chunks cascade
 }
 
 // Set/clear a document's topic tag (used as a flow's primary knowledge).
 export async function setDocTag(id: string, tag: string | null): Promise<void> {
-  const { error } = await db().from("kb_documents").update({ tag }).eq("id", id);
+  const { error } = await db().from("kb_documents").update({ tag }).eq("id", id).eq("tenant_id", kbOwnerOrThrow());
   if (error) throw error;
 }
 
 // Record a document's content hash + sync time after a (re-)crawl. Best-effort:
 // if the 0032 columns aren't migrated yet the update simply errors out unused.
 export async function setDocSync(id: string, contentHash: string): Promise<void> {
-  await db().from("kb_documents").update({ content_hash: contentHash, last_synced_at: new Date().toISOString() }).eq("id", id);
+  // ownRows: a pipeline step, like setDocStatus.
+  await ownRows(db().from("kb_documents").update({ content_hash: contentHash, last_synced_at: new Date().toISOString() }).eq("id", id));
 }
 
 // URL documents due for a re-crawl: never synced, or last synced before the cutoff.
 // Returns [] if the auto-sync columns aren't migrated yet (feature simply dormant).
 export async function listSyncableUrlDocs(olderThanMs: number, max: number): Promise<KbDocument[]> {
   const cutoff = new Date(Date.now() - olderThanMs).toISOString();
-  const { data, error } = await db().from("kb_documents")
-    .select("*").eq("source_type", "url")
+  // ownRows: see getDueScheduledCampaigns.
+  const { data, error } = await ownRows(db().from("kb_documents")
+    .select("*")).eq("source_type", "url")
     .or(`last_synced_at.is.null,last_synced_at.lt.${cutoff}`)
     .order("created_at", { ascending: true }).limit(max);
   if (error) return [];
@@ -2094,7 +2182,8 @@ export async function listSyncableUrlDocs(olderThanMs: number, max: number): Pro
 export async function replaceChunks(documentId: string, chunks: { content: string; embedding: number[] }[]): Promise<number> {
   // Chunks carry their DOCUMENT's business, read from the document row, rather
   // than the column default — retrieval (0117) requires the two to agree.
-  const { data: doc, error: docErr } = await db().from("kb_documents").select("tenant_id").eq("id", documentId).maybeSingle();
+  // ownRows: in any context, only that business's document can be rewritten.
+  const { data: doc, error: docErr } = await ownRows(db().from("kb_documents").select("tenant_id").eq("id", documentId)).maybeSingle();
   if (docErr) throw docErr;
   if (!doc) throw new Error("Document not found");
   const tenantId = (doc as { tenant_id: string | null }).tenant_id;
@@ -2225,6 +2314,13 @@ export interface Analytics {
   daily: { date: string; sent: number; delivered: number; read: number; failed: number }[];
 }
 
+// countWhere for a table whose rows are per business and whose count must not
+// include another business's — the Do Not Contact list (ownRows; see addOptout).
+async function countOwn(table: string): Promise<number> {
+  const { count } = await ownRows(db().from(table).select("*", { count: "exact", head: true }));
+  return count ?? 0;
+}
+
 async function countWhere(table: string, filters: Record<string, unknown> = {}): Promise<number> {
   let q = db().from(table).select("*", { count: "exact", head: true });
   for (const [col, val] of Object.entries(filters)) q = q.eq(col, val);
@@ -2251,7 +2347,7 @@ export async function getAnalytics(rangeKey: RangeKey = DEFAULT_RANGE): Promise<
 
   const [active, optedOut, campaignsTotal, automations, convTotal, convActive, convEscalated, convNeedsReply, kbTotal, kbReady] = await Promise.all([
     countWhere("contacts", { status: "active" }),
-    countWhere("wa_optouts"),
+    countOwn("wa_optouts"),
     countLiveBroadcasts(),
     countWhere("wa_campaigns", { auto_send_enabled: true }),
     countWhere("wa_conversations"),

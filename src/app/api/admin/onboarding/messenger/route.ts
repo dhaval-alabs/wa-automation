@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { exchangeForLongLivedToken, resolveFacebookPages, grantedScopes, noGrantMessage, FB_COMMENT_SCOPE, fbScopesKey } from "@/lib/embeddedsignup";
-import { saveMessengerChannel, subscribePageToApp, getChannelByPageId } from "@/lib/channels";
+import { saveMessengerChannel, subscribePageToApp, claimForConnect } from "@/lib/channels";
 import { setSetting } from "@/lib/store";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -76,12 +76,24 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ needsPageChoice: true, pages: res.pages.map(p => ({ id: p.id, name: p.name })) });
   }
 
+  // Reconnecting must update the row IN PLACE. A duplicate page_id breaks
+  // inbound routing, because getChannelByPageId's .maybeSingle() errors on
+  // duplicates and every Messenger DM then fails to match.
+  //
+  // But only THIS workspace's row. The lookup used to be getChannelByPageId —
+  // the inbound router, which matches across every business — so connecting a
+  // Page another workspace already had overwrote that workspace's channel with
+  // this login's token. Another workspace's Page is now a refusal (0133 makes
+  // a second messenger row for one Page impossible as well).
+  const claim = await claimForConnect("messenger", [chosen.id]);
+  if (!claim.ok) {
+    console.warn(TAG, "page refused", { pageId: chosen.id, status: claim.status });
+    return NextResponse.json({ error: claim.error }, { status: claim.status });
+  }
+  const prior = claim.prior;
+  if (prior) console.log(TAG, "updating existing channel in place", { channelId: prior.id, pageId: chosen.id });
+
   try {
-    // Reconnecting must update the row IN PLACE. A duplicate page_id breaks
-    // inbound routing, because getChannelByPageId's .maybeSingle() errors on
-    // duplicates and every Messenger DM then fails to match.
-    const prior = await getChannelByPageId(chosen.id).catch(() => null);
-    if (prior) console.log(TAG, "updating existing channel in place", { channelId: prior.id, pageId: chosen.id });
 
     const saved = await saveMessengerChannel({
       id: prior?.id,

@@ -179,8 +179,13 @@ describe("B's work with no session still knows it is B (enforcement off)", () =>
       return new Response("ok");
     });
     H.principal = { tenantId: B, source: "tenant-key", keyId: "k1" };
-    await handler(new Request("https://x/api/broadcast", { method: "POST" }));
-    expect(inside).toEqual({ creds: false, token: undefined });
+    const res = await handler(new Request("https://x/api/broadcast", { method: "POST" }));
+    // With isolation off B's key no longer reaches the handler at all
+    // (tenantcontext.ts otherBusinessesAllowed) — stronger than the earlier
+    // "runs, but without the company's number". That inner defence is still
+    // covered by the withTenantIfEnabled(B) case above.
+    expect(res.status).toBe(403);
+    expect(inside).toBeNull();
 
     H.principal = { tenantId: COMPANY, source: "platform-env" };
     await handler(new Request("https://x/api/broadcast", { method: "POST" }));

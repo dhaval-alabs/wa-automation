@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { saveMessengerChannel, getChannel, subscribePageToApp, derivePageToken, resolvePageId } from "@/lib/channels";
+import { saveMessengerChannel, getChannel, subscribePageToApp, derivePageToken, resolvePageId, claimForConnect } from "@/lib/channels";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -19,12 +19,12 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ error: "name and Facebook Page id are required" }, { status: 400 });
   }
   try {
+    // Editing by id: only this workspace's own channel (getChannel is scoped
+    // to the asking business).
+    const existing = body.id ? await getChannel(body.id) : null;
+    if (body.id && !existing) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
     let token = (body.token ?? "").trim();
-    if ((!token || token.includes("…")) && body.id) {
-      const existing = await getChannel(body.id);
-      if (!existing) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
-      token = existing.token;
-    }
+    if ((!token || token.includes("…")) && existing) token = existing.token;
     if (!token) return NextResponse.json({ error: "Page access token is required" }, { status: 400 });
     // Upgrade a pasted user / system-user token to the PAGE's own token — page
     // endpoints reject anything else with (#210). No-op when a real Page token
@@ -37,6 +37,9 @@ export const POST = scoped(async (req: Request) => {
     const typedPageId = body.pageId!.trim();
     const resolvedPage = await resolvePageId(token);
     const pageId = resolvedPage.id || typedPageId;
+    // Another workspace's Page is refused, never re-pointed at this one.
+    const claim = await claimForConnect("messenger", [pageId]);
+    if (!claim.ok) return NextResponse.json({ error: claim.error }, { status: claim.status });
     const saved = await saveMessengerChannel({
       id: body.id, name: body.name!, pageId,
       token, agentId: body.agentId ?? null, kbTag: body.kbTag ?? null, active: body.active, isDefault: body.isDefault,

@@ -3,8 +3,9 @@
 // Everything degrades gracefully when migration 0014 isn't applied.
 
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
-import { db } from "./supabase";
+import { db, serviceDb } from "./supabase";
 import { contextTenantId } from "./tenantfilter";
+import { currentTenantId, callerTenantId } from "./tenantstore";
 import { asTenantId, COMPANY_TENANT_ID } from "./tenant";
 import { asTeam, asRole, type Team, type Role } from "./teams";
 import { isOwnerAddress } from "./owneremail";
@@ -73,24 +74,76 @@ export async function getMemberAuthState(email: string): Promise<MemberAuthState
     if (error) throw error;
     const row = data as Record<string, unknown> | null;
     if (!row || !(row.active as boolean)) return null;
+    // Absent column or null value both mean "before tenancy", and the company
+    // is the only tenant that can mean. See asTenantId.
+    const tenantId = asTenantId(row.tenant_id);
+    // A workspace asked to be deleted goes dark: its people's LIVE sessions
+    // end too, not just new sign-ins (tenantdelete.ts). This is the check every
+    // request, the 2FA steps and the passkey sign-in all pass through.
+    if (await workspaceGone(tenantId)) return null;
     return {
       role: asRole(row.role),
       tokenVersion: (row.token_version as number) ?? 0,
       team: asTeam(row.team),
-      // Absent column or null value both mean "before tenancy", and the company
-      // is the only tenant that can mean. See asTenantId.
-      tenantId: asTenantId(row.tenant_id),
+      tenantId,
     };
   } catch {
     return null;
   }
 }
 
-/** A member row's address and workspace, by id; null when there is none. */
-export async function memberById(id: string): Promise<{ email: string; tenantId: string } | null> {
+/**
+ * Has this workspace been marked for deletion (dark, due or purged)?
+ *
+ * Read on the service client: tenants is a platform table. Degrades OPEN on
+ * any failure, exactly like tenantdelete.ts signInBlockedReason and for the
+ * same reason — this runs on every request of every member, and an unreadable
+ * tenants table must not log out the whole platform. The guarantee that does
+ * not depend on this read is revokeAllSessions(), which deletion must call.
+ */
+async function workspaceGone(tenantId: string): Promise<boolean> {
+  if (tenantId === COMPANY_TENANT_ID) return false;
+  try {
+    const { data, error } = await serviceDb().from("tenants").select("deleted_at").eq("id", tenantId).maybeSingle();
+    if (error || !data) return false;
+    return !!(data as { deleted_at?: string | null }).deleted_at;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sign every member of a workspace out everywhere, now.
+ *
+ * Bumps each member's token_version, which verifySession compares on every
+ * request — so a seven-day cookie dies on its next use whether or not the
+ * tenants read in getMemberAuthState succeeds. For deleting a workspace
+ * (tenantdelete.ts requestDeletion must call it). Refuses the company: there
+ * is no reason to log the operator's whole team out, and a slip here would.
+ *
+ * Returns how many members were revoked. Throws if any bump failed, so the
+ * caller can say the deletion did not fully take.
+ */
+export async function revokeAllSessions(tenantId: string): Promise<number> {
+  if (!tenantId) throw new Error("revokeAllSessions needs a workspace");
+  if (tenantId === COMPANY_TENANT_ID) throw new Error("The company workspace's sessions are not revoked wholesale.");
+  const { data, error } = await serviceDb().from("wa_users").select("id, token_version").eq("tenant_id", tenantId);
+  if (error) throw new Error(`Could not list the workspace's members: ${error.message}`);
+  let n = 0;
+  for (const r of (data ?? []) as { id: string; token_version: number | null }[]) {
+    const { error: e } = await serviceDb().from("wa_users")
+      .update({ token_version: (r.token_version ?? 0) + 1 }).eq("id", r.id).eq("tenant_id", tenantId);
+    if (e) throw new Error(`Could not sign a member out: ${e.message}`);
+    n++;
+  }
+  return n;
+}
+
+/** A member row's address, workspace and on/off state, by id; null when there is none. */
+export async function memberById(id: string): Promise<{ email: string; tenantId: string; active: boolean } | null> {
   const { data, error } = await db().from("wa_users").select("*").eq("id", id).maybeSingle();
   if (error || !data) return null;
-  return { email: String(data.email ?? ""), tenantId: asTenantId(data.tenant_id) };
+  return { email: String(data.email ?? ""), tenantId: asTenantId(data.tenant_id), active: (data.active as boolean | null) ?? true };
 }
 
 /**
@@ -242,9 +295,19 @@ export function logActivity(actor: { email: string; name?: string; tenantId?: st
   })().then(() => undefined, () => undefined);
 }
 
+/**
+ * The asking business's audit trail.
+ *
+ * Filtered by business explicitly: with isolation off db() is the service
+ * client, so every workspace's admins read the COMPANY's log (and everyone
+ * else's). No business recorded = nobody asked through a session, and the
+ * answer is nothing rather than everything.
+ */
 export async function listActivity(limit = 200): Promise<ActivityEntry[]> {
+  const tenantId = currentTenantId() ?? callerTenantId();
+  if (!tenantId) return [];
   try {
-    const { data, error } = await db().from("wa_activity_log").select("*").order("at", { ascending: false }).limit(Math.min(500, limit));
+    const { data, error } = await db().from("wa_activity_log").select("*").eq("tenant_id", tenantId).order("at", { ascending: false }).limit(Math.min(500, limit));
     if (error) throw error;
     return (data ?? []).map(r => ({
       id: r.id as string,

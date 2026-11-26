@@ -9,6 +9,8 @@ import { db } from "./supabase";
 import { getSetting, setSetting } from "./store";
 import { credsFor } from "./channels";
 import { sendAuthTemplate } from "./whatsapp";
+import { callerTenantId } from "./tenantstore";
+import { COMPANY_TENANT_ID } from "./tenant";
 
 export const OTP_COOLDOWN_SECONDS = 45;   // min gap between sends to one phone
 export const OTP_DAILY_CAP = 10;          // sends per phone per calendar day
@@ -92,6 +94,49 @@ function isMissingObject(err: unknown): boolean {
   return code === "42P01" || code === "42883" || code === "PGRST202";  // table / function / not-in-cache
 }
 
+// ── Whose code is it? ───────────────────────────────────────────────────────
+//
+// wa_otp_codes is keyed (tenant_id, phone) since 0087, but the 0059 functions
+// found the row by phone alone. On the company's unconfined client — and on
+// everybody's with enforcement off — that matched EVERY business's row for the
+// customer: business B's send overwrote the company's live code, and B's
+// verify consumed it. 0131 adds overloads that take the business.
+//
+// The business is the one the work is for: the confined context's tenant, else
+// the caller recorded for an API-key / widget / portal request (set even with
+// enforcement off), else the company. "Else the company" covers the
+// platform's own codes — signup's phone proof and sign-in recovery run with
+// no session — which is where the column default has always filed them.
+/** The business an OTP row belongs to, for the current unit of work. */
+export function otpTenantId(): string {
+  return callerTenantId() ?? COMPANY_TENANT_ID;
+}
+
+type RpcClient = { rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }> };
+
+/**
+ * Call an OTP function for one business.
+ *
+ * Tries the 0131 signature (with p_tenant_id). If the database does not have
+ * it yet — the code deployed before the migration — it calls the 0059
+ * signature instead, which is exactly today's behaviour, and says so with
+ * `legacy` so the caller consumes the row the old way too. Never a window in
+ * which no code can be sent or checked.
+ */
+export async function otpRpc(
+  client: RpcClient,
+  fn: "otp_reserve_send" | "otp_claim_attempt",
+  args: Record<string, unknown>,
+  tenantId: string,
+): Promise<{ data: unknown; error: unknown; legacy: boolean }> {
+  const first = await client.rpc(fn, { p_tenant_id: tenantId, ...args });
+  if (first.error && isMissingObject(first.error)) {
+    const old = await client.rpc(fn, args);
+    return { data: old.data, error: old.error, legacy: true };
+  }
+  return { data: first.data, error: first.error, legacy: false };
+}
+
 // Generate + store + send one OTP. `opts.area` routes to that area's number
 // (multi-number); `opts.channelId` pins a number directly; neither → the default
 // number. The cooldown + daily cap are enforced by the otp_reserve_send DB
@@ -137,14 +182,14 @@ export async function issueOtp(rawPhone: string, opts?: { area?: string; channel
   // cooldown and the row already carries the code we're about to send.
   let gate: { allowed?: boolean; retry_after?: number; reason?: string } | undefined;
   try {
-    const { data, error } = await db().rpc("otp_reserve_send", {
+    const { data, error } = await otpRpc(db(), "otp_reserve_send", {
       p_phone: phone,
       p_hash: hashOtp(phone, code, otpSecret()),
       p_expires: new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60_000).toISOString(),
       p_cooldown_s: OTP_COOLDOWN_SECONDS,
       p_daily_cap: OTP_DAILY_CAP,
       p_now: now.toISOString(),
-    });
+    }, otpTenantId());
     if (error) throw error;
     gate = Array.isArray(data) ? data[0] : data;
   } catch (err) {
@@ -180,21 +225,28 @@ export async function verifyOtp(rawPhone: string, code: string): Promise<VerifyR
   const submitted = (code || "").trim();
   if (!phone || !/^\d{4,8}$/.test(submitted)) return { valid: false, reason: "bad_input" };
 
+  const tenant = otpTenantId();
   let claim: { ok?: boolean; out_hash?: string; reason?: string } | undefined;
+  let legacy = false;
   try {
-    const { data, error } = await db().rpc("otp_claim_attempt", {
+    const r = await otpRpc(db(), "otp_claim_attempt", {
       p_phone: phone, p_max: OTP_MAX_ATTEMPTS, p_now: new Date().toISOString(),
-    });
-    if (error) throw error;
-    claim = Array.isArray(data) ? data[0] : data;
+    }, tenant);
+    if (r.error) throw r.error;
+    legacy = r.legacy;
+    claim = (Array.isArray(r.data) ? r.data[0] : r.data) as typeof claim;
   } catch { return { valid: false, reason: "store_unavailable" }; }
 
   if (!claim?.ok) return { valid: false, reason: claim?.reason ?? "no_active_code" };
 
   const match = safeEqual(hashOtp(phone, submitted, otpSecret()), claim.out_hash ?? "");
   if (!match) return { valid: false, reason: "incorrect" };
-  // Consume the code (single-use). The attempt slot was already claimed.
-  await db().from("wa_otp_codes").update({ code_hash: "" }).eq("phone", phone).then(undefined, () => undefined);
+  // Consume the code (single-use). The attempt slot was already claimed. This
+  // business's row only — by phone alone it blanked every business's code for
+  // the customer. (Before 0131 the row was found by phone, so it is consumed
+  // the same way.)
+  const spend = db().from("wa_otp_codes").update({ code_hash: "" });
+  await (legacy ? spend : spend.eq("tenant_id", tenant)).eq("phone", phone).then(undefined, () => undefined);
   return { valid: true };
 }
 
@@ -207,7 +259,8 @@ export async function otpStatus(): Promise<{
   try {
     // Emailed reset codes share the table (key "email:…", lib/passwordreset.ts);
     // this card counts WhatsApp codes only.
-    const { data, error } = await db().from("wa_otp_codes").select("sends_today").eq("sends_day", today()).not("phone", "like", "email:%");
+    // This business's codes only (0131 files each code under its business).
+    const { data, error } = await db().from("wa_otp_codes").select("sends_today").eq("tenant_id", otpTenantId()).eq("sends_day", today()).not("phone", "like", "email:%");
     if (error) throw error;
     sendsToday = (data ?? []).reduce((n, r) => n + ((r.sends_today as number) ?? 0), 0);
   } catch { tableReady = false; }

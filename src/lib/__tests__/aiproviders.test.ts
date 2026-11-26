@@ -157,7 +157,7 @@ const h = vi.hoisted(() => ({
   choice: null as unknown, secrets: {} as Record<string, string>, rpc: [] as { fn: string; args: Record<string, unknown> }[],
   settings: [] as [string, unknown][], gemini: 0,
 }));
-vi.mock("../tenantstore", () => ({ currentTenantId: () => ACME }));
+vi.mock("../tenantstore", () => ({ currentTenantId: () => ACME, callerTenantId: () => ACME }));
 vi.mock("../tenantsecrets", () => ({ tenantSecret: async (k: string) => h.secrets[k] ?? "" }));
 vi.mock("../planlimits", () => ({ aiCreditsFor: async () => 1000 }));
 vi.mock("../store", () => ({

@@ -3,6 +3,7 @@
 // carts into. Browse/checkout reuse the WhatsApp product messages + Flows.
 
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { getSequenceByTrigger, enroll } from "./sequences";
 
 export interface CartItem { productId: string; name: string; qty: number; priceCents: number }
@@ -105,8 +106,10 @@ export async function drainAbandonedCarts(idleMinutes = 60, max = 100): Promise<
   const seq = await getSequenceByTrigger("cart_abandoned");
   if (!seq) return 0;   // no recovery sequence configured → nothing to do
   const cutoff = new Date(Date.now() - idleMinutes * 60_000).toISOString();
-  const { data } = await db().from("wa_carts")
-    .select("id, phone, platform, conversation_id, items")
+  // ownRows: the cron's company pass is unconfined; without it this took every
+  // business's due work as the company's (store.ts getDueScheduledCampaigns).
+  const { data } = await ownRows(db().from("wa_carts")
+    .select("id, phone, platform, conversation_id, items"))
     .eq("status", "open").eq("recovery_sent", false).lte("updated_at", cutoff).limit(max);
 
   let started = 0;

@@ -7,6 +7,7 @@ import { loginKey, loginThrottle, recordLoginFailure, clearLoginFailures } from 
 import { twoFactorStatus } from "@/lib/twofactor";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { scoped } from "@/lib/routescope";
+import { businessUnavailableReason } from "@/lib/tenantcontext";
 import { isOwnerAddress } from "@/lib/owneremail";
 
 export const POST = scoped(async (req: Request) => {
@@ -46,6 +47,12 @@ export const POST = scoped(async (req: Request) => {
   // someone who does not already hold valid credentials.
   const blocked = await signInBlockedReason(user.tenantId);
   if (blocked) return NextResponse.json({ error: blocked }, { status: 403 });
+
+  // With business separation switched off on this deployment, only the
+  // company may sign in (tenantcontext.ts otherBusinessesAllowed). Also after
+  // the password, for the same reason as above.
+  const unavailable = businessUnavailableReason(user.tenantId);
+  if (unavailable) return NextResponse.json({ error: unavailable }, { status: 403 });
 
   // The password is proven; the session is NOT issued yet. Everyone owes a
   // second factor — either a code from an authenticator they already have, or

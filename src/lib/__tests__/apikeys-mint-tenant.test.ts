@@ -32,7 +32,7 @@ function chain(): Record<string, unknown> {
 }
 
 vi.mock("../supabase", () => ({ db: () => chain(), serviceDb: () => chain() }));
-vi.mock("../tenantstore", () => ({ currentTenantId: () => h.tenant }));
+vi.mock("../tenantstore", () => ({ currentTenantId: () => h.tenant, callerTenantId: () => h.tenant }));
 
 beforeEach(() => { h.tenant = "22222222-2222-2222-2222-222222222222"; h.inserted = null; });
 

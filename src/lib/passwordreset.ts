@@ -21,6 +21,15 @@
 // Reuses wa_otp_codes and its atomic RPCs (0059): hash only, single use, a
 // cooldown and daily cap on sends, a cap on wrong guesses. The row key is
 // "email:<address>", which can never collide with a phone row (digits only).
+//
+// ── Which business the rows belong to: the COMPANY ──────────────────────────
+//
+// Signing in is platform-level: wa_users.email is unique across the platform,
+// the code is mailed by the platform, and the account may be anybody's. So
+// these rows are filed under the company tenant (COMPANY_TENANT_ID) — named
+// explicitly (0131), not left to whichever business's row a phone-only lookup
+// happened to find. That is also where the column default always put them, so
+// no existing row moves.
 // The hash is peppered with this module's own derived key, so a reset code is
 // never interchangeable with a WhatsApp login code.
 //
@@ -34,7 +43,11 @@ import { deriveKey, PASSWORD_RESET_KEY_INFO } from "./keys";
 import { sendMail, mailConfigured } from "./mail";
 import { hashPassword } from "./team";
 import { MIN_PASSWORD_LENGTH } from "./recovery";
-import { hashOtp, safeEqual, OTP_COOLDOWN_SECONDS, OTP_DAILY_CAP, OTP_MAX_ATTEMPTS } from "./otp";
+import { hashOtp, safeEqual, otpRpc, OTP_COOLDOWN_SECONDS, OTP_DAILY_CAP, OTP_MAX_ATTEMPTS } from "./otp";
+import { COMPANY_TENANT_ID } from "./tenant";
+
+/** Reset codes are platform-level and live under the company (see above). */
+const RESET_CODE_TENANT = COMPANY_TENANT_ID;
 
 export const RESET_CODE_MINUTES = 10;
 export const RESET_CODE_DIGITS = 6;
@@ -77,15 +90,15 @@ export async function sendResetEmailCode(email: string): Promise<boolean> {
     const now = new Date();
     // Reserved BEFORE sending, so the cooldown and daily cap hold even when
     // sends fail, and the row already carries the code being sent.
-    const { data, error } = await serviceDb().rpc("otp_reserve_send", {
+    const { data, error } = await otpRpc(serviceDb(), "otp_reserve_send", {
       p_phone: key,
       p_hash: hashOtp(key, code, pepper()),
       p_expires: new Date(now.getTime() + RESET_CODE_MINUTES * 60_000).toISOString(),
       p_cooldown_s: OTP_COOLDOWN_SECONDS,
       p_daily_cap: OTP_DAILY_CAP,
       p_now: now.toISOString(),
-    });
-    if (error) throw new Error(error.message);
+    }, RESET_CODE_TENANT);
+    if (error) throw new Error((error as { message?: string }).message ?? "OTP store error");
     const gate = (Array.isArray(data) ? data[0] : data) as { allowed?: boolean } | undefined;
     if (!gate?.allowed) return false;
 
@@ -131,15 +144,16 @@ export async function resetWithEmailCode(email: string, code: string, newPasswor
   const key = emailCodeKey(a.email);
 
   // Claims one of the allowed attempts first (atomically), then compares.
-  const { data, error } = await serviceDb().rpc("otp_claim_attempt", {
+  const { data, error, legacy } = await otpRpc(serviceDb(), "otp_claim_attempt", {
     p_phone: key, p_max: OTP_MAX_ATTEMPTS, p_now: new Date().toISOString(),
-  });
-  if (error) throw new Error(error.message);
+  }, RESET_CODE_TENANT);
+  if (error) throw new Error((error as { message?: string }).message ?? "OTP store error");
   const claim = (Array.isArray(data) ? data[0] : data) as { ok?: boolean; out_hash?: string } | undefined;
   if (!claim?.ok || !safeEqual(hashOtp(key, submitted, pepper()), claim.out_hash ?? "")) return { outcome: "bad-code" };
 
   // Single use: spent before the password is written.
-  await serviceDb().from("wa_otp_codes").update({ code_hash: "" }).eq("phone", key);
+  const spend = serviceDb().from("wa_otp_codes").update({ code_hash: "" });
+  await (legacy ? spend : spend.eq("tenant_id", RESET_CODE_TENANT)).eq("phone", key);
 
   const { error: upErr } = await serviceDb().from("wa_users").update({
     password_hash: hashPassword(newPassword.trim()),

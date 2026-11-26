@@ -79,6 +79,7 @@ const concept = (over: Record<string, unknown> = {}) => ({
   title: "Tuition & EMI", description: null,
   body: "The programme fee is ₹85,000 and EMI instalments are available over six months.",
   tags: ["website"], status: "active", sources: ["Website export"], document_id: "d1", extra: {},
+  tenant_id: "00000000-0000-0000-0000-000000000001",   // the company's, as these run
   ...over,
 });
 

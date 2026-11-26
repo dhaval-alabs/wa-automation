@@ -1,6 +1,6 @@
 import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
-import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, type Channel } from "@/lib/channels";
+import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, claimForConnect, type Channel } from "@/lib/channels";
 import { subscribeWaba } from "@/lib/embeddedsignup";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -55,12 +55,16 @@ export const POST = scoped(async (req: Request) => {
     if (full) return full;
   }
   try {
+    // Editing by id: only this workspace's own number (getChannel is scoped to
+    // the asking business), whatever the token field says.
+    const existing = body.id ? await getChannel(body.id) : null;
+    if (body.id && !existing) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
+    // A number already connected to another workspace is refused, never
+    // re-pointed (channels.ts claimForConnect).
+    const claim = await claimForConnect("whatsapp", [body.phoneId]);
+    if (!claim.ok) return NextResponse.json({ error: claim.error }, { status: claim.status });
     let token = (body.token ?? "").trim();
-    if ((!token || token.includes("…")) && body.id) {
-      const existing = await getChannel(body.id);
-      if (!existing) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
-      token = existing.token;
-    }
+    if ((!token || token.includes("…")) && existing) token = existing.token;
     if (!token) return NextResponse.json({ error: "Access token is required" }, { status: 400 });
     // phoneId is hand-typed here (Embedded Signup, the other way to add a
     // number, gets it straight from Meta's own callback) — verify it resolves
@@ -95,6 +99,8 @@ export const DELETE = scoped(async (req: Request) => {
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
+  // Only this workspace's own number; another business's id is "not found".
+  if (!(await getChannel(body.id))) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
   try {
     await deleteChannel(body.id);
     logActivity(await currentUser(), "channel.delete", body.id);

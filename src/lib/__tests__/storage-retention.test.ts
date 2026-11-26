@@ -124,16 +124,21 @@ describe("browser uploads", () => {
 
 describe("deleting a business deletes its files", () => {
   it("finds paths in our links only", () => {
-    expect(bucketPathOf("https://x.supabase.co/storage/v1/object/public/wa-uploads/file/1_a.pdf")).toBe("file/1_a.pdf");
-    expect(bucketPathOf("https://elsewhere.test/a.pdf")).toBeNull();
-    expect(bucketPathOf(null)).toBeNull();
+    const origin = "https://x.supabase.co";
+    expect(bucketPathOf("https://x.supabase.co/storage/v1/object/public/wa-uploads/file/1_a.pdf", origin)).toBe("file/1_a.pdf");
+    expect(bucketPathOf("https://elsewhere.test/a.pdf", origin)).toBeNull();
+    // Another host carrying our bucket's path is not our link (0132-era fix).
+    expect(bucketPathOf("https://elsewhere.test/storage/v1/object/public/wa-uploads/file/1_a.pdf", origin)).toBeNull();
+    expect(bucketPathOf(null, origin)).toBeNull();
   });
   it("files go before the rows, and never another business's folder", () => {
     const del = read("src/lib/tenantdelete.ts");
     expect(del.indexOf("await deleteTenantFiles(tenantId)")).toBeLessThan(del.indexOf('rpc("mindbird_purge_tenant"'));
     expect(del.indexOf("guardCompany(tenantId)")).toBeLessThan(del.indexOf("await deleteTenantFiles(tenantId)"));
     const src = read("src/lib/mediastore.ts");
-    expect(src).toContain('!p.startsWith("t/") || p.startsWith(`t/${owner}/`)');
+    // Only this business's own folder: an unprefixed path from a link is never deleted.
+    expect(src).toContain("const isMine = (p: string) => p.startsWith(prefix) && safeObjectPath(p) === p;");
+    expect(src).not.toContain('!p.startsWith("t/") || p.startsWith(`t/${owner}/`)');
   });
 });
 

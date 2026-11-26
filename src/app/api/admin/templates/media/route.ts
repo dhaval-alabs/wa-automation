@@ -1,7 +1,7 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { uploadSampleMedia } from "@/lib/whatsapp";
-import { credsFor } from "@/lib/channels";
+import { getChannel } from "@/lib/channels";
 import { requireRoleAdmin } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
 
@@ -31,7 +31,12 @@ export const POST = scoped(async (req: Request) => {
     const f = file as File;
     if (!ALLOWED.has(f.type)) return NextResponse.json({ error: `Unsupported type ${f.type || "unknown"} — use JPEG/PNG, MP4, or PDF` }, { status: 400 });
     if (f.size > MAX_BYTES) return NextResponse.json({ error: "File too large (max 16 MB)" }, { status: 400 });
-    const channel = await credsFor((form.get("channelId") as string) || null);
+    // The number's own account, and only this workspace's: an id of another
+    // business's number is "not found" (getChannel is scoped), never a silent
+    // fall back to some other account's token.
+    const channelId = (form.get("channelId") as string) || null;
+    const channel = channelId ? (await getChannel(channelId)) ?? undefined : undefined;
+    if (channelId && !channel) return NextResponse.json({ error: "That number is not connected to this workspace." }, { status: 404 });
     const r = await uploadSampleMedia({ bytes: await f.arrayBuffer(), mime: f.type }, channel);
     if (r.error) return NextResponse.json({ error: r.error }, { status: 502 });
     return NextResponse.json({ handle: r.handle });

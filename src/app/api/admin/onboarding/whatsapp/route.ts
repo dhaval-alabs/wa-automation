@@ -2,7 +2,7 @@ import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { exchangeSignupCode, subscribeWaba, registerPhone } from "@/lib/embeddedsignup";
-import { saveChannel, listWhatsappChannelsStrict, type Channel } from "@/lib/channels";
+import { saveChannel, claimForConnect, type Channel } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 
@@ -41,12 +41,13 @@ export const POST = scoped(async (req: Request) => {
   // A reconnect must update the row IN PLACE: a duplicate phone_number_id
   // breaks inbound routing (getChannelByPhoneNumberId's .maybeSingle() errors
   // on multiple rows and the webhook falls back to env-mode handling).
-  let existing: Channel | undefined;
-  try {
-    existing = (await listWhatsappChannelsStrict()).find(c => c.phoneId === phoneNumberId);
-  } catch {
-    return NextResponse.json({ error: "Could not check the existing numbers (database hiccup) — nothing was saved. Try again." }, { status: 503 });
-  }
+  //
+  // Across every business, and reused only when it is THIS workspace's row: a
+  // number another workspace already has is refused rather than re-pointed at
+  // this login (channels.ts claimForConnect; fails closed with a 503).
+  const claim = await claimForConnect("whatsapp", [phoneNumberId]);
+  if (!claim.ok) return NextResponse.json({ error: claim.error }, { status: claim.status });
+  const existing: Channel | undefined = claim.prior ?? undefined;
 
   // Plan limit on WhatsApp numbers (entitlements.ts). A reconnect of a number
   // already here is not a new number. Checked before the single-use code is spent.

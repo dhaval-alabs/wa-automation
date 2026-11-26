@@ -34,8 +34,9 @@ import { tenantDb, tenantDbAvailable } from "./tenantdb";
 import { setTenantClientResolver, serviceDb } from "./supabase";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { verifyTenantDb } from "./tenantpreflight";
-import { tenantStore as als, callerStore, currentTenantClient, currentTenantId, runUnscoped } from "./tenantstore";
+import { tenantStore as als, callerStore, callerTenantId, currentTenantClient, currentTenantId, runUnscoped } from "./tenantstore";
 import { setTenantIdResolver } from "./tenantfilter";
+import { setAiBusinessResolver } from "./ai-tenant";
 
 // Re-exported so the many existing importers of this module keep working. The
 // store itself lives in tenantstore.ts, which imports nothing but async_hooks —
@@ -78,6 +79,51 @@ export async function runAsTenant<T>(tenantId: string, fn: () => Promise<T>): Pr
  */
 export function enforcementEnabled(): boolean {
   return tenantDbAvailable() && (process.env.MINDBIRD_TENANT_DB ?? "").trim().toLowerCase() === "on";
+}
+
+// ── Fail closed while there is no separation ──────────────────────────────────
+//
+// With MINDBIRD_TENANT_DB off nothing in the database tells one business's rows
+// from another's: db() is the unconfined service client for every request, and
+// every insert that does not name its business is stamped as the company's by
+// the column default. Module-by-module fixes (callerTenantId) close the paths
+// that have been found; they cannot prove there is no path left.
+//
+// So with the switch off, a business other than the company does not get to
+// operate at all: it cannot sign in, its API keys are refused, and self-serve
+// signup is closed. The company is never affected — it is the deployment.
+//
+// ONE check, named for what it decides, so every entry point that needs it
+// calls the same function and a grep lists them all:
+//   - src/app/api/admin/login/route.ts       (password sign-in)
+//   - src/lib/routescope.ts keyScoped()      (per-business API keys)
+//   - src/app/api/signup/route.ts, start/     (self-serve signup)
+//   - passkey sign-in: auth.ts / login/passkey/verify must call
+//     businessUnavailableReason(user.tenantId) before createSession.
+
+/** What a refused business is told. Says what is wrong without blaming them. */
+export const BUSINESS_UNAVAILABLE_MESSAGE =
+  "This workspace isn't available yet — separation between businesses is switched off on this deployment.";
+
+/**
+ * May a business other than the company operate on this deployment?
+ *
+ * True only when database-enforced isolation is on. Everything else in this
+ * file explains why that is the precondition.
+ */
+export function otherBusinessesAllowed(): boolean {
+  return enforcementEnabled();
+}
+
+/**
+ * Why `tenantId` may not operate here, or null when it may.
+ *
+ * The company (and "no business" — platform work) is never refused. Any other
+ * business is refused while otherBusinessesAllowed() is false.
+ */
+export function businessUnavailableReason(tenantId: string | null | undefined): string | null {
+  if (!tenantId || tenantId === COMPANY_TENANT_ID) return null;
+  return otherBusinessesAllowed() ? null : BUSINESS_UNAVAILABLE_MESSAGE;
 }
 
 /**
@@ -181,3 +227,8 @@ export async function withTenantIfEnabled<T>(tenantId: string | null | undefined
 setTenantClientResolver(currentTenantClient);
 // Same reason, for the explicit tenant filter on phone/key lookups (tenantfilter.ts).
 setTenantIdResolver(currentTenantId);
+// And for ai-tenant.ts aiTenantId(): the context tenant, else the recorded
+// caller — so another business's AI work is never taken for the company's
+// with enforcement off. ai-tenant.ts is reachable from client bundles (via
+// store.ts) and so cannot import tenantstore itself.
+setAiBusinessResolver(() => currentTenantId() ?? callerTenantId());

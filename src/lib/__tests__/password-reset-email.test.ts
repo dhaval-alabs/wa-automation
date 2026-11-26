@@ -47,7 +47,7 @@ vi.mock("../supabase", () => {
       eq(c: string, v: unknown) { st.filters.push([c, v]); return b; },
       maybeSingle() { return Promise.resolve({ data: [...H.users.values()].find(match) ?? null, error: null }); },
       then(res: (v: unknown) => unknown, rej: (e: unknown) => unknown) {
-        if (table === "wa_otp_codes") { const r = H.codes.get(st.filters[0][1] as string); if (r) Object.assign(r, st.payload); }
+        if (table === "wa_otp_codes") { const r = H.codes.get(st.filters.find(([c]) => c === "phone")?.[1] as string); if (r) Object.assign(r, st.payload); }
         else for (const u of [...H.users.values()].filter(match)) Object.assign(u, st.payload);
         return Promise.resolve({ data: null, error: null }).then(res, rej);
       },

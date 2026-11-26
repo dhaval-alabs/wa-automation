@@ -1,6 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { createSession, SESSION_COOKIE, SESSION_COOKIE_OPTIONS } from "@/lib/auth";
 import { signup, signupOpen, SignupError, type SignupInput } from "@/lib/signup";
+import { otherBusinessesAllowed, BUSINESS_UNAVAILABLE_MESSAGE } from "@/lib/tenantcontext";
 import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { sendVerification } from "@/lib/emailverify";
 
@@ -22,11 +23,16 @@ function clientKey(req: Request): string {
 // uses it to decide whether to offer a "create an account" link, and a
 // marketing page could do the same.
 export async function GET() {
-  return NextResponse.json({ open: signupOpen() });
+  return NextResponse.json({ open: signupOpen() && otherBusinessesAllowed() });
 }
 
 export async function POST(req: Request) {
   if (!signupOpen()) return NextResponse.json({ error: "Signup is closed at the moment" }, { status: 403 });
+  // Every signup creates a business other than the company, and with business
+  // separation switched off on this deployment no such business may operate
+  // (tenantcontext.ts otherBusinessesAllowed). Refused before a code is sent
+  // or anything is created.
+  if (!otherBusinessesAllowed()) return NextResponse.json({ error: BUSINESS_UNAVAILABLE_MESSAGE }, { status: 403 });
 
   const key = clientKey(req);
   const gate = await loginThrottle(key);

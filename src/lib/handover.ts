@@ -32,6 +32,7 @@ import {
   type Conversation,
 } from "./store";
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 
 export interface OwnerCandidateUser {
   email: string;
@@ -277,8 +278,10 @@ export async function drainCrmOwnerSync(limit = 15): Promise<{ ran: boolean; che
   const cursor = await getSetting<string | null>("crm_owner_sync_cursor", null);
   const floor = new Date(Date.now() - SWEEP_WINDOW_DAYS * 86_400_000).toISOString();
 
-  let q = db().from("wa_conversations")
-    .select("id, phone, assigned_to, channel_id, platform, last_inbound_at")
+  // ownRows: the cron's company pass is unconfined; without it the company's
+  // sweep re-owned every business's chats from the company's CRM.
+  let q = ownRows(db().from("wa_conversations")
+    .select("id, phone, assigned_to, channel_id, platform, last_inbound_at"))
     .not("last_inbound_at", "is", null)
     .gte("last_inbound_at", floor)
     .order("last_inbound_at", { ascending: false })

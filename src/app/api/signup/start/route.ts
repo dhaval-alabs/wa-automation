@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { issueOtp, OTP_EXPIRY_MINUTES } from "@/lib/otp";
 import { signupOpen, validate, emailTaken, SignupError } from "@/lib/signup";
+import { otherBusinessesAllowed, BUSINESS_UNAVAILABLE_MESSAGE } from "@/lib/tenantcontext";
 import { loginThrottle, recordLoginFailure } from "@/lib/loginthrottle";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,11 @@ function clientKey(req: Request): string {
 
 export async function POST(req: Request) {
   if (!signupOpen()) return NextResponse.json({ error: "Signup is closed at the moment" }, { status: 403 });
+  // Every signup creates a business other than the company, and with business
+  // separation switched off on this deployment no such business may operate
+  // (tenantcontext.ts otherBusinessesAllowed). Refused before a code is sent
+  // or anything is created.
+  if (!otherBusinessesAllowed()) return NextResponse.json({ error: BUSINESS_UNAVAILABLE_MESSAGE }, { status: 403 });
 
   const key = clientKey(req);
   const gate = await loginThrottle(key);

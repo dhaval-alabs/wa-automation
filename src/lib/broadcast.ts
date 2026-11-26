@@ -5,6 +5,8 @@ import { credsFor, explicitDefaultChannel } from "./channels";
 import { errorMessage } from "./errors";
 import { startSend } from "./campaign";
 import { isSeriesKey } from "./series";
+import { trialRecipientsLeft } from "./featuregate";
+import { currentTenantId, callerTenantId } from "./tenantstore";
 
 export type BroadcastMode = "campaign" | "audience" | "recipients";
 
@@ -67,8 +69,23 @@ function capCheck(count: number, recipientsLeft: number | null | undefined): voi
   );
 }
 
+/**
+ * How many people the asking business may still broadcast to, when the route
+ * did not say. Two callers never passed it — /api/crm/broadcast (a business's
+ * own CRM key) and accepting an AI proposal — so a trial business could send
+ * to anyone through them. Decided here, from the business the request was
+ * recorded for, so a new caller cannot forget it. Nobody recorded (the cron,
+ * the company's own env credential with isolation off) means no trial to cap.
+ */
+async function capFor(opts: { recipientsLeft?: number | null }): Promise<number | null> {
+  if (opts.recipientsLeft !== undefined) return opts.recipientsLeft;
+  const business = currentTenantId() ?? callerTenantId();
+  return business ? trialRecipientsLeft(business) : null;
+}
+
 export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft?: number | null } = {}): Promise<BroadcastResult> {
   assert(input && typeof input === "object", "Body must be a JSON object.");
+  opts = { recipientsLeft: await capFor(opts) };
   assert(["campaign", "audience", "recipients"].includes(input.mode), 'mode must be "campaign", "audience", or "recipients".');
 
   // Trigger an existing campaign — recompute its audience and send now.

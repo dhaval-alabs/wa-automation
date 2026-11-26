@@ -193,13 +193,36 @@ export async function limitsFor(tenantId: string): Promise<Limits> {
   return limits;
 }
 
-/** Bytes this business stores, from the file ledger. 0 when the ledger cannot be read. */
+/**
+ * Bytes this business stores, from the file ledger. 0 when the ledger cannot be
+ * read. For DISPLAY only (the storage meter): an upload check must use
+ * storageUsedBytesStrict, because 0 here would let every upload through.
+ */
 export async function storageUsedBytes(tenantId: string): Promise<number> {
   try {
-    const { data, error } = await serviceDb().rpc("media_usage_bytes", { p_tenant: tenantId });
-    if (error) return 0;
-    return Number(data ?? 0);
+    return await storageUsedBytesStrict(tenantId);
   } catch { return 0; }
+}
+
+/** The ledger could not say how much this business stores. Retryable. */
+export class StorageUsageUnavailable extends Error {}
+
+/**
+ * Bytes this business stores, or throws StorageUsageUnavailable. Used by the
+ * upload checks, which fail CLOSED: an unreadable ledger used to read as
+ * "nothing stored" and the storage allowance stopped applying.
+ */
+export async function storageUsedBytesStrict(tenantId: string): Promise<number> {
+  let res: { data: unknown; error: { message?: string } | null };
+  try {
+    res = await serviceDb().rpc("media_usage_bytes", { p_tenant: tenantId });
+  } catch (e) {
+    throw new StorageUsageUnavailable(e instanceof Error ? e.message : String(e));
+  }
+  if (res.error) throw new StorageUsageUnavailable(res.error.message ?? "media_usage_bytes failed");
+  const n = Number(res.data ?? 0);
+  if (!Number.isFinite(n) || n < 0) throw new StorageUsageUnavailable("media_usage_bytes returned no number");
+  return n;
 }
 
 // ── AI credits (0129) ───────────────────────────────────────────────────────

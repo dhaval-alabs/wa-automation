@@ -36,15 +36,22 @@ export const POST = scoped(async (req: Request) => {
   // Editing by id: only a member of the caller's own workspace, and the
   // owner's own row only by the owner (auth.ts, mayManageAccount). Nor may an
   // edit move another member onto the owner's address.
+  let reactivating = false;
   if (body.id) {
     const target = await memberById(body.id);
     if (!target || !(await mayManageAccount(target.email))) return NextResponse.json({ error: "No such member in this workspace" }, { status: 404 });
     if (isOwnerAddress(body.email) && !isOwnerAddress(target.email)) return NextResponse.json({ error: "That email address is reserved. Use a different one." }, { status: 400 });
+    // saveUser writes `active: body.active ?? true`, so an edit that omits it
+    // also switches a deactivated member back on.
+    reactivating = !target.active && body.active !== false;
   }
   const me = await currentUser();
   // Plan limits (entitlements.ts): a new person needs a free seat; teams and
-  // the lead role are part of Scale. Editing an existing person never needs a seat.
-  if (!body.id) {
+  // the lead role are part of Scale. Editing an active person never needs a
+  // seat — but switching a deactivated one back on does. Seats count ACTIVE
+  // members, so "deactivate, add someone, reactivate" used to put any number
+  // of people on a plan's seats.
+  if (!body.id || reactivating) {
     const full = await countGate("seats", await tenantRowCount("wa_users", { active: true }));
     if (full) return full;
   }

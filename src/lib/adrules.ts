@@ -4,6 +4,7 @@
 // the activity log so the team sees what the guardian did and why.
 
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { getAdsAccountId, listAdCampaigns, setCampaignStatus, adAttribution, adCampaignIndex, type DatePreset, type AdCampaign } from "./ads";
 import { logActivity } from "./team";
 
@@ -41,7 +42,9 @@ function mapRule(r: Record<string, unknown>): AdRule {
 
 export async function listAdRules(): Promise<AdRule[]> {
   try {
-    const { data, error } = await db().from("wa_ad_rules").select("*").order("created_at", { ascending: true });
+    // ownRows: the company's list (and the cron's company pass) holds the
+    // company's rules only — not every business's, run on the company's ad account.
+    const { data, error } = await ownRows(db().from("wa_ad_rules").select("*")).order("created_at", { ascending: true });
     if (error) throw error;
     return (data ?? []).map(mapRule);
   } catch { return []; }     // migration 0016 not applied → no rules

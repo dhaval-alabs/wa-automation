@@ -26,7 +26,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "crypto";
 import { deriveKey, TENANT_SECRET_KEY_INFO } from "./keys";
 import { db } from "./supabase";
 import { COMPANY_TENANT_ID } from "./tenant";
-import { currentTenantId } from "./tenantstore";
+import { currentTenantId, callerTenantId } from "./tenantstore";
 
 export type Fallback = "platform" | "company-only";
 
@@ -95,6 +95,19 @@ const cache = new Map<string, { value: string | null; at: number }>();
 export function clearSecretCache(): void { cache.clear(); }
 
 /**
+ * The business a secret is read for or written to: the context tenant when
+ * isolation is on, otherwise the recorded caller. currentTenantId() alone is
+ * null for every request while MINDBIRD_TENANT_DB is off, which made another
+ * business's request read the deployment's (the company's) LeadSquared and AI
+ * keys, and its saves land on the company by the column default.
+ */
+function secretBusiness(): string | null {
+  return currentTenantId() ?? callerTenantId();
+}
+
+const UNKNOWN_BUSINESS = "Could not tell which business this credential belongs to, so nothing was changed.";
+
+/**
  * The value for `key` in the CURRENT tenant context, or "" if there is none.
  *
  * Returns "" rather than throwing: a missing credential means the integration
@@ -105,9 +118,11 @@ export async function tenantSecret(key: string): Promise<string> {
   const def = SECRET_BY_KEY.get(key);
   if (!def) throw new Error(`Unknown tenant secret "${key}"`);
 
-  // Outside a tenant context there is only the platform's own configuration —
-  // which is exactly right, because that is the company's own deployment.
-  const tenantId = currentTenantId();
+  // With no business at all (platform work: a cron sweep, a script) there is
+  // only the platform's own configuration — which is exactly right, because
+  // that is the company's own deployment. A recorded caller is NOT "no
+  // business": it is that business, whether or not isolation is on.
+  const tenantId = secretBusiness();
   if (!tenantId) return process.env[def.env] ?? "";
 
   const cacheKey = `${tenantId}:${key}`;
@@ -126,10 +141,13 @@ export async function tenantSecret(key: string): Promise<string> {
 async function readStored(tenantId: string, key: string): Promise<string | null> {
   let value: string | null = null;
   try {
-    // db(), not serviceDb(): inside a tenant context RLS confines this to the
-    // caller's own row, so a bug in the key string cannot read another
-    // tenant's credential.
-    const { data } = await db().from("tenant_secrets").select("value_enc").eq("key", key).maybeSingle();
+    // Filtered by business EXPLICITLY. RLS confines a tenant's confined
+    // client, but the company runs on the unconfined service client and, with
+    // isolation off, so does everybody — where a read by key alone matched
+    // every business's row (maybeSingle then errors, or returns another
+    // business's credential when only one exists).
+    const { data } = await db().from("tenant_secrets").select("value_enc")
+      .eq("tenant_id", tenantId).eq("key", key).maybeSingle();
     const enc = (data as { value_enc?: string } | null)?.value_enc;
     value = enc ? decryptValue(enc) : null;
   } catch (e) {
@@ -162,7 +180,8 @@ export interface SecretState extends SecretDef {
 export async function secretStates(tenantId: string): Promise<SecretState[]> {
   const rows = new Map<string, { updated_at: string; updated_by: string }>();
   try {
-    const { data } = await db().from("tenant_secrets").select("key,updated_at,updated_by");
+    // This business's rows only — see readStored for why it is explicit.
+    const { data } = await db().from("tenant_secrets").select("key,updated_at,updated_by").eq("tenant_id", tenantId);
     for (const r of (data ?? []) as { key: string; updated_at: string; updated_by: string }[]) {
       rows.set(r.key, r);
     }
@@ -198,8 +217,14 @@ export async function setTenantSecret(key: string, value: string, actor: string)
   const trimmed = value.trim();
   if (!trimmed) return clearTenantSecret(key);
 
+  // The business is named on the row. Left to the column default it was
+  // coalesce(current_tenant(), COMPANY) — so with isolation off another
+  // business's key was saved AS THE COMPANY'S, replacing the company's own.
+  const tenantId = secretBusiness();
+  if (!tenantId) throw new Error(UNKNOWN_BUSINESS);
+
   const { error } = await db().from("tenant_secrets").upsert(
-    { key, value_enc: encryptValue(trimmed), updated_at: new Date().toISOString(), updated_by: actor },
+    { tenant_id: tenantId, key, value_enc: encryptValue(trimmed), updated_at: new Date().toISOString(), updated_by: actor },
     { onConflict: "tenant_id,key" },
   );
   if (error) throw new Error(error.message);
@@ -207,7 +232,11 @@ export async function setTenantSecret(key: string, value: string, actor: string)
 }
 
 export async function clearTenantSecret(key: string): Promise<void> {
-  const { error } = await db().from("tenant_secrets").delete().eq("key", key);
+  // By business AND key. By key alone, on the unconfined client, "remove my
+  // LeadSquared key" removed every business's.
+  const tenantId = secretBusiness();
+  if (!tenantId) throw new Error(UNKNOWN_BUSINESS);
+  const { error } = await db().from("tenant_secrets").delete().eq("tenant_id", tenantId).eq("key", key);
   if (error) throw new Error(error.message);
   clearSecretCache();
 }

@@ -4,9 +4,10 @@
 // setups keep working with zero configuration.
 
 import { randomBytes } from "crypto";
-import { db } from "./supabase";
+import { db, serviceDb } from "./supabase";
+import { currentTenantId, callerTenantId } from "./tenantstore";
 import { asTeam, type Team } from "./teams";
-import { asTenantId } from "./tenant";
+import { asTenantId, COMPANY_TENANT_ID } from "./tenant";
 
 export interface ChannelCreds {
   token: string;
@@ -105,9 +106,46 @@ function mapChannel(r: Record<string, unknown>): Channel {
   };
 }
 
-export async function listChannels(): Promise<Channel[]> {
+// ── Whose numbers ────────────────────────────────────────────────────────────
+//
+// The business a channel lookup answers for: the context's tenant when one is
+// open (isolation on, or the company's own context), else the business the
+// request was recorded for (routescope.ts scoped(), withTenantIfEnabled — set
+// whether or not isolation is switched on). Null only for work with nobody
+// asking: the cron's single pass, the company's webhooks, the owner console.
+//
+// With isolation OFF db() is the service client for everybody, so a channel id
+// taken from a request body — templates/media, channels/profile, ig-media — used
+// to resolve ANY business's number. getChannel() returning the company's row to
+// business B handed B the company's Meta token for that call. Filtering here
+// rather than at each route is what makes a forgotten route check harmless.
+export function channelBusiness(): string | null {
+  return currentTenantId() ?? callerTenantId();
+}
+
+/** `q.eq("tenant_id", <asking business>)` when one is recorded; `q` unchanged otherwise. */
+function ownedBy<Q>(q: Q): Q {
+  const t = channelBusiness();
+  return t ? (q as unknown as { eq: (column: string, value: string) => Q }).eq("tenant_id", t) : q;
+}
+
+/**
+ * The asking business's channels.
+ *
+ * Filtered by the asking business (channelBusiness). Unfiltered, the company
+ * runs on the unconfined client, so the cron's company pass refreshed and
+ * resumed bots on every business's numbers and company screens listed them —
+ * and with isolation off a second business's screens listed the company's.
+ *
+ * `allBusinesses` is for the health sweep alone, which checks every number on
+ * the platform on purpose ("is this number covered by a channel row" is a fact
+ * about the database — health.ts). Inside a real tenant's context the confined
+ * client still limits it to that tenant.
+ */
+export async function listChannels(opts: { allBusinesses?: boolean } = {}): Promise<Channel[]> {
   try {
-    const { data, error } = await db().from("wa_channels").select("*").order("created_at", { ascending: true });
+    const q = db().from("wa_channels").select("*");
+    const { data, error } = await (opts.allBusinesses ? q : ownedBy(q)).order("created_at", { ascending: true });
     if (error) throw error;
     return (data ?? []).map(mapChannel);
   } catch { return []; }     // table missing → env single-number mode
@@ -118,16 +156,106 @@ export async function listChannels(): Promise<Channel[]> {
 // already exist → update in place, don't duplicate") must fail closed rather
 // than trust an empty answer produced by a transient outage.
 export async function listWhatsappChannelsStrict(): Promise<Channel[]> {
-  const { data, error } = await db().from("wa_channels").select("*");
+  const { data, error } = await ownedBy(db().from("wa_channels").select("*"));
   if (error) throw error;
   return (data ?? []).map(mapChannel).filter(c => c.kind === "whatsapp");
 }
 
+/**
+ * One channel by id — the asking business's only. Another business's id reads
+ * as "no such channel", the same answer as an id that does not exist, so a
+ * request cannot learn which ids belong to somebody else either.
+ */
 export async function getChannel(id: string): Promise<Channel | null> {
   try {
-    const { data } = await db().from("wa_channels").select("*").eq("id", id).maybeSingle();
+    const { data } = await ownedBy(db().from("wa_channels").select("*").eq("id", id)).maybeSingle();
     return data ? mapChannel(data as Record<string, unknown>) : null;
   } catch { return null; }
+}
+
+/**
+ * Is this Facebook Page / Instagram account / WhatsApp number already connected
+ * somewhere, and may the asking business connect it?
+ *
+ * Looked up across EVERY business on the service client, on purpose: the
+ * connect flows used to look for "the existing row" through db(), which with
+ * isolation off sees every business — so business B connecting a Page the
+ * company already had UPDATED the company's row in place, rewriting its token
+ * and moving the company's Messenger inbox onto B's login. Now the existing row
+ * is reused only when it is the asking business's own; anyone else's is a
+ * refusal. Fails closed: if the lookup itself fails nothing is saved.
+ */
+export type ConnectClaim =
+  | { ok: true; prior: Channel | null }
+  | { ok: false; status: number; error: string };
+
+export const CONNECTED_ELSEWHERE: Record<"messenger" | "instagram" | "whatsapp", string> = {
+  messenger: "This Facebook Page is connected to another workspace. Disconnect it there first.",
+  instagram: "This Instagram account is connected to another workspace. Disconnect it there first.",
+  whatsapp: "This WhatsApp number is connected to another workspace. Disconnect it there first.",
+};
+
+export async function claimForConnect(kind: "messenger" | "instagram" | "whatsapp", ids: (string | null | undefined)[]): Promise<ConnectClaim> {
+  const wanted = [...new Set(ids.map(v => (v ?? "").trim()).filter(Boolean))];
+  if (!wanted.length) return { ok: true, prior: null };
+  const column = kind === "messenger" ? "page_id" : kind === "instagram" ? "ig_user_id" : "phone_number_id";
+  let rows: Channel[];
+  try {
+    let q = serviceDb().from("wa_channels").select("*").in(column, wanted);
+    // An Instagram channel can carry its linked Page id too, so a Page is only
+    // "taken" by a Messenger row.
+    if (kind === "messenger") q = q.eq("kind", "messenger");
+    const { data, error } = await q;
+    if (error) throw error;
+    rows = ((data ?? []) as Record<string, unknown>[]).map(mapChannel);
+  } catch {
+    return { ok: false, status: 503, error: "Could not check whether this is already connected (database hiccup) — nothing was saved. Try again." };
+  }
+  const me = channelBusiness() ?? COMPANY_TENANT_ID;
+  if (rows.some(r => r.tenantId !== me)) return { ok: false, status: 409, error: CONNECTED_ELSEWHERE[kind] };
+  // The first id is the canonical one (Instagram: the webhook id before the
+  // app-scoped alias), so a row saved under it is the one to keep.
+  const idOf = (c: Channel) => kind === "messenger" ? c.pageId : kind === "instagram" ? c.igUserId : c.phoneId;
+  return { ok: true, prior: rows.find(r => idOf(r) === wanted[0]) ?? rows[0] ?? null };
+}
+
+// ── Writing a channel row ────────────────────────────────────────────────────
+
+/** Which business a save is for: the asking one, else the row's own (by id), else the company. */
+async function savingBusiness(id?: string): Promise<string> {
+  const t = channelBusiness();
+  if (t) return t;
+  if (id) {
+    const { data } = await db().from("wa_channels").select("tenant_id").eq("id", id).maybeSingle();
+    if (data) return asTenantId((data as Record<string, unknown>).tenant_id);
+  }
+  return COMPANY_TENANT_ID;
+}
+
+/**
+ * "Only one default at a time" — within ONE business. The bare
+ * `.eq("is_default", true)` cleared every business's default number, so one
+ * workspace marking its number default silently moved every other workspace's
+ * unpinned broadcasts onto their env/first-number fallback.
+ */
+async function clearOtherDefaults(id?: string): Promise<void> {
+  const tenantId = await savingBusiness(id);
+  await db().from("wa_channels").update({ is_default: false }).eq("is_default", true).eq("tenant_id", tenantId);
+}
+
+/**
+ * Update the asking business's row by id, or insert one attributed to it.
+ *
+ * The update is filtered by business so a client-supplied id of another
+ * business's channel matches nothing (and .single() errors) instead of
+ * overwriting it. The insert names its business: with isolation off the
+ * column default is the company, so a second business's new number was
+ * otherwise filed as the company's.
+ */
+function writeChannel(id: string | undefined, row: Record<string, unknown>) {
+  if (id) return ownedBy(db().from("wa_channels").update(row).eq("id", id)).select().single();
+  const t = channelBusiness();
+  return db().from("wa_channels").insert(t ? { ...row, tenant_id: t } : row).select().single();
 }
 
 // Inbound routing: Meta puts the receiving number's phone_number_id in every webhook.
@@ -297,11 +425,9 @@ export async function saveChannel(input: Partial<Channel> & { name: string; phon
     active: input.active ?? true,
     is_default: input.isDefault ?? false,
   };
-  // Only one default at a time.
-  if (row.is_default) await db().from("wa_channels").update({ is_default: false }).eq("is_default", true);
-  const runSave = (r: Record<string, unknown>) => input.id
-    ? db().from("wa_channels").update(r).eq("id", input.id).select().single()
-    : db().from("wa_channels").insert(r).select().single();
+  // Only one default at a time — per business (clearOtherDefaults).
+  if (row.is_default) await clearOtherDefaults(input.id);
+  const runSave = (r: Record<string, unknown>) => writeChannel(input.id, r);
   let { data, error } = await runSave(row);
   // Pre-migration safety: crm_source (0064) is the newest optional column and,
   // unlike kb_tag/coex, the channel editor sends it on EVERY save — so before
@@ -341,11 +467,8 @@ export async function saveInstagramChannel(input: {
     active: input.active ?? true,
     is_default: input.isDefault ?? false,
   };
-  if (row.is_default) await db().from("wa_channels").update({ is_default: false }).eq("is_default", true);
-  const q = input.id
-    ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
-    : db().from("wa_channels").insert(row).select().single();
-  const { data, error } = await q;
+  if (row.is_default) await clearOtherDefaults(input.id);
+  const { data, error } = await writeChannel(input.id, row);
   if (error) throw error;
   return mapChannel(data as Record<string, unknown>);
 }
@@ -369,11 +492,8 @@ export async function saveMessengerChannel(input: {
     active: input.active ?? true,
     is_default: input.isDefault ?? false,
   };
-  if (row.is_default) await db().from("wa_channels").update({ is_default: false }).eq("is_default", true);
-  const q = input.id
-    ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
-    : db().from("wa_channels").insert(row).select().single();
-  const { data, error } = await q;
+  if (row.is_default) await clearOtherDefaults(input.id);
+  const { data, error } = await writeChannel(input.id, row);
   if (error) throw error;
   return mapChannel(data as Record<string, unknown>);
 }
@@ -443,10 +563,7 @@ export async function saveWebchatChannel(input: {
   if (input.widgetConfig !== undefined) row.widget_config = sanitizeWidgetConfig(input.widgetConfig);
   // Mint a stable public key once, on create only.
   if (!input.id) row.site_key = `wc_${randomBytes(16).toString("hex")}`;
-  const q = input.id
-    ? db().from("wa_channels").update(row).eq("id", input.id).select().single()
-    : db().from("wa_channels").insert(row).select().single();
-  const { data, error } = await q;
+  const { data, error } = await writeChannel(input.id, row);
   if (error) throw error;
   return mapChannel(data as Record<string, unknown>);
 }
@@ -623,11 +740,12 @@ export async function subscribeIgToApp(igUserId: string, igToken: string): Promi
 // forgotten — the persona, the KB topic, the default flag. A refresh sweep must
 // touch one column.
 export async function updateChannelToken(id: string, token: string): Promise<void> {
-  const { error } = await db().from("wa_channels").update({ access_token: token.trim() }).eq("id", id);
+  const { error } = await ownedBy(db().from("wa_channels").update({ access_token: token.trim() }).eq("id", id));
   if (error) throw error;
 }
 
+/** Delete the asking business's channel; another business's id deletes nothing. */
 export async function deleteChannel(id: string): Promise<void> {
-  const { error } = await db().from("wa_channels").delete().eq("id", id);
+  const { error } = await ownedBy(db().from("wa_channels").delete().eq("id", id));
   if (error) throw error;
 }

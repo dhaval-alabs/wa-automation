@@ -91,7 +91,13 @@ export function igRedirectUri(requestUrl: string): string {
 // The callback runs in the admin's own session, so without this an attacker
 // could hand a signed-in admin a callback URL carrying the ATTACKER's code and
 // silently bind their Instagram account to this workspace. The state is bound to
-// the acting admin, expires, and is compared in constant time.
+// the acting admin AND the workspace they started from, expires, and is
+// compared in constant time.
+//
+// The workspace matters on its own: an email is not a business. The platform
+// owner can switch which workspace they are viewing between /start and
+// /callback, and a person can hold logins in two workspaces — a state bound to
+// the email alone let an account connected from one workspace land in another.
 const STATE_TTL_MS = 10 * 60_000;
 
 function stateKey(): string {
@@ -101,13 +107,18 @@ function stateKey(): string {
 }
 const sign = (payload: string) => createHmac("sha256", stateKey()).update(payload).digest("base64url");
 
-/** `actor` is the signed-in admin's email — the state is worthless in anyone else's session. */
-export function signState(actor: string, nowMs: number): string {
-  const payload = `${actor}.${nowMs}`;
+/**
+ * `actor` is the signed-in admin's email and `tenantId` the workspace the
+ * connect was started from — the state is worthless in any other session or
+ * workspace. The tenant goes FIRST, before a ":" it cannot contain (a uuid), so
+ * the email can still be everything up to the last dot.
+ */
+export function signState(actor: string, nowMs: number, tenantId = ""): string {
+  const payload = `${tenantId}:${actor}.${nowMs}`;
   return `${Buffer.from(payload).toString("base64url")}.${sign(payload)}`;
 }
 
-export function verifyState(state: string, actor: string, nowMs: number): { ok: boolean; reason?: string } {
+export function verifyState(state: string, actor: string, nowMs: number, tenantId = ""): { ok: boolean; reason?: string } {
   const parts = (state || "").split(".");
   if (parts.length !== 2) return { ok: false, reason: "malformed" };
   let payload: string;
@@ -116,11 +127,16 @@ export function verifyState(state: string, actor: string, nowMs: number): { ok: 
   const a = Buffer.from(parts[1]);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, reason: "bad signature" };
+  const colon = payload.indexOf(":");
+  if (colon < 0) return { ok: false, reason: "malformed" };
+  const signedTenant = payload.slice(0, colon);
+  const rest = payload.slice(colon + 1);
   // The email is everything before the LAST dot — addresses contain dots.
-  const cut = payload.lastIndexOf(".");
-  const signedActor = cut < 0 ? "" : payload.slice(0, cut);
-  const issued = cut < 0 ? "" : payload.slice(cut + 1);
+  const cut = rest.lastIndexOf(".");
+  const signedActor = cut < 0 ? "" : rest.slice(0, cut);
+  const issued = cut < 0 ? "" : rest.slice(cut + 1);
   if (signedActor !== actor) return { ok: false, reason: "different sign-in" };
+  if (signedTenant !== tenantId) return { ok: false, reason: "different workspace" };
   const at = Number(issued);
   if (!Number.isFinite(at) || nowMs - at > STATE_TTL_MS || at - nowMs > 60_000) return { ok: false, reason: "expired" };
   return { ok: true };

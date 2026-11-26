@@ -9,6 +9,7 @@ import { NextResponse } from "next/server";
 import { resolveAnyKey } from "@/lib/apikeys";
 import { rateLimit, apiPerKey } from "@/lib/ratelimit";
 import { enforcementEnabled, withTenantIfEnabled } from "@/lib/tenantcontext";
+import { businessBlockedReason } from "@/lib/sendgate";
 import { logActivity } from "@/lib/team";
 import { parseRpc, rpcResult, rpcError, MCP_PROTOCOL_VERSION } from "@/lib/mcp/protocol";
 import { ALL_TOOLS, visibleTools, findTool } from "@/lib/mcp/registry";
@@ -69,6 +70,12 @@ export async function POST(req: Request) {
   {
     const planGate = await featureGate("mcp", principal.tenantId);
     if (planGate) return planGate;
+  }
+  // A suspended or cancelled business's key does nothing here either — the
+  // same rule keyScoped() applies to every other key route.
+  {
+    const blocked = await businessBlockedReason(principal.tenantId);
+    if (blocked) return NextResponse.json({ error: blocked }, { status: 403 });
   }
   const gate = await rateLimit(`mcp:${principal.keyId ?? principal.tenantId}`, apiPerKey());
   if (!gate.allowed) return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });

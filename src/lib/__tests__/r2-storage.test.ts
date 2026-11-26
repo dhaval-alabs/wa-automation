@@ -125,7 +125,8 @@ describe("deleting a business", () => {
     const src = read("src/lib/mediastore.ts");
     const fn = src.slice(src.indexOf("export async function deleteTenantFiles"));
     expect(fn).toContain("listKeys(r2, `t/${owner}/`)");
-    expect(fn).toContain("[...r2Paths].filter(p => p.startsWith(`t/${owner}/`))");
+    expect(fn).toContain("const prefix = `t/${owner}/`;");
+    expect(fn).toContain("[...r2Paths].filter(isMine)");
     expect(fn).toContain("removeBackupCopies(");
   });
 });

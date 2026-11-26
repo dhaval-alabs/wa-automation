@@ -100,7 +100,8 @@ function serveGoogle() {
 const NOW = new Date("2026-11-03T03:30:00Z");
 
 const FLOW = {
-  id: "f1", name: "Book a call", active: true, trigger_keywords: ["book"], platform: "whatsapp", channel_ids: [],
+  // A flow belongs to a business (flowengine.ts flowOwner) — t1, the chat's.
+  id: "f1", tenant_id: "t1", name: "Book a call", active: true, trigger_keywords: ["book"], platform: "whatsapp", channel_ids: [],
   graph: {
     nodes: [
       { id: "start", type: "start", position: { x: 0, y: 0 }, data: {} },
@@ -206,6 +207,8 @@ describe("booking from a chat (simulator)", () => {
 
   it("with isolation on and no business in context, reads nobody's calendar", async () => {
     h.caller = null; h.isolation = true;
+    // With no business named, the flows read are the company's (workspace.ts).
+    h.tables.wa_flows[0].tenant_id = "00000000-0000-0000-0000-000000000001";
     expect(booking.bookingTenant()).toBeNull();
     const r = await say("book");
     expect(h.calendarAskedFor).toEqual([]);

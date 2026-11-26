@@ -4,12 +4,17 @@ import { errorMessage } from "./errors";
 import { aiTenantId } from "./ai-tenant";
 
 /**
- * This business's knowledge just changed — drop its cached answers, so an
+ * A business's knowledge just changed — drop its cached answers, so an
  * answer built from the old text is not served after the fact it states was
  * corrected or removed. Dynamic import: router/cache imports this module.
+ *
+ * `tenantId` is the business the changed DOCUMENT (or concept) belongs to.
+ * The caller's business is only the fallback: a change is about the
+ * knowledge, and clearing the wrong business's cache leaves the stale answer
+ * live for the right one.
  */
-export async function knowledgeChanged(): Promise<void> {
-  try { const { invalidateTenantCache } = await import("./router/cache"); await invalidateTenantCache(aiTenantId()); }
+export async function knowledgeChanged(tenantId?: string | null): Promise<void> {
+  try { const { invalidateTenantCache } = await import("./router/cache"); await invalidateTenantCache(tenantId ?? aiTenantId()); }
   catch { /* best-effort — the cache only ever narrows to this business */ }
 }
 import { safeFetch, readCapped } from "./ssrf";
@@ -270,7 +275,7 @@ export async function ingestDocument(docId: string, sourceType: KbSourceType, pa
     const rows = contents.map((content, i) => ({ content, embedding: embeddings[i] }));
     const n = await replaceChunks(docId, rows);
     await setDocStatus(docId, "ready", { chunkCount: n, error: null });
-    await knowledgeChanged();
+    await knowledgeChanged(doc?.tenantId);
     await setDocSync(docId, sha256(text));   // baseline hash for future change detection
   } catch (err) {
     await setDocStatus(docId, "failed", { error: errorMessage(err) });
@@ -300,7 +305,7 @@ export async function syncUrlDocument(doc: KbDocument): Promise<"updated" | "unc
     const contents = headeredChunks(doc.title, chunks);
     const embeddings = await embedTexts(contents, "RETRIEVAL_DOCUMENT");
     const n = await replaceChunks(doc.id, contents.map((content, i) => ({ content, embedding: embeddings[i] })));
-    await knowledgeChanged();
+    await knowledgeChanged(doc.tenantId);
     await setDocStatus(doc.id, "ready", { chunkCount: n, error: null });
     await setDocSync(doc.id, hash);
     return "updated";
@@ -343,7 +348,7 @@ export async function reingestDocument(doc: KbDocument): Promise<"updated" | "fa
     const contents = headeredChunks(doc.title, chunks);
     const embeddings = await embedTexts(contents, "RETRIEVAL_DOCUMENT");
     const n = await replaceChunks(doc.id, contents.map((content, i) => ({ content, embedding: embeddings[i] })));
-    await knowledgeChanged();
+    await knowledgeChanged(doc.tenantId);
     await setDocStatus(doc.id, "ready", { chunkCount: n, error: null });
     await setDocSync(doc.id, sha256(text));
     return "updated";

@@ -30,7 +30,7 @@ vi.mock("../supabase", () => ({
   }),
   db: () => ({}),
 }));
-vi.mock("../tenantstore", () => ({ currentTenantId: () => tenant }));
+vi.mock("../tenantstore", () => ({ currentTenantId: () => tenant, callerTenantId: () => tenant }));
 // The company (and no-tenant work) gets the deployment key from tenantSecret;
 // any other business gets only what it saved itself.
 vi.mock("../tenantsecrets", () => ({

@@ -28,7 +28,7 @@
 // everybody), so the cache is keyed by the key itself.
 import { GoogleGenAI, type GenerateContentResponse, type EmbedContentResponse } from "@google/genai";
 import { tenantSecret } from "./tenantsecrets";
-import { currentTenantId } from "./tenantstore";
+import { currentTenantId, callerTenantId } from "./tenantstore";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { checkAiBudget, overBudgetMessage, recordAiSpend, managedGeminiKey, type AiPurpose, type BudgetVerdict, type KeySource } from "./aibudget";
 import { costMicros, estimateEmbedUsage, priceFor, usageFromGemini, type Usage } from "./aipricing";
@@ -60,9 +60,22 @@ export interface MeteredGenAI {
 
 const warnedModels = new Set<string>();
 
+/**
+ * Which business this AI call is for.
+ *
+ * The context tenant when isolation is on; otherwise the recorded caller
+ * (tenantstore callerStore). currentTenantId() alone is null for EVERY request
+ * while MINDBIRD_TENANT_DB is off, so another business's call used to look like
+ * the company's: it ran on the company's own key, as keySource "company",
+ * unmetered. Null only for genuine platform work with no caller at all.
+ */
+function aiBusiness(): string | null {
+  return currentTenantId() ?? callerTenantId();
+}
+
 /** Which key, and who pays for it, in the current tenant context. */
 export async function resolveGeminiKey(): Promise<{ apiKey: string; keySource: KeySource; tenantId: string | null }> {
-  const tenantId = currentTenantId();
+  const tenantId = aiBusiness();
   // tenantSecret returns the business's own saved key, or — for the company
   // and for no-tenant platform work only — the deployment's key.
   const stored = (await tenantSecret("GEMINI_API_KEY")).trim();
@@ -143,7 +156,7 @@ async function ownProviderClient(purpose: AiPurpose, tenantId: string | null): P
 }
 
 export async function genai(purpose: AiPurpose): Promise<MeteredGenAI> {
-  const other = await ownProviderClient(purpose, currentTenantId());
+  const other = await ownProviderClient(purpose, aiBusiness());
   if (other) return other;
 
   const { apiKey, keySource, tenantId } = await resolveGeminiKey();
@@ -191,7 +204,7 @@ export function clearGenaiClients(): void { clients.clear(); }
 /** Is this business's AI running on Mindbird's own key (and so tuned for cost)? */
 export async function isManagedAi(): Promise<boolean> {
   try {
-    const tenantId = currentTenantId();
+    const tenantId = aiBusiness();
     if ((await providerChoice(tenantId)).provider !== "gemini") return false;
     return (await resolveGeminiKey()).keySource === "platform";
   } catch {

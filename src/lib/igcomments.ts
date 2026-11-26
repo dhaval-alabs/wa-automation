@@ -6,6 +6,42 @@
 // A rule may also post a public reply and attach a link button to the DM.
 
 import { db } from "./supabase";
+import { getChannel } from "./channels";
+import { workspaceId } from "./workspace";
+
+// ── Whose rules ───────────────────────────────────────────────────────────────
+//
+// Every rule read and write names the business it is for. The company runs on
+// the unconfined service client (tenantcontext.ts runAsCompany), and with
+// enforcement off everybody does — so the company's webhook matched ANOTHER
+// business's rules: one with no account (channel_id null, "any account") sent
+// its DM from the company's Instagram account to whoever commented on the company's
+// posts, and bumped its match counter, which that business can read as a
+// measure of the company's comment volume.
+//
+// workspace.ts workspaceId(): the context's tenant, else the caller recorded
+// for this request, else the company (the company's own webhook with
+// enforcement off, where every row is the company's by the column default).
+// A rule with no account therefore means "any of THIS business's accounts".
+const ruleOwner = (): string => workspaceId();
+
+/** A rule was pointed at an account that is not one of this business's. */
+export class RuleChannelError extends Error {}
+
+/**
+ * The account a rule may be bound to: null (any of this business's), or one of
+ * this business's own Instagram accounts. Anything else is refused — a rule bound to
+ * another business's account would never fire for this one, and would fire
+ * the other way round if it ever were read unscoped.
+ */
+export async function checkRuleChannel(channelId: string | null | undefined): Promise<string | null> {
+  if (!channelId) return null;
+  const ch = await getChannel(channelId);
+  if (!ch || ch.tenantId !== ruleOwner() || ch.kind !== "instagram") {
+    throw new RuleChannelError("That Instagram account is not one of this workspace's accounts.");
+  }
+  return ch.id;
+}
 
 export interface IgCommentRule {
   id: string;
@@ -50,7 +86,7 @@ function mapRule(r: Record<string, unknown>): IgCommentRule {
 }
 
 export async function listCommentRules(): Promise<IgCommentRule[]> {
-  const { data } = await db().from("wa_ig_comment_rules").select("*").order("created_at", { ascending: false });
+  const { data } = await db().from("wa_ig_comment_rules").select("*").eq("tenant_id", ruleOwner()).order("created_at", { ascending: false });
   return (data ?? []).map(r => mapRule(r as Record<string, unknown>));
 }
 
@@ -73,8 +109,10 @@ export interface CommentRuleInput {
 }
 
 export async function saveCommentRule(input: CommentRuleInput): Promise<IgCommentRule> {
+  const channelId = await checkRuleChannel(input.channelId);
+  const owner = ruleOwner();
   const row = {
-    channel_id: input.channelId ?? null,
+    channel_id: channelId,
     name: (input.name ?? "").trim(),
     enabled: input.enabled ?? true,
     post_id: input.postId || null,
@@ -90,15 +128,17 @@ export async function saveCommentRule(input: CommentRuleInput): Promise<IgCommen
     follow_prompt: input.followPrompt?.trim() || null,
   };
   const q = input.id
-    ? db().from("wa_ig_comment_rules").update(row).eq("id", input.id).select().single()
-    : db().from("wa_ig_comment_rules").insert(row).select().single();
+    ? db().from("wa_ig_comment_rules").update(row).eq("id", input.id).eq("tenant_id", owner).select().single()
+    // Filed under the business explicitly: with enforcement off the column
+    // default is the company, which would make this business's rule the company's.
+    : db().from("wa_ig_comment_rules").insert({ ...row, tenant_id: owner }).select().single();
   const { data, error } = await q;
   if (error) throw error;
   return mapRule(data as Record<string, unknown>);
 }
 
 export async function deleteCommentRule(id: string): Promise<void> {
-  const { error } = await db().from("wa_ig_comment_rules").delete().eq("id", id);
+  const { error } = await db().from("wa_ig_comment_rules").delete().eq("id", id).eq("tenant_id", ruleOwner());
   if (error) throw error;
 }
 
@@ -136,23 +176,25 @@ export async function claimComment(commentId: string, ruleId: string | null): Pr
 }
 
 export async function bumpRuleMatch(id: string, current: number): Promise<void> {
-  await db().from("wa_ig_comment_rules").update({ match_count: current + 1 }).eq("id", id).then(() => {}, () => {});
+  await db().from("wa_ig_comment_rules").update({ match_count: current + 1 }).eq("id", id).eq("tenant_id", ruleOwner()).then(() => {}, () => {});
 }
 
 export async function getCommentRule(id: string): Promise<IgCommentRule | null> {
-  const { data } = await db().from("wa_ig_comment_rules").select("*").eq("id", id).maybeSingle();
+  const { data } = await db().from("wa_ig_comment_rules").select("*").eq("id", id).eq("tenant_id", ruleOwner()).maybeSingle();
   return data ? mapRule(data as Record<string, unknown>) : null;
 }
 
 // ── Follow gates: who must follow to unlock which reward ──────────────────────
 export async function setFollowGate(igsid: string, ruleId: string, channelId: string | null): Promise<void> {
-  await db().from("wa_ig_follow_gates").upsert({ igsid, rule_id: ruleId, channel_id: channelId }, { onConflict: "tenant_id,igsid" }).then(() => {}, () => {});
+  // Keyed (tenant_id, igsid): named explicitly so the company's unconfined
+  // client neither reads nor clears another business's pending reward.
+  await db().from("wa_ig_follow_gates").upsert({ igsid, rule_id: ruleId, channel_id: channelId, tenant_id: ruleOwner() }, { onConflict: "tenant_id,igsid" }).then(() => {}, () => {});
 }
 export async function getFollowGate(igsid: string): Promise<{ ruleId: string; channelId: string | null } | null> {
-  const { data } = await db().from("wa_ig_follow_gates").select("rule_id, channel_id").eq("igsid", igsid).maybeSingle();
+  const { data } = await db().from("wa_ig_follow_gates").select("rule_id, channel_id").eq("igsid", igsid).eq("tenant_id", ruleOwner()).maybeSingle();
   if (!data) return null;
   return { ruleId: (data as Record<string, unknown>).rule_id as string, channelId: ((data as Record<string, unknown>).channel_id as string | null) ?? null };
 }
 export async function clearFollowGate(igsid: string): Promise<void> {
-  await db().from("wa_ig_follow_gates").delete().eq("igsid", igsid).then(() => {}, () => {});
+  await db().from("wa_ig_follow_gates").delete().eq("igsid", igsid).eq("tenant_id", ruleOwner()).then(() => {}, () => {});
 }

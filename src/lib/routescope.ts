@@ -40,7 +40,8 @@
 import { featureGate } from "./featuregate";
 import { NextResponse } from "next/server";
 import { currentUser } from "./auth";
-import { withTenantIfEnabled } from "./tenantcontext";
+import { withTenantIfEnabled, businessUnavailableReason } from "./tenantcontext";
+import { businessBlockedReason } from "./sendgate";
 import { callerStore } from "./tenantstore";
 import { SESSIONLESS_AUTH_PATHS, LOGOUT_PATH } from "./sessionless";
 import { COMPANY_TENANT_ID } from "./tenant";
@@ -195,6 +196,19 @@ export function keyScoped<A extends [Request, ...unknown[]], R>(
       // existing integration sees no change in the failure it already handles.
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    // A real key for a business that may not operate here. Two reasons, both
+    // after authentication so neither tells an anonymous caller anything:
+    //
+    //   • isolation is switched off on this deployment, so there is nothing
+    //     keeping this business's work apart from the company's — another
+    //     business does not get to operate at all (tenantcontext.ts,
+    //     otherBusinessesAllowed). The company's own keys are unaffected.
+    //   • the business is suspended, cancelled or being deleted. Its sends
+    //     were already refused one by one; its reads and writes were not.
+    const unavailable = businessUnavailableReason(principal.tenantId)
+      ?? await businessBlockedReason(principal.tenantId);
+    if (unavailable) return NextResponse.json({ error: unavailable }, { status: 403 });
 
     // Authenticated, but not therefore unlimited. A leaked key that can
     // broadcast should not be able to empty an account before a person

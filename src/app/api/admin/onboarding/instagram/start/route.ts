@@ -15,14 +15,18 @@ export const dynamic = "force-dynamic";
 // server secret.
 export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return fail("Admins only — ask the workspace owner to connect Instagram.");
-  const actor = (await currentUser())?.email ?? "";
+  const me = await currentUser();
+  // A GET, so scoped() lets it through while impersonating — but it exists only
+  // to start a connect that WRITES a channel into the viewed workspace.
+  if (me?.impersonating) return fail("Read-only while viewing as the platform owner. Leave impersonation to connect an account.");
+  const actor = me?.email ?? "";
 
   if (!igLoginReady()) {
     return fail(`Instagram connect isn't switched on for this deployment yet — missing ${igLoginMissing().join(" + ")}. Use “Add manually” meanwhile.`);
   }
 
   const redirectUri = igRedirectUri(req.url);
-  const url = igAuthorizeUrl(redirectUri, signState(actor, Date.now()));
+  const url = igAuthorizeUrl(redirectUri, signState(actor, Date.now(), me?.tenantId ?? ""));
   console.log("[ig-login] start", { actor, redirectUri, scopes: IG_SCOPES });
   return NextResponse.redirect(url, 302);
 });

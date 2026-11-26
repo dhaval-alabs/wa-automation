@@ -16,7 +16,7 @@
 // Server only. Secrets never leave this module except inside a time-limited
 // presigned URL for one staging object.
 
-import { AwsClient } from "aws4fetch";
+import { AwsClient, AwsV4Signer } from "aws4fetch";
 import { createHash } from "node:crypto";
 
 export interface S3Target {
@@ -100,12 +100,43 @@ export async function putObject(t: S3Target, key: string, data: Uint8Array, opts
   if (!res.ok) await fail("put", res);
 }
 
-/** Read an object's bytes, or null if it is not there. */
-export async function getObject(t: S3Target, key: string): Promise<Uint8Array | null> {
+/**
+ * Read an object's bytes, or null if it is not there.
+ *
+ * `maxBytes` caps the read: a declared Content-Length over it is refused before
+ * the body is touched, and a body that streams past it is cancelled, so an
+ * oversized object is never loaded whole into memory.
+ */
+export async function getObject(t: S3Target, key: string, opts: { maxBytes?: number } = {}): Promise<Uint8Array | null> {
   const res = await client(t).fetch(objectUrl(t, key), { method: "GET" });
   if (res.status === 404) return null;
   if (!res.ok) await fail("get", res);
-  return new Uint8Array(await res.arrayBuffer());
+  const max = opts.maxBytes;
+  if (max === undefined) return new Uint8Array(await res.arrayBuffer());
+  const tooBig = () => new ObjectStoreError(413, `get refused: object is larger than ${max} bytes`);
+  const declared = Number(res.headers.get("content-length") ?? NaN);
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooBig();
+  }
+  if (!res.body) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      throw tooBig();
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out;
 }
 
 /** Delete objects. A missing object counts as deleted (S3 answers 204 either way). */
@@ -137,13 +168,35 @@ export async function listKeys(t: S3Target, prefix: string, max = 10_000): Promi
 }
 
 /**
- * A URL the browser can PUT one object to, valid for `seconds`. Only the
- * method, the bucket and the exact key are signed: the URL cannot read
- * anything, list anything, or write anywhere else.
+ * A URL the browser can PUT one object to, valid for `seconds`. The method,
+ * the bucket and the exact key are signed: the URL cannot read anything, list
+ * anything, or write anywhere else.
+ *
+ * With `bind`, Content-Type and Content-Length are signed too (X-Amz-SignedHeaders),
+ * so the store refuses a PUT of any other size or type than the one the server
+ * checked. Without it, the URL accepted a body of any size.
  */
-export async function presignPut(t: S3Target, key: string, seconds = 900): Promise<string> {
+export async function presignPut(
+  t: S3Target, key: string, seconds = 900,
+  bind?: { contentType: string; contentLength: number },
+): Promise<string> {
   const url = new URL(objectUrl(t, key));
   url.searchParams.set("X-Amz-Expires", String(Math.max(60, Math.min(seconds, 3600))));
-  const signed = await client(t).sign(url.toString(), { method: "PUT", aws: { signQuery: true } });
-  return signed.url;
+  if (!bind) {
+    const signed = await client(t).sign(url.toString(), { method: "PUT", aws: { signQuery: true } });
+    return signed.url;
+  }
+  if (!Number.isSafeInteger(bind.contentLength) || bind.contentLength <= 0) {
+    throw new Error("presignPut: contentLength must be a positive whole number of bytes");
+  }
+  // AwsV4Signer directly, with allHeaders: aws4fetch leaves content-type and
+  // content-length out of the signature by default, which is the gap this closes.
+  const signer = new AwsV4Signer({
+    method: "PUT", url: url.toString(),
+    headers: { "content-type": bind.contentType || "application/octet-stream", "content-length": String(bind.contentLength) },
+    accessKeyId: t.accessKeyId, secretAccessKey: t.secretAccessKey,
+    service: "s3", region: t.region, signQuery: true, allHeaders: true,
+  });
+  const signed = await signer.sign();
+  return signed.url.toString();
 }

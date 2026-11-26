@@ -69,10 +69,18 @@ afterEach(() => { vi.unstubAllEnvs(); });
 // ── Which business ──────────────────────────────────────────────────────────
 describe("which business an answer is for", () => {
   it("is the tenant context's — and the company only when isolation is off", async () => {
+    // tenantcontext.ts registers how ai-tenant.ts learns who is asking (it
+    // cannot import tenantstore: it is reachable from client bundles). Every
+    // real context is made through tenantcontext, so load it as they do.
+    await import("../tenantcontext");
     const { aiTenantId } = await import("../ai-tenant");
-    const { tenantStore } = await import("../tenantstore");
+    const { tenantStore, callerStore } = await import("../tenantstore");
     expect(aiTenantId()).toBe(COMPANY);                     // isolation off: one business
     await tenantStore.run({ tenantId: ACME, client: null as never }, async () => {
+      expect(aiTenantId()).toBe(ACME);
+    });
+    // Isolation off, but a business recorded as the caller: that business.
+    await callerStore.run(ACME, async () => {
       expect(aiTenantId()).toBe(ACME);
     });
   });

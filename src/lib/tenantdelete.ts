@@ -37,6 +37,7 @@ import { deleteTenantFiles } from "./mediastore";
 import { deleteTenantArchive } from "./messagearchive";
 import { serviceDb } from "./supabase";
 import { recordTenantAudit } from "./tenantadmin";
+import { revokeAllSessions } from "./team";
 import { COMPANY_TENANT_ID, type Tenant } from "./tenant";
 
 /** How long a business stays recoverable after asking to be deleted. */
@@ -112,6 +113,12 @@ export async function requestDeletion(tenantId: string, actor: string, reason: s
     purgeAfter,
     windowDays: DELETION_WINDOW_DAYS,
   });
+  // Everyone already signed in is signed out now, not when their 7-day session
+  // runs out. Logged rather than thrown: the deletion is recorded and asking
+  // again is refused ("already marked"), and sign-in itself refuses a deleted
+  // workspace (team.ts getMemberAuthState) — this ends the sessions sooner.
+  await revokeAllSessions(tenantId).catch(e =>
+    console.error(JSON.stringify({ tag: "tenant_deletion_revoke_failed", tenantId, error: e instanceof Error ? e.message : String(e) })));
   return { purgeAfter };
 }
 
@@ -170,6 +177,40 @@ export async function signInBlockedReason(tenantId: string | null | undefined): 
   }
 }
 
+/**
+ * May this tenant be purged now? Throws with a sentence the owner can act on
+ * when not. Mirrors mindbird_purge_tenant (0096) exactly:
+ *
+ *   - never the company
+ *   - the tenant must exist
+ *   - deleted_at must be set (stage 1 is not optional, even with force)
+ *   - unless forced, purge_after must be set and in the past
+ *
+ * Fails CLOSED: a tenants row that cannot be read is a refusal, never a purge.
+ * (The opposite of signInBlockedReason, and for the opposite reason: this is
+ * the irreversible path.)
+ */
+export async function assertPurgeAllowed(tenantId: string, force: boolean, now = Date.now()): Promise<void> {
+  guardCompany(tenantId);
+  let row: { deleted_at: string | null; purge_after: string | null } | null = null;
+  try {
+    const { data, error } = await serviceDb()
+      .from("tenants").select("id, deleted_at, purge_after").eq("id", tenantId).maybeSingle();
+    if (error) throw new Error(error.message);
+    row = (data as { deleted_at: string | null; purge_after: string | null } | null) ?? null;
+  } catch (e) {
+    throw new Error(`Could not check the business before purging, so nothing was deleted: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (!row) throw new Error(`no such tenant: ${tenantId}`);
+  if (!row.deleted_at) throw new Error(`tenant ${tenantId} is not marked for deletion`);
+  if (!force) {
+    const due = row.purge_after ? new Date(row.purge_after).getTime() : NaN;
+    if (!Number.isFinite(due) || due > now) {
+      throw new Error(`tenant ${tenantId} is not due for purge until ${row.purge_after ?? "(not scheduled)"}`);
+    }
+  }
+}
+
 export interface PurgeReport {
   tables: { table: string; rows: number }[];
   totalRows: number;
@@ -185,6 +226,12 @@ export interface PurgeReport {
  */
 export async function purgeTenant(tenantId: string, actor: string, force = false): Promise<PurgeReport> {
   guardCompany(tenantId);
+
+  // The SQL function's rules, checked BEFORE anything is destroyed. Files, the
+  // archive and the backups are deleted ahead of the RPC, so leaving these
+  // checks to the RPC alone meant a premature purge wiped a live business's
+  // files and only THEN was refused. The SQL guard stays as the backstop.
+  await assertPurgeAllowed(tenantId, force);
 
   // Files first: older ones are only findable through the rows about to go.
   // A storage error stops the purge here, so it can be retried intact.

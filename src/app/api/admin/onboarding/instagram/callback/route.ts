@@ -1,6 +1,6 @@
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { errorMessage } from "@/lib/errors";
-import { saveInstagramChannel, resolveIgAccountId, subscribeIgToApp, getChannelByIgId } from "@/lib/channels";
+import { saveInstagramChannel, resolveIgAccountId, subscribeIgToApp, claimForConnect } from "@/lib/channels";
 import { igRedirectUri, verifyState, exchangeIgCode, igLongLivedToken, IG_COMMENT_SCOPE, igScopesKey } from "@/lib/iglogin";
 import { setSetting } from "@/lib/store";
 import { popupHtml } from "@/lib/igpopup";
@@ -20,7 +20,14 @@ const html = (r: { ok: boolean; warn?: boolean; error?: string; detail?: string 
 // to the opener and closes.
 export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return html({ ok: false, error: "Your session expired. Sign in again and retry." });
-  const actor = (await currentUser())?.email ?? "";
+  const me = await currentUser();
+  // scoped() makes impersonation read-only by refusing non-GET methods, and
+  // this is a GET that saves a channel. Refused here, before the single-use
+  // code is spent, so the platform owner cannot write into a customer's
+  // workspace by finishing a connect while viewing it.
+  if (me?.impersonating) return html({ ok: false, error: "Read-only while viewing as the platform owner. Leave impersonation to connect an account." });
+  const actor = me?.email ?? "";
+  const tenantId = me?.tenantId ?? "";
 
   const url = new URL(req.url);
   const code = url.searchParams.get("code");
@@ -44,9 +51,10 @@ export const GET = scoped(async (req: Request) => {
   }
   if (!code) return html({ ok: false, error: "Instagram sent us back without an authorization code. Please try again." });
 
-  // Bound to this sign-in and short-lived, so a callback URL captured or replayed
-  // in someone else's session cannot attach an Instagram account here.
-  const st = verifyState(state, actor, Date.now());
+  // Bound to this sign-in AND workspace and short-lived, so a callback URL
+  // captured or replayed in someone else's session — or finished after
+  // switching workspace — cannot attach an Instagram account here.
+  const st = verifyState(state, actor, Date.now(), tenantId);
   if (!st.ok) {
     console.error(TAG, "state rejected", { actor, reason: st.reason });
     return html({ ok: false, error: `That connect link is no longer valid (${st.reason}). Start again from the Instagram page.` });
@@ -83,8 +91,17 @@ export const GET = scoped(async (req: Request) => {
   // Either id: a row written before the resolver was fixed holds the APP-SCOPED
   // id, so matching only the (correct) webhook id would miss it and insert a
   // second row — leaving the broken one behind to keep swallowing DMs.
-  const prior = (await getChannelByIgId(live.id).catch(() => null))
-    ?? (live.appScopedId ? await getChannelByIgId(live.appScopedId).catch(() => null) : null);
+  //
+  // Only THIS workspace's row, though. getChannelByIgId is the inbound router
+  // and matches across every business, so connecting an account another
+  // workspace already had overwrote that workspace's channel and token. The
+  // claim looks across businesses and refuses anybody else's.
+  const claim = await claimForConnect("instagram", [live.id, live.appScopedId]);
+  if (!claim.ok) {
+    console.warn(TAG, "account refused", { actor, igUserId: live.id, status: claim.status });
+    return html({ ok: false, error: claim.error });
+  }
+  const prior = claim.prior;
   if (prior) console.log(TAG, "updating existing channel in place", { channelId: prior.id, igUserId: live.id });
 
   try {

@@ -20,6 +20,7 @@
 // Chats on a personal (manual-mode) number are left alone: no bot runs there.
 
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { getSetting, setSetting } from "./store";
 import { listChannels, noAutomation } from "./channels";
 import { logActivity } from "./team";
@@ -93,8 +94,10 @@ type Row = { id: string; phone: string | null; bot_off_at: string | null; last_o
 // would otherwise fill up with personal-line or recently active chats and
 // never reach the ones that are due.
 async function candidates(cutoffIso: string, manual: Set<string>): Promise<Row[]> {
-  let q = db().from("wa_conversations")
-    .select("id, phone, bot_off_at, last_outbound_at, channel_id")
+  // ownRows: the cron's company pass is unconfined; without it the company's
+  // setting turned the bot back on in every business's chats.
+  let q = ownRows(db().from("wa_conversations")
+    .select("id, phone, bot_off_at, last_outbound_at, channel_id"))
     .eq("bot_enabled", false)
     .lte("bot_off_at", cutoffIso)
     .or(`last_outbound_at.is.null,last_outbound_at.lte.${cutoffIso}`);
@@ -119,7 +122,7 @@ export async function botResumeStatus(now = Date.now()): Promise<BotResumeStatus
     const manual = await manualChannelIds();
     const [rows, off] = await Promise.all([
       candidates(new Date(cutoff).toISOString(), manual),
-      db().from("wa_conversations").select("id", { count: "exact", head: true }).eq("bot_enabled", false),
+      ownRows(db().from("wa_conversations").select("id", { count: "exact", head: true })).eq("bot_enabled", false),
     ]);
     return { ...cfg, available: true, botOff: off.count ?? null, dueNow: rows.filter(r => isDue(r, cutoff, manual)).length, lastRun };
   } catch {

@@ -43,6 +43,10 @@ vi.mock("../mediastore", () => ({
   deleteTenantFiles: async (tenantId: string) => { fileDeletes.push(tenantId); return 3; },
 }));
 
+// Requesting deletion signs every member out (team.revokeAllSessions).
+const revoked: string[] = [];
+vi.mock("../team", () => ({ revokeAllSessions: async (tenantId: string) => { revoked.push(tenantId); return 2; } }));
+
 const audits: { actor: string; action: string; tenantId: string | null; detail: Record<string, unknown> }[] = [];
 vi.mock("../tenantadmin", () => ({
   recordTenantAudit: async (actor: string, action: string, tenantId: string | null, detail: Record<string, unknown>) => {
@@ -54,7 +58,7 @@ beforeEach(() => {
   updateResult = { data: [{ id: ACME }], error: null };
   selectResult = { data: null, error: null };
   rpcResult = { data: [], error: null };
-  rpcCalls = []; calls = []; audits.length = 0; fileDeletes.length = 0; throwOnSelect = false;
+  rpcCalls = []; calls = []; audits.length = 0; fileDeletes.length = 0; revoked.length = 0; throwOnSelect = false;
 });
 
 const t = (deletedAt: string | null, purgeAfter: string | null) => ({ id: ACME, deletedAt, purgeAfter });
@@ -118,6 +122,8 @@ describe("stage 1 — going dark", () => {
 
     const days = (new Date(purgeAfter).getTime() - Date.now()) / 86_400_000;
     expect(Math.round(days)).toBe(DELETION_WINDOW_DAYS);
+    // Everyone already signed in is signed out now, not in up to 7 days.
+    expect(revoked).toEqual([ACME]);
   });
 
   it("asking twice does not restart the clock", async () => {
@@ -156,6 +162,13 @@ describe("stage 1 — going dark", () => {
 });
 
 describe("stage 2 — the purge", () => {
+  // A marked, due tenant: what every purge test below starts from. purgeTenant
+  // now reads this BEFORE deleting anything (second-business-storage.test.ts
+  // drives the refusals).
+  beforeEach(() => {
+    selectResult = { data: { id: ACME, deleted_at: "2026-08-01T00:00:00Z", purge_after: new Date(Date.now() - 1000).toISOString() }, error: null };
+  });
+
   it("reports what it actually destroyed, and audits that", async () => {
     // Not an assumption that it worked: the counts come back from the database
     // and go into the audit entry, which is the record that outlives the
@@ -175,10 +188,10 @@ describe("stage 2 — the purge", () => {
     expect(fileDeletes).toEqual([ACME]);
   });
 
-  it("passes force through rather than deciding the window itself", async () => {
+  it("passes force through to SQL as well as applying it first", async () => {
     // The waiting period is enforced in SQL, where it cannot be bypassed by a
-    // caller being wrong. This function must not second-guess it in either
-    // direction.
+    // caller being wrong. This function applies the same rules first (files go
+    // before the RPC), and still hands force to SQL unchanged.
     const { purgeTenant } = await import("../tenantdelete");
     await purgeTenant(ACME, "owner@x.com");
     expect(rpcCalls[0]).toEqual({ fn: "mindbird_purge_tenant", args: { p_tenant: ACME, p_force: false } });

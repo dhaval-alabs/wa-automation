@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getChannelBySiteKey } from "@/lib/channels";
-import { getConversationByExactPhone, getConvMessagesSince } from "@/lib/store";
+import { webchatConversationFor, getConvMessagesSince } from "@/lib/store";
 import { corsHeaders, originAllowed, webchatConvId, validVisitorId } from "@/lib/webchat";
 import { rateLimit, clientIp, WIDGET_POLL_PER_IP } from "@/lib/ratelimit";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
@@ -41,13 +41,16 @@ export async function GET(req: Request) {
   if (!channel || !channel.active) return NextResponse.json({ error: "Unknown or inactive web-chat key" }, { status: 404, headers: cors });
   if (!originAllowed(origin, channel.allowedOrigins)) return NextResponse.json({ error: "Origin not allowed" }, { status: 403, headers: cors });
 
-  // Scoped to the site key's tenant. The conversation is looked up by an id
-  // derived from the visitor id alone, which is a value the browser supplies —
-  // so a confined client is what stops a crafted visitor id from reaching
-  // another tenant's transcript. The site-key lookup above is unscoped because
-  // it is what establishes the tenant.
+  // Scoped to the site key's tenant, AND bound to this widget. The conversation
+  // is looked up by an id derived from the visitor id alone, which is a value
+  // the browser supplies. A confined client keeps it inside the tenant, but the
+  // company (and everyone, with enforcement off) runs unconfined, and a tenant
+  // can have several widgets — so the chat must also be this widget's
+  // (webchatConversationFor). Someone else's chat reads as no chat at all.
+  // The site-key lookup above is unscoped because it is what establishes the
+  // tenant.
   return withTenantIfEnabled(channel.tenantId, async () => {
-    const conv = await getConversationByExactPhone(webchatConvId(visitorId));
+    const { conv } = await webchatConversationFor(webchatConvId(visitorId), channel.id);
     if (!conv) return NextResponse.json({ messages: [] }, { headers: cors });
 
     const rows = await getConvMessagesSince(conv.id, since);

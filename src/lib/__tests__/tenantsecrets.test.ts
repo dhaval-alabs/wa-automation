@@ -23,7 +23,7 @@ const OTHER = "22222222-2222-2222-2222-222222222222";
 let tenantId: string | null = null;
 let rows: { key: string; value_enc: string }[] = [];
 
-vi.mock("../tenantstore", () => ({ currentTenantId: () => tenantId }));
+vi.mock("../tenantstore", () => ({ currentTenantId: () => tenantId, callerTenantId: () => tenantId }));
 vi.mock("../supabase", () => ({
   db: () => ({
     from: () => {

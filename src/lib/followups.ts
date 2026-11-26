@@ -18,6 +18,7 @@
 
 import { resumedQuiet } from "./botresume";
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { pageAll } from "./pagedselect";
 import { getChannel, noAutomation, type Channel } from "./channels";
 import { getConvHistory, optoutSet, touchOutbound, appendConvMessage, type ConvPlatform } from "./store";
@@ -48,7 +49,9 @@ export async function drainAiFollowups(max = 50): Promise<number> {
   // Candidates: bot on, not paused, the bot spoke last, quiet long enough, the
   // customer's last inbound is still inside the window, under the attempt cap.
   // (escalated chats still get the bot — only a human takeover flips bot_enabled off.)
-  const { data } = await db().from("wa_conversations").select("*")
+  // ownRows: the cron's company pass is unconfined; without it this took every
+  // business's due work as the company's (store.ts getDueScheduledCampaigns).
+  const { data } = await ownRows(db().from("wa_conversations").select("*"))
     .in("status", ["active", "escalated"]).eq("bot_enabled", true)
     .not("last_outbound_at", "is", null).not("last_inbound_at", "is", null)
     .lte("last_outbound_at", idleCutoff)

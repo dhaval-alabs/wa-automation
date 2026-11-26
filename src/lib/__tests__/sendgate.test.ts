@@ -18,7 +18,7 @@ const h = vi.hoisted(() => ({
   throws: false,
 }));
 
-vi.mock("../tenantstore", () => ({ currentTenantId: () => h.tenantId }));
+vi.mock("../tenantstore", () => ({ currentTenantId: () => h.tenantId, callerTenantId: () => h.tenantId }));
 vi.mock("../tenant", async (orig) => {
   const real = await orig<typeof import("../tenant")>();
   return {

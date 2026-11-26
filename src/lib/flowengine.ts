@@ -12,6 +12,8 @@
 //             hours | tag | webhook | product | agent | handoff | end
 
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
+import { workspaceId } from "./workspace";
 import {
   sendText, sendButtons, sendList, sendMedia, sendProduct, sendProductList, sendCtaUrl, sendCarouselTemplate, sendTemplateSingle, fetchTemplates,
 } from "./whatsapp";
@@ -107,13 +109,33 @@ function mapFlow(r: Record<string, unknown>): Flow {
   };
 }
 
+// ── Whose flows ───────────────────────────────────────────────────────────────
+//
+// Every flow read and write names the business it is for. The company runs on
+// the unconfined service client (tenantcontext.ts runAsCompany), and with
+// enforcement off everybody does — so an unfiltered listFlows() in a company
+// webhook (WhatsApp, Instagram, Messenger, web chat) matched ANOTHER business's
+// trigger keywords, ran its graph to the company's customers, and its
+// "webhook" node POSTed the company's contacts to that business's URL. An
+// armed or ad-bound flow id from another business ran the same way.
+//
+// The business is workspace.ts workspaceId(): the context's tenant, else the
+// caller recorded for this request (set even with enforcement off), else the
+// company. "Else the company" is the cron's single unscoped pass and the
+// company's own webhook with enforcement off — where every row carries the
+// company's id by the column default, so the filter hides nothing of theirs.
+// It can only ever narrow to ONE business; it never widens to all.
+function flowOwner(): string {
+  return workspaceId();
+}
+
 export async function listFlows(): Promise<Flow[]> {
-  const { data } = await db().from("wa_flows").select("*").order("created_at", { ascending: false });
+  const { data } = await db().from("wa_flows").select("*").eq("tenant_id", flowOwner()).order("created_at", { ascending: false });
   return (data ?? []).map(r => mapFlow(r as Record<string, unknown>));
 }
 
 export async function getFlow(id: string): Promise<Flow | null> {
-  const { data } = await db().from("wa_flows").select("*").eq("id", id).maybeSingle();
+  const { data } = await db().from("wa_flows").select("*").eq("id", id).eq("tenant_id", flowOwner()).maybeSingle();
   return data ? mapFlow(data as Record<string, unknown>) : null;
 }
 
@@ -122,7 +144,10 @@ export async function createFlow(name: string): Promise<Flow> {
     nodes: [{ id: "start", type: "start", position: { x: 60, y: 200 }, data: {} }],
     edges: [],
   };
-  const { data, error } = await db().from("wa_flows").insert({ name, graph: starter }).select().single();
+  // Filed under the business explicitly, not by the column default: with
+  // enforcement off the default is the company, so another business's new flow
+  // would have become the company's (and fired on the company's numbers).
+  const { data, error } = await db().from("wa_flows").insert({ name, graph: starter, tenant_id: flowOwner() }).select().single();
   if (error) throw error;
   return mapFlow(data as Record<string, unknown>);
 }
@@ -144,7 +169,10 @@ export async function updateFlow(id: string, p: Partial<{ name: string; active: 
   }
   if (p.primaryKbTag !== undefined) patch.primary_kb_tag = p.primaryKbTag || null;
   if (p.graph !== undefined) patch.graph = p.graph;
-  let { error } = await db().from("wa_flows").update(patch).eq("id", id);
+  // Only this business's flow — an id alone reached any business's on the
+  // company's unconfined client.
+  const owner = flowOwner();
+  let { error } = await db().from("wa_flows").update(patch).eq("id", id).eq("tenant_id", owner);
   // channel_ids is the newest optional column (0056). If it's missing, retry
   // WITHOUT it but KEEP the legacy channel_id (which predates 0056 and still
   // carries single-channel scope) plus platform/primary_kb_tag — so scoping a
@@ -153,7 +181,7 @@ export async function updateFlow(id: string, p: Partial<{ name: string; active: 
   if (error && "channel_ids" in patch) {
     const triedMultiChannel = Array.isArray(patch.channel_ids) && patch.channel_ids.length > 1;
     delete patch.channel_ids;
-    ({ error } = await db().from("wa_flows").update(patch).eq("id", id));
+    ({ error } = await db().from("wa_flows").update(patch).eq("id", id).eq("tenant_id", owner));
     if (!error && triedMultiChannel) throw new Error("Running a flow on multiple specific numbers needs migration 0056_flow_channels.sql applied, then save again.");
   }
   // Older optional columns missing (much older DB) — save the rest, but never
@@ -162,14 +190,14 @@ export async function updateFlow(id: string, p: Partial<{ name: string; active: 
   if (error && ("channel_id" in patch || "platform" in patch || "primary_kb_tag" in patch)) {
     const triedPlatform = typeof patch.platform === "string" && patch.platform !== "whatsapp";
     delete patch.channel_id; delete patch.platform; delete patch.primary_kb_tag;
-    ({ error } = await db().from("wa_flows").update(patch).eq("id", id));
+    ({ error } = await db().from("wa_flows").update(patch).eq("id", id).eq("tenant_id", owner));
     if (!error && triedPlatform) throw new Error("This flow's platform setting needs the wa_flows.platform migrations applied (0021 + 0033 + 0046 + 0048 + 0049_flow_platform_multi.sql), then save again.");
   }
   if (error) throw error;
 }
 
 export async function deleteFlow(id: string): Promise<void> {
-  const { error } = await db().from("wa_flows").delete().eq("id", id);
+  const { error } = await db().from("wa_flows").delete().eq("id", id).eq("tenant_id", flowOwner());
   if (error) throw error;
 }
 
@@ -1500,8 +1528,25 @@ export function flowReminderChannelId(platform: string | null | undefined, owner
   return (platform || "whatsapp") === "whatsapp" ? lastInboundChannelId : ownerChannelId;
 }
 
+/**
+ * The flow a stored session is on, for the reminder sweep.
+ *
+ * Not getFlow(): the sweep is cron work with no caller, so getFlow would read
+ * as the company and, with enforcement off (one unscoped pass over every
+ * session), skip every other business's reminders. The session already names
+ * its flow, and it was started through the owner-filtered lookups above; in a
+ * pass with a context, ownRows keeps the flow to that business as it does the
+ * sessions.
+ */
+async function sessionFlow(id: string): Promise<Flow | null> {
+  const { data } = await ownRows(db().from("wa_flows").select("*")).eq("id", id).maybeSingle();
+  return data ? mapFlow(data as Record<string, unknown>) : null;
+}
+
 export async function drainFlowReminders(max = 50): Promise<number> {
-  const { data } = await db().from("wa_flow_sessions").select("*").limit(500);
+  // ownRows: the cron's company pass is unconfined; without it this took every
+  // business's due work as the company's (store.ts getDueScheduledCampaigns).
+  const { data } = await ownRows(db().from("wa_flow_sessions").select("*")).limit(500);
   let sent = 0;
   const flowCache = new Map<string, Flow | null>();
   // Admin-editable default chain (Settings) — disabled = no default nudges;
@@ -1514,7 +1559,7 @@ export async function drainFlowReminders(max = 50): Promise<number> {
     if (convKey.startsWith("sim:")) continue;                       // simulator sessions
     const state = ((s.state as Record<string, unknown>) ?? {});
 
-    if (!flowCache.has(s.flow_id as string)) flowCache.set(s.flow_id as string, await getFlow(s.flow_id as string));
+    if (!flowCache.has(s.flow_id as string)) flowCache.set(s.flow_id as string, await sessionFlow(s.flow_id as string));
     const flow = flowCache.get(s.flow_id as string);
     if (!flow?.active) continue;
     const node = nodeById(flow.graph, s.current_node as string);

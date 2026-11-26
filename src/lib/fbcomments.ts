@@ -7,6 +7,42 @@
 // link button to the DM. Mirrors igcomments.ts, minus the follow-gate.
 
 import { db } from "./supabase";
+import { getChannel } from "./channels";
+import { workspaceId } from "./workspace";
+
+// ── Whose rules ───────────────────────────────────────────────────────────────
+//
+// Every rule read and write names the business it is for. The company runs on
+// the unconfined service client (tenantcontext.ts runAsCompany), and with
+// enforcement off everybody does — so the company's webhook matched ANOTHER
+// business's rules: one with no account (channel_id null, "any account") sent
+// its DM from the company's Facebook Page to whoever commented on the company's
+// posts, and bumped its match counter, which that business can read as a
+// measure of the company's comment volume.
+//
+// workspace.ts workspaceId(): the context's tenant, else the caller recorded
+// for this request, else the company (the company's own webhook with
+// enforcement off, where every row is the company's by the column default).
+// A rule with no account therefore means "any of THIS business's accounts".
+const ruleOwner = (): string => workspaceId();
+
+/** A rule was pointed at an account that is not one of this business's. */
+export class RuleChannelError extends Error {}
+
+/**
+ * The account a rule may be bound to: null (any of this business's), or one of
+ * this business's own Facebook Pages. Anything else is refused — a rule bound to
+ * another business's account would never fire for this one, and would fire
+ * the other way round if it ever were read unscoped.
+ */
+export async function checkRuleChannel(channelId: string | null | undefined): Promise<string | null> {
+  if (!channelId) return null;
+  const ch = await getChannel(channelId);
+  if (!ch || ch.tenantId !== ruleOwner() || ch.kind !== "messenger") {
+    throw new RuleChannelError("That Facebook Page is not one of this workspace's accounts.");
+  }
+  return ch.id;
+}
 
 export interface FbCommentRule {
   id: string;
@@ -47,7 +83,7 @@ function mapRule(r: Record<string, unknown>): FbCommentRule {
 }
 
 export async function listCommentRules(): Promise<FbCommentRule[]> {
-  const { data } = await db().from("wa_fb_comment_rules").select("*").order("created_at", { ascending: false });
+  const { data } = await db().from("wa_fb_comment_rules").select("*").eq("tenant_id", ruleOwner()).order("created_at", { ascending: false });
   return (data ?? []).map(r => mapRule(r as Record<string, unknown>));
 }
 
@@ -68,8 +104,10 @@ export interface CommentRuleInput {
 }
 
 export async function saveCommentRule(input: CommentRuleInput): Promise<FbCommentRule> {
+  const channelId = await checkRuleChannel(input.channelId);
+  const owner = ruleOwner();
   const row = {
-    channel_id: input.channelId ?? null,
+    channel_id: channelId,
     name: (input.name ?? "").trim(),
     enabled: input.enabled ?? true,
     post_id: input.postId || null,
@@ -83,15 +121,17 @@ export async function saveCommentRule(input: CommentRuleInput): Promise<FbCommen
     public_reply: input.publicReply?.trim() || null,
   };
   const q = input.id
-    ? db().from("wa_fb_comment_rules").update(row).eq("id", input.id).select().single()
-    : db().from("wa_fb_comment_rules").insert(row).select().single();
+    ? db().from("wa_fb_comment_rules").update(row).eq("id", input.id).eq("tenant_id", owner).select().single()
+    // Filed under the business explicitly: with enforcement off the column
+    // default is the company, which would make this business's rule the company's.
+    : db().from("wa_fb_comment_rules").insert({ ...row, tenant_id: owner }).select().single();
   const { data, error } = await q;
   if (error) throw error;
   return mapRule(data as Record<string, unknown>);
 }
 
 export async function deleteCommentRule(id: string): Promise<void> {
-  const { error } = await db().from("wa_fb_comment_rules").delete().eq("id", id);
+  const { error } = await db().from("wa_fb_comment_rules").delete().eq("id", id).eq("tenant_id", ruleOwner());
   if (error) throw error;
 }
 
@@ -129,10 +169,10 @@ export async function claimComment(commentId: string, ruleId: string | null): Pr
 }
 
 export async function bumpRuleMatch(id: string, current: number): Promise<void> {
-  await db().from("wa_fb_comment_rules").update({ match_count: current + 1 }).eq("id", id).then(() => {}, () => {});
+  await db().from("wa_fb_comment_rules").update({ match_count: current + 1 }).eq("id", id).eq("tenant_id", ruleOwner()).then(() => {}, () => {});
 }
 
 export async function getCommentRule(id: string): Promise<FbCommentRule | null> {
-  const { data } = await db().from("wa_fb_comment_rules").select("*").eq("id", id).maybeSingle();
+  const { data } = await db().from("wa_fb_comment_rules").select("*").eq("id", id).eq("tenant_id", ruleOwner()).maybeSingle();
   return data ? mapRule(data as Record<string, unknown>) : null;
 }

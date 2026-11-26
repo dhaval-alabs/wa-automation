@@ -29,15 +29,16 @@
 //
 // ── What it does NOT cover, stated plainly ───────────────────────────────────
 //
-// The tenant is read from the async context, so this is inert while
-// MINDBIRD_TENANT_DB is off — currentTenantId() is null and everything is
-// allowed, exactly as today. That is acceptable only because enforcement being
-// on is already the precondition for having a second tenant at all: with it off
-// two tenants would be reading each other's rows, which is a larger problem
-// than an unenforced suspension. It is not a reason to relax about it.
+// The business is the context tenant when isolation is on, and otherwise the
+// recorded caller (tenantstore callerStore). It used to be the context tenant
+// only, which made this inert while MINDBIRD_TENANT_DB was off: a suspended or
+// cancelled business's portal, API and webhook sends all went out, because
+// currentTenantId() is null for every request in that mode. Work with no
+// business at all (platform work) is still allowed, exactly as before, and the
+// company — which operates the platform — is never stopped by this gate.
 
-import { currentTenantId } from "./tenantstore";
-import { listTenants, tenantMaySend, type Tenant } from "./tenant";
+import { currentTenantId, callerTenantId } from "./tenantstore";
+import { COMPANY_TENANT_ID, listTenants, tenantMaySend, type Tenant } from "./tenant";
 
 // Short enough that suspending a tenant in the owner console takes effect while
 // somebody is still watching, long enough that a broadcast of 5,000 recipients
@@ -80,8 +81,21 @@ async function statusOf(tenantId: string): Promise<Tenant["status"] | null> {
  * send's own error and that string is what an admin reads in the portal.
  */
 export async function sendBlockedReason(): Promise<string | null> {
-  const tenantId = currentTenantId();
-  if (!tenantId) return null;   // no context — behaves exactly as before
+  return businessBlockedReason(currentTenantId() ?? callerTenantId());
+}
+
+/**
+ * The same verdict for a business named explicitly — for entry points that know
+ * the business before any context exists (an API key: routescope keyScoped).
+ *
+ * Suspended and cancelled are refused; a business deleted through
+ * tenantdelete.requestDeletion is cancelled by that same update, so it is
+ * covered here too. Null for no business, the company, an unknown business,
+ * and an unreadable register (fails open — see the header).
+ */
+export async function businessBlockedReason(tenantId: string | null | undefined): Promise<string | null> {
+  if (!tenantId) return null;   // no business — platform work, behaves exactly as before
+  if (tenantId === COMPANY_TENANT_ID) return null;   // the company operates the platform
 
   const status = await statusOf(tenantId);
   if (status === null) return null;   // unknown or unreadable — fail open

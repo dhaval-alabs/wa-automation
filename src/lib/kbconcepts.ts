@@ -23,6 +23,23 @@ import { classifyByKeywords, reconcile, areaBySlug, type LibraryConcept } from "
 import { getDocument, getChunks, listDocuments } from "./store";
 import { findMismatches, type Mismatch } from "./kbmismatch";
 import { reconstructText } from "./kb";
+import { aiTenantId } from "./ai-tenant";
+
+// ── Whose library ────────────────────────────────────────────────────────────
+//
+// Every concept read and write names the business it is for. The company runs
+// on the unconfined service client (tenantcontext.ts runAsCompany), and with
+// enforcement off everybody does — so, matched by PATH alone, the company's
+// upload merged into or superseded another business's live concept at the
+// same path, approving a concept retired every business's concept there, the
+// review queue and area counts mixed businesses, and new concepts were filed
+// by the column default. Paths are per business (0105's unique index is
+// (tenant_id, path)), so every path match must be too.
+//
+// The business is ai-tenant.ts aiTenantId() — the same answer the AI path
+// searches with. Null (enforcement on, no business at all) reads nothing and
+// changes nothing.
+const libraryOwner = (): string | null => aiTenantId();
 
 /**
  * Below this there is no answer under the heading, only the heading.
@@ -60,6 +77,8 @@ export interface StoredConcept {
   sources: string[];
   confidence: number | null;
   documentId: string | null;
+  /** The business the concept belongs to; its vectors are filed under the same one. */
+  tenantId: string | null;
 }
 
 const map = (r: Record<string, unknown>): StoredConcept => ({
@@ -76,6 +95,7 @@ const map = (r: Record<string, unknown>): StoredConcept => ({
   sources: (r.sources as string[] | null) ?? [],
   confidence: (r.confidence as number | null) ?? null,
   documentId: (r.document_id as string | null) ?? null,
+  tenantId: (r.tenant_id as string | null) ?? null,
 });
 
 // ── Reads ────────────────────────────────────────────────────────────────────
@@ -88,7 +108,9 @@ const map = (r: Record<string, unknown>): StoredConcept => ({
  * problem the status column exists to remove.
  */
 export async function listActiveConcepts(area?: string): Promise<StoredConcept[]> {
-  let q = db().from("kb_concepts").select("*").eq("status", "active");
+  const owner = libraryOwner();
+  if (!owner) return [];
+  let q = db().from("kb_concepts").select("*").eq("tenant_id", owner).eq("status", "active");
   if (area) q = q.eq("area", area);
   const { data } = await q.order("path").limit(5000);
   return (data ?? []).map(r => map(r as Record<string, unknown>));
@@ -96,13 +118,17 @@ export async function listActiveConcepts(area?: string): Promise<StoredConcept[]
 
 /** The review queue: what a person has to decide, oldest first. */
 export async function listPendingConcepts(limit = 200): Promise<StoredConcept[]> {
-  const { data } = await db().from("kb_concepts").select("*")
+  const owner = libraryOwner();
+  if (!owner) return [];
+  const { data } = await db().from("kb_concepts").select("*").eq("tenant_id", owner)
     .eq("status", "pending").order("created_at").limit(limit);
   return (data ?? []).map(r => map(r as Record<string, unknown>));
 }
 
 async function conceptById(id: string): Promise<StoredConcept | null> {
-  const { data } = await db().from("kb_concepts").select("*").eq("id", id).maybeSingle();
+  const owner = libraryOwner();
+  if (!owner) return null;
+  const { data } = await db().from("kb_concepts").select("*").eq("id", id).eq("tenant_id", owner).maybeSingle();
   return data ? map(data as Record<string, unknown>) : null;
 }
 
@@ -125,9 +151,10 @@ export interface ReviewItem {
  */
 export async function listReviewItems(limit = 100): Promise<ReviewItem[]> {
   const pending = await listPendingConcepts(limit);
+  const owner = libraryOwner();
   const out: ReviewItem[] = [];
   for (const incoming of pending) {
-    const { data } = await db().from("kb_concepts").select("*")
+    const { data } = await db().from("kb_concepts").select("*").eq("tenant_id", owner ?? "")
       .eq("path", incoming.path).eq("status", "active").limit(1);
     const live = (data ?? [])[0];
     out.push({ incoming, live: live ? map(live as Record<string, unknown>) : null });
@@ -144,7 +171,9 @@ export async function listReviewItems(limit = 100): Promise<ReviewItem[]> {
  * those are the ones somebody has to go and correct.
  */
 export async function conceptMismatches(): Promise<Mismatch[]> {
-  const { data } = await db().from("kb_concepts").select("*").limit(5000);
+  const owner = libraryOwner();
+  if (!owner) return [];
+  const { data } = await db().from("kb_concepts").select("*").eq("tenant_id", owner).limit(5000);
   const rows = (data ?? []).map(r => map(r as Record<string, unknown>));
   if (rows.length) {
     return findMismatches(rows.map(r => ({
@@ -188,7 +217,9 @@ export async function documentMismatches(): Promise<Mismatch[]> {
 
 /** How big each area is, and how much of it is waiting on somebody. */
 export async function conceptAreaSummary(): Promise<{ area: string; active: number; pending: number }[]> {
-  const { data } = await db().from("kb_concepts").select("*").limit(5000);
+  const owner = libraryOwner();
+  if (!owner) return [];
+  const { data } = await db().from("kb_concepts").select("*").eq("tenant_id", owner).limit(5000);
   const rows = (data ?? []).map(r => map(r as Record<string, unknown>));
   const by = new Map<string, { area: string; active: number; pending: number }>();
   for (const r of rows) {
@@ -224,8 +255,9 @@ export interface ConceptPatch {
  * `fees/...` sitting in `admissions` would make the address a lie.
  */
 export async function updateConcept(id: string, patch: ConceptPatch): Promise<StoredConcept | null> {
-  const current = await conceptById(id);
+  const current = await conceptById(id);   // this business's, or null
   if (!current) return null;
+  const owner = libraryOwner() as string;
 
   const row: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (patch.body !== undefined) {
@@ -242,7 +274,7 @@ export async function updateConcept(id: string, patch: ConceptPatch): Promise<St
     // Two live concepts cannot share a path, and the database says so as
     // "duplicate key value violates unique constraint" — not a sentence
     // anybody can act on. Checked here so the message names the real problem.
-    const { data: clash } = await db().from("kb_concepts").select("id")
+    const { data: clash } = await db().from("kb_concepts").select("id").eq("tenant_id", owner)
       .eq("path", destination).eq("status", "active").limit(1);
     if ((clash ?? []).some(r => (r as { id: string }).id !== id)) {
       throw new Error(`${areaBySlug(patch.area)?.title ?? patch.area} already has a concept at ${destination}. Rename this one first, or merge the two.`);
@@ -251,7 +283,7 @@ export async function updateConcept(id: string, patch: ConceptPatch): Promise<St
     row.path = destination;
   }
 
-  await db().from("kb_concepts").update(row).eq("id", id);
+  await db().from("kb_concepts").update(row).eq("id", id).eq("tenant_id", owner);
   return conceptById(id);
 }
 
@@ -267,14 +299,16 @@ export async function updateConcept(id: string, patch: ConceptPatch): Promise<St
  */
 export async function approveConcept(id: string): Promise<boolean> {
   try {
-    const c = await conceptById(id);
+    const c = await conceptById(id);   // this business's, or null
     if (!c) return false;
+    const owner = libraryOwner() as string;
+    // Retires THIS business's live concept at the path — never another's.
     await db().from("kb_concepts")
       .update({ status: "superseded", updated_at: new Date().toISOString() })
-      .eq("path", c.path).eq("status", "active");
+      .eq("tenant_id", owner).eq("path", c.path).eq("status", "active");
     await db().from("kb_concepts")
       .update({ status: "active", review_note: null, updated_at: new Date().toISOString() })
-      .eq("id", id);
+      .eq("id", id).eq("tenant_id", owner);
     return true;
   } catch (err) {
     console.error("[kb] approve failed:", errorMessage(err));
@@ -290,12 +324,14 @@ export async function approveConcept(id: string): Promise<boolean> {
  * to see that it was considered and turned down.
  */
 export async function rejectConcept(id: string, note?: string): Promise<boolean> {
+  const owner = libraryOwner();
+  if (!owner) return false;
   try {
     await db().from("kb_concepts").update({
       status: "superseded",
       review_note: note ?? "rejected in review",
       updated_at: new Date().toISOString(),
-    }).eq("id", id);
+    }).eq("id", id).eq("tenant_id", owner);
     return true;
   } catch (err) {
     console.error("[kb] reject failed:", errorMessage(err));
@@ -329,10 +365,18 @@ export interface IngestResult {
  * assistant answers changes until the library is deliberately switched on.
  */
 export async function ingestToLibrary(
-  doc: { id: string; title: string; tag?: string | null },
+  doc: { id: string; title: string; tag?: string | null; tenantId?: string | null },
   text: string,
 ): Promise<IngestResult> {
   const out: IngestResult = { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, failed: 0, notes: [] };
+  // The concepts belong to the DOCUMENT's business, which must be the business
+  // doing the work: a document of another business is refused, not merged
+  // into this one's library or used to retire its concepts.
+  const owner = libraryOwner();
+  if (!owner || (doc.tenantId && doc.tenantId !== owner)) {
+    out.notes.push(`${doc.title}: not this business's document`);
+    return out;
+  }
   try {
     // Decompose with a placeholder area: the real one is decided per concept
     // by the classifier, because one upload routinely covers several subjects
@@ -360,7 +404,7 @@ export async function ingestToLibrary(
       const filed = placeConcept(c, placed, doc);
 
       // Existing live concept on the same subject, if any.
-      const { data } = await db().from("kb_concepts").select("*")
+      const { data } = await db().from("kb_concepts").select("*").eq("tenant_id", owner)
         .eq("path", filed.path).eq("status", "active").limit(1);
       const existing = (data ?? []).map(r => map(r as Record<string, unknown>)).map(toLibrary);
 
@@ -374,7 +418,7 @@ export async function ingestToLibrary(
           path: verdict.concept.path, area: placed ?? "unfiled", type: verdict.concept.type,
           title: verdict.concept.title, body: verdict.concept.body, tags: verdict.concept.tags,
           sources: verdict.concept.sources, status: "superseded", review_note: verdict.reason,
-          confidence: confidence || null, document_id: doc.id, extra: c.extra ?? {},
+          confidence: confidence || null, document_id: doc.id, extra: c.extra ?? {}, tenant_id: owner,
         }).select();
         out.outranked++;
         continue;
@@ -387,7 +431,7 @@ export async function ingestToLibrary(
           tags: verdict.concept.tags,
           sources: verdict.concept.sources,
           updated_at: new Date().toISOString(),
-        }).eq("path", live.path).eq("status", "active");
+        }).eq("tenant_id", owner).eq("path", live.path).eq("status", "active");
         out.merged++;
         continue;
       }
@@ -398,7 +442,7 @@ export async function ingestToLibrary(
       for (const path of verdict.supersede) {
         await db().from("kb_concepts")
           .update({ status: "superseded", review_note: verdict.reason, updated_at: new Date().toISOString() })
-          .eq("path", path).eq("status", "active");
+          .eq("tenant_id", owner).eq("path", path).eq("status", "active");
       }
 
       await db().from("kb_concepts").insert({
@@ -414,6 +458,7 @@ export async function ingestToLibrary(
         confidence: confidence || null,
         document_id: doc.id,
         extra: c.extra ?? {},
+        tenant_id: owner,
       }).select();
 
       if (verdict.action === "publish") out.published++;
@@ -475,5 +520,5 @@ export async function convertDocumentToLibrary(docId: string): Promise<IngestRes
   if (!text.trim()) {
     return { published: 0, merged: 0, quarantined: 0, skipped: 0, outranked: 0, failed: 0, notes: [`${doc.title}: no recoverable text`] };
   }
-  return ingestToLibrary({ id: doc.id, title: doc.title, tag: doc.tag ?? null }, text);
+  return ingestToLibrary({ id: doc.id, title: doc.title, tag: doc.tag ?? null, tenantId: doc.tenantId }, text);
 }

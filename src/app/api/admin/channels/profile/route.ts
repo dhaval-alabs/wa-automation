@@ -2,7 +2,7 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getBusinessProfile, updateBusinessProfile, setProfilePicture, type BusinessProfile } from "@/lib/whatsapp";
-import { credsFor, getChannel } from "@/lib/channels";
+import { credsFor, getChannel, type ChannelCreds } from "@/lib/channels";
 import { getDisplayName, requestDisplayName, applyDisplayName } from "@/lib/displayname";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -12,6 +12,19 @@ import { scoped } from "@/lib/routescope";
 export const dynamic = "force-dynamic";
 
 const MAX_PHOTO = 5 * 1024 * 1024;   // 5 MB — Meta caps profile photos well under this
+
+const NOT_HERE = "That number is not connected to this workspace.";
+
+/**
+ * The number a request names, from THIS workspace only. No id = the main
+ * number (undefined → env, which platformcreds.ts allows the company alone).
+ * An id that is not this workspace's resolves to null and the caller refuses —
+ * it used to be read with whichever business's token the id belonged to.
+ */
+async function ownNumber(id: string | null | undefined): Promise<ChannelCreds | undefined | null> {
+  if (!id) return undefined;
+  return (await credsFor(id)) ?? null;
+}
 const PHOTO_TYPES = new Set(["image/jpeg", "image/png"]);
 
 // GET ?channelId= — the connected number's current business profile.
@@ -23,7 +36,8 @@ export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
     const id = new URL(req.url).searchParams.get("channelId");
-    const channel = await credsFor(id);
+    const channel = await ownNumber(id);
+    if (channel === null) return NextResponse.json({ profile: null, error: NOT_HERE }, { status: 404 });
     const [r, dn, full] = await Promise.all([
       getBusinessProfile(channel),
       getDisplayName(channel).catch(err => ({ error: errorMessage(err) })),
@@ -52,7 +66,8 @@ export const POST = scoped(async (req: Request) => {
       const f = file as File;
       if (!PHOTO_TYPES.has(f.type)) return NextResponse.json({ error: "Use a JPEG or PNG image" }, { status: 400 });
       if (f.size > MAX_PHOTO) return NextResponse.json({ error: "Image too large (max 5 MB)" }, { status: 400 });
-      const channel = await credsFor((form.get("channelId") as string) || null);
+      const channel = await ownNumber((form.get("channelId") as string) || null);
+      if (channel === null) return NextResponse.json({ error: NOT_HERE }, { status: 404 });
       const r = await setProfilePicture({ bytes: await f.arrayBuffer(), mime: f.type }, channel);
       if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
       // Move the tamper baseline with our own edit, or the health sweep would
@@ -63,7 +78,8 @@ export const POST = scoped(async (req: Request) => {
     }
 
     const body = (await req.json()) as BusinessProfile & { channelId?: string | null; action?: string; displayName?: string; pin?: string };
-    const channel = await credsFor(body.channelId ?? null);
+    const channel = await ownNumber(body.channelId ?? null);
+    if (channel === null) return NextResponse.json({ error: NOT_HERE }, { status: 404 });
 
     // Display name: Meta reviews the request; once approved, the number is
     // re-registered with its two-step PIN for the name to show. The PIN goes to

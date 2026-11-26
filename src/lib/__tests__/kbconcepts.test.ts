@@ -72,7 +72,10 @@ vi.mock("../errors", () => ({ errorMessage: (e: unknown) => String(e) }));
 const live = (over: Row = {}): Row => ({
   id: `live${h.seq++}`, path: "fees/tuition-and-emi.md", area: "fees", type: "policy",
   title: "Tuition & EMI", body: "The fee is ₹85,000 for 6 months.", tags: ["website"],
-  sources: ["Website export"], status: "active", extra: {}, ...over,
+  sources: ["Website export"], status: "active", extra: {},
+  // Concepts belong to a business; these run as the company (no context,
+  // enforcement off — ai-tenant.ts).
+  tenant_id: "00000000-0000-0000-0000-000000000001", ...over,
 });
 
 beforeEach(() => { h.rows = []; h.seq = 0; h.failInsertOn = -1; h.inserts = 0; });

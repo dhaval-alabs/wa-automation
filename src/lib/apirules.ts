@@ -419,13 +419,14 @@ export async function reclaimStalledRuleSends(now = new Date()): Promise<{ reque
   const stale = `processed_at.is.null,processed_at.lt.${new Date(now.getTime() - CLAIM_TTL_MS).toISOString()}`;
   const abandonBefore = new Date(now.getTime() - ABANDON_AFTER_MS).toISOString();
   try {
-    const { data: dead } = await db().from("wa_rule_sends")
-      .update({ status: "failed", detail: "abandoned — claimed by a runner that never finished", processed_at: now.toISOString() })
+    // ownRows: each business's pass reclaims its own stalled rows only.
+    const { data: dead } = await ownRows(db().from("wa_rule_sends")
+      .update({ status: "failed", detail: "abandoned — claimed by a runner that never finished", processed_at: now.toISOString() }))
       .eq("status", "sending").or(stale).lt("send_after", abandonBefore).select("id");
     out.abandoned = (dead ?? []).length;
 
-    const { data: back } = await db().from("wa_rule_sends")
-      .update({ status: "pending", detail: "requeued after a stalled claim" })
+    const { data: back } = await ownRows(db().from("wa_rule_sends")
+      .update({ status: "pending", detail: "requeued after a stalled claim" }))
       .eq("status", "sending").or(stale).gte("send_after", abandonBefore).select("id");
     out.requeued = (back ?? []).length;
   } catch { /* table missing — same as the drain, there is nothing to do */ }
@@ -497,7 +498,9 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
 
   let due: Record<string, unknown>[] = [];
   try {
-    const { data } = await db().from("wa_rule_sends").select("*")
+    // ownRows: the cron's company pass is unconfined; without it this took every
+    // business's due work as the company's (store.ts getDueScheduledCampaigns).
+    const { data } = await ownRows(db().from("wa_rule_sends").select("*"))
       .eq("status", "pending").lte("send_after", new Date().toISOString())
       .order("send_after", { ascending: true }).limit(max);
     due = data ?? [];

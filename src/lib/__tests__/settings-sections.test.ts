@@ -29,10 +29,15 @@ describe("Settings is split into sections", () => {
   });
 });
 
-const h = vi.hoisted(() => ({ rows: [] as { key: string }[] }));
+const h = vi.hoisted(() => ({ rows: [] as { key: string; tenant_id?: string }[] }));
+// secretStates filters by business explicitly (.eq("tenant_id", …)), so the
+// fake honours that filter: a row is only ever seen by its own business.
+const selectRows = () => Object.assign(Promise.resolve({ data: h.rows, error: null }), {
+  eq: async (c: string, v: unknown) => ({ data: h.rows.filter(r => (r as Record<string, unknown>)[c] === v), error: null }),
+});
 vi.mock("../supabase", () => ({
-  db: () => ({ from: () => ({ select: async () => ({ data: h.rows, error: null }) }) }),
-  serviceDb: () => ({ from: () => ({ select: async () => ({ data: h.rows, error: null }) }) }),
+  db: () => ({ from: () => ({ select: selectRows }) }),
+  serviceDb: () => ({ from: () => ({ select: selectRows }) }),
 }));
 
 describe("where each credential comes from", () => {
@@ -71,9 +76,11 @@ describe("where each credential comes from", () => {
   });
 
   it("a key saved in the portal wins", async () => {
-    h.rows = [{ key: "LSQ_ACCESS_KEY" }];
+    h.rows = [{ key: "LSQ_ACCESS_KEY", tenant_id: "t-other" }];
     const { secretStates } = await import("../tenantsecrets");
     expect((await secretStates("t-other")).find(x => x.key === "LSQ_ACCESS_KEY")!.source).toBe("tenant");
+    // …and only for the business that saved it.
+    expect((await secretStates("t-third")).find(x => x.key === "LSQ_ACCESS_KEY")!.source).toBe("none");
   });
 
   it("'Connected' comes from the same check the sync uses, on both screens", () => {

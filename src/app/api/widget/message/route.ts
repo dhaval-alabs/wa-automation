@@ -3,7 +3,7 @@ import { aiChannel } from "@/lib/entitlements";
 import { db } from "@/lib/supabase";
 import { NextResponse, after } from "next/server";
 import { getChannelBySiteKey, effectiveAgentId, effectiveKbTag } from "@/lib/channels";
-import { getOrCreateConversation, getConversation, appendConvMessage, touchInbound, touchOutbound, getConvHistory, escalateConversation, getContactByPhone, setConversationLeadPhone, setContactAttributes, landCapturedLead } from "@/lib/store";
+import { getOrCreateConversation, webchatConversationFor, getConversation, appendConvMessage, touchInbound, touchOutbound, getConvHistory, escalateConversation, getContactByPhone, setConversationLeadPhone, setContactAttributes, landCapturedLead } from "@/lib/store";
 import { mirrorChatToCrm, type CrmLine } from "@/lib/webchatcrm";
 import { generateReply, deferredToTeam } from "@/lib/llm";
 import { isAiEnabled } from "@/lib/messaging-settings";
@@ -91,6 +91,13 @@ export async function POST(req: Request) {
   return withTenantIfEnabled(channel.tenantId, async (): Promise<NextResponse> => {
 
     const id = webchatConvId(visitorId);
+    // The visitor id must not open somebody else's chat: another business's,
+    // or another of this business's widgets'. Checked BEFORE find-or-create,
+    // which would otherwise append to that chat — and claim it for this widget
+    // if it had no owner yet (webchatConversationFor).
+    if ((await webchatConversationFor(id, channel.id)).foreign) {
+      return NextResponse.json({ error: "visitorId is not valid" }, { status: 400, headers: cors });
+    }
     let conv = await getOrCreateConversation(id, (body.name ?? "").trim() || "Website visitor", channel.id, "webchat");
     const isNewChat = conv.isNew === true;
     // Where a new visitor is writing from, so Live Chat can show their flag

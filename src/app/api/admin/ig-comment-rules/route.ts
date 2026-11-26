@@ -1,6 +1,7 @@
 import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
-import { listCommentRules, saveCommentRule, deleteCommentRule } from "@/lib/igcomments";
+import { listCommentRules, saveCommentRule, deleteCommentRule, checkRuleChannel, RuleChannelError } from "@/lib/igcomments";
+import { workspaceId } from "@/lib/workspace";
 import { listChannels } from "@/lib/channels";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -33,11 +34,14 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ error: "Button link must start with http(s)://" }, { status: 400 });
   }
   try {
-    // Default the rule to the connected IG channel when the client doesn't pass one.
-    const igChannel = (await listChannels()).find(c => c.kind === "instagram");
+    // Default the rule to THIS business's connected IG channel when the client
+    // doesn't pass one; a channel that is not this business's is refused (400).
+    const owner = workspaceId();
+    const igChannel = (await listChannels()).find(c => c.kind === "instagram" && c.tenantId === owner);
+    const channelId = await checkRuleChannel(typeof body.channelId === "string" ? body.channelId : igChannel?.id ?? null);
     const rule = await saveCommentRule({
       id: typeof body.id === "string" ? body.id : undefined,
-      channelId: (body.channelId as string | null) ?? igChannel?.id ?? null,
+      channelId,
       name: String(body.name ?? "").slice(0, 80),
       enabled: body.enabled === undefined ? true : !!body.enabled,
       postId: (body.postId as string | null) || null,
@@ -55,6 +59,7 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.save", `ig comment rule "${rule.name || rule.id}"`);
     return NextResponse.json({ rule });
   } catch (err) {
+    if (err instanceof RuleChannelError) return NextResponse.json({ error: err.message }, { status: 400 });
     return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
   }
 });

@@ -9,6 +9,7 @@
 
 import { resumedQuiet } from "./botresume";
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { getChannel } from "./channels";
 import { sendText, sendTemplateSingle, sendMedia, renderTemplateBody, WA_NOT_ON_WHATSAPP } from "./whatsapp";
 import { getDailyCap } from "./quota";
@@ -242,7 +243,9 @@ export async function getSequenceSteps(sequenceId: string): Promise<SequenceStep
 
 // Resolve the active sequence bound to an event (keyword/story_reply/etc).
 export async function getSequenceByTrigger(kind: SequenceTriggerKind, value?: string | null): Promise<Sequence | null> {
-  let q = db().from("wa_sequences").select("*").eq("trigger_kind", kind).eq("active", true);
+  // ownRows: a trigger finds the asking business's sequence, never another's
+  // (the cron's company pass and company webhooks are unconfined).
+  let q = ownRows(db().from("wa_sequences").select("*")).eq("trigger_kind", kind).eq("active", true);
   if (value) q = q.eq("trigger_value", value);
   const { data } = await q.order("created_at", { ascending: false }).limit(1).maybeSingle();
   return data ? mapSeq(data as Record<string, unknown>) : null;
@@ -476,7 +479,8 @@ export async function stopAllEnrollments(phone: string): Promise<number> {
 // (the drip drives until it completes/stops, then the AI resumes).
 export async function hasActiveEnrollment(phone: string): Promise<boolean> {
   if (!phone) return false;
-  const { data } = await db().from("wa_sequence_enrollments").select("id").eq("phone", phone).eq("status", "active").limit(1);
+  // ownRows: another business's drip to the same person is not this one's.
+  const { data } = await ownRows(db().from("wa_sequence_enrollments").select("id")).eq("phone", phone).eq("status", "active").limit(1);
   return (data?.length ?? 0) > 0;
 }
 
@@ -1069,8 +1073,10 @@ export async function drainSequences(max = 100): Promise<number> {
     return 0;
   }
 
-  const { data } = await db().from("wa_sequence_enrollments")
-    .select("*").eq("status", "active").lte("next_run_at", now).order("next_run_at").limit(max);
+  // ownRows: the cron's company pass is unconfined; without it this took every
+  // business's due work as the company's (store.ts getDueScheduledCampaigns).
+  const { data } = await ownRows(db().from("wa_sequence_enrollments")
+    .select("*")).eq("status", "active").lte("next_run_at", now).order("next_run_at").limit(max);
 
   let processed = 0;
   for (const enr of (data ?? []) as Record<string, unknown>[]) {
@@ -1266,10 +1272,12 @@ export async function drainInactiveLeads(max = 100): Promise<number> {
   if (!seq) return 0;   // no inactivity sequence configured → nothing to do
   const idleMinutes = Math.max(1, parseInt(seq.triggerValue ?? "", 10) || 10);
   const cutoff = new Date(Date.now() - idleMinutes * 60_000).toISOString();
-  const { data } = await db().from("wa_conversations")
+  // ownRows: the cron's company pass is unconfined; without it this took every
+  // business's due work as the company's (store.ts getDueScheduledCampaigns).
+  const { data } = await ownRows(db().from("wa_conversations")
     // "*", not a column list: bot_resumed_at only exists after 0119, and naming
     // it would fail the whole read before then.
-    .select("*")
+    .select("*"))
     .eq("status", "active").eq("bot_enabled", true).eq("platform", seq.platform)
     .not("last_outbound_at", "is", null).lte("last_outbound_at", cutoff)
     .limit(max);

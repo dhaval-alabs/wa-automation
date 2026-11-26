@@ -322,7 +322,7 @@ export async function runHealthChecks(
 
   // Every active WhatsApp number (channel rows), plus the env primary when no
   // channel row covers it. Distinct WABAs are subscription-checked once.
-  const all = (await listChannels()).filter(c => c.kind === "whatsapp" && c.active);
+  const all = (await listChannels({ allBusinesses: true })).filter(c => c.kind === "whatsapp" && c.active);
   const channels = tenantId ? all.filter(c => c.tenantId === tenantId) : all;
   const envPhoneId = process.env.META_WA_PHONE_NUMBER_ID ?? "";
   const targets = channels.map(c => ({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: c.token, appId: c.appId ?? process.env.META_WA_APP_ID, tenantId: c.tenantId }));
@@ -830,7 +830,7 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
   // channel's credentials until one send succeeds.
   const senders: (undefined | { token: string; phoneId: string; wabaId: string })[] = [
     undefined,   // env primary first
-    ...(await listChannels()).filter(c => c.kind === "whatsapp" && c.active).map(c => ({ token: c.token, phoneId: c.phoneId, wabaId: c.wabaId })),
+    ...(await listChannels({ allBusinesses: true })).filter(c => c.kind === "whatsapp" && c.active).map(c => ({ token: c.token, phoneId: c.phoneId, wabaId: c.wabaId })),
   ];
   const alertSend = async (body: string): Promise<boolean> => {
     for (const s of senders) {
