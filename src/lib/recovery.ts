@@ -236,19 +236,47 @@ export async function forgetRecovery(email: string): Promise<void> {
  * sent — has to look identical from outside, or this endpoint becomes a way to
  * discover who has an account here and who has recovery set up.
  */
-export async function sendResetCode(identifier: string): Promise<void> {
+/**
+ * "whatsapp" when the account has a usable recovery number (the code went, or
+ * was refused by the OTP cooldown/cap — either way WhatsApp is ITS channel);
+ * "none" when there is no number to send to. The forgot route then tries the
+ * emailed link (lib/passwordreset.ts) for "none".
+ */
+export async function sendResetCode(identifier: string): Promise<"whatsapp" | "none"> {
   const email = await resolveAccount(identifier).catch(() => null);
-  if (!email) return;
+  if (!email) return "none";
   const { row, available } = await readRow(email).catch(() => ({ row: null, available: false }));
-  if (!available || !usableForReset(row)) return;
+  if (!available || !usableForReset(row)) return "none";
   // Only send a code that can actually lead somewhere. What decides that is
   // whether there is a wa_users row to write a new password INTO — not whether
   // the address happens to match ADMIN_USER. The owner address very often also
   // has a member row (it does here), and that row is perfectly resettable;
   // refusing on the address alone silently did nothing for the one person most
   // likely to be trying it.
-  if (!(await hasResettableAccount(email))) return;
+  if (!(await hasResettableAccount(email))) return "none";
   await issueOtp(row.phone, { area: RECOVERY_AREA }).catch(() => undefined);
+  return "whatsapp";
+}
+
+/**
+ * Signup proves the owner's WhatsApp number with a code before the account
+ * exists — and then threw that proof away, so every self-serve owner had no
+ * recovery number and "Forgot password" could reach nobody (26 Nov 2026).
+ * The number was answered by its handset, so it is saved as VERIFIED.
+ *
+ * Never replaces a number that is already verified, and never throws: the
+ * business and login already exist at this point and must not be undone.
+ */
+export async function saveProvedPhone(email: string, rawPhone: string): Promise<void> {
+  const phone = digitsOnly(rawPhone);
+  if (phone.length < 10 || phone.length > 15) return;
+  const { row, available } = await readRow(email);
+  if (!available || row?.verified_at) return;
+  const now = new Date().toISOString();
+  const { error } = await serviceDb().from("wa_user_recovery").upsert({
+    email: key(email), phone, verified_at: now, set_by: "self", updated_at: now,
+  }, { onConflict: "email" });
+  if (error) throw new Error(error.message);
 }
 
 /**

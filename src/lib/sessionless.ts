@@ -26,6 +26,8 @@ export const SESSIONLESS_AUTH_PATHS = new Set([
   // one — the second only sets a new password, leaving the second factor owed.
   "/api/admin/login/forgot",
   "/api/admin/login/forgot/verify",
+  // The emailed reset link (lib/passwordreset.ts): same rule, sets a password only.
+  "/api/admin/login/forgot/link",
 ]);
 
 // Not sessionless — middleware still checks its cookie and the cross-site

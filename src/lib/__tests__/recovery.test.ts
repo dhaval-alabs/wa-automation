@@ -54,7 +54,7 @@ vi.mock("../supabase", () => {
   return { db: fake, serviceDb: fake };
 });
 
-const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone, claimForAccount, resolveAccount } = await import("../recovery");
+const { startVerification, confirmVerification, sendResetCode, resetPassword, recoveryState, maskPhone, claimForAccount, resolveAccount, saveProvedPhone } = await import("../recovery");
 const { verifyPassword } = await import("../team");
 
 const EMAIL = "member@analytixlabs.co.in";
@@ -381,5 +381,37 @@ describe("resetting the password", () => {
     H.users.set(EMAIL, { id: "u1", email: EMAIL, token_version: 3, password_hash: "old", active: false });
     expect(await resetPassword(EMAIL, "123456", "a-brand-new-password")).toBe("no-account");
     expect(H.users.get(EMAIL)!.password_hash).toBe("old");
+  });
+});
+
+// Signup proves the owner's WhatsApp number with a code and used to throw the
+// proof away, so self-serve owners had no recovery number at all (26 Nov 2026).
+describe("the number proved at signup becomes the recovery number", () => {
+  it("is saved as verified, so Forgot password can reach it straight away", async () => {
+    seedUser();
+    await saveProvedPhone(EMAIL, "+91 98765 43210");
+    expect(H.rows.get(EMAIL)).toMatchObject({ phone: PHONE, set_by: "self" });
+    expect(H.rows.get(EMAIL)!.verified_at).toBeTruthy();
+    expect(await sendResetCode(EMAIL)).toBe("whatsapp");
+    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+  });
+  it("never replaces a number that is already verified", async () => {
+    H.rows.set(EMAIL, { email: EMAIL, phone: "918888888888", verified_at: "2026-09-16T00:00:00Z" });
+    await saveProvedPhone(EMAIL, PHONE);
+    expect(H.rows.get(EMAIL)!.phone).toBe("918888888888");
+  });
+  it("ignores something that is not a phone number", async () => {
+    await saveProvedPhone(EMAIL, "12345");
+    expect(H.rows.has(EMAIL)).toBe(false);
+  });
+});
+
+describe("sendResetCode says which channel the account uses", () => {
+  it("'whatsapp' with a usable number, 'none' without one (the route then tries email)", async () => {
+    seedUser(); seedVerified();
+    expect(await sendResetCode(EMAIL)).toBe("whatsapp");
+    H.rows.clear();
+    expect(await sendResetCode(EMAIL)).toBe("none");
+    expect(await sendResetCode("nobody@example.com")).toBe("none");
   });
 });

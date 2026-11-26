@@ -12,7 +12,7 @@
 
 import { serviceDb } from "./supabase";
 
-export type EmailKind = "login_code" | "verify" | "onboarding" | "alert" | "campaign" | "other";
+export type EmailKind = "login_code" | "verify" | "password_reset" | "onboarding" | "alert" | "campaign" | "other";
 
 /** The provider event names we act on. Anything else is recorded and ignored. */
 export const EMAIL_EVENTS = [

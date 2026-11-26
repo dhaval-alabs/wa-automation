@@ -23,7 +23,7 @@ interface Data {
 }
 
 const KINDS = [
-  ["", "All types"], ["login_code", "Login code"], ["verify", "Verification"],
+  ["", "All types"], ["login_code", "Login code"], ["verify", "Verification"], ["password_reset", "Password reset"],
   ["onboarding", "Onboarding"], ["alert", "Alert"], ["campaign", "Campaign"], ["other", "Other"],
 ] as const;
 
@@ -38,7 +38,7 @@ const TONE: Record<Status, "ok" | "warn" | "bad" | "muted" | "info"> = {
 };
 
 const LABEL: Record<string, string> = {
-  login_code: "Login code", verify: "Verification", onboarding: "Onboarding",
+  login_code: "Login code", verify: "Verification", password_reset: "Password reset", onboarding: "Onboarding",
   alert: "Alert", campaign: "Campaign", other: "Other",
 };
 

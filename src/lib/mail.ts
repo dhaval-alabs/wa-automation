@@ -37,7 +37,7 @@ export interface Mail {
   html?: string;
   /** What this message is for. Drives the owner console's filter; "other"
    *  when unset, so an unlabelled send is still recorded rather than lost. */
-  kind?: "login_code" | "verify" | "onboarding" | "alert" | "campaign" | "other";
+  kind?: "login_code" | "verify" | "password_reset" | "onboarding" | "alert" | "campaign" | "other";
   /** Which business it concerns, for attribution only. */
   tenantId?: string | null;
 }

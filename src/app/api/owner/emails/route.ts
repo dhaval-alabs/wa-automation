@@ -4,7 +4,7 @@ import { listEmails, emailStatus, deliveryTrackingOff, type EmailKind, type Emai
 
 export const dynamic = "force-dynamic";
 
-const KINDS = ["login_code", "verify", "onboarding", "alert", "campaign", "other"];
+const KINDS = ["login_code", "verify", "password_reset", "onboarding", "alert", "campaign", "other"];
 const STATUSES = ["failed", "bounced", "complained", "opened", "delivered", "sent"];
 
 // GET /api/owner/emails — every message the platform sent, and what became of it.

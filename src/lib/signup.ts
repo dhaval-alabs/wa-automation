@@ -39,6 +39,7 @@ import { hashPassword } from "./team";
 import { isOwnerAddress } from "./owneremail";
 import { createTenant, normaliseSlug, slugProblem } from "./tenantadmin";
 import { verifyOtp } from "./otp";
+import { saveProvedPhone } from "./recovery";
 import { mailConfigured, mailProblem } from "./mail";
 import { siteUrl, siteUrlUsable } from "./links";
 import type { Tenant } from "./tenant";
@@ -297,6 +298,11 @@ export async function signup(input: SignupInput): Promise<SignupResult> {
       undefined, 500,
     );
   }
+
+  // The phone was just proved by its handset: keep it as the recovery number,
+  // or this owner can never use "Forgot password". Best effort — the account
+  // exists and works either way.
+  await saveProvedPhone(email, phone).catch(e => console.error("[signup] recovery number not saved", tenant.id, e instanceof Error ? e.message : e));
 
   return { tenant, user: { id: data.id as string, email: data.email as string, name: data.name as string } };
 }
