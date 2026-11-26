@@ -205,7 +205,9 @@ export async function otpStatus(): Promise<{
 }> {
   let tableReady = true, sendsToday = 0;
   try {
-    const { data, error } = await db().from("wa_otp_codes").select("sends_today").eq("sends_day", today());
+    // Emailed reset codes share the table (key "email:…", lib/passwordreset.ts);
+    // this card counts WhatsApp codes only.
+    const { data, error } = await db().from("wa_otp_codes").select("sends_today").eq("sends_day", today()).not("phone", "like", "email:%");
     if (error) throw error;
     sendsToday = (data ?? []).reduce((n, r) => n + ((r.sends_today as number) ?? 0), 0);
   } catch { tableReady = false; }

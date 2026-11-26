@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { loginThrottle, recordLoginFailure } from "@/lib/loginthrottle";
 import { sendResetCode } from "@/lib/recovery";
-import { sendResetEmail } from "@/lib/passwordreset";
+import { sendResetEmailCode } from "@/lib/passwordreset";
 import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
@@ -32,16 +32,16 @@ export const POST = scoped(async (req: Request) => {
   // tell an attacker which addresses are real.
   if (gate.allowed && identifier) {
     await recordLoginFailure(key);
-    // WhatsApp first. An account with no recovery number gets a reset link
-    // at its sign-in address instead — only if that address was confirmed
+    // WhatsApp first. An account with no recovery number gets the code at its
+    // sign-in address instead — only if that address was confirmed
     // (lib/passwordreset.ts says why). Before this, such an account was told
     // a code was coming and nothing was ever sent.
     const via = await sendResetCode(identifier).catch(() => "none" as const);
-    if (via === "none" && identifier.includes("@")) await sendResetEmail(identifier);
+    if (via === "none" && identifier.includes("@")) await sendResetEmailCode(identifier);
   }
 
   return NextResponse.json({
     sent: true,
-    message: "If that matches an account, we've sent a code to its WhatsApp recovery number, or a reset link to its email if it has no number.",
+    message: "If that matches an account, a code is on its way: on WhatsApp to its recovery number, or by email if it has no number.",
   });
 });

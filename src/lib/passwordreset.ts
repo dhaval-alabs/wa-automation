@@ -1,43 +1,48 @@
-// Password reset by EMAIL LINK — for accounts with no WhatsApp recovery number.
+// Password reset by EMAILED CODE — for accounts with no WhatsApp recovery number.
 //
 // Recovery was WhatsApp-only (lib/recovery.ts). Someone who never gave the
 // portal a recovery number had no way back in: "Forgot password" answered
 // "a code is on its way" and sent nothing, because there was nowhere to send
 // it. Every self-serve business owner was in that position (26 Nov 2026).
 //
+// A CODE, not a link: the sign-in screen's reset step is "enter the code,
+// then your new password", and it stays one flow whichever way the code
+// arrived (a link was tried first and rejected the same day).
+//
 // ── Only to a CONFIRMED address ─────────────────────────────────────────────
 //
 // wa_users.email is taken on trust at signup and confirmed later by link. A
-// reset link to an address nobody has proved would hand the account to
-// whoever owns that inbox — a typo at signup ("gmial.com") would make a
-// stranger able to take the workspace over. So the link goes only to an
-// address that has itself been confirmed by clicking a link we sent to it.
+// code sent to an address nobody has proved would hand the account to whoever
+// owns that inbox — a typo at signup ("gmial.com") would let a stranger take
+// the workspace over. So the code goes only to a confirmed address.
 //
-// ── A signed link, no table ─────────────────────────────────────────────────
+// ── Stored like every other code ────────────────────────────────────────────
 //
-// Same shape as lib/emailverify.ts, with its OWN derived key, so a reset link
-// can never be presented as a verification link or a session or vice versa.
-// It carries the account's token_version, and setting the password bumps it:
-// the link is therefore single-use, and any other password change (a second
-// reset, an admin setting it) kills every link already sent.
+// Reuses wa_otp_codes and its atomic RPCs (0059): hash only, single use, a
+// cooldown and daily cap on sends, a cap on wrong guesses. The row key is
+// "email:<address>", which can never collide with a phone row (digits only).
+// The hash is peppered with this module's own derived key, so a reset code is
+// never interchangeable with a WhatsApp login code.
 //
 // ── What it does NOT do: sign anyone in ─────────────────────────────────────
 //
 // Like the WhatsApp code, it only sets a new password. The second factor is
 // still owed at sign-in, so control of a mailbox alone is not access.
-import { SignJWT, jwtVerify } from "jose";
+import { randomInt } from "crypto";
 import { serviceDb } from "./supabase";
 import { deriveKey, PASSWORD_RESET_KEY_INFO } from "./keys";
 import { sendMail, mailConfigured } from "./mail";
-import { siteUrl, usableOrigin } from "./links";
 import { hashPassword } from "./team";
 import { MIN_PASSWORD_LENGTH } from "./recovery";
+import { hashOtp, safeEqual, OTP_COOLDOWN_SECONDS, OTP_DAILY_CAP, OTP_MAX_ATTEMPTS } from "./otp";
 
-export const RESET_LINK_MINUTES = 30;
-const USE = "pw-reset";
+export const RESET_CODE_MINUTES = 10;
+export const RESET_CODE_DIGITS = 6;
 
-const key = () => new Uint8Array(deriveKey(PASSWORD_RESET_KEY_INFO));
 const norm = (e: string) => (e ?? "").trim().toLowerCase();
+/** The wa_otp_codes key for an emailed reset code. Exported for the tests. */
+export const emailCodeKey = (email: string) => `email:${norm(email)}`;
+const pepper = () => deriveKey(PASSWORD_RESET_KEY_INFO).toString("hex");
 
 interface Account {
   id: string; email: string; name: string | null; tenant_id: string | null;
@@ -52,54 +57,52 @@ async function account(email: string): Promise<Account | null> {
   return (data as Account | null) ?? null;
 }
 
-/** Active, and its address proved. Anything else gets no link. */
+/** Active, and its address proved. Anything else gets no code. */
 function eligible(a: Account | null): a is Account {
   return !!a && a.active !== false && !!a.email_verified_at;
 }
 
-export async function createResetToken(email: string, tokenVersion: number): Promise<string> {
-  return new SignJWT({ sub: norm(email), tv: tokenVersion, use: USE })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime(`${RESET_LINK_MINUTES}m`)
-    .sign(key());
-}
-
-/** The link, or null when this deployment does not know its own public address
- *  (see emailverify.verifyUrl: a link read in a mail client must be absolute). */
-export function resetUrl(token: string): string | null {
-  const base = siteUrl();
-  if (!usableOrigin(base)) return null;
-  return `${base}/login?reset=${encodeURIComponent(token)}`;
-}
-
 /**
- * Email a reset link. Returns whether one was sent. Never throws and never
+ * Email a reset code. Returns whether one was sent. Never throws and never
  * says why not — the caller answers the same thing either way.
  */
-export async function sendResetEmail(email: string): Promise<boolean> {
+export async function sendResetEmailCode(email: string): Promise<boolean> {
   try {
     if (!mailConfigured()) return false;
     const a = await account(email);
     if (!eligible(a)) return false;
-    const link = resetUrl(await createResetToken(a.email, a.token_version ?? 0));
-    if (!link) {
-      console.error(`[passwordreset] NOT sending a reset link: NEXT_PUBLIC_SITE_URL is "${siteUrl()}", which cannot be clicked from a mail client.`);
-      return false;
-    }
+
+    const key = emailCodeKey(a.email);
+    const code = String(randomInt(0, 10 ** RESET_CODE_DIGITS)).padStart(RESET_CODE_DIGITS, "0");
+    const now = new Date();
+    // Reserved BEFORE sending, so the cooldown and daily cap hold even when
+    // sends fail, and the row already carries the code being sent.
+    const { data, error } = await serviceDb().rpc("otp_reserve_send", {
+      p_phone: key,
+      p_hash: hashOtp(key, code, pepper()),
+      p_expires: new Date(now.getTime() + RESET_CODE_MINUTES * 60_000).toISOString(),
+      p_cooldown_s: OTP_COOLDOWN_SECONDS,
+      p_daily_cap: OTP_DAILY_CAP,
+      p_now: now.toISOString(),
+    });
+    if (error) throw new Error(error.message);
+    const gate = (Array.isArray(data) ? data[0] : data) as { allowed?: boolean } | undefined;
+    if (!gate?.allowed) return false;
+
     const who = (a.name ?? "").trim().split(/\s+/)[0] || "there";
     const res = await sendMail({
       kind: "password_reset",
       tenantId: a.tenant_id,
       to: a.email,
-      subject: "Reset your password",
+      subject: `${code} is your password reset code`,
       text: [
         `Hi ${who},`,
         "",
-        "Someone asked to reset the password for this email address. To choose a new one, open this link:",
-        link,
+        "Someone asked to reset the password for this email address. Your code is:",
         "",
-        `The link works once, for ${RESET_LINK_MINUTES} minutes.`,
+        `    ${code}`,
+        "",
+        `Type it on the sign-in page with your new password. It works once, for ${RESET_CODE_MINUTES} minutes.`,
         "",
         "If this wasn't you, ignore this email. Your password stays as it is.",
       ].join("\n"),
@@ -111,37 +114,37 @@ export async function sendResetEmail(email: string): Promise<boolean> {
   }
 }
 
-export type LinkResetOutcome = "ok" | "weak-password" | "invalid";
+export type EmailResetOutcome = "ok" | "weak-password" | "bad-code";
 
 /**
- * Spend the link and set the new password. "invalid" covers expired, tampered,
- * already used, deactivated and unconfirmed alike — telling them apart would
- * only help someone holding a link that is not theirs.
+ * Spend the emailed code and set the new password. "bad-code" covers a wrong,
+ * expired, used or too-often-guessed code and an account that cannot be reset
+ * alike — telling them apart would only help someone guessing.
  */
-export async function resetWithLink(token: string, newPassword: string): Promise<{ outcome: LinkResetOutcome; email?: string }> {
+export async function resetWithEmailCode(email: string, code: string, newPassword: string): Promise<{ outcome: EmailResetOutcome; email?: string }> {
   if ((newPassword ?? "").trim().length < MIN_PASSWORD_LENGTH) return { outcome: "weak-password" };
+  const submitted = (code ?? "").trim();
+  if (!/^\d{4,8}$/.test(submitted)) return { outcome: "bad-code" };
 
-  let sub: string, tv: number;
-  try {
-    const { payload } = await jwtVerify(token ?? "", key());
-    if (payload.use !== USE || typeof payload.sub !== "string" || typeof payload.tv !== "number") return { outcome: "invalid" };
-    sub = payload.sub; tv = payload.tv;
-  } catch {
-    return { outcome: "invalid" };
-  }
+  const a = await account(email);
+  if (!eligible(a)) return { outcome: "bad-code" };
+  const key = emailCodeKey(a.email);
 
-  const a = await account(sub);
-  if (!eligible(a) || (a.token_version ?? 0) !== tv) return { outcome: "invalid" };
-
-  // Conditional on the version the link was issued for, so two tabs racing the
-  // same link cannot both win: the second finds the version already moved.
-  let q = serviceDb().from("wa_users").update({
-    password_hash: hashPassword(newPassword.trim()),
-    token_version: tv + 1,
-  }).eq("id", a.id);
-  q = a.token_version == null ? q.is("token_version", null) : q.eq("token_version", tv);
-  const { data, error } = await q.select("id");
+  // Claims one of the allowed attempts first (atomically), then compares.
+  const { data, error } = await serviceDb().rpc("otp_claim_attempt", {
+    p_phone: key, p_max: OTP_MAX_ATTEMPTS, p_now: new Date().toISOString(),
+  });
   if (error) throw new Error(error.message);
-  if (!((data as unknown[]) ?? []).length) return { outcome: "invalid" };
+  const claim = (Array.isArray(data) ? data[0] : data) as { ok?: boolean; out_hash?: string } | undefined;
+  if (!claim?.ok || !safeEqual(hashOtp(key, submitted, pepper()), claim.out_hash ?? "")) return { outcome: "bad-code" };
+
+  // Single use: spent before the password is written.
+  await serviceDb().from("wa_otp_codes").update({ code_hash: "" }).eq("phone", key);
+
+  const { error: upErr } = await serviceDb().from("wa_users").update({
+    password_hash: hashPassword(newPassword.trim()),
+    token_version: (a.token_version ?? 0) + 1,
+  }).eq("id", a.id);
+  if (upErr) throw new Error(upErr.message);
   return { outcome: "ok", email: a.email };
 }

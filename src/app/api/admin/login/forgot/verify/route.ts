@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { logActivity } from "@/lib/team";
 import { MIN_PASSWORD_LENGTH, resetPassword, resolveAccount } from "@/lib/recovery";
+import { resetWithEmailCode } from "@/lib/passwordreset";
 import { scoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,17 @@ export const POST = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const identifier = (body.identifier ?? "").trim();
-  const outcome = await resetPassword(identifier, body.code ?? "", body.password ?? "");
+  let outcome: string = await resetPassword(identifier, body.code ?? "", body.password ?? "");
+  let via = "a WhatsApp code";
+  // No WhatsApp recovery number on this account: its code went by email
+  // (lib/passwordreset.ts). Only then — an account WITH a number never got an
+  // emailed code, so trying it would just spend a guess for nothing.
+  let emailed: string | undefined;
+  if (outcome === "no-account" && identifier.includes("@")) {
+    const r = await resetWithEmailCode(identifier, body.code ?? "", body.password ?? "");
+    outcome = r.outcome === "bad-code" ? "no-account" : r.outcome;
+    emailed = r.email; via = "an emailed code";
+  }
 
   if (outcome === "weak-password") {
     return NextResponse.json({ error: `Use at least ${MIN_PASSWORD_LENGTH} characters.` }, { status: 400 });
@@ -30,8 +41,8 @@ export const POST = scoped(async (req: Request) => {
 
   // Logged against the ACCOUNT, not against whatever was typed, so the audit
   // trail reads the same whether they identified by email or by number.
-  const account = await resolveAccount(identifier).catch(() => null);
-  logActivity({ email: account ?? identifier.toLowerCase() }, "auth.password.reset", "reset their password with a WhatsApp code");
+  const account = emailed ?? await resolveAccount(identifier).catch(() => null);
+  logActivity({ email: account ?? identifier.toLowerCase() }, "auth.password.reset", `reset their password with ${via}`);
   return NextResponse.json({
     success: true,
     message: "Password changed. Sign in with it — you will still be asked for your code or passkey.",

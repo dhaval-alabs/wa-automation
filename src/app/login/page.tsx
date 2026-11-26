@@ -6,7 +6,7 @@ import { startAuthentication, browserSupportsWebAuthn } from "@simplewebauthn/br
 import { Loader2, ShieldCheck, Copy, Check, KeyRound } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 
-type Stage = "password" | "verify" | "enrol" | "codes" | "forgot" | "reset" | "link";
+type Stage = "password" | "verify" | "enrol" | "codes" | "forgot" | "reset";
 
 export default function LoginPage() {
   const [signupOpen, setSignupOpen] = useState(false);
@@ -33,16 +33,6 @@ export default function LoginPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [forgotId, setForgotId] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  // The emailed reset link (/login?reset=…) for accounts with no WhatsApp
-  // recovery number. Taken out of the address bar at once, so it does not sit
-  // in browser history or get shared with a screenshot of the page.
-  const [resetToken, setResetToken] = useState("");
-  useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get("reset");
-    if (!t) return;
-    setResetToken(t); setStage("link");
-    window.history.replaceState(null, "", window.location.pathname);
-  }, []);
 
   // What happened when they followed the confirmation link.
   //
@@ -138,16 +128,6 @@ export default function LoginPage() {
     finally { setLoading(false); }
   }
 
-  async function submitLinkReset(e: React.FormEvent) {
-    e.preventDefault();
-    setLoading(true); setError(null);
-    try {
-      const d = await post("/api/admin/login/forgot/link", { token: resetToken, password: newPassword });
-      setNotice(d.message); setStage("password"); setNewPassword(""); setResetToken(""); setPassword("");
-    } catch (err) { setError(err instanceof Error ? err.message : "Connection error"); }
-    finally { setLoading(false); }
-  }
-
   async function submitCode(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true); setError(null);
@@ -181,8 +161,7 @@ export default function LoginPage() {
               {stage === "enrol" && "Set up two-factor authentication"}
               {stage === "codes" && "Save your backup codes"}
               {stage === "forgot" && "Reset your password"}
-              {stage === "reset" && "Enter the code from WhatsApp"}
-              {stage === "link" && "Choose a new password"}
+              {stage === "reset" && "Enter your code and a new password"}
             </p>
           </div>
         </div>
@@ -233,7 +212,7 @@ export default function LoginPage() {
 
         {stage === "forgot" && (
           <form onSubmit={requestReset} className="space-y-5">
-            <p className="text-sm text-ink-600">We will send a one-time code to the WhatsApp number on your account. No number on your account? We email you a reset link instead.</p>
+            <p className="text-sm text-ink-600">We will send a one-time code to the WhatsApp number on your account. No number on your account? We email the code to you instead.</p>
             <input className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-500"
               placeholder="Your email or WhatsApp number" aria-label="Your email or WhatsApp number" value={forgotId} onChange={e => setForgotId(e.target.value)} autoFocus />
             {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
@@ -252,26 +231,12 @@ export default function LoginPage() {
             <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-500"
               placeholder="New password (10+ characters)" aria-label="New password (10+ characters)" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
             <p className="text-xs text-ink-600 -mt-2">You will still be asked for your authenticator code or passkey when you sign in.</p>
-            <p className="text-xs text-ink-600 -mt-2">No WhatsApp code? If your account has no recovery number, open the reset link we emailed you instead.</p>
+            <p className="text-xs text-ink-600 -mt-2">Check WhatsApp, or your email if your account has no recovery number.</p>
             {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
             <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Change my password
             </button>
             <button type="button" onClick={() => { setStage("password"); setError(null); setNotice(null); }}
-              className="w-full text-xs text-ink-600 hover:text-ink-900">Back to sign in</button>
-          </form>
-        )}
-
-        {stage === "link" && (
-          <form onSubmit={submitLinkReset} className="space-y-5">
-            <input type="password" className="w-full border border-line rounded-control px-3 py-2.5 text-sm bg-white text-ink-900 placeholder:text-ink-500"
-              placeholder="New password (10+ characters)" aria-label="New password (10+ characters)" value={newPassword} onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" autoFocus />
-            <p className="text-xs text-ink-600 -mt-2">You will still be asked for your authenticator code or passkey when you sign in.</p>
-            {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-            <button disabled={loading} className="w-full py-2.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Change my password
-            </button>
-            <button type="button" onClick={() => { setStage("password"); setError(null); setNotice(null); setResetToken(""); }}
               className="w-full text-xs text-ink-600 hover:text-ink-900">Back to sign in</button>
           </form>
         )}

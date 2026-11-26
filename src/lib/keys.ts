@@ -30,5 +30,5 @@ export const IMPERSONATION_KEY_INFO = "mindbird/owner-impersonation/v1";
 // least protected token this system issues — can never be presented as a
 // session, a 2FA ticket or an impersonation cookie.
 export const EMAIL_VERIFY_KEY_INFO = "mindbird/email-verification/v1";
-/** Password reset links (lib/passwordreset.ts) — their own key, never interchangeable with any other token. */
+/** Emailed password reset codes (lib/passwordreset.ts) — their own pepper, never interchangeable with a WhatsApp code. */
 export const PASSWORD_RESET_KEY_INFO = "mindbird/password-reset/v1";
