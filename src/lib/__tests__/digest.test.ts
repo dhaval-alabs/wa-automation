@@ -31,7 +31,7 @@ vi.mock("../links", () => ({ siteUrl: () => "https://waba.example.in", usableOri
 vi.mock("../llm", () => ({ generateExecutiveBrief: async () => { throw new Error("AI_BUSY"); } }));
 
 const COMPANY = "00000000-0000-0000-0000-000000000001";
-vi.mock("../tenantstore", () => ({ currentTenantId: () => null }));
+vi.mock("../tenantstore", () => ({ currentTenantId: () => null, callerTenantId: () => null }));
 
 const NUMBERS = {
   day: "2026-10-21",

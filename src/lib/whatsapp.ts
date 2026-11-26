@@ -1,5 +1,6 @@
 import { insertLog, optoutSet } from "./store";
 import { platformCredsAllowed } from "./platformcreds";
+import { COMPANY_TENANT_ID } from "./tenant";
 import { consentMissing } from "./audience";
 import { db } from "./supabase";
 import { templatePlaceholders, bodyParameters, paramText, isNamedFormat, bodyVariableError } from "./template-params";
@@ -22,7 +23,12 @@ export function getCreds(channel?: ChannelCreds) {
     return { token: channel.token, phoneId: channel.phoneId, wabaId: channel.wabaId, appId: channel.appId ?? process.env.META_WA_APP_ID };
   }
   // The env number is the company's; another workspace gets nothing (platformcreds.ts).
-  if (!platformCredsAllowed()) return { token: undefined, phoneId: undefined, wabaId: undefined, appId: process.env.META_WA_APP_ID };
+  // Nor does another business's own number that is missing its token or phone
+  // id (a web-chat or Instagram row, a half-saved number): that used to fall
+  // through to the company's number in any work with no signed-in caller — a
+  // webhook, a cron pass — and send B's customer a message from the company.
+  const owner = (channel as { tenantId?: string | null } | undefined)?.tenantId;
+  if (!platformCredsAllowed() || (owner && owner !== COMPANY_TENANT_ID)) return { token: undefined, phoneId: undefined, wabaId: undefined, appId: process.env.META_WA_APP_ID };
   return {
     token: process.env.META_WA_ACCESS_TOKEN,
     phoneId: process.env.META_WA_PHONE_NUMBER_ID,

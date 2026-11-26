@@ -3,7 +3,6 @@ import { currentUser, requireAdmin } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
 import { db } from "@/lib/supabase";
 import { pageAll } from "@/lib/pagedselect";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +13,8 @@ export const dynamic = "force-dynamic";
 // company runs on the unconfined client and would otherwise see every business's.
 export const GET = scoped(async () => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
+  const tenantId = (await currentUser())?.tenantId;
+  if (!tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     const rows = await pageAll<{ series: string | null }>(
       () => db().from("wa_campaigns").select("series").eq("tenant_id", tenantId).not("series", "is", null).order("series") as never,

@@ -5,6 +5,7 @@
 // enroll a sequence, tag the contact) and count the conversion.
 
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 
 export type GrowthKind = "ref_link" | "qr" | "widget_popup" | "widget_bar" | "landing";
 
@@ -69,7 +70,9 @@ export async function resolveGrowthRedirect(slug: string): Promise<string | null
 export async function growthToolForOptIn(text: string): Promise<GrowthTool | null> {
   const t = text.trim().toLowerCase();
   if (!t) return null;
-  const { data } = await db().from("wa_growth_tools").select("*").eq("active", true).not("prefill", "is", null);
+  // ownRows: the company's client is unconfined, so without it a company lead
+  // could match — and be enrolled by — another business's tool (tenantfilter.ts).
+  const { data } = await ownRows(db().from("wa_growth_tools").select("*")).eq("active", true).not("prefill", "is", null);
   for (const r of (data ?? []) as Record<string, unknown>[]) {
     const tool = mapTool(r);
     if (tool.prefill && t.includes(tool.prefill.trim().toLowerCase())) return tool;

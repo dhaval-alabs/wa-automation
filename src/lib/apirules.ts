@@ -1,4 +1,5 @@
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { createCampaign, getContactByPhone, dailySentCount, type Contact } from "./store";
 import { sendCampaign, templateHeaderFormat, type TemplateHeader } from "./whatsapp";
 import { alertAdminsOnce } from "./adminalert";
@@ -326,7 +327,9 @@ export async function processEvent(params: {
   dryRun?: boolean;
 }): Promise<RuleFireResult[]> {
   const payload = params.payload ?? {};
-  const { data, error } = await db().from("wa_api_rules").select("*").eq("event_key", params.event.trim()).eq("active", true);
+  // ownRows: on the company's unconfined client an event name matched every
+  // business's rules and queued their sends (tenantfilter.ts).
+  const { data, error } = await ownRows(db().from("wa_api_rules").select("*")).eq("event_key", params.event.trim()).eq("active", true);
   if (error) throw error;
   const rules = (data ?? []).map(mapRule);
   if (!rules.length) return [];

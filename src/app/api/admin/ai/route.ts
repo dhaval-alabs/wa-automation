@@ -66,8 +66,12 @@ async function state(tenantId: string) {
   };
 }
 
+// Throws rather than guessing (caught below as a 500): scoped() already 401s a
+// request with no live user, and the company's AI settings are not a default.
 async function tenantOf(): Promise<string> {
-  return (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
+  const t = (await currentUser())?.tenantId;
+  if (!t) throw new Error("No signed-in business on this request.");
+  return t;
 }
 
 export const GET = scoped(async () => {

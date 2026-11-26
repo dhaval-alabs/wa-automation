@@ -236,7 +236,10 @@ describe("wiring", () => {
   it("Settings > AI never switches to a provider without a saved key, and takes the business from the session", () => {
     const route = read("src/app/api/admin/ai/route.ts");
     expect(route).toContain("if (!(await tenantSecret(PROVIDER_SECRET[provider])).trim())");
-    expect(route).toContain("(await currentUser())?.tenantId ?? COMPANY_TENANT_ID");
+    // From the session, and never "the company" when there is none (fail closed).
+    expect(route).toContain("const t = (await currentUser())?.tenantId;");
+    expect(route).toContain('if (!t) throw new Error("No signed-in business on this request.");');
+    expect(route).not.toContain("?? COMPANY_TENANT_ID");
     expect(route).toContain("if (!(await requireRoleAdmin()))");
     expect(read("src/app/admin/page.tsx")).toContain('{section === "ai" && isAdmin && <AiSettingsCard />}');
   });

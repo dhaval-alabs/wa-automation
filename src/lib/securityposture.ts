@@ -71,6 +71,7 @@ export async function securityReport(): Promise<SecurityReport> {
   const byTenant = new Map<string, PersonSecurity[]>();
   for (const u of (users.data ?? []) as { email: string; role: string; active: boolean | null; tenant_id: string | null }[]) {
     if (u.active === false) continue;   // a deactivated person can't sign in
+    // Kept: owner console. A null tenant_id is a pre-0083/0098 row, which is the company's (tenant.ts asTenantId).
     const t = u.tenant_id ?? COMPANY_TENANT_ID;
     byTenant.set(t, [...(byTenant.get(t) ?? []), person(lower(u.email), u.role)]);
   }

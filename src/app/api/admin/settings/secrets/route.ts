@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
 import { secretStates, setTenantSecret, clearTenantSecret, SECRET_BY_KEY } from "@/lib/tenantsecrets";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { logActivity } from "@/lib/team";
 import { lsqConfigured } from "@/lib/leadsquared";
 
@@ -29,7 +28,10 @@ async function connections() {
 
 export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
+  // The session's business, never a guess: no user here is refused (scoped()
+  // already 401s it), not read as the company's credentials.
+  const tenantId = (await currentUser())?.tenantId;
+  if (!tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
@@ -51,7 +53,8 @@ export const PUT = scoped(async (req: Request) => {
     await setTenantSecret(key, body.value ?? "", actor);
     // The VALUE is never logged — only that it changed, and by whom.
     void logActivity({ email: actor }, "settings.credential", `${key} ${(body.value ?? "").trim() ? "set" : "cleared"}`);
-    const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
+    const tenantId = (await currentUser())?.tenantId;
+    if (!tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
     return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
@@ -67,7 +70,8 @@ export const DELETE = scoped(async (req: Request) => {
   try {
     await clearTenantSecret(key);
     void logActivity({ email: actor }, "settings.credential", `${key} cleared`);
-    const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
+    const tenantId = (await currentUser())?.tenantId;
+    if (!tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
     return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });

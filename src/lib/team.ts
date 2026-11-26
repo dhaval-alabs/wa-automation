@@ -4,6 +4,7 @@
 
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { db } from "./supabase";
+import { contextTenantId } from "./tenantfilter";
 import { asTenantId, COMPANY_TENANT_ID } from "./tenant";
 import { asTeam, asRole, type Team, type Role } from "./teams";
 import { isOwnerAddress } from "./owneremail";
@@ -220,14 +221,25 @@ export async function verifyTeamLogin(email: string, password: string): Promise<
 export interface ActivityEntry { id: string; userEmail: string; userName: string; action: string; detail: string; at: string }
 
 // Fire-and-forget — audit logging must never break the action being logged.
-export function logActivity(actor: { email: string; name?: string } | null, action: string, detail = ""): void {
+//
+// Filed under the ACTOR's business. The column default is the context's tenant,
+// and the sign-in / forgot-password routes have no context — so another
+// business's member signing in or resetting a password landed in the COMPANY's
+// audit log. The session user carries its tenant; for an email alone (forgot
+// password) it is looked up, and only when no context already decides it.
+export function logActivity(actor: { email: string; name?: string; tenantId?: string | null } | null, action: string, detail = ""): void {
   if (!actor?.email) return;
-  void db().from("wa_activity_log").insert({
-    user_email: actor.email,
-    user_name: actor.name ?? "",
-    action,
-    detail: detail.slice(0, 500),
-  }).then(() => undefined, () => undefined);
+  const email = actor.email;
+  void (async () => {
+    const tenantId = actor.tenantId ?? (contextTenantId() ? null : await memberTenantId(email).catch(() => null));
+    await db().from("wa_activity_log").insert({
+      user_email: email,
+      user_name: actor.name ?? "",
+      action,
+      detail: detail.slice(0, 500),
+      ...(tenantId ? { tenant_id: tenantId } : {}),
+    });
+  })().then(() => undefined, () => undefined);
 }
 
 export async function listActivity(limit = 200): Promise<ActivityEntry[]> {

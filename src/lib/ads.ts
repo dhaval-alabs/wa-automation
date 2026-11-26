@@ -92,7 +92,8 @@ async function graphPost(path: string, params: Record<string, string>): Promise<
 // CTWA ads run from a Facebook Page — portal-configurable, env fallback.
 export async function getAdsPageId(): Promise<string> {
   const saved = await getSetting<{ pageId?: string }>("ads_page", {});
-  return (saved.pageId ?? process.env.META_ADS_PAGE_ID ?? "").trim();
+  // The env Page is the company's, like the env ad account above (platformcreds.ts).
+  return (saved.pageId ?? (platformCredsAllowed() ? process.env.META_ADS_PAGE_ID : undefined) ?? "").trim();
 }
 export async function setAdsPageId(pageId: string): Promise<void> {
   await setSetting("ads_page", { pageId: pageId.trim() });

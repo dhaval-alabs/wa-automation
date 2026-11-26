@@ -6,7 +6,6 @@ import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
 import { logActivity } from "@/lib/team";
 import { trackingOrigin } from "@/lib/links";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { CATALOG_BY_ID, CONNECTABLE, type OutboundEventKey } from "@/lib/integrations/catalog";
 import { PROVIDERS } from "@/lib/integrations/providers";
 import { OUTBOUND_PROVIDERS } from "@/lib/integrations/outbound";
@@ -42,7 +41,13 @@ const origin = (req: Request) => {
 const webhookUrlFor = (base: string | null, token: string) => (base ? `${base}/api/integrations/${token}` : "");
 
 // The signed-in admin's business. Every store call below is filtered by it.
-const tenantOf = async () => (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
+// Throws rather than guessing: scoped() already 401s a request with no live
+// user, and falling back to the company would show it the company's tools.
+const tenantOf = async () => {
+  const t = (await currentUser())?.tenantId;
+  if (!t) throw new Error("No signed-in business on this request.");
+  return t;
+};
 
 export const GET = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });

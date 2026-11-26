@@ -156,6 +156,8 @@ export function recordAiSpend(e: {
   if (!e.usage.inputTokens && !e.usage.outputTokens) return;
   try {
     const call = serviceDb().rpc("ai_spend_record", {
+      // Kept: a null tenant is AI work with no tenant context, which genai.ts /
+      // tenantsecrets.ts run on the company's own keys — so it is the company's spend.
       p_tenant: e.tenantId ?? COMPANY_TENANT_ID,
       p_day: currentDay(e.at),
       p_provider: e.provider,

@@ -50,6 +50,10 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // Plan features (entitlements.ts): jobs for a feature this business's plan
     // does not include are skipped, so drips, follow-ups, rules and the rest
     // stop after a downgrade. Broadcasts, flows and replies are on every plan.
+    // Kept fallback: a null tenant is the single unscoped pass that runs when
+    // enforcement is off (cronpasses.ts) — the company's deployment-wide pass,
+    // so the company's plan applies. Per-business plan gating needs per-tenant
+    // passes, i.e. enforcement on.
     const ent = await entitlementsFor(tenantId ?? COMPANY_TENANT_ID);
     const can = (f: Feature) => ent.features.has(f);
     let scheduledFired = 0;

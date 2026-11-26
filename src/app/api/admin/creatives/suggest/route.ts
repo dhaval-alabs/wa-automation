@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { currentUser, requireAdmin } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
 import { db } from "@/lib/supabase";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { creativeForBatches } from "@/lib/creatives";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +13,8 @@ export const dynamic = "force-dynamic";
 // from the browser are only ever looked up inside it.
 export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const tenantId = (await currentUser())?.tenantId ?? COMPANY_TENANT_ID;
+  const tenantId = (await currentUser())?.tenantId;
+  if (!tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const q = new URL(req.url).searchParams;
   const template = (q.get("template") ?? "").trim();
   const ids = (q.get("batchIds") ?? "").split(",").map(s => s.trim()).filter(Boolean).slice(0, 20);

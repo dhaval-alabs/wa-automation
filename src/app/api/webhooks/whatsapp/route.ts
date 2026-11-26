@@ -74,6 +74,8 @@ async function rehostMedia(m: Record<string, unknown>, channel?: Channel): Promi
   // echoed back 700 times is one stored file. The owner follows the same rule
   // as the rest of this webhook: the channel's business, else the company
   // (the env-configured number is not a wa_channels row).
+  // Kept: both callers return early for a number with no channel row unless it
+  // is the env number, so "no channel" here IS the company's env line.
   const tenantId = channel?.tenantId ?? COMPANY_TENANT_ID;
   const filename = (m[type] as Record<string, unknown> | undefined)?.filename as string | undefined;
   const url = type === "audio"
@@ -111,9 +113,11 @@ async function tenantForValue(value: Record<string, unknown>): Promise<string | 
   const phoneNumberId = ((value.metadata as Record<string, unknown>)?.phone_number_id as string) ?? "";
   if (!phoneNumberId) return null;
   const channel = await getChannelByPhoneNumberId(phoneNumberId);
-  // No channel row means the env single-number setup, which is the company's own
-  // line. Returning null instead would silently leave this path unscoped.
-  return channel?.tenantId ?? COMPANY_TENANT_ID;
+  if (channel) return channel.tenantId;
+  // No channel row: the env single-number setup, which is the company's own
+  // line — and ONLY that. Any other number is not ours (the handlers drop it at
+  // the shared-WABA guard), so it is nobody's, not the company's.
+  return phoneNumberId === process.env.META_WA_PHONE_NUMBER_ID ? COMPANY_TENANT_ID : null;
 }
 
 async function handleInbound(value: Record<string, unknown>, m: Record<string, unknown>) {
@@ -211,6 +215,8 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // Voice-note transcription is a Scale feature (entitlements.ts). Without it
     // the existing fallback applies: the clip is kept on a counsellor line, and
     // a bot line asks the customer to type the question.
+    // Kept (here and the two uploads below): past the shared-WABA guard, no
+    // channel row means the env number, which is the company's own line.
     const canVoice = (await entitlementsFor(channel?.tenantId ?? COMPANY_TENANT_ID)).features.has("voice");
     const transcript = media && canVoice ? await transcribeAudio(media) : null;
     if (media && !transcript) console.warn(JSON.stringify({ tag: "voice_transcribe_failed", from, mime: media.mimeType }));
@@ -772,9 +778,16 @@ export async function POST(req: Request) {
             // send time — it accepts, returns a message id, and reports the
             // failure seconds later in this webhook. A flag that only fired
             // on the synchronous case would essentially never fire.
+            // Both contact side effects below find the contact BY PHONE, so
+            // they run as the business whose number sent the message. Outside
+            // a context they matched every business's contact with that phone
+            // — and the company's own context is unconfined, which is why the
+            // lookups also filter explicitly (tenantfilter.ts). A number that
+            // is not ours (owner null) touches nobody's contacts.
+            const owner = await tenantForValue(value);
             if (Number(e.code) === WA_NOT_ON_WHATSAPP) {
               const to = String(status.recipient_id ?? "");
-              if (to) await markNumberNotOnWhatsApp(to, `Meta ${e.code}: ${reason}`).catch(() => false);
+              if (to && owner) await withTenantIfEnabled(owner, () => markNumberNotOnWhatsApp(to, `Meta ${e.code}: ${reason}`)).catch(() => false);
             }
 
             // ── A dropped RNR nudge has to give the day back ──────────────
@@ -789,8 +802,8 @@ export async function POST(req: Request) {
             // Not gated on 131049: whatever the code, a message that failed
             // was not received, so the stamp is wrong either way.
             const dropped = String(status.recipient_id ?? "");
-            if (dropped) {
-              const r = await revertDroppedNudge(dropped, new Date(at), reason).catch(() => null);
+            if (dropped && owner) {
+              const r = await withTenantIfEnabled(owner, () => revertDroppedNudge(dropped, new Date(at), reason)).catch(() => null);
               if (r?.reverted) {
                 console.warn(JSON.stringify({
                   tag: "rnr_nudge_dropped", nudge: r.reverted, code: e.code ?? null,

@@ -158,6 +158,7 @@ export function countRefusal(ent: Entitlements, kind: CountKind, current: number
  */
 export async function aiChannel<C extends { tenantId?: string | null; agentId?: string | null; kbTag?: string | null }>(channel: C | null | undefined): Promise<C | null | undefined> {
   if (!channel) return channel;
+  // Kept: a channel with no tenant is the env number / a pre-0083 row, both the company's.
   const ent = await entitlementsFor(channel.tenantId ?? COMPANY_TENANT_ID);
   return ent.features.has("per_number_ai") ? channel : { ...channel, agentId: null, kbTag: null };
 }

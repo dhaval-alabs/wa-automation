@@ -34,7 +34,8 @@ import { tenantDb, tenantDbAvailable } from "./tenantdb";
 import { setTenantClientResolver, serviceDb } from "./supabase";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { verifyTenantDb } from "./tenantpreflight";
-import { tenantStore as als, currentTenantClient, currentTenantId, runUnscoped } from "./tenantstore";
+import { tenantStore as als, callerStore, currentTenantClient, currentTenantId, runUnscoped } from "./tenantstore";
+import { setTenantIdResolver } from "./tenantfilter";
 
 // Re-exported so the many existing importers of this module keep working. The
 // store itself lives in tenantstore.ts, which imports nothing but async_hooks —
@@ -135,7 +136,17 @@ export function runAsCompany<T>(fn: () => Promise<T>): Promise<T> {
  * enforcement path cannot drop a customer's message until somebody turns it on.
  */
 export async function withTenantIfEnabled<T>(tenantId: string | null | undefined, fn: () => Promise<T>): Promise<T> {
-  if (!tenantId || !enforcementEnabled()) return fn();
+  if (!tenantId) return fn();
+  if (!enforcementEnabled()) {
+    // The database is untouched with the switch off, but WHO the work is for
+    // is still recorded for another business, exactly as scoped() does for a
+    // portal request. Without it a webhook, widget or API-key request for
+    // business B looked like company work to platformcreds.ts (so a send with
+    // no usable number of B's own left from the company's env number), to
+    // booking.ts (B's chats booked into the company's calendar) and to
+    // outbound events. The company itself is left exactly as before.
+    return tenantId === COMPANY_TENANT_ID ? fn() : callerStore.run(tenantId, fn);
+  }
   // The company runs unconfined — see runAsCompany for why.
   if (tenantId === COMPANY_TENANT_ID) return runAsCompany(fn);
 
@@ -168,3 +179,5 @@ export async function withTenantIfEnabled<T>(tenantId: string | null | undefined
 // broke the production build when the dependency ran the other way. Importing
 // this module anywhere on the server is what switches the behaviour on.
 setTenantClientResolver(currentTenantClient);
+// Same reason, for the explicit tenant filter on phone/key lookups (tenantfilter.ts).
+setTenantIdResolver(currentTenantId);

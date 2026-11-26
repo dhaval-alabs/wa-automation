@@ -1,6 +1,7 @@
 import { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 export { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 import { db, serviceDb } from "./supabase";
+import { ownRows, contextTenantId } from "./tenantfilter";
 import { startOfDayIn } from "./businessclock";
 import { pageAll, idChunks } from "./pagedselect";
 import { UNDELETABLE_STATUSES } from "./series";
@@ -150,7 +151,10 @@ export async function upsertContacts(
     // Reconcile against existing contacts that share a last-10 (country code may
     // differ). Merge the same-person variants into one country-coded contact.
     const keys = [...new Set(batch.map(r => r.phone.slice(-10)))];
-    const { data: ex, error: exErr } = await db().from("contacts").select("id,phone,name,email,tags,attributes")
+    // ownRows: the company's client is unconfined, and this cluster is then
+    // UPDATED and its duplicates DELETED — another business's contact with the
+    // same number must never be in it (tenantfilter.ts).
+    const { data: ex, error: exErr } = await ownRows(db().from("contacts").select("id,phone,name,email,tags,attributes"))
       .or(keys.map(k => `phone.like.*${k}`).join(","));
     if (exErr) throw exErr;
     type Row = { id: string; phone: string; name: string | null; email: string | null; tags: string[] | null; attributes: Record<string, string> | null };
@@ -398,7 +402,9 @@ export async function updateContactProfile(phone: string, patch: { name?: string
 // could return (and the AI then write to) another business's contact.
 export async function getContactByPhone(phone: string, tenantId?: string | null): Promise<Contact | null> {
   let q = db().from("contacts").select("*").eq("phone", digits(phone));
-  if (tenantId) q = q.eq("tenant_id", tenantId);
+  // No tenant given: the context's, when there is one (tenantfilter.ts).
+  const t = tenantId ?? contextTenantId();
+  if (t) q = q.eq("tenant_id", t);
   const { data } = await q.maybeSingle();
   return data ? mapContact(data as Record<string, unknown>) : null;
 }
@@ -417,7 +423,7 @@ export async function contactIdsForPhones(phones: string[]): Promise<Map<string,
   const want = [...new Set(phones.map(digits).filter(p => p.length >= 10))];
   const out = new Map<string, string>();
   if (!want.length) return out;
-  const { data, error } = await db().from("contacts").select("id, phone").in("phone", want);
+  const { data, error } = await ownRows(db().from("contacts").select("id, phone")).in("phone", want);
   if (error) throw error;
   for (const r of (data ?? []) as { id: string; phone: string }[]) out.set(r.phone, r.id);
   for (const p of want) {
@@ -431,7 +437,7 @@ export async function contactIdsForPhones(phones: string[]): Promise<Map<string,
 export async function getContactByPhoneLoose(phone: string): Promise<Contact | null> {
   const p = digits(phone);
   if (p.length < 10) return null;
-  const { data } = await db().from("contacts").select("*").like("phone", `%${p.slice(-10)}`).limit(20);
+  const { data } = await ownRows(db().from("contacts").select("*")).like("phone", `%${p.slice(-10)}`).limit(20);
   const rows = ((data ?? []) as Record<string, unknown>[]).map(mapContact).filter(c => samePerson(c.phone, p));
   return rows.find(c => c.phone === p) ?? rows.sort((a, b) => b.phone.length - a.phone.length)[0] ?? null;
 }
@@ -454,8 +460,8 @@ export async function countContacts(): Promise<number> {
 // that has not applied 0103 yet must keep sending rather than start throwing.
 export async function markNumberNotOnWhatsApp(phone: string, reason: string): Promise<boolean> {
   try {
-    const { error } = await db().from("contacts")
-      .update({ wa_unreachable_at: new Date().toISOString(), wa_unreachable_reason: reason.slice(0, 300) })
+    const { error } = await ownRows(db().from("contacts")
+      .update({ wa_unreachable_at: new Date().toISOString(), wa_unreachable_reason: reason.slice(0, 300) }))
       .eq("phone", digits(phone));
     if (error && (error.code === "42703" || error.code === "PGRST204")) return false;   // 0103 not applied
     return !error;
@@ -1277,7 +1283,9 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
   // Only WhatsApp identifiers are phone numbers; IG IGSIDs, Messenger PSIDs and
   // web-chat visitor ids (web:<uuid>) are opaque — keep them verbatim.
   const p = platform === "whatsapp" ? digits(phone) : phone.trim();
-  const existing = await db().from("wa_conversations").select("*").eq("phone", p).maybeSingle();
+  // ownRows: on the company's unconfined client a bare phone match found — and
+  // patched — another business's conversation with the same customer.
+  const existing = await ownRows(db().from("wa_conversations").select("*")).eq("phone", p).maybeSingle();
   if (existing.data) {
     const row = existing.data as Record<string, unknown>;
     const patch: Record<string, unknown> = {};
@@ -1294,7 +1302,7 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
     // UNKNOWN owner (legacy row / env single-number mode) is not a reassign.
     if (channelId && !row.channel_id) patch.channel_id = channelId;
     if (Object.keys(patch).length) {
-      const { error } = await db().from("wa_conversations").update(patch).eq("phone", p);
+      const { error } = await ownRows(db().from("wa_conversations").update(patch)).eq("phone", p);
       if (!error) {
         Object.assign(row, patch);
         if (patch.channel_id) void logOwnerChange(row.id as string, channelId!, "system", "First known number for this lead");
@@ -1309,7 +1317,7 @@ export async function getOrCreateConversation(phone: string, name?: string, chan
   if (ins.error && (channelId || platform !== "whatsapp")) ins = await db().from("wa_conversations").insert({ phone: p, name: (name ?? contact?.name ?? "").trim(), contact_id: contact?.id ?? null }).select().single();
   if (ins.error) {
     // Race: another inbound created it first — re-read.
-    const retry = await db().from("wa_conversations").select("*").eq("phone", p).single();
+    const retry = await ownRows(db().from("wa_conversations").select("*")).eq("phone", p).single();
     return mapConversation(retry.data as Record<string, unknown>);
   }
   const created = mapConversation(ins.data as Record<string, unknown>);
@@ -2403,7 +2411,10 @@ export async function deleteQuickReply(id: string): Promise<void> {
 
 // ── Settings (welcome message, working hours, away message) ──────────────────
 export async function getSetting<T>(key: string, fallback: T): Promise<T> {
-  const { data } = await db().from("wa_settings").select("value").eq("key", key).maybeSingle();
+  // ownRows: wa_settings is one row per (tenant, key). Unfiltered, the
+  // company's unconfined client read another business's value — or none, when
+  // two businesses had the key and maybeSingle() refused (tenantfilter.ts).
+  const { data } = await ownRows(db().from("wa_settings").select("value")).eq("key", key).maybeSingle();
   return (data?.value as T) ?? fallback;
 }
 
@@ -2470,14 +2481,14 @@ export async function setConversationName(phoneKey: string, name: string): Promi
 export async function landCapturedLead(phoneKey: string, rawPhone: string | null, channel: string): Promise<void> {
   if (!phoneKey) return;
   try {
-    const { data: conv } = await db().from("wa_conversations").select("name, lead_phone").eq("phone", phoneKey).maybeSingle();
+    const { data: conv } = await ownRows(db().from("wa_conversations").select("name, lead_phone")).eq("phone", phoneKey).maybeSingle();
     const d = digits((rawPhone ?? (conv?.lead_phone as string | null)) || "");
     if (d.length < 10 || d.length > 15) return;
     const convName = ((conv?.name as string) || "").trim();
     const chatName = convName && convName.toLowerCase() !== "website visitor" ? convName : undefined;
     // Country-code tolerant lookup — a lead typing 83688… must merge into the
     // stored 9183688… contact, not become a duplicate.
-    const { data: cand } = await db().from("contacts").select("id, phone, name, tags").like("phone", `%${d.slice(-10)}`);
+    const { data: cand } = await ownRows(db().from("contacts").select("id, phone, name, tags")).like("phone", `%${d.slice(-10)}`);
     const existing = (cand ?? [])
       .map(c => ({ id: c.id as string, phone: digits((c.phone as string) || ""), name: ((c.name as string) || "").trim(), tags: (c.tags as string[]) ?? [] }))
       .filter(c => samePerson(c.phone, d))

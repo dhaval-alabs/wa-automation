@@ -8,6 +8,7 @@
 // itself; the business decides what an order or a payment should say.
 
 import { db } from "../supabase";
+import { ownRows } from "../tenantfilter";
 import { upsertContacts, getContactByPhone } from "../store";
 import { processEvent } from "../apirules";
 import { fireTrigger } from "../autosend";
@@ -99,7 +100,9 @@ async function ingestOne(integration: Integration, e: NormalizedEvent): Promise<
 
 /** Cancel this person's still-pending messages for `eventKeys`; how many were cancelled. */
 async function cancelPending(eventKeys: string[], phone: string): Promise<number> {
-  const { data: rules } = await db().from("wa_api_rules").select("id").in("event_key", eventKeys);
+  // ownRows: unfiltered, the company's unconfined client found other
+  // businesses' rules and cancelled their pending sends (tenantfilter.ts).
+  const { data: rules } = await ownRows(db().from("wa_api_rules").select("id")).in("event_key", eventKeys);
   const ids = ((rules ?? []) as { id: string }[]).map(r => r.id);
   if (!ids.length) return 0;
   const { data } = await db().from("wa_rule_sends")

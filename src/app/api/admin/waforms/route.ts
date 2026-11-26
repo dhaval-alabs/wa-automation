@@ -1,6 +1,7 @@
 export const maxDuration = 60;
 import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
+import { platformCredsAllowed } from "@/lib/platformcreds";
 import { buildFlowJson, createWaForm, publishWaForm, listWaForms, deleteWaForm, getWaFormDef, updateWaFormJson, renameWaForm, type WaFormField } from "@/lib/waforms";
 import { credsFor, listChannels } from "@/lib/channels";
 import { saveFormLinks, getFormLinks } from "@/lib/store";
@@ -54,7 +55,8 @@ export const POST = scoped(async (req: Request) => {
     if (!def.fields.length) return NextResponse.json({ error: "This form has no readable fields to copy." }, { status: 400 });
     let srcName = def.title || "Form";
     try { srcName = (await listWaForms(channel)).find(f => f.id === body.id)?.name || srcName; } catch { /* keep title */ }
-    const srcWaba = channel?.wabaId || process.env.META_WA_WABA_ID || "";
+    // The env WABA only when this workspace may use the env account (platformcreds.ts).
+    const srcWaba = channel?.wabaId || (platformCredsAllowed() ? process.env.META_WA_WABA_ID : "") || "";
     const flowJson = buildFlowJson(def.title || srcName, def.fields);
 
     // One active WhatsApp channel per distinct target WABA (skip the source WABA).
