@@ -62,6 +62,23 @@ function client(t: S3Target): AwsClient {
   return new AwsClient({ accessKeyId: t.accessKeyId, secretAccessKey: t.secretAccessKey, service: "s3", region: t.region });
 }
 
+// Signed, then sent as a plain url + init, never as a Request object. Next.js
+// patches fetch, and on a Request it rebuilds the request from request.body, a
+// stream with no known length: the upload then goes out chunked with no
+// Content-Length, and R2 refuses every PUT with 411 MissingContentLength
+// (next/dist/server/lib/patch-fetch.js). An ArrayBuffer body passed directly
+// keeps its length. Retries a 5xx/429 like aws4fetch's own fetch does.
+const RETRIES = 3;
+async function s3fetch(t: S3Target, url: string, init: { method: string; body?: ArrayBuffer; headers?: Record<string, string> }): Promise<Response> {
+  for (let i = 0; ; i++) {
+    const signed = await client(t).sign(url, init);
+    const res = await fetch(signed.url, { method: init.method, headers: signed.headers, body: init.body });
+    if ((res.status < 500 && res.status !== 429) || i >= RETRIES) return res;
+    await res.body?.cancel().catch(() => undefined);
+    await new Promise(r => setTimeout(r, Math.random() * 50 * 2 ** i));
+  }
+}
+
 const objectUrl = (t: S3Target, key: string) => `${t.endpoint}/${t.bucket}/${encodeKey(key)}`;
 
 export class ObjectStoreError extends Error {
@@ -79,7 +96,7 @@ async function fail(op: string, res: Response): Promise<never> {
 
 /** Does this object exist? */
 export async function headObject(t: S3Target, key: string): Promise<{ size: number } | null> {
-  const res = await client(t).fetch(objectUrl(t, key), { method: "HEAD" });
+  const res = await s3fetch(t, objectUrl(t, key), { method: "HEAD" });
   if (res.status === 404) return null;
   if (!res.ok) await fail("head", res);
   return { size: Number(res.headers.get("content-length") ?? 0) };
@@ -96,7 +113,7 @@ export async function putObject(t: S3Target, key: string, data: Uint8Array, opts
   // A fresh ArrayBuffer view: fetch's body type does not accept a Uint8Array over a SharedArrayBuffer.
   const body = data.buffer instanceof ArrayBuffer && data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
     ? data.buffer : data.slice().buffer as ArrayBuffer;
-  const res = await client(t).fetch(objectUrl(t, key), { method: "PUT", body, headers });
+  const res = await s3fetch(t, objectUrl(t, key), { method: "PUT", body, headers });
   if (!res.ok) await fail("put", res);
 }
 
@@ -108,7 +125,7 @@ export async function putObject(t: S3Target, key: string, data: Uint8Array, opts
  * oversized object is never loaded whole into memory.
  */
 export async function getObject(t: S3Target, key: string, opts: { maxBytes?: number } = {}): Promise<Uint8Array | null> {
-  const res = await client(t).fetch(objectUrl(t, key), { method: "GET" });
+  const res = await s3fetch(t, objectUrl(t, key), { method: "GET" });
   if (res.status === 404) return null;
   if (!res.ok) await fail("get", res);
   const max = opts.maxBytes;
@@ -141,10 +158,9 @@ export async function getObject(t: S3Target, key: string, opts: { maxBytes?: num
 
 /** Delete objects. A missing object counts as deleted (S3 answers 204 either way). */
 export async function deleteObjects(t: S3Target, keys: string[]): Promise<void> {
-  const c = client(t);
   for (let i = 0; i < keys.length; i += 8) {
     await Promise.all(keys.slice(i, i + 8).map(async key => {
-      const res = await c.fetch(objectUrl(t, key), { method: "DELETE" });
+      const res = await s3fetch(t, objectUrl(t, key), { method: "DELETE" });
       if (!res.ok && res.status !== 404) await fail("delete", res);
     }));
   }
@@ -158,7 +174,7 @@ export async function listKeys(t: S3Target, prefix: string, max = 10_000): Promi
   do {
     const q = new URLSearchParams({ "list-type": "2", prefix, "max-keys": "1000" });
     if (token) q.set("continuation-token", token);
-    const res = await client(t).fetch(`${t.endpoint}/${t.bucket}?${q}`, { method: "GET" });
+    const res = await s3fetch(t, `${t.endpoint}/${t.bucket}?${q}`, { method: "GET" });
     if (!res.ok) await fail("list", res);
     const xml = await res.text();
     for (const m of xml.matchAll(/<Key>([^<]*)<\/Key>/g)) out.push(unxml(m[1]));

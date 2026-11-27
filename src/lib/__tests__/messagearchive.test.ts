@@ -67,8 +67,8 @@ describe("reading the archive", () => {
       { object_key: `a/${T}/${CONV}/2.jsonl.gz`, sha256: sha(f2), tenant_id: T, conversation_id: CONV },
       { object_key: `a/${T}/${CONV}/1.jsonl.gz`, sha256: sha(f1), tenant_id: T, conversation_id: CONV },
     ];
-    vi.stubGlobal("fetch", vi.fn(async (req: Request) => {
-      const key = decodeURIComponent(new URL(req.url).pathname.replace("/mindbird-archive/", ""));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const key = decodeURIComponent(new URL(url).pathname.replace("/mindbird-archive/", ""));
       return files[key] ? new Response(files[key].slice().buffer as ArrayBuffer, { status: 200 }) : new Response(null, { status: 404 });
     }));
     const out = await archivedMessages(CONV, 10, { tenantId: T });

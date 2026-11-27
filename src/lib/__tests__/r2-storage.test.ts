@@ -76,14 +76,43 @@ describe("talking to the store", () => {
     expect(url.toString()).not.toContain("super-secret");
   });
   it("every write is signed over the file's SHA-256, so the store rejects a different body", async () => {
-    const seen: Request[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (req: Request) => { seen.push(req); return new Response(null, { status: 200 }); }));
+    const seen: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => { seen.push({ url, init }); return new Response(null, { status: 200 }); }));
     const sha = "a".repeat(64);
     await putObject(t, "t/x/y/a.pdf", new Uint8Array([1, 2, 3]), { contentType: "application/pdf", cacheControl: "public, max-age=31536000, immutable", sha256: sha });
-    expect(seen[0].method).toBe("PUT");
-    expect(seen[0].headers.get("x-amz-content-sha256")).toBe(sha);
-    expect(seen[0].headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-    expect(seen[0].headers.get("authorization")).toContain("x-amz-content-sha256");
+    const h = new Headers(seen[0].init.headers);
+    expect(seen[0].init.method).toBe("PUT");
+    expect(h.get("x-amz-content-sha256")).toBe(sha);
+    expect(h.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(h.get("authorization")).toContain("x-amz-content-sha256");
+  });
+  // Next.js patches fetch and rebuilds a Request from its body stream, which has
+  // no length: R2 then refused every upload with 411 MissingContentLength (27 Nov).
+  it("an upload is sent as a url and a sized body, never as a Request, so it keeps its Content-Length", async () => {
+    const seen: unknown[][] = [];
+    vi.stubGlobal("fetch", vi.fn(async (...args: unknown[]) => { seen.push(args); return new Response(null, { status: 200 }); }));
+    await putObject(t, "t/x/y/b.png", new Uint8Array(2048).fill(7), { contentType: "image/png" });
+    const [url, init] = seen[0] as [unknown, RequestInit];
+    expect(typeof url).toBe("string");
+    expect(url).toBe(`https://${ACCOUNT}.r2.cloudflarestorage.com/mindbird-staging/t/x/y/b.png`);
+    expect(init.body).toBeInstanceOf(ArrayBuffer);
+    expect((init.body as ArrayBuffer).byteLength).toBe(2048);
+    // And the body a real fetch builds from it carries its length.
+    expect(new Request(url as string, { method: "PUT", body: init.body }).headers.get("content-length") ?? String((init.body as ArrayBuffer).byteLength)).toBe("2048");
+  });
+  it("a store that is briefly down is retried, and a refusal is not", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => (++calls < 3 ? new Response("busy", { status: 503 }) : new Response(null, { status: 200 }))));
+    await putObject(t, "k", new Uint8Array([1]), { contentType: "text/plain" });
+    expect(calls).toBe(3);
+    calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => { calls++; return new Response("<Error><Code>MissingContentLength</Code></Error>", { status: 411 }); }));
+    await expect(putObject(t, "k", new Uint8Array([1]), { contentType: "text/plain" })).rejects.toThrow("put failed: HTTP 411 MissingContentLength");
+    expect(calls).toBe(1);
+  });
+  it("no call to the store goes through aws4fetch's own fetch (it passes a Request)", () => {
+    const src = readFileSync(`${process.cwd()}/src/lib/objectstore.ts`, "utf8");
+    expect(src).not.toMatch(/client\(t\)\.fetch\(|\bc\.fetch\(/);
   });
   it("a refused write throws with the store's error code, never succeeds silently", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 })));
