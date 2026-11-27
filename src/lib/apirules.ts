@@ -89,7 +89,9 @@ export function mapRule(r: Record<string, unknown>): ApiRule {
 // ── CRUD ──────────────────────────────────────────────────────────────────────
 
 export async function listRules(): Promise<ApiRule[]> {
-  const { data, error } = await db().from("wa_api_rules").select("*").order("created_at", { ascending: false });
+  // ownRows: the company's client is not confined to its own rows, so its
+  // API broadcasting page listed every business's rules.
+  const { data, error } = await ownRows(db().from("wa_api_rules").select("*")).order("created_at", { ascending: false });
   if (error) throw error;
   return (data ?? []).map(mapRule);
 }
