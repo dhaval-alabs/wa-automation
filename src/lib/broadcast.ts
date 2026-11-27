@@ -7,6 +7,7 @@ import { startSend } from "./campaign";
 import { isSeriesKey } from "./series";
 import { trialRecipientsLeft } from "./featuregate";
 import { currentTenantId, callerTenantId } from "./tenantstore";
+import { pacingOf, skipWhenOf } from "./broadcastpacing";
 
 export type BroadcastMode = "campaign" | "audience" | "recipients";
 
@@ -27,6 +28,10 @@ export interface BroadcastInput {
   replyFlowId?: string | null;   // flow to start when a recipient replies
   /** Groups repeated broadcasts from one sender into a single History entry, e.g. "fee-reminders". */
   series?: string | null;
+  /** Spread over days: at most perDay per business day, only between the hours (broadcastpacing.ts). */
+  pacing?: { perDay: number; windowStartHour?: number; windowEndHour?: number } | null;
+  /** Skip anyone whose contact field matches when their turn comes (e.g. has since signed up). */
+  skipWhen?: { key: string; value: string; label?: string } | null;
 }
 
 export interface BroadcastResult {
@@ -110,6 +115,15 @@ export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft
   let recipients: { phone: string; fullName: string; variables?: string[] }[];
   let audience: Campaign["audience"];
 
+  // Checked before anything is created: a pacing or skip rule that does not
+  // read is refused, never quietly dropped (the broadcast would then go out
+  // all at once).
+  const pacing = input.pacing ? pacingOf({ pacing: input.pacing }) : null;
+  assert(!input.pacing || pacing, "pacing: perDay must be a whole number of at least 1, and the hours a window within 0–24 (start before end).");
+  const skipWhen = input.skipWhen ? skipWhenOf({ skipWhen: input.skipWhen }) : null;
+  assert(!input.skipWhen || skipWhen, "skipWhen: give a contact field name (letters, digits, _) and a value.");
+  const extras = { ...(pacing ? { pacing } : {}), ...(skipWhen ? { skipWhen } : {}) };
+
   if (input.mode === "audience") {
     const a = input.audience;
     assert(a && (a.mode === "all" || a.mode === "tag" || a.mode === "attribute" || a.mode === "batch"), "audience.mode must be 'all', 'tag', 'attribute', or 'batch'.");
@@ -120,12 +134,12 @@ export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft
     assert(batchIds.length <= MAX_AUDIENCE_BATCHES, `Pick at most ${MAX_AUDIENCE_BATCHES} batches for one broadcast.`);
     // Stored with the full list, and the first one as batchId so anything that
     // still reads a single batch from a campaign keeps working.
-    audience = { mode: a!.mode, ...(a!.tag ? { tag: a!.tag } : {}), ...(a!.key ? { key: a!.key, value: a!.value ?? "" } : {}), ...(batchIds.length ? { batchId: batchIds[0], batchIds } : {}) };
+    audience = { mode: a!.mode, ...(a!.tag ? { tag: a!.tag } : {}), ...(a!.key ? { key: a!.key, value: a!.value ?? "" } : {}), ...(batchIds.length ? { batchId: batchIds[0], batchIds } : {}), ...extras };
     recipients = await recipientsForAudience({ mode: a!.mode, tag: a!.tag, key: a!.key, value: a!.value, batchIds });
   } else {
     assert(Array.isArray(input.recipients) && input.recipients.length > 0, "recipients must be a non-empty array.");
     assert(!input.scheduledFor, "scheduledFor is not supported with explicit recipients — use mode 'audience'.");
-    audience = { mode: "recipients" };
+    audience = { mode: "recipients", ...extras };
     // Checked before anything is created: a bad shape is a 400 the caller can
     // fix, never a campaign that half-sent.
     for (const r of input.recipients!) {
@@ -169,7 +183,8 @@ export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft
       totalRecipients: recipients.length, scheduledFor: when.toISOString(),
       channelId: input.channelId ?? null, replyFlowId: input.replyFlowId ?? null, series,
     });
-    return { success: true, campaignId: campaign.id, status: "scheduled", totalRecipients: recipients.length, message: `Scheduled ${recipients.length} for ${when.toISOString()}.` };
+    const ist = when.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+    return { success: true, campaignId: campaign.id, status: "scheduled", totalRecipients: recipients.length, message: `Scheduled ${recipients.length.toLocaleString("en-IN")} for ${ist} IST.` };
   }
 
   const campaign = await createCampaign({

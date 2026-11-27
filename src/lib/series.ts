@@ -33,6 +33,8 @@ export interface HistoryRow {
   createdAt: string;
   series?: string | null;
   attempted?: number; accepted?: number; delivered?: number; read?: number; failed?: number; skipped?: number;
+  scheduledFor?: string;   // a broadcast still to start
+  note?: string;           // its latest status line, or how it was stopped
 }
 
 /** A campaign as History shows it: stored counts, plus live receipts when the view exists. */
@@ -41,6 +43,11 @@ export function historyRow(c: Campaign, s: BatchDeliveryStats | undefined): Hist
     id: c.id, name: c.name, templateName: c.templateName, status: c.status,
     totalRecipients: c.totalRecipients, sentCount: c.sentCount, failedCount: c.failedCount,
     createdAt: c.createdAt, series: c.series,
+    // A broadcast still to start or still going out: when it starts, and its
+    // latest note ("1,200 queued. Today's 2,000 sent — resumes at 10:00
+    // tomorrow."), so History says what it is waiting for. And a stopped one.
+    ...(c.status === "scheduled" && c.scheduledFor ? { scheduledFor: c.scheduledFor } : {}),
+    ...((c.status === "scheduled" || c.status === "sending" || /^Stopped by /.test(c.errorSummary ?? "")) && c.errorSummary ? { note: c.errorSummary } : {}),
   };
   return s
     ? { ...row, attempted: s.attempted, accepted: s.accepted, delivered: s.delivered, read: s.read, failed: s.failed, skipped: s.skipped }

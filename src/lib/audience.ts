@@ -14,7 +14,7 @@
 // import back would be a cycle.
 
 import { db } from "./supabase";
-import { ownRows } from "./tenantfilter";
+import { ownRows, contextTenantId } from "./tenantfilter";
 import { pageAll } from "./pagedselect";
 
 const digits = (p: string) => (p || "").replace(/\D/g, "");
@@ -455,22 +455,32 @@ export async function grantConsentFromReply(p: {
 // last month.
 export async function grantConsentBulk(
   phones: string[],
-  p: { source: string; method: string; evidence?: string | null; actor?: string; at?: string },
+  p: { source: string; method: string; evidence?: string | null; actor?: string; at?: string; onlyMissing?: boolean },
 ): Promise<number> {
+  // onlyMissing: a declaration about people already here (a batch) records an
+  // opt-in only for those with none, and never for someone who opted out. An
+  // import keeps its old behaviour: the file's consent is the newer evidence.
   const clean = [...new Set(phones.map(digits).filter(d => d.length >= 10))];
   if (!clean.length) return 0;
   const at = p.at || new Date().toISOString();
   let updated = 0;
   for (let i = 0; i < clean.length; i += 500) {
     const chunk = clean.slice(i, i + 500);
-    const { data, error } = await db().from("contacts").update({
+    // ownRows: matched by phone, and the same number can be a contact of
+    // several businesses. Unfiltered, a company import recorded an opt-in on
+    // every business's contact with that number.
+    let q = ownRows(db().from("contacts").update({
       optin_at: at, optin_source: p.source, optin_method: p.method, optin_evidence: p.evidence ?? null,
-    }).in("phone", chunk).select("id, phone");
+    })).in("phone", chunk);
+    if (p.onlyMissing) q = q.is("optin_at", null).neq("status", "optedout");
+    const { data, error } = await q.select("id, phone");
     if (error) throw error;
     const rows = data ?? [];
     updated += rows.length;
     if (rows.length) {
+      const tenant = contextTenantId();
       const { error: logErr } = await db().from("wa_consent_log").insert(rows.map(r => ({
+        ...(tenant ? { tenant_id: tenant } : {}),
         contact_id: r.id as string, phone: r.phone as string, event: "granted",
         source: p.source, method: p.method, evidence: p.evidence ?? null,
         actor: p.actor ?? "system", created_at: at,

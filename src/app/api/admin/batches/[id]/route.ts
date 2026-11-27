@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import {
   getBatch, updateBatch, archiveBatch, deleteBatch, transferBatchMembers, addBatchMembers, removeBatchMembers,
-  addBatchMembersFromFilter, resolveBatch, consentMissing, batchMembers, type BatchFilter,
+  addBatchMembersFromFilter, resolveBatch, consentMissing, batchMembers, grantConsentBulk, type BatchFilter,
 } from "@/lib/audience";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 
@@ -78,6 +78,25 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       await archiveBatch(id, body.action === "archive");
       logActivity(who, `batch.${body.action}`, batch.name);
       return NextResponse.json({ success: true });
+    }
+
+    // Record an opt-in for everyone in the batch who has none, on a stated
+    // basis (wa_consent_log keeps who, when and why). Admins only: it decides
+    // who may receive Marketing messages. Works for dynamic batches too: it is
+    // about the people the batch resolves to now.
+    if (body.action === "recordConsent") {
+      if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can record opt-ins." }, { status: 403 });
+      const b = body as { reason?: unknown; evidence?: unknown };
+      const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+      const evidence = typeof b.evidence === "string" ? b.evidence.trim().slice(0, 500) : "";
+      if (reason.length < 10) return NextResponse.json({ error: "Say why these people agreed to hear from you (at least 10 characters)." }, { status: 400 });
+      const phones = (await resolveBatch(id)).map(r => r.phone);
+      const recorded = await grantConsentBulk(phones, {
+        source: "batch_declaration", method: reason.slice(0, 500),
+        evidence: evidence || `Batch "${batch.name}", recorded by ${actor}`, actor, onlyMissing: true,
+      });
+      logActivity(who, "batch.recordConsent", `${recorded} in ${batch.name}: ${reason.slice(0, 120)}`);
+      return NextResponse.json({ success: true, recorded, members: phones.length });
     }
 
     if (body.action === "transfer") {

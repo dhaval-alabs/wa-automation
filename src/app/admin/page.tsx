@@ -36,6 +36,7 @@ import { foreignCountry } from "@/lib/country";
 import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
+import { istToIso, fmtIst, hh } from "@/lib/istime";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
@@ -1347,6 +1348,17 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const [headerImageUrl, setHeaderImageUrl] = useState("");
   const [channelId, setChannelId] = useState<string | null>(null);
   const [replyFlowId, setReplyFlowId] = useState("");
+  // When to send (broadcastpacing.ts): start later, spread over days, and skip
+  // people who have since done what the broadcast asks. Times are IST.
+  const [startLater, setStartLater] = useState(false);
+  const [startAt, setStartAt] = useState("");          // datetime-local, read as IST
+  const [paceOn, setPaceOn] = useState(false);
+  const [perDay, setPerDay] = useState("2000");
+  const [winStart, setWinStart] = useState("10");
+  const [winEnd, setWinEnd] = useState("20");
+  const [skipOn, setSkipOn] = useState(false);
+  const [skipKey, setSkipKey] = useState("");
+  const [skipValue, setSkipValue] = useState("");
   // History group (series, 0113): repeated broadcasts folded into ONE History
   // entry, like the fee reminders. "" = its own entry; "__new" = type a name.
   const [seriesPick, setSeriesPick] = useState("");
@@ -1431,6 +1443,9 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
     // production because nothing ever restated WHAT was about to be sent and
     // FROM WHERE before it went.
     if (seriesPick === "__new" && !seriesKey) { setError("Name the new History entry (letters or digits), or keep it as its own entry."); return; }
+    const timing = timingProblem();
+    if (timing) { setError(timing); return; }
+    const startIso = startLater ? istToIso(startAt) : null;
     const typed = audMode === "recipients" ? parseRecipients().length : count;
     const reach = typed == null ? "not counted yet" : `${typed.toLocaleString()} ${typed === 1 ? "person" : "people"}`;
     const from = channelId
@@ -1445,6 +1460,9 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       { label: "Template", value: `${templateName.trim() || "—"} · ${languageCode.trim() || "en_US"}` },
       { label: "From", value: from },
       ...(seriesKey ? [{ label: "History", value: `added to the "${seriesKey}" entry` }] : []),
+      ...(startIso ? [{ label: "Starts", value: `${fmtIst(startIso)} IST` }] : []),
+      ...(paceOn ? [{ label: "Pace", value: `at most ${Number(perDay).toLocaleString()} a day, ${hh(winStart)}–${hh(winEnd)} IST` }] : []),
+      ...(skipOn ? [{ label: "Skips", value: `anyone whose ${skipKey.trim()} is "${skipValue.trim()}" when their turn comes` }] : []),
     ];
     // A shortfall is the thing most worth seeing here: "500 selected, 320 will
     // actually receive it" is a reason to stop, and it is invisible on the form.
@@ -1452,12 +1470,16 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       facts.push({ label: "No opt-in", value: `${noConsent.toLocaleString()} will be skipped` });
     }
     const ok = await ask({
-      title: "Send this broadcast now?",
-      message: "Messages start going out immediately and cannot be recalled. Each one is charged by Meta and counts towards this number's quality rating.",
+      title: startIso ? "Schedule this broadcast?" : paceOn ? "Start this broadcast?" : "Send this broadcast now?",
+      message: startIso
+        ? `Nothing goes out until ${fmtIst(startIso)} IST. You can stop it from History before then, or while it runs. Each message is charged by Meta and counts towards this number's quality rating.`
+        : paceOn
+          ? "It starts now and goes out a little each day. You can stop it from History while it runs. Each message is charged by Meta and counts towards this number's quality rating."
+          : "Messages start going out immediately and cannot be recalled. Each one is charged by Meta and counts towards this number's quality rating.",
       facts,
       tone: "caution",
       typeToConfirm: "SEND",
-      confirmLabel: "Send broadcast",
+      confirmLabel: startIso ? "Schedule broadcast" : paceOn ? "Start broadcast" : "Send broadcast",
     });
     if (!ok) return;
 
@@ -1472,6 +1494,9 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         channelId,
         replyFlowId: replyFlowId || null,
         ...(seriesKey ? { series: seriesKey } : {}),
+        ...(startIso ? { scheduledFor: startIso } : {}),
+        ...(paceOn ? { pacing: { perDay: Number(perDay), windowStartHour: Number(winStart), windowEndHour: Number(winEnd) } } : {}),
+        ...(skipOn ? { skipWhen: { key: skipKey.trim(), value: skipValue.trim(), label: `already ${skipKey.trim()} = ${skipValue.trim()}` } } : {}),
       };
       if (audMode === "recipients") body.recipients = parseRecipients();
       else body.audience = {
@@ -1490,6 +1515,26 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       else setResult(d.error ? `${d.message} — ${d.error}` : d.message);
     } catch { setError("Connection error"); }
     finally { setSending(false); }
+  }
+
+  // The composer's "When to send" settings, checked before the confirmation so
+  // the sender fixes them on the form rather than reading a server refusal.
+  function timingProblem(): string | null {
+    if (startLater) {
+      if (audMode === "recipients") return "A start time needs an audience (all, a tag, a field or batches), not a typed list.";
+      const iso = istToIso(startAt);
+      if (!iso) return "Pick the date and time to start.";
+      if (Date.parse(iso) <= Date.now() + 60_000) return "The start time has to be in the future.";
+    }
+    if (paceOn) {
+      const n = Number(perDay), a = Number(winStart), b = Number(winEnd);
+      if (!Number.isInteger(n) || n < 1) return "Messages per day must be a whole number of at least 1.";
+      if (!(a >= 0 && b <= 24 && a < b)) return "The sending hours must start before they end.";
+    }
+    if (skipOn && (!/^[A-Za-z0-9_]{1,64}$/.test(skipKey.trim()) || !skipValue.trim())) {
+      return "To skip people, give the contact field (letters, digits, _) and the value that means they're done.";
+    }
+    return null;
   }
 
   // One-off test send — exact same template/variables/header as the real
@@ -1801,6 +1846,46 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
         )}
       </section>
 
+      <section className="bg-white rounded-card border border-line p-5 space-y-3">
+        <p className="text-xs font-bold text-slate-400 uppercase">When to send <span className="text-slate-300 normal-case font-normal">(optional, times in IST)</span></p>
+        <label className="flex items-center gap-2 text-sm text-ink-900">
+          <input type="checkbox" checked={startLater} onChange={e => setStartLater(e.target.checked)} /> Start at a set time
+        </label>
+        {startLater && (
+          <div className="pl-6 space-y-1">
+            <input type="datetime-local" className={inp} value={startAt} onChange={e => setStartAt(e.target.value)} aria-label="Start date and time (IST)" />
+            {istToIso(startAt) && <p className="text-[11px] text-slate-500">Starts {fmtIst(istToIso(startAt)!)} IST.</p>}
+            {audMode === "recipients" && <p className="text-[11px] text-amber-700">A typed list sends right away. Pick an audience to start later.</p>}
+          </div>
+        )}
+        <label className="flex items-center gap-2 text-sm text-ink-900">
+          <input type="checkbox" checked={paceOn} onChange={e => setPaceOn(e.target.checked)} /> Spread it over several days
+        </label>
+        {paceOn && (
+          <div className="pl-6 flex items-center gap-2 flex-wrap text-sm text-ink-700">
+            At most <input className={`${inp} w-24`} inputMode="numeric" value={perDay} onChange={e => setPerDay(e.target.value.replace(/\D/g, ""))} aria-label="Messages per day" /> a day, between
+            <select className={inp} value={winStart} onChange={e => setWinStart(e.target.value)} aria-label="From">{Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{hh(String(h))}</option>)}</select>
+            and
+            <select className={inp} value={winEnd} onChange={e => setWinEnd(e.target.value)} aria-label="Until">{Array.from({ length: 24 }, (_, h) => h + 1).map(h => <option key={h} value={h}>{hh(String(h))}</option>)}</select>
+            {count != null && Number(perDay) > 0 && (
+              <span className="text-[11px] text-slate-500 w-full">About {Math.max(1, Math.ceil(count / Number(perDay)))} day{Math.ceil(count / Number(perDay)) === 1 ? "" : "s"} for {count.toLocaleString()} people. Room is always kept for your automatic messages.</span>
+            )}
+          </div>
+        )}
+        <label className="flex items-center gap-2 text-sm text-ink-900">
+          <input type="checkbox" checked={skipOn} onChange={e => setSkipOn(e.target.checked)} /> Skip people who have already done what it asks
+        </label>
+        {skipOn && (
+          <div className="pl-6 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap text-sm text-ink-700">
+              Skip anyone whose <input className={`${inp} w-40 font-mono`} placeholder="field" value={skipKey} onChange={e => setSkipKey(e.target.value)} aria-label="Contact field" />
+              is <input className={`${inp} w-40`} placeholder="value" value={skipValue} onChange={e => setSkipValue(e.target.value)} aria-label="Value" />
+            </div>
+            <p className="text-[11px] text-slate-500">Checked on each person just before they are sent to, e.g. someone who signed up after the first day&apos;s messages.</p>
+          </div>
+        )}
+      </section>
+
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
         <p className="text-xs font-bold text-slate-400 uppercase">History <span className="text-slate-300 normal-case font-normal">(optional)</span></p>
         <p className="text-xs text-slate-500">Broadcasts you send again and again can share ONE History entry, like the fee reminders: its numbers add up every send, and opening it shows one dashboard over all of them.</p>
@@ -1851,7 +1936,7 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
       {result && <div className="bg-brand-green/10 border border-brand-green/40 rounded-lg px-4 py-3 text-sm text-brand-dark font-semibold">{result}</div>}
 
       <button onClick={send} disabled={sending} className="w-full py-3 rounded-card bg-brand-green text-brand-dark font-bold flex items-center justify-center gap-2 disabled:opacity-60">
-        {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Send broadcast
+        {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} {startLater ? "Schedule broadcast" : paceOn ? "Start broadcast" : "Send broadcast"}
       </button>
     </div>
     <BroadcastRail goTo={goTo} preview={previewCard} />
@@ -6104,6 +6189,12 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
   const [batchTab, setBatchTab] = useState<"active" | "archived">("active");
   const [transferBatch, setTransferBatch] = useState<AudienceBatch | null>(null);
+  // "Record opt-in for everyone in this batch": a stated basis, saved per person
+  // in the consent log. Only people with no opt-in and not opted out are touched.
+  const [consentBatch, setConsentBatch] = useState<{ id: string; name: string; missing: number } | null>(null);
+  const [consentReason, setConsentReason] = useState("");
+  const [consentEvidence, setConsentEvidence] = useState("");
+  const [consentSaving, setConsentSaving] = useState(false);
   const [transferTargetId, setTransferTargetId] = useState("");
   const [transferMode, setTransferMode] = useState<"move" | "copy">("move");
   const [transferring, setTransferring] = useState(false);
@@ -7018,6 +7109,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   </div>
                   <div className="flex items-center gap-3">
                     <button onClick={() => setTransferBatch(d.batch as unknown as AudienceBatch)} className="text-xs font-bold text-brand-700 hover:underline">Transfer</button>
+                    {d.noConsent !== null && d.noConsent > 0 && !d.batch.archivedAt && (
+                      <button onClick={() => { setConsentBatch({ id: d.batch.id, name: d.batch.name, missing: d.noConsent ?? 0 }); setConsentReason(""); setConsentEvidence(""); }}
+                        className="text-xs font-bold text-brand-700 hover:underline">Record opt-in</button>
+                    )}
                     {d.batch.archivedAt ? (
                       <>
                         <button onClick={() => restoreBatchNow(d.batch.id, d.batch.name)} className="text-xs font-bold text-slate-500 hover:text-brand-700">Restore</button>
@@ -7125,6 +7220,35 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           })()}
         </div>
       </Drawer>
+      <Modal open={!!consentBatch} onClose={() => { if (!consentSaving) setConsentBatch(null); }} size="sm"
+        title={consentBatch ? `Record opt-in for "${consentBatch.name}"` : "Record opt-in"}
+        subtitle={consentBatch ? `${consentBatch.missing.toLocaleString()} ${consentBatch.missing === 1 ? "person" : "people"} in this batch have no opt-in on record, so Marketing messages skip them. This records that they agreed to hear from you, and why.` : undefined}
+        footer={<>
+          <button disabled={consentSaving || consentReason.trim().length < 10} onClick={async () => {
+            if (!consentBatch) return;
+            setConsentSaving(true);
+            const r = await batchAction(consentBatch.id, { action: "recordConsent", reason: consentReason.trim(), evidence: consentEvidence.trim() || undefined });
+            setConsentSaving(false);
+            if (r) { setMsg(`Opt-in recorded for ${Number(r.recorded ?? 0).toLocaleString()} ${r.recorded === 1 ? "person" : "people"} in "${consentBatch.name}".`); setConsentBatch(null); }
+          }} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
+            {consentSaving ? "Recording…" : "Record opt-in"}
+          </button>
+          <button disabled={consentSaving} onClick={() => setConsentBatch(null)} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+        </>}>
+        <div className="space-y-3">
+          <div>
+            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Why they agreed *</p>
+            <textarea className={`${inp} w-full`} rows={3} value={consentReason} onChange={e => setConsentReason(e.target.value)}
+              placeholder="e.g. Signed up on our website and asked for updates on WhatsApp" />
+            {consentReason.trim().length > 0 && consentReason.trim().length < 10 && <p className="text-[11px] text-amber-700 mt-1">A few more words, please (at least 10 characters).</p>}
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Evidence <span className="normal-case font-normal">(optional)</span></p>
+            <input className={`${inp} w-full`} value={consentEvidence} onChange={e => setConsentEvidence(e.target.value)} placeholder="e.g. Sign-up form, March 2026" />
+          </div>
+          <p className="text-[11px] text-slate-500">Saved on each person with your name and today&apos;s date. People who already opted in keep their own record; people who opted out are left out. Only admins can do this.</p>
+        </div>
+      </Modal>
       {transferBatch && (
         <Modal open={true} onClose={() => { setTransferBatch(null); setTransferTargetId(""); }} size="sm" title={`Transfer contacts from "${transferBatch.name}"`}>
           <div className="space-y-4">
@@ -7370,6 +7494,7 @@ type BatchRow = {
   // A series (e.g. the fee-reminder sheet) arrives as one row summed over its
   // runs; `runs` is set only on that summary row (src/lib/series.ts).
   name?: string | null; series?: string | null; runs?: number;
+  scheduledFor?: string; note?: string;
 };
 
 // Rate helper — always over what we actually ATTEMPTED, never over the audience
@@ -7558,6 +7683,25 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
       .catch(() => {});
     return () => { stale = true; };
   }, [listPage.page, reloadKey]);
+  // Stop a broadcast that is scheduled or still going out (a paced one runs for
+  // days). Nobody still waiting is sent to; what went out stays in the log.
+  async function stopRow(c: BatchRow) {
+    const ok = await ask({
+      title: c.status === "scheduled" ? "Cancel this scheduled broadcast?" : "Stop this broadcast?",
+      message: c.status === "scheduled"
+        ? "It will not start. Nothing has been sent yet."
+        : "Everyone still waiting is taken out of the queue and will not get it. Messages already sent stay sent.",
+      facts: [{ label: "Template", value: c.templateName }, ...(c.scheduledFor ? [{ label: "Was due", value: `${fmtIst(c.scheduledFor)} IST` }] : [])],
+      tone: "danger",
+      confirmLabel: c.status === "scheduled" ? "Cancel broadcast" : "Stop broadcast",
+    });
+    if (!ok) return;
+    const res = await fetch(`/api/admin/campaigns/${encodeURIComponent(c.id)}/stop`, { method: "POST" });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { setNotice({ tone: "warn", text: d.error || "Could not stop it." }); return; }
+    setNotice({ tone: "ok", text: d.summary || "Stopped." });
+    setReloadKey(k => k + 1);
+  }
   function toggleSelected(rows: BatchRow[], on: boolean) {
     setSelected(prev => {
       const next = new Map(prev);
@@ -7826,7 +7970,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
       {/* Rates are over ATTEMPTED (audience minus opt-out skips). Delivered and
           read are receipt-based, so they lag a fresh send by minutes. */}
       {selection}
-      <BatchTable rows={campaigns} onOpen={openRow} empty="No campaigns yet." {...selectProps}
+      <BatchTable rows={campaigns} onOpen={openRow} empty="No campaigns yet." {...selectProps} onStop={stopRow}
         footer={<HistoryPager info={listPage} onPage={p => setListPage(i => ({ ...i, page: p }))} />} />
     </div>
   );
@@ -7858,9 +8002,10 @@ function HistoryPager({ info, onPage }: { info: PageInfo; onPage: (page: number)
 // receipt-based, so they lag a fresh send by minutes.
 // With onSelect (admins), finished batches get a checkbox for deleting; a
 // series row and a send still going out do not.
-function BatchTable({ rows, onOpen, empty, selected, onSelect, footer }: {
+function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }: {
   rows: BatchRow[]; onOpen: (c: BatchRow) => void; empty: string;
   selected?: Map<string, BatchRow>; onSelect?: (rows: BatchRow[], on: boolean) => void; footer?: React.ReactNode;
+  onStop?: (c: BatchRow) => void;
 }) {
   const deletable = (c: BatchRow) => c.runs === undefined && !UNDELETABLE_STATUSES.includes(c.status);
   const pick = onSelect ? rows.filter(deletable) : [];
@@ -7912,6 +8057,11 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer }: {
                     {isSeries ? <>Last sent {new Date(c.createdAt).toLocaleString()} · <span className="font-mono">{c.templateName}</span></> : new Date(c.createdAt).toLocaleString()}
                     {" "}· {c.status} · {base.toLocaleString()} recipients{c.skipped ? ` · ${c.skipped} skipped` : ""}
                   </p>
+                  {c.scheduledFor && <p className="text-[11px] text-brand-700 font-semibold">Starts {fmtIst(c.scheduledFor)} IST</p>}
+                  {c.note && <p className="text-[11px] text-slate-500">{c.note}</p>}
+                  {onStop && !isSeries && (c.status === "scheduled" || c.status === "sending") && (
+                    <button onClick={e => { e.stopPropagation(); onStop(c); }} className="mt-1 text-[11px] font-bold text-red-600 hover:underline">Stop</button>
+                  )}
                 </td>
                 <td className="px-3 py-3 text-right font-semibold text-slate-600">{rate(accepted, base)}%<span className="block text-[10px] font-normal text-slate-400">{accepted.toLocaleString()}</span></td>
                 <td className="px-3 py-3 text-right font-semibold text-slate-600">{live ? <>{rate(c.delivered ?? 0, base)}%<span className="block text-[10px] font-normal text-slate-400">{(c.delivered ?? 0).toLocaleString()}</span></> : <span className="text-slate-300">—</span>}</td>
