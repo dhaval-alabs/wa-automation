@@ -8,6 +8,7 @@ import { audienceBatchIds } from "./batchids";
 import { sendCampaign, getCreds } from "./whatsapp";
 import { credsFor, explicitDefaultChannel } from "./channels";
 import { getDailyCap } from "./quota";
+import { automationReserve } from "./automationreserve";
 
 const CHUNK = Math.max(1, parseInt(process.env.WA_SEND_CHUNK ?? "80", 10));
 
@@ -27,7 +28,11 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   if (!campaign) return { sentNow: 0, queuedRemaining: 0, status: "failed", failedNow: 0, skippedNow: 0, reason: "Campaign not found." };
 
   const cap = await getDailyCap();
-  const headroom = Math.max(0, cap - (await dailySentCount()));
+  // Room left for automatic messages (reminders, confirmations) is not ours to
+  // spend: a broadcast that took it made the evening's reminders miss their
+  // time and get dropped (automationreserve.ts).
+  const reserve = await automationReserve(cap);
+  const headroom = Math.max(0, cap - (await dailySentCount()) - reserve);
   const claim = Math.min(maxToSend, headroom);
   let sentNow = 0, failedNow = 0, skippedNow = 0;
   const errs: string[] = [];
@@ -84,14 +89,14 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   const skipNote = skipNotes.length ? `Skipped ${skipNotes.join(", ")}.` : null;
   const failNote = counts.failed > 0 ? (errs.slice(0, 3).join(" | ") || `${counts.failed} failed`) : null;
   const errorSummary = queuedRemaining > 0
-    ? (headroom <= 0 ? `Daily limit (${cap}) reached — ${queuedRemaining} queued, resumes after reset.` : `${queuedRemaining} queued — sending in the background.`)
+    ? (headroom <= 0 ? `Daily limit (${cap}, ${reserve} kept for automatic messages) reached — ${queuedRemaining} queued, resumes after reset.` : `${queuedRemaining} queued — sending in the background.`)
     : (failNote ?? skipNote);
 
   // What the caller shows a human. Prefer the hard failure, then the skips, and
   // only then the cap — a Meta rejection is more actionable than a queue note.
   const reason = failNote
     ?? (sentNow === 0 && skipNote ? skipNote : null)
-    ?? (claim <= 0 && headroom <= 0 ? `Daily send limit (${cap}) already reached — nothing sent.` : null);
+    ?? (claim <= 0 && headroom <= 0 ? `Daily send limit (${cap}, ${reserve} kept for automatic messages) already reached — nothing sent.` : null);
 
   await updateCampaign(campaignId, {
     status, sentCount: counts.sent, failedCount: counts.failed,

@@ -14,7 +14,11 @@ import { getDailyCap } from "./quota";
 // campaign so the campaign dashboard (funnel/clicks/replies) covers API sends.
 
 export type RuleConditionSource = "payload" | "contact_attr" | "contact_tag" | "contact_field";
-export type RuleConditionOp = "equals" | "not_equals" | "contains" | "exists" | "gt" | "lt";
+// in_future: the field is a date/time (read like a timing field, see parseAnchor)
+// that has not happened yet. With "check again before sending" it stops a
+// message about an event once the event has started (a "finish registering"
+// nudge the morning after the masterclass).
+export type RuleConditionOp = "equals" | "not_equals" | "contains" | "exists" | "gt" | "lt" | "in_future";
 
 export interface RuleCondition { source: RuleConditionSource; key: string; op: RuleConditionOp; value: string }
 
@@ -52,7 +56,7 @@ export interface ApiRule {
   createdAt: string;
 }
 
-function mapRule(r: Record<string, unknown>): ApiRule {
+export function mapRule(r: Record<string, unknown>): ApiRule {
   return {
     id: r.id as string,
     campaignId: (r.campaign_id as string | null) ?? null,
@@ -184,13 +188,14 @@ function conditionValue(c: RuleCondition, ctx: { payload: Json; contact: Contact
   }
 }
 
-export function evaluateConditions(conds: RuleCondition[], ctx: { payload: Json; contact: Contact | null }): { pass: boolean; failed?: string } {
+export function evaluateConditions(conds: RuleCondition[], ctx: { payload: Json; contact: Contact | null; now?: number }): { pass: boolean; failed?: string } {
+  const now = ctx.now ?? Date.now();
   for (const c of conds) {
     if (!c.key?.trim()) continue;
     const actual = conditionValue(c, ctx);
     const a = actual === undefined || actual === null ? "" : String(actual);
     const expected = c.value ?? "";
-    const label = `${c.source}.${c.key} ${c.op} "${expected}"`;
+    const label = c.op === "in_future" ? `${c.source}.${c.key} is still ahead` : `${c.source}.${c.key} ${c.op} "${expected}"`;
     const num = (s: string) => parseFloat(s);
     const ok =
       c.op === "exists" ? a !== "" :
@@ -199,6 +204,7 @@ export function evaluateConditions(conds: RuleCondition[], ctx: { payload: Json;
       c.op === "contains" ? a.toLowerCase().includes(expected.trim().toLowerCase()) :
       c.op === "gt" ? !isNaN(num(a)) && num(a) > num(expected) :
       c.op === "lt" ? !isNaN(num(a)) && num(a) < num(expected) :
+      c.op === "in_future" ? (() => { const t = parseAnchor(actual); return t !== null && t > now; })() :
       false;
     if (!ok) return { pass: false, failed: label };
   }
@@ -302,10 +308,36 @@ export function sendTimeVerdict(
     if (anchor !== null && now >= anchor) return { status: "skipped", detail: `too late: ${rule.anchorField} has passed` };
   }
   if (rule.recheckAtSend) {
-    const cond = evaluateConditions(rule.conditions, { payload, contact });
+    const cond = evaluateConditions(rule.conditions, { payload, contact, now });
     if (!cond.pass) return { status: "cancelled", detail: `condition no longer holds: ${cond.failed}` };
   }
   return { send: true };
+}
+
+// ── Frequency cap scope ─────────────────────────────────────────────────────
+
+const SCOPE_FIELD_RE = /^[A-Za-z0-9_]{1,64}$/;
+
+/**
+ * Which occasion a send is about, for the frequency cap. A rule timed from a
+ * time in the event (a reminder before a session) is about that time; a rule
+ * that takes its image from a campaign round is about that round (one
+ * masterclass session). The cap then counts only earlier sends about the same
+ * occasion, so verifying for next week's session two days after this week's
+ * still queues next week's reminders. It used to count every earlier send,
+ * and silently dropped all four reminders for the new session.
+ *
+ * Null (cap over every send, as before) when the rule has no such field, the
+ * event does not carry it, or the field is not a plain top-level key (it goes
+ * into a database filter, so nothing else is allowed in).
+ */
+export function capScope(rule: Pick<ApiRule, "anchorField" | "headerImageMode" | "creativeRefField">, payload: Json): { field: string; value: string } | null {
+  const field = rule.anchorField?.trim()
+    || (rule.headerImageMode === "creative" ? (rule.creativeRefField?.trim() || DEFAULT_CREATIVE_REF_FIELD) : "");
+  if (!field || !SCOPE_FIELD_RE.test(field)) return null;
+  const raw = (payload as Record<string, unknown>)?.[field];
+  const value = typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
+  return value ? { field, value } : null;
 }
 
 // ── Event processing ─────────────────────────────────────────────────────────
@@ -344,11 +376,16 @@ export async function processEvent(params: {
     if (!cond.pass) { results.push({ ...base, outcome: "skipped", detail: `condition failed: ${cond.failed}` }); continue; }
 
     // Frequency cap — has this rule already messaged this contact recently?
+    // About the same occasion only (capScope): a reminder for next week's
+    // session is a different message from this week's, not a repeat of it.
     if (rule.frequencyCapHours > 0) {
       const since = new Date(Date.now() - rule.frequencyCapHours * 3600_000).toISOString();
-      const { count } = await db().from("wa_rule_sends").select("id", { count: "exact", head: true })
+      let capQuery = db().from("wa_rule_sends").select("id", { count: "exact", head: true })
         .eq("rule_id", rule.id).eq("phone", params.phone.replace(/\D/g, ""))
         .in("status", ["pending", "sending", "sent"]).gte("created_at", since);
+      const scope = capScope(rule, payload);
+      if (scope) capQuery = capQuery.eq(`payload->>${scope.field}`, scope.value);
+      const { count } = await capQuery;
       if ((count ?? 0) > 0) { results.push({ ...base, outcome: "skipped", detail: `frequency cap (${rule.frequencyCapHours}h)` }); continue; }
     }
 
@@ -567,7 +604,10 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
         channel,
       });
       if (r.sentCount > 0) { await finish("sent"); out.sent++; }
-      else if (r.skippedCount > 0) { await finish("skipped", "opted out"); out.skipped++; }
+      // The real reason ("no opt-in on record", "opted out", a paused
+      // subscription), not always "opted out": a Marketing message held for
+      // lack of consent read as if the person had unsubscribed.
+      else if (r.skippedCount > 0) { await finish("skipped", r.skipReasons[0]?.replace(/^\d+\s+/, "") || r.errors[0] || "skipped"); out.skipped++; }
       else { await finish("failed", r.errors[0] ?? "send failed"); out.failed++; }
     } catch (err) {
       await finish("failed", err instanceof Error ? err.message : String(err));

@@ -7934,7 +7934,7 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer }: {
 
 // ── Automations ────────────────────────────────────────────────────────────────
 // ── API broadcasting: portal-defined rules for externally-fired events ────────
-type UiCond = { source: "payload" | "contact_attr" | "contact_tag" | "contact_field"; key: string; op: "equals" | "not_equals" | "contains" | "exists" | "gt" | "lt"; value: string };
+type UiCond = { source: "payload" | "contact_attr" | "contact_tag" | "contact_field"; key: string; op: "equals" | "not_equals" | "contains" | "exists" | "gt" | "lt" | "in_future"; value: string };
 type UiRule = {
   id?: string; campaignId?: string | null; name: string; active: boolean; eventKey: string;
   conditions: UiCond[]; templateName: string; languageCode: string; variables: string[];
@@ -7963,6 +7963,9 @@ const COND_SOURCES: { v: UiCond["source"]; label: string }[] = [
 const COND_OPS: { v: UiCond["op"]; label: string }[] = [
   { v: "equals", label: "is" }, { v: "not_equals", label: "is not" }, { v: "contains", label: "contains" },
   { v: "exists", label: "exists" }, { v: "gt", label: ">" }, { v: "lt", label: "<" },
+  // A date/time that has not passed yet (e.g. the session start), checked when
+  // queued and, with "check again before sending", when sent.
+  { v: "in_future", label: "is still ahead" },
 ];
 
 function ApiBroadcasting() {
@@ -8090,7 +8093,7 @@ function ApiBroadcasting() {
                 <select className={`${inp} w-28`} value={c.op} onChange={e => setCond(i, { op: e.target.value as UiCond["op"] })}>
                   {COND_OPS.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
                 </select>
-                {c.op !== "exists" && <input className={`${inp} flex-1`} placeholder="value" value={c.value} onChange={e => setCond(i, { value: e.target.value })} />}
+                {c.op !== "exists" && c.op !== "in_future" && <input className={`${inp} flex-1`} placeholder="value" value={c.value} onChange={e => setCond(i, { value: e.target.value })} />}
                 <button onClick={() => setEditing(e => (e ? { ...e, conditions: e.conditions.filter((_, j) => j !== i) } : e))} className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
               </div>
             ))}
