@@ -339,7 +339,10 @@ export async function recipientsForAudience(audience: { mode: "all" | "tag" | "a
   // order() is what makes range() paging sound; without it Postgres may repeat
   // a row on one page and skip it on the next.
   const rows = await pageAll<{ phone: string; name: string | null }>(() => {
-    let q = db().from("contacts").select("phone, name").eq("status", "active").order("id");
+    // ownRows: the company's client is not confined to its own rows, so a
+    // company broadcast "to all" or to a tag reached every business's contacts
+    // that matched. Filtered to the caller's business explicitly.
+    let q = ownRows(db().from("contacts").select("phone, name")).eq("status", "active").order("id");
     if (audience.mode === "tag" && audience.tag) q = q.contains("tags", [audience.tag]);
     if (audience.mode === "attribute" && audience.key) q = q.contains("attributes", { [audience.key]: audience.value ?? "" });
     return q;

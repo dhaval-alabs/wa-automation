@@ -14,6 +14,7 @@
 // import back would be a cycle.
 
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import { pageAll } from "./pagedselect";
 
 const digits = (p: string) => (p || "").replace(/\D/g, "");
@@ -74,7 +75,8 @@ export async function listBatches(includeArchived = false): Promise<Batch[]> {
 }
 
 export async function getBatch(id: string): Promise<Batch | null> {
-  const { data, error } = await db().from("wa_batches").select("*").eq("id", id).maybeSingle();
+  // ownRows: a batch id from a request must belong to the caller's business.
+  const { data, error } = await ownRows(db().from("wa_batches").select("*")).eq("id", id).maybeSingle();
   if (error) throw error;
   return data ? rowToBatch(data) : null;
 }
@@ -238,7 +240,7 @@ async function contactsMatching(filter: BatchFilter, cols: string[]): Promise<Re
   // 1,000-row ceiling, so a dynamic batch over a big workspace resolved to its
   // first 1,000 contacts and previewed that number as if it were the whole set.
   return pageAll<Record<string, unknown>>(() => {
-    let q = db().from("contacts").select(cols.join(",")).eq("status", "active").order("id");
+    let q = ownRows(db().from("contacts").select(cols.join(","))).eq("status", "active").order("id");
     if (filter.tag) q = q.contains("tags", [filter.tag]);
     if (filter.attributeKey) q = q.contains("attributes", { [filter.attributeKey]: filter.attributeValue ?? "" });
     if (filter.source) q = q.eq("source", filter.source);
