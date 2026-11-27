@@ -1,6 +1,6 @@
 import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
-import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, claimForConnect, type Channel } from "@/lib/channels";
+import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, displayNumberFor, claimForConnect, type Channel } from "@/lib/channels";
 import { subscribeWaba } from "@/lib/embeddedsignup";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -12,10 +12,26 @@ export const dynamic = "force-dynamic";
 
 const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` : "••••");
 
+// A WhatsApp number's real, dialable number, as Meta shows it ("+91 93113 19007").
+// Only the phone-number ID is stored, and a list of IDs told nobody which line
+// was which (27 Nov 2026). Looked up with the number's OWN token, cached per
+// process (displayNumberFor), and never allowed to hold the list up: a slow or
+// failed lookup just leaves the number blank.
+const LOOKUP_MS = 3000;
+async function dialable(c: Channel): Promise<string | null> {
+  if ((c.kind ?? "whatsapp") !== "whatsapp") return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<null>(r => { timer = setTimeout(() => r(null), LOOKUP_MS); });
+  try { return await Promise.race([displayNumberFor(c).catch(() => null), slow]); }
+  finally { clearTimeout(timer); }
+}
+
 // GET — all channels with masked tokens (never echo full tokens to the browser).
 export const GET = scoped(async () => {
   try {
-    const channels = (await listChannels()).map(c => ({ ...c, token: mask(c.token) }));
+    const rows = await listChannels();
+    const numbers = await Promise.all(rows.map(dialable));
+    const channels = rows.map((c, i) => ({ ...c, token: mask(c.token), displayPhone: numbers[i] }));
     // The env number (META_WA_*) is the COMPANY's own line. Every other
     // workspace was shown it as its "Connected number · env-managed", with the
     // company's phone-number id, WABA id and app id, although it can neither

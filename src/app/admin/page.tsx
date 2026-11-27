@@ -563,7 +563,7 @@ function closeIfDeleted<T extends { id?: string }>(
 const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-[13px] font-semibold flex items-center gap-2 transition-colors disabled:opacity-60";
 
 // ── Multi-number channels (shared) ──
-type ChannelRow = { id: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat"; name: string; phoneId: string; wabaId: string; igUserId?: string | null; pageId?: string | null; token: string; appId: string | null; agentId: string | null; kbTag?: string | null; crmSource?: string | null; team?: Team | null; mode?: "full" | "manual" | "broadcast"; coex?: boolean; active: boolean; isDefault: boolean; siteKey?: string | null; allowedOrigins?: string[] };
+type ChannelRow = { id: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat"; name: string; phoneId: string; wabaId: string; igUserId?: string | null; pageId?: string | null; token: string; appId: string | null; agentId: string | null; kbTag?: string | null; crmSource?: string | null; team?: Team | null; mode?: "full" | "manual" | "broadcast"; coex?: boolean; active: boolean; isDefault: boolean; siteKey?: string | null; allowedOrigins?: string[]; displayPhone?: string | null };
 let CHANNELS_CACHE: ChannelRow[] | null = null;
 async function loadChannelList(force = false): Promise<ChannelRow[]> {
   if (!CHANNELS_CACHE || force) {
@@ -11759,14 +11759,14 @@ function ChannelsManager() {
         return total > 5 ? (
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-ink-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input className={`${inp} w-full !pl-8 text-xs`} placeholder={`Search ${total} numbers by name, phone id or person`} value={numQuery} onChange={e => setNumQuery(e.target.value)} />
+            <input className={`${inp} w-full !pl-8 text-xs`} placeholder={`Search ${total} numbers by name, number, phone id or person`} value={numQuery} onChange={e => setNumQuery(e.target.value)} />
           </div>
         ) : null;
       })()}
 
       {waGroups.map(([team, allChans]) => {
         const q = numQuery.trim().toLowerCase();
-        const chans = q ? allChans.filter(c => [c.name, c.phoneId, c.wabaId, ownerOf(c.id)?.name ?? ""].some(v => String(v ?? "").toLowerCase().includes(q))) : allChans;
+        const chans = q ? allChans.filter(c => [c.name, c.displayPhone ?? "", (c.displayPhone ?? "").replace(/\D/g, ""), c.phoneId, c.wabaId, ownerOf(c.id)?.name ?? ""].some(v => String(v ?? "").toLowerCase().includes(q))) : allChans;
         if (q && !chans.length) return null;
         const key = team ?? "unassigned";
         const many = waGroups.reduce((n, [, cs]) => n + cs.length, 0) > 5;
@@ -11790,7 +11790,7 @@ function ChannelsManager() {
             <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
               <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-700 flex items-center justify-center shrink-0"><Phone className="w-4 h-4" /></div>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.mode === "broadcast" && <span className="text-[10px] font-bold text-sky-700"> · BROADCAST ONLY</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
+                <p className="text-sm font-semibold text-ink-900 truncate">{c.name}{c.displayPhone && <span className="font-mono text-[12px] font-medium text-ink-600"> · {c.displayPhone}</span>} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.mode === "broadcast" && <span className="text-[10px] font-bold text-sky-700"> · BROADCAST ONLY</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
                 <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}{ownerOf(c.id) ? ` · ${ownerOf(c.id)!.name}` : ""}</p>
               </div>
               <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
@@ -15938,7 +15938,7 @@ function InstagramManager() {
         <div key={c.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
           <div className="w-8 h-8 rounded-lg bg-pink-50 text-pink-600 flex items-center justify-center shrink-0"><Instagram className="w-4 h-4" /></div>
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-ink-900 truncate">{c.name} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
+            <p className="text-sm font-semibold text-ink-900 truncate">{c.name}{c.displayPhone && <span className="font-mono text-[12px] font-medium text-ink-600"> · {c.displayPhone}</span>} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
             <p className="text-[11px] text-ink-400 font-mono truncate">ig {c.igUserId}{c.pageId ? ` · page ${c.pageId}` : ""} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}</p>
           </div>
           <button onClick={() => { setForm({ id: c.id, name: c.name, igUserId: c.igUserId ?? "", pageId: c.pageId ?? "", token: "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", active: c.active, isDefault: c.isDefault }); setMsg(null); }}
