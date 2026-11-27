@@ -248,6 +248,31 @@ describe("a rule's header image", () => {
   });
 });
 
+describe("which templates the campaign's automatic messages use", () => {
+  it("lists each creative template of this business's rules for the set, with the rules that send it", async () => {
+    h.tables.wa_api_rules = [
+      { tenant_id: T, name: "48h reminder", active: true, template_name: "rem_48h", header_image_mode: "creative", creative_set: "masterclass" },
+      { tenant_id: T, name: "48h reminder (copy)", active: false, template_name: "rem_48h", header_image_mode: "creative", creative_set: "masterclass" },
+      { tenant_id: T, name: "Confirmed", active: false, template_name: "confirmed", header_image_mode: "creative", creative_set: "masterclass" },
+      { tenant_id: T, name: "Other campaign", active: true, template_name: "other_tpl", header_image_mode: "creative", creative_set: "bootcamp" },
+      { tenant_id: T, name: "Fixed image", active: true, template_name: "fixed_tpl", header_image_mode: "fixed", creative_set: null },
+      { tenant_id: OTHER, name: "Not ours", active: true, template_name: "theirs", header_image_mode: "creative", creative_set: "masterclass" },
+    ];
+    const { ruleTemplatesForSet } = await import("../creatives");
+    expect(await ruleTemplatesForSet(T, "masterclass")).toEqual([
+      { template: "confirmed", rules: [{ name: "Confirmed", active: false }] },
+      { template: "rem_48h", rules: [{ name: "48h reminder", active: true }, { name: "48h reminder (copy)", active: false }] },
+    ]);
+    expect(await ruleTemplatesForSet(OTHER, "masterclass")).toEqual([{ template: "theirs", rules: [{ name: "Not ours", active: true }] }]);
+  });
+  it("the API reports them, limited to real image templates, and what they are missing", () => {
+    const route = read("src/app/api/creatives/route.ts");
+    expect(route).toContain("ruleTemplatesForSet(tenantId, set)");
+    expect(route).toContain("used.filter(u => image.has(u.template))");
+    expect(route).toContain("ruleMissing: missingTemplates(");
+  });
+});
+
 describe("wiring", () => {
   it("the API takes the business from the key, needs the creatives scope, and never a channel from the request", () => {
     const route = read("src/app/api/creatives/route.ts");

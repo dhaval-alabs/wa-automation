@@ -291,6 +291,27 @@ export async function roundStatus(tenantId: string, set: string, ref: string): P
   };
 }
 
+export interface RuleTemplate { template: string; rules: { name: string; active: boolean }[] }
+
+/**
+ * The templates this business's automatic messages send with this campaign's
+ * images, and which rules send each one. These are the images that matter: a
+ * rule whose template has no image fails its send. Other image templates on the
+ * numbers only need one if someone broadcasts with them.
+ */
+export async function ruleTemplatesForSet(tenantId: string, set: string): Promise<RuleTemplate[]> {
+  const { data } = await db().from("wa_api_rules").select("name, active, template_name")
+    .eq("tenant_id", tenantId).eq("header_image_mode", "creative").eq("creative_set", set);
+  const by = new Map<string, RuleTemplate>();
+  for (const r of (data ?? []) as { name: string; active: boolean; template_name: string | null }[]) {
+    const t = (r.template_name ?? "").trim();
+    if (!t) continue;
+    if (!by.has(t)) by.set(t, { template: t, rules: [] });
+    by.get(t)!.rules.push({ name: r.name, active: !!r.active });
+  }
+  return [...by.values()].sort((a, b) => a.template.localeCompare(b.template));
+}
+
 /**
  * Which image templates would have no image in this round. A template is
  * covered by its own image or by the round's default.

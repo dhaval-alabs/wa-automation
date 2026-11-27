@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { keyScoped } from "@/lib/routescope";
 import { aiTenantId } from "@/lib/ai-tenant";
-import { parseCreativeSet, saveCreativeSet, roundStatus, missingTemplates, SET_KEY_RE } from "@/lib/creatives";
+import { parseCreativeSet, saveCreativeSet, roundStatus, missingTemplates, ruleTemplatesForSet, SET_KEY_RE } from "@/lib/creatives";
 import { listWhatsappChannelsStrict, credsFor } from "@/lib/channels";
 import { imageHeaderTemplates } from "@/lib/whatsapp";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
@@ -17,6 +17,9 @@ export const maxDuration = 60;
 // GET  /api/creatives?set=&ref=
 //      What Mindbird holds for the round, every approved image-header template
 //      on the business's numbers, and which of them would have no image.
+//      ruleTemplates: the image templates this business's automatic messages
+//      send with this set, and which rules send each (the ones that must have
+//      an image; the rest only matter for a broadcast that uses them).
 
 // The business's OWN active WhatsApp numbers only. The company runs unconfined,
 // so the list is filtered by business explicitly, never trusted from RLS, and
@@ -53,14 +56,21 @@ export const GET = keyScoped("creatives", async (req: Request) => {
   const ref = (q.get("ref") ?? "").trim();
   if (!SET_KEY_RE.test(set)) return NextResponse.json({ error: "set is required" }, { status: 400 });
   try {
-    const [round, imageTemplates] = await Promise.all([
+    const [round, imageTemplates, used] = await Promise.all([
       ref ? roundStatus(tenantId, set, ref) : Promise.resolve(null),
       imageTemplateNames(tenantId),
+      ruleTemplatesForSet(tenantId, set),
     ]);
+    // Only templates that actually carry an image header: a rule on a text or
+    // not-yet-approved template needs no image from here.
+    const image = new Set(imageTemplates);
+    const ruleTemplates = used.filter(u => image.has(u.template));
     return NextResponse.json({
       round,
       imageTemplates,
       missing: missingTemplates(imageTemplates, round?.items ?? []),
+      ruleTemplates,
+      ruleMissing: missingTemplates(ruleTemplates.map(u => u.template), round?.items ?? []),
     });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : "Could not read the creatives" }, { status: 500 });
