@@ -47,10 +47,9 @@ export function safeCapFromTier(tier: string | null | undefined): number | null 
 
 // ── Portal override ─────────────────────────────────────────────────────────
 // The cap used to be env-only (WA_DAILY_LIMIT), so changing it meant a redeploy.
-// Meta's own limit is visible in WhatsApp Manager but is NOT returned by the API
-// (messaging_limit_tier comes back empty on every number here), so the operator
-// is the only one who can tell us the real ceiling — they need to be able to set
-// it without shipping code.
+// messaging_limit_tier came back empty on every number here; the limit is now
+// read from whatsapp_business_manager_messaging_limit (see fetchMetaLimits).
+// The operator can still set a lower cap without shipping code.
 const CAP_SETTING_KEY = "daily_send_cap";
 // Per tenant: the override lives in wa_settings, which is tenant-scoped, so a
 // single cache would have applied one business's daily cap to every other one.
@@ -97,12 +96,16 @@ export async function fetchMetaLimits(force = false): Promise<MetaLimits> {
   const blank: MetaLimits = { tier: null, quality: null, displayPhone: null, error: null };
   if (!token || !phoneId) { const d = { ...blank, error: "WhatsApp number not configured" }; cache.set(d); return d; }
   try {
-    const r = await fetch(`${GRAPH}/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier`, {
+    // Since Meta moved messaging limits to the business portfolio (late 2025),
+    // the limit is whatsapp_business_manager_messaging_limit (e.g. TIER_10K,
+    // shared by every number in the portfolio); messaging_limit_tier comes back
+    // empty. The old field is still read for accounts that report it.
+    const r = await fetch(`${GRAPH}/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier,whatsapp_business_manager_messaging_limit`, {
       headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
     });
     const j = await r.json().catch(() => ({}));
     const data: MetaLimits = r.ok
-      ? { tier: (j.messaging_limit_tier as string) ?? null, quality: (j.quality_rating as string) ?? null, displayPhone: (j.display_phone_number as string) ?? null, error: null }
+      ? { tier: (j.whatsapp_business_manager_messaging_limit as string) || (j.messaging_limit_tier as string) || null, quality: (j.quality_rating as string) ?? null, displayPhone: (j.display_phone_number as string) ?? null, error: null }
       : { ...blank, error: j?.error?.message || `Meta error (HTTP ${r.status})` };
     cache.set(data);
     return data;

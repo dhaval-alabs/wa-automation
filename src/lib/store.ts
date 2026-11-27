@@ -36,7 +36,9 @@ export interface Campaign {
   languageCode: string;
   variables: string[];
   headerImageUrl: string | null;
-  audience: { mode: "all" | "tag" | "recipients" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string; batchIds?: string[] } | null;
+  // pacing / skipWhen: a broadcast sent a little each day (broadcastpacing.ts).
+  audience: { mode: "all" | "tag" | "recipients" | "attribute" | "batch"; tag?: string; key?: string; value?: string; batchId?: string; batchIds?: string[];
+    pacing?: { perDay: number; windowStartHour?: number; windowEndHour?: number }; skipWhen?: { key: string; value: string; label?: string } } | null;
   status: CampaignStatus;
   totalRecipients: number;
   sentCount: number;

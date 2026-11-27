@@ -30,13 +30,14 @@ export const GET = scoped(async (req: Request) => {
   let sendBlocked: { blocked: boolean; reasons: { code: number; description: string; fix: string }[] } | null = null;
   if (token && phoneId) {
     try {
-      const r = await fetch(`https://graph.facebook.com/v22.0/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier,throughput`, {
+      const r = await fetch(`https://graph.facebook.com/v22.0/${phoneId}?fields=display_phone_number,quality_rating,messaging_limit_tier,whatsapp_business_manager_messaging_limit,throughput`, {
         headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
       });
       const d = await r.json().catch(() => ({}));
       if (r.ok) {
         quality = (d.quality_rating as string) ?? null;
-        tier = (d.messaging_limit_tier as string) ?? null;
+        // The portfolio-level limit since late 2025; the old field for accounts that still report it.
+        tier = (d.whatsapp_business_manager_messaging_limit as string) || (d.messaging_limit_tier as string) || null;
         displayPhone = (d.display_phone_number as string) ?? null;
         throughput = ((d.throughput as { level?: string } | undefined)?.level) ?? null;
       } else {

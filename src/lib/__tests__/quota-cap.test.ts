@@ -49,6 +49,16 @@ describe("daily cap resolution", () => {
     expect(await resolveDailyCap()).toMatchObject({ cap: 900, source: "env", metaCeiling: null });
   });
 
+  it("reads Meta's portfolio-level limit (the old per-number field now comes back empty)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ whatsapp_business_manager_messaging_limit: "TIER_10K", quality_rating: "GREEN", display_phone_number: "+91" }),
+    } as unknown as Response)));
+    const { resolveDailyCap, setDailyCapOverride } = await fresh();
+    await setDailyCapOverride(3000);
+    expect(await resolveDailyCap()).toMatchObject({ cap: 3000, source: "portal", metaCeiling: 10000, clamped: false });
+  });
+
   it("uses a portal cap when one is set", async () => {
     const { resolveDailyCap, setDailyCapOverride } = await fresh();
     await setDailyCapOverride(25000);

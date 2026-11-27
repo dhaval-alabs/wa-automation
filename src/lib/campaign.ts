@@ -9,6 +9,7 @@ import { sendCampaign, getCreds } from "./whatsapp";
 import { credsFor, explicitDefaultChannel } from "./channels";
 import { getDailyCap } from "./quota";
 import { automationReserve } from "./automationreserve";
+import { pacingOf, pacingRoom, campaignSentToday, skipWhenOf, phonesMatching } from "./broadcastpacing";
 
 const CHUNK = Math.max(1, parseInt(process.env.WA_SEND_CHUNK ?? "80", 10));
 
@@ -33,10 +34,18 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   // time and get dropped (automationreserve.ts).
   const reserve = await automationReserve(cap);
   const headroom = Math.max(0, cap - (await dailySentCount()) - reserve);
-  const claim = Math.min(maxToSend, headroom);
+  let claim = Math.min(maxToSend, headroom);
   let sentNow = 0, failedNow = 0, skippedNow = 0;
   const errs: string[] = [];
   const skipNotes: string[] = [];
+  // A paced broadcast: so many a day, within set hours (broadcastpacing.ts).
+  const pacing = pacingOf(campaign.audience);
+  let paceNote: string | null = null;
+  if (pacing && claim > 0) {
+    const room = pacingRoom(pacing, await campaignSentToday(campaignId), new Date());
+    claim = Math.min(claim, room.room);
+    paceNote = room.reason;
+  }
 
   if (claim > 0) {
     const claimed = await claimPending(campaignId, claim);
@@ -46,8 +55,21 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
     // unlikely. Already-sent rows are retired from the queue so they are not
     // re-claimed every tick.
     const already = claimed.length ? await phonesAlreadySent(campaignId, claimed.map(c => c.phone)) : new Set<string>();
-    const chunk = claimed.filter(c => !already.has(c.phone));
+    let chunk = claimed.filter(c => !already.has(c.phone));
     const dupes = claimed.filter(c => already.has(c.phone));
+    // Someone who has done what the broadcast asks since it was queued
+    // (registered for the session) is skipped, not told again.
+    const skipWhen = skipWhenOf(campaign.audience);
+    if (skipWhen && chunk.length) {
+      const done = await phonesMatching(chunk.map(c => c.phone), skipWhen);
+      const held = chunk.filter(c => done.has(c.phone.replace(/\D/g, "").slice(-10)));
+      if (held.length) {
+        await markQueue(held.map(c => c.id), "skipped");
+        chunk = chunk.filter(c => !held.includes(c));
+        skippedNow += held.length;
+        skipNotes.push(`${held.length} ${skipWhen.label}`);
+      }
+    }
     if (dupes.length) {
       console.warn(`[drain] ${campaignId}: skipped ${dupes.length} already-sent recipient(s)`);
       await markQueue(dupes.map(c => c.id), "sent");
@@ -70,7 +92,7 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
       if (campaign.replyFlowId) await armFlow(chunk.map(c => c.phone), campaign.replyFlowId, campaign.id).catch(() => undefined);
       sentNow = r.sentCount;
       failedNow = r.failedCount;
-      skippedNow = r.skippedCount;
+      skippedNow += r.skippedCount;
       if (r.errors.length) errs.push(...r.errors);
       if (r.skipReasons.length) skipNotes.push(...r.skipReasons);
     }
@@ -89,14 +111,16 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   const skipNote = skipNotes.length ? `Skipped ${skipNotes.join(", ")}.` : null;
   const failNote = counts.failed > 0 ? (errs.slice(0, 3).join(" | ") || `${counts.failed} failed`) : null;
   const errorSummary = queuedRemaining > 0
-    ? (headroom <= 0 ? `Daily limit (${cap}, ${reserve} kept for automatic messages) reached — ${queuedRemaining} queued, resumes after reset.` : `${queuedRemaining} queued — sending in the background.`)
+    ? (headroom <= 0 ? `Daily limit (${cap}, ${reserve} kept for automatic messages) reached — ${queuedRemaining} queued, resumes after reset.`
+      : paceNote ? `${queuedRemaining} queued. ${paceNote}` : `${queuedRemaining} queued — sending in the background.`)
     : (failNote ?? skipNote);
 
   // What the caller shows a human. Prefer the hard failure, then the skips, and
   // only then the cap — a Meta rejection is more actionable than a queue note.
   const reason = failNote
     ?? (sentNow === 0 && skipNote ? skipNote : null)
-    ?? (claim <= 0 && headroom <= 0 ? `Daily send limit (${cap}, ${reserve} kept for automatic messages) already reached — nothing sent.` : null);
+    ?? (claim <= 0 && headroom <= 0 ? `Daily send limit (${cap}, ${reserve} kept for automatic messages) already reached — nothing sent.` : null)
+    ?? (claim <= 0 && paceNote ? paceNote : null);
 
   await updateCampaign(campaignId, {
     status, sentCount: counts.sent, failedCount: counts.failed,
