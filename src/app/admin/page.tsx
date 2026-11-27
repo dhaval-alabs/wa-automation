@@ -37,7 +37,8 @@ import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
-import type { StoredRule, UiCond as SimpleUiCond } from "@/lib/rulesimple";
+import type { StoredRule } from "@/lib/rulesimple";
+import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
@@ -8086,7 +8087,6 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
 // ── Automations ────────────────────────────────────────────────────────────────
 // ── API broadcasting: portal-defined rules for externally-fired events ────────
 // The rule's shape lives with the simple editor's mapping (rulesimple.ts).
-type UiCond = SimpleUiCond;
 type UiRule = StoredRule;
 const NEW_RULE: UiRule = {
   name: "", active: true, eventKey: "", conditions: [], templateName: "", languageCode: "en_US",
@@ -8095,28 +8095,15 @@ const NEW_RULE: UiRule = {
   anchorField: null, anchorDirection: null, recheckAtSend: false,
   headerImageMode: "fixed", creativeSet: null, creativeRefField: null,
 };
-const COND_SOURCES: { v: UiCond["source"]; label: string }[] = [
-  { v: "payload", label: "Event data" },
-  { v: "contact_attr", label: "Contact attribute" },
-  { v: "contact_tag", label: "Contact tag" },
-  { v: "contact_field", label: "Contact field" },
-];
-const COND_OPS: { v: UiCond["op"]; label: string }[] = [
-  { v: "equals", label: "is" }, { v: "not_equals", label: "is not" }, { v: "contains", label: "contains" },
-  { v: "exists", label: "exists" }, { v: "gt", label: ">" }, { v: "lt", label: "<" },
-  // A date/time that has not passed yet (e.g. the session start), checked when
-  // queued and, with "check again before sending", when sent.
-  { v: "in_future", label: "is still ahead" },
-];
 
 function ApiBroadcasting() {
   const ask = useConfirm();
   const [rules, setRules] = useState<UiRule[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<UiRule | null>(null);
-  const [varsText, setVarsText] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  // The simple editor's dropdowns (rulechoices.ts): loaded when a rule is first opened.
+  const [ruleChoices, setRuleChoices] = useState<RuleChoices | null>(null);
+  const channelRows = useChannelList();
   const [copied, setCopied] = useState(false);
   // Dry-run tester
   const [tEvent, setTEvent] = useState("");
@@ -8136,25 +8123,23 @@ function ApiBroadcasting() {
   function openEdit(r?: UiRule) {
     const rule = r ?? NEW_RULE;
     setEditing({ ...rule, conditions: rule.conditions.map(c => ({ ...c })) });
-    setVarsText((r?.variables ?? []).join("\n"));
-    setMsg(null);
   }
-  const setEd = (patch: Partial<UiRule>) => setEditing(e => (e ? { ...e, ...patch } : e));
-  const setCond = (i: number, patch: Partial<UiCond>) => setEditing(e => (e ? { ...e, conditions: e.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) } : e));
+  useEffect(() => {
+    if (!editing || ruleChoices) return;
+    fetch("/api/admin/api-rules/choices").then(r => r.json())
+      .then(d => setRuleChoices({ events: d.events ?? [], contactAttributes: d.contactAttributes ?? [] }))
+      .catch(() => setRuleChoices({ events: [], contactAttributes: [] }));
+  }, [editing, ruleChoices]);
 
-  async function save() {
-    if (!editing) return;
-    if (!editing.name.trim() || !editing.eventKey.trim() || !editing.templateName.trim()) { setMsg("Name, event key and template are required."); return; }
-    setSaving(true);
+  // The same save as before: the simple editor hands back the rule as stored.
+  async function saveRule(rule: UiRule): Promise<string | null> {
     try {
-      const res = await fetch("/api/admin/api-rules", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...editing, eventKey: editing.eventKey.trim(), variables: varsText.split(/\r?\n/).map(v => v.trim()).filter(Boolean) }),
-      });
-      const d = await res.json();
-      if (!res.ok) setMsg(d.error || "Save failed");
-      else { setEditing(null); load(); }
-    } finally { setSaving(false); }
+      const res = await fetch("/api/admin/api-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rule) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) return d.error || "Save failed";
+      setEditing(null); load();
+      return null;
+    } catch { return "Connection error"; }
   }
   async function toggleRule(r: UiRule) {
     await mutate("/api/admin/api-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: r.id, active: !r.active }) });
@@ -8188,7 +8173,6 @@ function ApiBroadcasting() {
   -H "Content-Type: application/json" \\
   -d '{"event":"demo_booked","phone":"919876543210","name":"Asha","data":{"product":"Premium plan","slot":"7 PM"}}'`;
 
-  const hourOpts = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
   return (
     <div className="max-w-4xl space-y-5">
@@ -8217,146 +8201,11 @@ function ApiBroadcasting() {
       </section>
 
       <Drawer open={!!editing} onClose={() => setEditing(null)} width="lg" title={editing?.id ? "Edit rule" : "New rule"}>
-        {editing && (<section className="space-y-3">
-          <div className="grid grid-cols-2 gap-2">
-            <input className={inp} placeholder="Rule name, e.g. Demo booked → confirmation" value={editing.name} onChange={e => setEd({ name: e.target.value })} />
-            <input className={inp} placeholder="event key, e.g. demo_booked" value={editing.eventKey} onChange={e => setEd({ eventKey: e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, "_") })} />
-          </div>
-
-          <div className="space-y-2">
-            <p className="text-[11px] font-bold text-slate-400 uppercase">Conditions <span className="font-normal normal-case">— all must pass (leave empty to always fire)</span></p>
-            {editing.conditions.map((c, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <select className={`${inp} w-40`} value={c.source} onChange={e => setCond(i, { source: e.target.value as UiCond["source"] })}>
-                  {COND_SOURCES.map(s => <option key={s.v} value={s.v}>{s.label}</option>)}
-                </select>
-                <input className={`${inp} w-40`} placeholder={c.source === "payload" ? "field, e.g. product" : c.source === "contact_tag" ? "tag name" : c.source === "contact_field" ? "name | email | source" : "attribute key"} value={c.key} onChange={e => setCond(i, { key: e.target.value })} />
-                <select className={`${inp} w-28`} value={c.op} onChange={e => setCond(i, { op: e.target.value as UiCond["op"] })}>
-                  {COND_OPS.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
-                </select>
-                {c.op !== "exists" && c.op !== "in_future" && <input className={`${inp} flex-1`} placeholder="value" value={c.value} onChange={e => setCond(i, { value: e.target.value })} />}
-                <button onClick={() => setEditing(e => (e ? { ...e, conditions: e.conditions.filter((_, j) => j !== i) } : e))} className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
-              </div>
-            ))}
-            <button onClick={() => setEditing(e => (e ? { ...e, conditions: [...e.conditions, { source: "payload", key: "", op: "equals", value: "" }] } : e))}
-              className="text-xs font-semibold text-brand-dark flex items-center gap-1 hover:underline"><Plus className="w-3.5 h-3.5" /> Add condition</button>
-          </div>
-
-          {/* Number first, then its templates: a template only exists on the
-              WhatsApp account of the number that sends it. */}
-          <div className="grid grid-cols-1 sm:grid-cols-[14rem_1fr] gap-2">
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send from</p>
-              <ChannelSelect pickPrimary value={editing.channelId} onChange={v => setEd({ channelId: v })} allLabel="Default number" className={`${inp} w-full`} />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template</p>
-              <TemplateSelect channelId={editing.channelId} name={editing.templateName} language={editing.languageCode} className={`${inp} w-full`}
-                onChange={t => setEd({ templateName: t.name, languageCode: t.language || "en_US" })} />
-            </div>
-          </div>
-
-          <div>
-            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Template variables <span className="font-normal normal-case">— one per line, in {"{{1}}, {{2}}"} order</span></p>
-            <textarea className={`${inp} w-full font-mono`} rows={3} placeholder={"{{contact.name}}\n{{payload.product}}\n{{payload.slot}}"} value={varsText} onChange={e => setVarsText(e.target.value)} />
-            <p className="text-[11px] text-slate-400 mt-1">Tokens: <code className="bg-slate-100 px-1 rounded">{"{{payload.x}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.name}}"}</code> <code className="bg-slate-100 px-1 rounded">{"{{contact.attr.key}}"}</code> — or plain literal text.</p>
-          </div>
-
-          <div>
-            <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Header image</p>
-            <div className="flex gap-1.5 items-center flex-wrap">
-              <select className={inp} aria-label="Where the header image comes from"
-                value={editing.headerImageMode === "creative" ? "creative" : editing.headerImageUrl ? "fixed" : "none"}
-                onChange={e => setEd(e.target.value === "creative"
-                  ? { headerImageMode: "creative", creativeSet: editing.creativeSet || "", creativeRefField: editing.creativeRefField || "" }
-                  : e.target.value === "fixed"
-                    ? { headerImageMode: "fixed", headerImageUrl: editing.headerImageUrl || "" }
-                    : { headerImageMode: "fixed", headerImageUrl: null })}>
-                <option value="none">None (or the template has no image)</option>
-                <option value="fixed">This image</option>
-                <option value="creative">From campaign creatives</option>
-              </select>
-              {editing.headerImageMode !== "creative" && editing.headerImageUrl !== null && (
-                <input className={`${inp} flex-1 min-w-[220px]`} placeholder="https://… image link" value={editing.headerImageUrl ?? ""}
-                  onChange={e => setEd({ headerImageUrl: e.target.value })} />
-              )}
-              {editing.headerImageMode === "creative" && (<>
-                <input className={`${inp} w-36 font-mono`} placeholder="campaign (e.g. webinar)" value={editing.creativeSet ?? ""}
-                  onChange={e => setEd({ creativeSet: e.target.value.toLowerCase() })} title="The campaign whose creatives to use, as the sending system names it" />
-                <span className="text-xs text-slate-500">round from</span>
-                <input className={`${inp} w-36 font-mono`} placeholder="event field (e.g. session_id)" value={editing.creativeRefField ?? ""}
-                  onChange={e => setEd({ creativeRefField: e.target.value })} title="The event field naming the round (session) the message is about. Left empty, mc_session_id." />
-              </>)}
-            </div>
-            <p className="text-[11px] text-slate-400 mt-1">
-              {editing.headerImageMode === "creative"
-                ? "The image for this template in that round (or the round's default) is picked when the message is sent. If none exists, the message is not sent and admins are told."
-                : "Only used when the template has an image header. A template without one never gets an image."}
-            </p>
-          </div>
-
-          <div className="flex items-end gap-4 flex-wrap">
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Delay</p>
-              <div className="flex gap-1.5">
-                <input type="number" min={0} className={`${inp} w-20`} value={editing.delayValue} onChange={e => setEd({ delayValue: parseInt(e.target.value || "0", 10) })} />
-                <select className={inp} value={editing.delayUnit} onChange={e => setEd({ delayUnit: e.target.value })}>
-                  <option value="minutes">min</option><option value="hours">hours</option><option value="days">days</option>
-                </select>
-              </div>
-            </div>
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Counted from</p>
-              <div className="flex gap-1.5 items-center">
-                <select className={inp} value={editing.anchorField ? (editing.anchorDirection ?? "before") : ""}
-                  onChange={e => setEd(e.target.value === ""
-                    ? { anchorField: null, anchorDirection: null }
-                    : { anchorDirection: e.target.value as "before" | "after", anchorField: editing.anchorField || "mc_session_at" })}>
-                  <option value="">the event arriving (after)</option>
-                  <option value="before">before a time in the event</option>
-                  <option value="after">after a time in the event</option>
-                </select>
-                {editing.anchorField !== null && editing.anchorField !== undefined && (
-                  <input className={`${inp} w-40 font-mono`} placeholder="mc_session_at" value={editing.anchorField}
-                    onChange={e => setEd({ anchorField: e.target.value })} title="The event field holding the time, e.g. mc_session_at" />
-                )}
-              </div>
-            </div>
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Send window (IST)</p>
-              <div className="flex gap-1.5 items-center">
-                <select className={inp} value={editing.windowStartHour ?? ""} onChange={e => setEd({ windowStartHour: e.target.value === "" ? null : parseInt(e.target.value, 10) })}>
-                  <option value="">anytime</option>
-                  {hourOpts(0, 23).map(h => <option key={h} value={h}>{h}:00</option>)}
-                </select>
-                <span className="text-xs text-slate-400">to</span>
-                <select className={inp} value={editing.windowEndHour ?? ""} onChange={e => setEd({ windowEndHour: e.target.value === "" ? null : parseInt(e.target.value, 10) })}>
-                  <option value="">—</option>
-                  {hourOpts(1, 24).map(h => <option key={h} value={h}>{h}:00</option>)}
-                </select>
-              </div>
-            </div>
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Frequency cap</p>
-              <div className="flex gap-1.5 items-center">
-                <input type="number" min={0} className={`${inp} w-20`} value={editing.frequencyCapHours} onChange={e => setEd({ frequencyCapHours: parseInt(e.target.value || "0", 10) })} />
-                <span className="text-xs text-slate-400">hours (0 = off)</span>
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer self-center" title="When the message comes due, check the conditions against the contact as it is then, and cancel if they no longer hold">
-              <input type="checkbox" checked={!!editing.recheckAtSend} onChange={e => setEd({ recheckAtSend: e.target.checked })} />
-              Check conditions again just before sending
-            </label>
-            <div className="flex-1" />
-            <div className="flex gap-2">
-              <button onClick={save} disabled={saving} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save rule
-              </button>
-              <button onClick={() => setEditing(null)} className="px-3 py-2 text-sm font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
-            </div>
-          </div>
-          {msg && <p className="text-xs text-red-500">{msg}</p>}
-        </section>)}
+        {editing && (<RuleEditor key={editing.id ?? "new"} rule={editing} isNew={!editing.id} choices={ruleChoices}
+          channelSelect={(v, on) => <ChannelSelect pickPrimary value={v} onChange={on} allLabel="Default number" className={`${inp} w-full`} />}
+          imageUpload={on => <ImageUpload onUploaded={on} />}
+          channelName={id => (id ? channelRows.find(c => c.id === id)?.name ?? "the selected number" : "the default number")}
+          onSave={saveRule} onCancel={() => setEditing(null)} />)}
       </Drawer>
 
       <div className="space-y-2">

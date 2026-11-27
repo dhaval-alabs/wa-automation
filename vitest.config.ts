@@ -2,6 +2,9 @@ import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "url";
 
 export default defineConfig({
+  // tsconfig keeps JSX for Next to compile; tests that render a component
+  // (rule-editor-render.test.ts) need it turned into React calls here.
+  oxc: { jsx: { runtime: "automatic" } },
   resolve: {
     // Mirror the tsconfig "@/*" → "src/*" path alias so tests import like the app.
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

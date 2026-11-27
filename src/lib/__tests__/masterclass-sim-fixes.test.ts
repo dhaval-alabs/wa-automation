@@ -48,9 +48,9 @@ describe("3. a condition that the session is still ahead", () => {
     expect(sendTimeVerdict(nudge, payload, null, SESSION + 13 * H)).toEqual({ status: "cancelled", detail: "condition no longer holds: payload.mc_session_at is still ahead" });
   });
   it("the rule editor offers it and hides the value box for it", () => {
-    const page = read("src/app/admin/page.tsx");
-    expect(page).toContain('{ v: "in_future", label: "is still ahead" }');
-    expect(page).toContain('c.op !== "exists" && c.op !== "in_future" &&');
+    // Since 27 Nov the editor is the simple dropdown panel (rule-editor.tsx).
+    expect(read("src/lib/rulesimple.ts")).toContain('in_future: "is still ahead"');
+    expect(read("src/components/rule-editor.tsx")).toContain('c.op !== "exists" && c.op !== "in_future" && c.source !== "contact_tag"');
   });
 });
 
