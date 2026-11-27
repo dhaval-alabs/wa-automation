@@ -5,6 +5,7 @@ import { sendCampaign, templateHeaderFormat, type TemplateHeader } from "./whats
 import { alertAdminsOnce } from "./adminalert";
 import { credsFor } from "./channels";
 import { getDailyCap } from "./quota";
+import { recordSeenEvent } from "./seenevents";
 
 // ── API broadcasting rules engine ─────────────────────────────────────────────
 // One generic inbound event (name + phone + free-form data) fans out through
@@ -359,6 +360,9 @@ export async function processEvent(params: {
   dryRun?: boolean;
 }): Promise<RuleFireResult[]> {
   const payload = params.payload ?? {};
+  // What the simple rule editor offers in its dropdowns (seenevents.ts): names
+  // and kinds only, fire-and-forget, never for a dry run.
+  if (!params.dryRun) void recordSeenEvent(params.event.trim(), (params.payload ?? {}) as Record<string, unknown>);
   // ownRows: on the company's unconfined client an event name matched every
   // business's rules and queued their sends (tenantfilter.ts).
   const { data, error } = await ownRows(db().from("wa_api_rules").select("*")).eq("event_key", params.event.trim()).eq("active", true);
