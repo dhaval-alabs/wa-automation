@@ -60,3 +60,10 @@ describe("recording", () => {
     expect(src).toContain("if (!params.dryRun) void recordSeenEvent(params.event.trim(), (params.payload ?? {}) as Record<string, unknown>);");
   });
 });
+
+describe("review fix: numbers are not field names", () => {
+  it("a payload keyed by phone numbers or ids stores none of them", () => {
+    const { next } = mergeSeen([], "bulk", { "919876543210": "x", "12345": "y", order_2024: "z", amount: "1" }, "t");
+    expect(Object.keys(next[0].fields)).toEqual(["order_2024", "amount"]);
+  });
+});

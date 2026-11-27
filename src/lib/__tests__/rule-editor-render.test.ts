@@ -14,7 +14,8 @@ const choices = {
     { key: "mc_verified", label: "Mc verified", source: "seen" as const, fields: [
       { name: "mc_join_url", kind: "link" as const, label: "Mc join url" },
       { name: "mc_session_at", kind: "datetime" as const, label: "Mc session at" },
-      { name: "mc_session_title", kind: "text" as const, label: "Mc session title" }] },
+      { name: "mc_session_title", kind: "text" as const, label: "Mc session title" },
+      { name: "mc_session_id", kind: "text" as const, label: "Mc session id" }] },
   ],
   contactAttributes: ["mc_verified"],
 };
@@ -35,6 +36,11 @@ describe("the simple rule editor draws every live rule", () => {
     const r = (live as unknown as StoredRule[]).find(x => x.name.endsWith("registration confirmed"))!;
     const text = render(r).replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/\s+/g, " ");
     expect(text).toContain('When "Mc verified" happens and Mc join url is filled in, send mc_registration_confirmed from Masterclass 1 minute later, at most once a day per person.');
+  });
+  it("a just-added check shows the placeholder, not a field-name box", () => {
+    const r = (live as unknown as StoredRule[])[0];
+    const html = render({ ...r, conditions: [...r.conditions, { source: "payload", key: "", op: "exists", value: "" }] });
+    expect(html).not.toContain('placeholder="field_name"');
   });
   it("a new rule draws with nothing chosen", () => {
     const html = render({ name: "", active: true, eventKey: "", conditions: [], templateName: "", languageCode: "en", variables: [],

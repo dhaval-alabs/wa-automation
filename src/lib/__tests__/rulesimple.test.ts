@@ -103,3 +103,36 @@ describe("checks before saving", () => {
     expect(formProblem({ ...f, timing: { mode: "before_field", field: "", value: 1, unit: "hours" } }, true)).toMatch(/date or time field/i);
   });
 });
+
+describe("review fixes (27 Nov)", () => {
+  it("fitting slots to a template with fewer blanks keeps every extra value exactly", async () => {
+    const { fitSlots } = await import("../rulesimple");
+    const slots = [{ kind: "name" }, { kind: "event", field: "a" }, { kind: "event", field: "b" }, { kind: "fixed", text: "x" }] as SlotPick[];
+    expect(fitSlots(slots, 2)).toEqual([{ kind: "name" }, { kind: "event", field: "a" }, { kind: "custom", raw: "{{payload.b}}" }, { kind: "custom", raw: "x" }]);
+    expect(fitSlots([{ kind: "name" }] as SlotPick[], 3)).toEqual([{ kind: "name" }, { kind: "fixed", text: "" }, { kind: "fixed", text: "" }]);
+    const r = { ...base, variables: ["{{contact.name}}", "{{payload.a}}", "{{payload.b}}"] };
+    expect(formToRule({ ...ruleToForm(r, null), slots: fitSlots(ruleToForm(r, null).slots, 2) }).variables).toEqual(r.variables);
+  });
+  it("every blank of the template must be filled before saving", () => {
+    const f = { ...ruleToForm({ ...base, eventKey: "e", templateName: "t" }, 3) };
+    expect(formProblem(f, true, 3)).toMatch(/fill in blank 1/i);
+    expect(formProblem({ ...f, slots: [{ kind: "name" }, { kind: "fixed", text: "" }, { kind: "name" }] }, true, 3)).toMatch(/fill in blank 2/i);
+    expect(formProblem({ ...f, slots: [{ kind: "name" }, { kind: "event", field: "" }, { kind: "name" }] }, true, 3)).toMatch(/fill in blank 2/i);
+    expect(formProblem({ ...f, slots: [{ kind: "name" }, { kind: "name" }, { kind: "contact", key: "" }] }, true, 3)).toMatch(/fill in blank 3/i);
+    expect(formProblem({ ...f, slots: [{ kind: "name" }, { kind: "name" }, { kind: "name" }] }, true, 3)).toBeNull();
+    expect(formProblem({ ...f, slots: [] }, false, null)).toBeNull();   // blanks unknown yet: not judged
+  });
+  it("an existing rule switched to campaign images must also name the round field", () => {
+    const fixed = ruleToForm({ ...base, eventKey: "e", templateName: "t", headerImageMode: "fixed", headerImageUrl: "https://x/y.png" }, 0);
+    expect(formProblem({ ...fixed, image: { mode: "creative", set: "promo", field: "" } }, false)).toMatch(/which field says which round/i);
+    const already = ruleToForm({ ...base, eventKey: "e", templateName: "t", headerImageMode: "creative", creativeSet: "x", creativeRefField: null }, 0);
+    expect(formProblem(already, false)).toBeNull();
+  });
+  it("a field box shows only when the person chose to type one, or the field is not in the list", async () => {
+    const { showFieldInput } = await import("../rulesimple");
+    expect(showFieldInput(false, "mc_session_at", ["mc_session_at"])).toBe(false);   // choices arrived after opening
+    expect(showFieldInput(false, "not_listed", ["a"])).toBe(true);
+    expect(showFieldInput(false, "", ["a"])).toBe(false);                            // a new check: the placeholder, no box
+    expect(showFieldInput(true, "", ["a"])).toBe(true);
+  });
+});

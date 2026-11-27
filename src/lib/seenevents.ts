@@ -17,6 +17,9 @@ const SETTING = "seen_events";
 const MAX_EVENTS = 100;
 const MAX_FIELDS = 60;
 const FIELD_RE = /^[A-Za-z0-9_]{1,64}$/;
+// A name with no letter is a value used as a key (a phone number, an id):
+// recording it would store personal data, so it is never a field.
+const isFieldName = (n: string) => FIELD_RE.test(n) && /[A-Za-z]/.test(n);
 
 export function fieldKind(v: unknown): FieldKind {
   if (typeof v === "boolean") return "yesno";
@@ -37,7 +40,7 @@ export function mergeSeen(prev: SeenEvent[], event: string, payload: Record<stri
   const fields: Record<string, FieldKind> = at >= 0 ? { ...prev[at].fields } : {};
   let changed = at < 0;
   for (const [name, value] of Object.entries(payload ?? {})) {
-    if (!FIELD_RE.test(name) || name in fields) continue;
+    if (!isFieldName(name) || name in fields) continue;
     if (Object.keys(fields).length >= MAX_FIELDS) break;
     fields[name] = fieldKind(value);
     changed = true;
@@ -58,7 +61,7 @@ const known = new Set<string>();
 
 export async function recordSeenEvent(event: string, payload: Record<string, unknown>): Promise<void> {
   try {
-    const shape = `${contextTenantId() ?? ""}|${event.trim()}|${Object.keys(payload ?? {}).filter(n => FIELD_RE.test(n)).sort().join(",")}`;
+    const shape = `${contextTenantId() ?? ""}|${event.trim()}|${Object.keys(payload ?? {}).filter(isFieldName).sort().join(",")}`;
     if (known.has(shape)) return;
     const prev = await getSetting<SeenEvent[]>(SETTING, []);
     const { next, changed } = mergeSeen(Array.isArray(prev) ? prev : [], event, payload, new Date().toISOString());

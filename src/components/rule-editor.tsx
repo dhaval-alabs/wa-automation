@@ -12,7 +12,7 @@ import { TemplateSelect } from "@/components/template-select";
 import { templatePlaceholders } from "@/lib/template-params";
 import type { TemplateLite } from "@/lib/template-choices";
 import {
-  ruleToForm, formToRule, describeRule, formProblem, OP_LABELS,
+  ruleToForm, formToRule, describeRule, formProblem, fitSlots, showFieldInput, OP_LABELS,
   type StoredRule, type RuleForm, type SlotPick, type UiCond, type Timing, type Unit, type Repeat,
 } from "@/lib/rulesimple";
 import type { ChoiceEvent } from "@/lib/rulechoices";
@@ -41,25 +41,19 @@ function templatesFor(channelId: string | null): Promise<TemplateLite[]> {
 const bodyOf = (t?: TemplateLite) => t?.components?.find(c => c.type === "BODY")?.text ?? "";
 const headerOf = (t?: TemplateLite) => String(t?.components?.find(c => c.type === "HEADER")?.format ?? "").toUpperCase();
 
-/** One slot per blank; extra stored values stay at the end as Custom, missing ones are empty. */
-function resizeSlots(slots: SlotPick[], n: number): SlotPick[] {
-  const out = slots.slice(0, Math.max(n, 0)).map(s => s);
-  while (out.length < n) out.push({ kind: "fixed", text: "" });
-  for (const extra of slots.slice(n)) out.push(extra.kind === "custom" ? extra : { kind: "custom", raw: extra.kind === "fixed" ? extra.text : "" });
-  return out.filter((s, i) => i < n || !(s.kind === "custom" && s.raw === ""));
-}
-
 /** A field dropdown that also takes a field it does not list yet. */
 function FieldSelect({ value, fields, onChange, placeholder, onlyKinds }: {
   value: string; fields: ChoiceEvent["fields"]; onChange: (v: string) => void; placeholder: string; onlyKinds?: string[];
 }) {
   const list = onlyKinds ? fields.filter(f => f.kind === null || onlyKinds.includes(f.kind)) : fields;
-  const listed = list.some(f => f.name === value);
-  const [typing, setTyping] = useState(!!value && !listed);
+  // Decided from the list as it is now: the choices arrive after the panel
+  // opens, and a stored field that turns out to be listed then shows as a pick.
+  const [chose, setChose] = useState(false);
+  const typing = showFieldInput(chose, value, list.map(f => f.name));
   return (
     <span className="flex gap-1.5 min-w-0">
       <select className={`${inp} min-w-0`} value={typing ? OTHER : value}
-        onChange={e => { if (e.target.value === OTHER) { setTyping(true); onChange(""); } else { setTyping(false); onChange(e.target.value); } }}>
+        onChange={e => { if (e.target.value === OTHER) { setChose(true); onChange(""); } else { setChose(false); onChange(e.target.value); } }}>
         <option value="">{placeholder}</option>
         {list.map(f => <option key={f.name} value={f.name}>{f.label}{f.kind ? ` (${KIND_LABEL[f.kind]})` : ""}</option>)}
         <option value={OTHER}>Another field… (type its name)</option>
@@ -82,6 +76,7 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
   const [tpl, setTpl] = useState<TemplateLite | undefined>(undefined);
   const [nameTouched, setNameTouched] = useState(!isNew);
   const [eventTyping, setEventTyping] = useState(false);
+  const [typingChecks, setTypingChecks] = useState<Set<number>>(new Set());
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const patch = (p: Partial<RuleForm>) => setForm(f => ({ ...f, ...p }));
@@ -94,7 +89,7 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
       if (!live) return;
       const t = list.find(x => x.name === form.templateName && x.language === form.languageCode) ?? list.find(x => x.name === form.templateName);
       setTpl(t);
-      if (t) setForm(f => ({ ...f, slots: resizeSlots(f.slots, templatePlaceholders(bodyOf(t)).length) }));
+      if (t) setForm(f => ({ ...f, slots: fitSlots(f.slots, templatePlaceholders(bodyOf(t)).length) }));
     });
     return () => { live = false; };
   }, [form.channelId, form.templateName, form.languageCode]);
@@ -115,7 +110,7 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
 
   async function save() {
     const f = !nameTouched && !form.name.trim() && suggestedName ? { ...form, name: suggestedName } : form;
-    const problem = formProblem(f, isNew);
+    const problem = formProblem(f, isNew, tpl ? tokens.length : null);
     if (problem) { setMsg(problem); return; }
     setSaving(true); setMsg(null);
     const err = await onSave(formToRule(f));
@@ -183,15 +178,17 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
           const dateLike = field?.kind === "datetime" || c.op === "in_future";
           const ops = (Object.keys(OP_LABELS) as UiCond["op"][]).filter(o => (o === "in_future" ? dateLike : true));
           const target = condTarget(c);
-          const known = c.source === "payload" ? fields.some(f => f.name === c.key)
-            : c.source === "contact_attr" ? attrs.includes(c.key) : c.source === "contact_field";
+          const listed = c.source === "payload" ? fields.map(f => f.name) : c.source === "contact_attr" ? attrs : ["name", "email", "source"];
+          const typingThis = c.source !== "contact_tag" && showFieldInput(typingChecks.has(i), c.key, listed);
+          const known = !typingThis;
           return (
             <div key={i} className="flex items-center gap-1.5 flex-wrap">
               <select className={`${inp} min-w-[200px]`} aria-label="What to check"
-                value={c.source === "contact_tag" ? "contact_tag:" : known ? target : `${c.source}:${OTHER}`}
+                value={c.source === "contact_tag" ? "contact_tag:" : known ? (c.key ? target : "payload:") : `${c.source}:${OTHER}`}
                 onChange={e => {
                   const [src, ...rest] = e.target.value.split(":");
                   const key = rest.join(":");
+                  setTypingChecks(t => { const n = new Set(t); if (key === OTHER) n.add(i); else n.delete(i); return n; });
                   setCond(i, { source: src as UiCond["source"], key: key === OTHER ? "" : key, ...(src === "contact_tag" ? { op: "exists" as const } : {}) });
                 }}>
                 <option value="payload:">Choose what to check…</option>
@@ -220,7 +217,7 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
               {c.op !== "exists" && c.op !== "in_future" && c.source !== "contact_tag" && (
                 <input className={`${inp} flex-1 min-w-[120px]`} placeholder="value" value={c.value} onChange={e => setCond(i, { value: e.target.value })} />
               )}
-              <button onClick={() => patch({ conditions: form.conditions.filter((_, j) => j !== i) })} aria-label="Remove this check"
+              <button onClick={() => { setTypingChecks(new Set()); patch({ conditions: form.conditions.filter((_, j) => j !== i) }); }} aria-label="Remove this check"
                 className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
             </div>
           );

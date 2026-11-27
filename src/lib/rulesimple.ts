@@ -92,6 +92,23 @@ export function valueFromPick(p: SlotPick): string {
   }
 }
 
+/**
+ * Fit the picks to a template's blank count once the template is known: empty
+ * picks for missing blanks; every value beyond the last blank kept exactly, as
+ * Custom, so opening and saving never drops one.
+ */
+export function fitSlots(slots: SlotPick[], n: number): SlotPick[] {
+  const out = slots.slice(0, Math.max(n, 0));
+  while (out.length < n) out.push({ kind: "fixed", text: "" });
+  for (const extra of slots.slice(Math.max(n, 0))) out.push(extra.kind === "custom" ? extra : { kind: "custom", raw: valueFromPick(extra) });
+  return out;
+}
+
+/** A field-name box shows only when the person chose to type one, or the stored field is not in the list. */
+export function showFieldInput(chosenToType: boolean, value: string, listed: string[]): boolean {
+  return chosenToType || (!!value && !listed.includes(value));
+}
+
 // ── Rule → picks ────────────────────────────────────────────────────────────
 
 const asUnit = (u: string): Unit => (u === "hours" || u === "days" ? u : "minutes");
@@ -240,13 +257,23 @@ export function describeRule(form: RuleForm, labels: { event: (k: string) => str
 
 // ── Checks before saving ────────────────────────────────────────────────────
 
-export function formProblem(form: RuleForm, isNew: boolean): string | null {
+/** `blanks`: the chosen template's blank count when known; each must be filled. */
+export function formProblem(form: RuleForm, isNew: boolean, blanks: number | null = null): string | null {
   if (!form.eventKey.trim()) return "When should it send? Pick the event.";
   if (!form.templateName.trim()) return "Pick the template to send.";
+  for (let i = 0; i < (blanks ?? 0); i++) {
+    const s = form.slots[i];
+    const empty = !s || (s.kind === "fixed" && !s.text.trim()) || (s.kind === "event" && !s.field.trim())
+      || (s.kind === "contact" && !s.key.trim()) || (s.kind === "custom" && !s.raw.trim());
+    if (empty) return `Fill in blank ${i + 1} of the template, or the message cannot be sent.`;
+  }
   if (form.image.mode === "creative") {
     if (!form.image.set.trim()) return "Name the campaign whose images to use.";
-    // An existing rule without one keeps working as stored; a new one must say.
-    if (isNew && !form.image.field.trim()) return "Pick which field says which round (for example which event or date).";
+    // A rule that already used campaign images keeps working as stored; one
+    // newly set to use them must say which field names the round.
+    if ((isNew || form.base.headerImageMode !== "creative") && !form.image.field.trim()) {
+      return "Pick which field says which round (for example which event or date).";
+    }
   }
   if (form.image.mode === "fixed" && !form.image.url.trim()) return "Add the image, or choose no image.";
   if ((form.timing.mode === "before_field" || form.timing.mode === "after_field") && !form.timing.field.trim()) {
