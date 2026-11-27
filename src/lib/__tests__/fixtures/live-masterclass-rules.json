@@ -1,0 +1,225 @@
+[
+  {
+    "name": "Masterclass · 12h reminder",
+    "active": true,
+    "eventKey": "mc_verified",
+    "conditions": [],
+    "templateName": "ctwa_registered_reminder_12hours",
+    "languageCode": "en",
+    "variables": [
+      "{{contact.name}}",
+      "{{payload.mc_session_title}}"
+    ],
+    "headerImageUrl": null,
+    "delayValue": 12,
+    "delayUnit": "hours",
+    "windowStartHour": null,
+    "windowEndHour": null,
+    "frequencyCapHours": 72,
+    "channelId": "6ce09630-3fdb-4891-990f-9c144a6013e8",
+    "anchorField": "mc_session_at",
+    "anchorDirection": "before",
+    "recheckAtSend": false,
+    "headerImageMode": "creative",
+    "creativeSet": "masterclass",
+    "creativeRefField": "mc_session_id"
+  },
+  {
+    "name": "Masterclass · 1h reminder",
+    "active": true,
+    "eventKey": "mc_verified",
+    "conditions": [
+      {
+        "op": "exists",
+        "key": "mc_join_url",
+        "value": "",
+        "source": "payload"
+      }
+    ],
+    "templateName": "ctwa_registered_reminder_1hour",
+    "languageCode": "en",
+    "variables": [
+      "{{contact.name}}",
+      "{{payload.mc_session_title}}",
+      "{{payload.mc_join_url}}"
+    ],
+    "headerImageUrl": null,
+    "delayValue": 1,
+    "delayUnit": "hours",
+    "windowStartHour": null,
+    "windowEndHour": null,
+    "frequencyCapHours": 72,
+    "channelId": "6ce09630-3fdb-4891-990f-9c144a6013e8",
+    "anchorField": "mc_session_at",
+    "anchorDirection": "before",
+    "recheckAtSend": false,
+    "headerImageMode": "creative",
+    "creativeSet": "masterclass",
+    "creativeRefField": "mc_session_id"
+  },
+  {
+    "name": "Masterclass · 48h reminder",
+    "active": true,
+    "eventKey": "mc_verified",
+    "conditions": [
+      {
+        "op": "exists",
+        "key": "mc_join_url",
+        "value": "",
+        "source": "payload"
+      }
+    ],
+    "templateName": "ctwa_registered_reminder_48hours",
+    "languageCode": "en",
+    "variables": [
+      "{{contact.name}}",
+      "{{payload.mc_session_title}}",
+      "{{payload.mc_session_date}}",
+      "{{payload.mc_join_url}}"
+    ],
+    "headerImageUrl": null,
+    "delayValue": 48,
+    "delayUnit": "hours",
+    "windowStartHour": null,
+    "windowEndHour": null,
+    "frequencyCapHours": 72,
+    "channelId": "6ce09630-3fdb-4891-990f-9c144a6013e8",
+    "anchorField": "mc_session_at",
+    "anchorDirection": "before",
+    "recheckAtSend": false,
+    "headerImageMode": "creative",
+    "creativeSet": "masterclass",
+    "creativeRefField": "mc_session_id"
+  },
+  {
+    "name": "Masterclass · finish registration (unverified)",
+    "active": true,
+    "eventKey": "mc_registered",
+    "conditions": [
+      {
+        "op": "equals",
+        "key": "mc_verified",
+        "value": "no",
+        "source": "contact_attr"
+      },
+      {
+        "op": "in_future",
+        "key": "mc_session_at",
+        "value": "",
+        "source": "payload"
+      }
+    ],
+    "templateName": "mc_complete_registration",
+    "languageCode": "en",
+    "variables": [
+      "{{contact.name}}",
+      "{{payload.mc_session_title}}",
+      "{{payload.mc_session_date}}"
+    ],
+    "headerImageUrl": null,
+    "delayValue": 2,
+    "delayUnit": "hours",
+    "windowStartHour": 9,
+    "windowEndHour": 21,
+    "frequencyCapHours": 168,
+    "channelId": "6ce09630-3fdb-4891-990f-9c144a6013e8",
+    "anchorField": null,
+    "anchorDirection": null,
+    "recheckAtSend": true,
+    "headerImageMode": "creative",
+    "creativeSet": "masterclass",
+    "creativeRefField": "mc_session_id"
+  },
+  {
+    "name": "Masterclass · live now",
+    "active": true,
+    "eventKey": "mc_verified",
+    "conditions": [
+      {
+        "op": "exists",
+        "key": "mc_join_url",
+        "value": "",
+        "source": "payload"
+      }
+    ],
+    "templateName": "ctwa_registered_reminder_live",
+    "languageCode": "en",
+    "variables": [
+      "{{contact.name}}",
+      "{{payload.mc_session_title}}",
+      "{{payload.mc_join_url}}"
+    ],
+    "headerImageUrl": null,
+    "delayValue": 5,
+    "delayUnit": "minutes",
+    "windowStartHour": null,
+    "windowEndHour": null,
+    "frequencyCapHours": 72,
+    "channelId": "6ce09630-3fdb-4891-990f-9c144a6013e8",
+    "anchorField": "mc_session_at",
+    "anchorDirection": "before",
+    "recheckAtSend": false,
+    "headerImageMode": "creative",
+    "creativeSet": "masterclass",
+    "creativeRefField": "mc_session_id"
+  },
+  {
+    "name": "Masterclass · registration confirmed",
+    "active": true,
+    "eventKey": "mc_verified",
+    "conditions": [
+      {
+        "op": "exists",
+        "key": "mc_join_url",
+        "value": "",
+        "source": "payload"
+      }
+    ],
+    "templateName": "mc_registration_confirmed",
+    "languageCode": "en",
+    "variables": [
+      "{{contact.name}}",
+      "{{payload.mc_session_title}}",
+      "{{payload.mc_session_date}}",
+      "{{payload.mc_join_url}}"
+    ],
+    "headerImageUrl": null,
+    "delayValue": 1,
+    "delayUnit": "minutes",
+    "windowStartHour": null,
+    "windowEndHour": null,
+    "frequencyCapHours": 24,
+    "channelId": "6ce09630-3fdb-4891-990f-9c144a6013e8",
+    "anchorField": null,
+    "anchorDirection": null,
+    "recheckAtSend": false,
+    "headerImageMode": "creative",
+    "creativeSet": "masterclass",
+    "creativeRefField": "mc_session_id"
+  },
+  {
+    "name": "Masterclass · thank you (attended)",
+    "active": true,
+    "eventKey": "mc_attended",
+    "conditions": [],
+    "templateName": "post_masterclass_feedback",
+    "languageCode": "en",
+    "variables": [
+      "{{contact.name}}",
+      "{{payload.mc_session_title}}"
+    ],
+    "headerImageUrl": null,
+    "delayValue": 30,
+    "delayUnit": "minutes",
+    "windowStartHour": null,
+    "windowEndHour": null,
+    "frequencyCapHours": 72,
+    "channelId": "6ce09630-3fdb-4891-990f-9c144a6013e8",
+    "anchorField": null,
+    "anchorDirection": null,
+    "recheckAtSend": false,
+    "headerImageMode": "creative",
+    "creativeSet": "masterclass",
+    "creativeRefField": "mc_session_id"
+  }
+]

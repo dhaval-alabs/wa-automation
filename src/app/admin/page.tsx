@@ -37,6 +37,7 @@ import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
+import type { StoredRule, UiCond as SimpleUiCond } from "@/lib/rulesimple";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
@@ -8084,19 +8085,9 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
 
 // ── Automations ────────────────────────────────────────────────────────────────
 // ── API broadcasting: portal-defined rules for externally-fired events ────────
-type UiCond = { source: "payload" | "contact_attr" | "contact_tag" | "contact_field"; key: string; op: "equals" | "not_equals" | "contains" | "exists" | "gt" | "lt" | "in_future"; value: string };
-type UiRule = {
-  id?: string; campaignId?: string | null; name: string; active: boolean; eventKey: string;
-  conditions: UiCond[]; templateName: string; languageCode: string; variables: string[];
-  headerImageUrl: string | null; delayValue: number; delayUnit: string;
-  windowStartHour: number | null; windowEndHour: number | null; frequencyCapHours: number;
-  channelId: string | null;
-  // Timed from a time in the event ("1 day before mc_session_at"), and the
-  // last-moment re-check of the conditions (apirules.ts, migration 0122).
-  anchorField?: string | null; anchorDirection?: "before" | "after" | null; recheckAtSend?: boolean;
-  // Header image from the campaign's creatives, chosen when the message is sent (0130).
-  headerImageMode?: "fixed" | "creative"; creativeSet?: string | null; creativeRefField?: string | null;
-};
+// The rule's shape lives with the simple editor's mapping (rulesimple.ts).
+type UiCond = SimpleUiCond;
+type UiRule = StoredRule;
 const NEW_RULE: UiRule = {
   name: "", active: true, eventKey: "", conditions: [], templateName: "", languageCode: "en_US",
   variables: [], headerImageUrl: null, delayValue: 0, delayUnit: "minutes",
