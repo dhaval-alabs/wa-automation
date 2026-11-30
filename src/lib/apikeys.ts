@@ -47,7 +47,9 @@ export type ApiScope =
   // why the MCP filters on scopes rather than on a role.
   | "sequences" | "templates" | "flows" | "analytics" | "settings"
   // Campaign creatives (0130): send a round's template images.
-  | "creatives";
+  | "creatives"
+  // Contact records (0134): keep full records from another system with each person.
+  | "records";
 
 export interface ScopeDef {
   key: ApiScope;
@@ -70,6 +72,7 @@ export const API_SCOPES: ScopeDef[] = [
   { key: "analytics", label: "Analytics", detail: "Read message, conversation and lead-source figures. No personal data." },
   { key: "settings", label: "Settings", detail: "Read and change account settings. Credentials are never readable — only replaceable." },
   { key: "creatives", label: "Campaign creatives", detail: "Send the images a campaign's template messages use, and read which image templates need one." },
+  { key: "records", label: "Contact records", detail: "Store full records from your other systems (for example sign-ups) with each person, and confirm what was stored." },
 ];
 
 const SCOPE_KEYS = new Set<string>(API_SCOPES.map(s => s.key));

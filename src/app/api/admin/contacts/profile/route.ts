@@ -5,6 +5,8 @@ import { getContactByPhone, updateContactProfile } from "@/lib/store";
 import { db } from "@/lib/supabase";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { callerTenantId } from "@/lib/tenantstore";
+import { recordsForPhone } from "@/lib/contactrecords";
 
 export const dynamic = "force-dynamic";
 
@@ -95,6 +97,10 @@ export const GET = scoped(async (req: Request) => {
     .select("target_url, clicks, first_clicked_at").eq("phone", digits).gt("clicks", 0).limit(10);
   const clicks = (linkRows ?? []).map(l => ({ url: l.target_url as string, clicks: l.clicks as number, at: l.first_clicked_at as string | null }));
 
+  // Records from the business's other systems (0134), its own only.
+  const tenant = callerTenantId();
+  const records = tenant ? await recordsForPhone(tenant, digits) : [];
+
   return NextResponse.json({
     contact,
     conversation: convRow ? {
@@ -111,6 +117,7 @@ export const GET = scoped(async (req: Request) => {
     journey,
     campaigns,
     clicks,
+    records,
   });
 });
 

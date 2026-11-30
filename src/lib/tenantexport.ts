@@ -39,6 +39,7 @@ export interface ExportTable {
 // who they talked to, what was said, then the machinery around it.
 export const EXPORTED: ExportTable[] = [
   { table: "contacts", describes: "People, with their attributes and tags" },
+  { table: "wa_contact_records", describes: "Full records from your other systems (for example sign-ups), kept with each person" },
   { table: "wa_conversations", describes: "Every conversation thread" },
   { table: "wa_conv_messages", describes: "Every message, inbound and outbound" },
   { table: "wa_optouts", describes: "Who asked not to be messaged, and when" },

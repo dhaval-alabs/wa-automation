@@ -2,6 +2,7 @@
 
 import { TemplateSelect } from "@/components/template-select";
 import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
+import { recordHighlights, humanizeKey } from "@/lib/recordview";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
@@ -5802,6 +5803,7 @@ type LeadProfile = {
   journey?: { platform: string; name: string; status: string; startedAt: string; lastInboundAt: string | null; lastOutboundAt: string | null }[];
   campaigns: { name: string; status: string; sentAt: string }[];
   clicks: { url: string; clicks: number; at: string | null }[];
+  records?: { externalId: string; source: string; round: string | null; roundLabel: string | null; occurredAt: string | null; data: Record<string, unknown> }[];
 };
 
 const CHANNEL_LABEL: Record<string, string> = { whatsapp: "WhatsApp", instagram: "Instagram", messenger: "Messenger", webchat: "Web chat" };
@@ -6020,6 +6022,26 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
                       </div>
                       {j.status === "escalated" && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-600 text-[10px] font-bold shrink-0">ESCALATED</span>}
                     </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* History from the business's other systems (0134): one entry per record, newest first */}
+            {(p?.records?.length ?? 0) > 0 && (
+              <div className="space-y-2">
+                <p className={sectionTitle}>History from other systems</p>
+                <div className="border border-line rounded-control divide-y divide-line">
+                  {p?.records?.map(r => (
+                    <details key={`${r.source}:${r.externalId}`} className="px-3 py-1.5">
+                      <summary className="cursor-pointer text-xs font-semibold text-ink-900">
+                        {r.roundLabel || humanizeKey(r.source)}
+                        <span className="ml-1.5 text-[10px] font-normal text-slate-400">{humanizeKey(r.source)}{r.occurredAt ? ` · ${new Date(r.occurredAt).toLocaleDateString()}` : ""}</span>
+                      </summary>
+                      <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[11px]">
+                        {recordHighlights(r.data).map(([k, v]) => (<Fragment key={k}><dt className="text-slate-400">{k}</dt><dd className="text-ink-700 break-words">{v}</dd></Fragment>))}
+                      </dl>
+                    </details>
                   ))}
                 </div>
               </div>
