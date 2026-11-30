@@ -1050,7 +1050,10 @@ export const campaignIdList = (c: CampaignIds): string[] => (Array.isArray(c) ? 
 // every caller has to reduce to one row per person or it counts messages and
 // calls them people. Paging here fixes the first; returning this map is what
 // lets logCounts and campaignFunnel agree on the second.
-async function bestStatusPerPhone(campaignIds: CampaignIds): Promise<Map<string, string>> {
+// acrossRuns: one person once over every run (a campaign and its retries).
+// Otherwise once per run, for a recurring sender whose runs are different
+// messages (this week's fee reminder and next week's).
+async function bestStatusPerPhone(campaignIds: CampaignIds, acrossRuns = false): Promise<Map<string, string>> {
   const rank: Record<string, number> = { read: 4, delivered: 3, sent: 2, failed: 1, skipped: 0 };
   const best = new Map<string, string>();
   const PAGE = 1000;
@@ -1062,7 +1065,7 @@ async function bestStatusPerPhone(campaignIds: CampaignIds): Promise<Map<string,
         .order("id").range(from, from + PAGE - 1);
       if (error) break;
       for (const r of data ?? []) {
-        const k = `${r.campaign_id as string}|${last10(r.phone as string)}`, st = r.status as string;
+        const k = acrossRuns ? last10(r.phone as string) : `${r.campaign_id as string}|${last10(r.phone as string)}`, st = r.status as string;
         const cur = best.get(k);
         if (cur === undefined || (rank[st] ?? -1) > (rank[cur] ?? -1)) best.set(k, st);
       }
@@ -2636,9 +2639,9 @@ const SEGMENT_STATUS: Record<RetargetSegment, string> = {
 // 1,223 contacts, and disagreed with its own stored sent_count and recipient
 // total. Reducing to one row per person makes the funnel, logCounts and
 // total_recipients three views of the same number.
-export async function campaignFunnel(campaignIds: CampaignIds): Promise<CampaignFunnel> {
+export async function campaignFunnel(campaignIds: CampaignIds, opts: { acrossRuns?: boolean } = {}): Promise<CampaignFunnel> {
   const f: CampaignFunnel = { total: 0, sent: 0, delivered: 0, read: 0, failed: 0, skipped: 0 };
-  for (const s of (await bestStatusPerPhone(campaignIds)).values()) {
+  for (const s of (await bestStatusPerPhone(campaignIds, opts.acrossRuns)).values()) {
     if (s === "sent" || s === "delivered" || s === "read" || s === "failed" || s === "skipped") f[s]++;
   }
   // Callers roll sent/delivered/read up cumulatively, so total must stay the

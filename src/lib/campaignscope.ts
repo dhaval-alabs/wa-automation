@@ -7,6 +7,8 @@ import { historyRow, isRetrySeriesKey, isSeriesKey, summariseSeries } from "./se
 export type Scope = {
   ids: string[];
   repliedSince: string;
+  /** A campaign and its retries: every person counted once, by their best result. */
+  retryGroup: boolean;
   info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; series: boolean };
 };
 
@@ -23,6 +25,7 @@ export async function scopeFor(id: string): Promise<Scope | null> {
     return {
       ids: runs.map(r => r.id),
       repliedSince: first.sentAt ?? first.createdAt,
+      retryGroup: isRetrySeriesKey(key),
       info: { name: s.name ?? key, templateName: s.templateName, sentOn: latest.sentAt ?? latest.createdAt, status: s.status, totalRecipients: s.totalRecipients, series: true },
     };
   }
@@ -34,6 +37,7 @@ export async function scopeFor(id: string): Promise<Scope | null> {
   return {
     ids: [campaign.id],
     repliedSince: sentOn,
+    retryGroup: false,
     info: { name: campaign.name ?? campaign.templateName, templateName: campaign.templateName, sentOn, status: campaign.status, totalRecipients: campaign.totalRecipients, series: false },
   };
 }

@@ -1,8 +1,8 @@
 import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
-import { campaignFunnel, retargetRecipients, campaignFailureReasons, type RetargetSegment } from "@/lib/store";
+import { campaignFunnel, campaignFailureReasons, optoutSet, retargetRecipients, type RetargetSegment } from "@/lib/store";
 import { scopeFor } from "@/lib/campaignscope";
-import { collapseRecipients, loadLogRows, timingOf } from "@/lib/campaignrecipients";
+import { collapseRecipients, failureReasonsOf, loadLogRows, segmentRecipients, timingOf } from "@/lib/campaignrecipients";
 import { explainSendFailure } from "@/lib/sendfailure";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
 import { errorMessage } from "@/lib/errors";
@@ -26,22 +26,31 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
     const scope = await scopeFor(decodeURIComponent(id));
     if (!scope) return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
     const { ids } = scope;
+    // One campaign, or one with its retries: every number on the page counts a
+    // person once, by their best result (Recipients does). A recurring sender's
+    // runs are different messages, so they still count once per run.
+    const perPerson = !scope.info.series || scope.retryGroup;
 
     if (segment && SEGMENTS.includes(segment)) {
-      const [funnel, recipients] = await Promise.all([campaignFunnel(ids), retargetRecipients(ids, segment)]);
+      // People whose BEST result is the segment: someone a retry reached is not "failed".
+      const [funnel, recipients] = await Promise.all([
+        campaignFunnel(ids, { acrossRuns: perPerson }),
+        perPerson ? (async () => segmentRecipients(collapseRecipients(await loadLogRows(ids)), segment, await optoutSet()))() : retargetRecipients(ids, segment),
+      ]);
       return NextResponse.json({ funnel, segment, recipients });
     }
 
-    const [funnel, clicks, replied, rawReasons, logRows] = await Promise.all([
-      campaignFunnel(ids),
+    const [funnel, clicks, replied, logRows, runReasons] = await Promise.all([
+      campaignFunnel(ids, { acrossRuns: perPerson }),
       campaignClickStats(ids),
       campaignRepliedCount(ids, scope.repliedSince),
-      campaignFailureReasons(ids),
       loadLogRows(ids),
+      perPerson ? Promise.resolve(null) : campaignFailureReasons(ids),
     ]);
-    // Meta's raw text, plus what it means and what to do (sendfailure.ts).
-    const failureReasons = rawReasons.map(r => ({ ...r, ...(({ reason: meaning, fix, retryable }) => ({ meaning, fix, retryable }))(explainSendFailure(r.reason)) }));
     const recipients = collapseRecipients(logRows);
+    // Failed PEOPLE by Meta's raw text, plus what it means and what to do
+    // (sendfailure.ts): the reasons add up to the failed count on the page.
+    const failureReasons = (runReasons ?? failureReasonsOf(recipients)).map(r => ({ ...r, ...(({ reason: meaning, fix, retryable }) => ({ meaning, fix, retryable }))(explainSendFailure(r.reason)) }));
     const timing = timingOf(recipients);
     const retryable = recipients.filter(r => r.status === "failed" && r.retryable).length;
     const perDay = await campaignPerDay(ids, clicks.perDayClicks);

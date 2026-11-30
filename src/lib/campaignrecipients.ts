@@ -159,3 +159,27 @@ export function recipientsCsv(rows: Recipient[]): string {
   const head = ["Name", "Phone", "Status", "Sent at", "Delivered at", "Read at", "Why it failed", "What to do", "WhatsApp error"];
   return [head.join(","), ...rows.map(r => [r.name, r.phone, r.status, r.sentAt, r.deliveredAt, r.readAt, r.reason, r.fix, r.error].map(cell).join(","))].join("\n") + "\n";
 }
+
+/**
+ * "Why N failed": failed PEOPLE grouped by Meta's text for their latest failure,
+ * so the reasons add up to the failed count everywhere else on the page. A
+ * person who failed and then went through on a retry is not here.
+ */
+export function failureReasonsOf(recipients: Recipient[]): { reason: string; count: number }[] {
+  const by = new Map<string, number>();
+  for (const r of recipients) {
+    if (r.status !== "failed") continue;
+    const reason = (r.error ?? "").trim() || "Unknown (no reason recorded)";
+    by.set(reason, (by.get(reason) ?? 0) + 1);
+  }
+  return [...by].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
+}
+
+const SEGMENT_STATUS: Record<string, RecipientStatus> = { read: "read", delivered_not_read: "delivered", sent_not_delivered: "sent", failed: "failed" };
+
+/** Who a Smart retargeting segment reaches: people whose BEST result is that segment, minus anyone opted out. */
+export function segmentRecipients(recipients: Recipient[], segment: string, optedOutLast10: Set<string>): { phone: string; fullName: string }[] {
+  const want = SEGMENT_STATUS[segment];
+  if (!want) return [];
+  return recipients.filter(r => r.status === want && !optedOutLast10.has(last10(r.phone))).map(r => ({ phone: r.phone, fullName: r.name }));
+}

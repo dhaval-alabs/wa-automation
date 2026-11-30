@@ -50,6 +50,16 @@ describe("a dashboard over several runs", () => {
     expect((await campaignFunnel("run1")).total).toBe(1);   // one campaign reads as before
   });
 
+  it("a campaign and its retries: a person counts once, by their best result (30 Nov)", async () => {
+    h.log = [
+      { id: "1", campaign_id: "orig", phone: "919876500001", status: "failed" },
+      { id: "2", campaign_id: "retry", phone: "919876500001", status: "sent" },     // the retry reached them
+      { id: "3", campaign_id: "orig", phone: "919876500002", status: "failed" },
+      { id: "4", campaign_id: "retry", phone: "919876500002", status: "failed" },   // failed again
+    ];
+    expect(await campaignFunnel(["orig", "retry"], { acrossRuns: true })).toEqual({ total: 2, sent: 1, delivered: 0, read: 0, failed: 1, skipped: 0 });
+  });
+
   it("asks for a long series in chunks, so the ids never overflow the URL", async () => {
     const ids = Array.from({ length: 250 }, (_, i) => `run${i}`);
     h.log = ids.map((c, i) => ({ id: String(i), campaign_id: c, phone: `9198765${String(i).padStart(5, "0")}`, status: "delivered" }));
