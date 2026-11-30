@@ -5,6 +5,7 @@ import { scopeFor } from "@/lib/campaignscope";
 import { collapseRecipients, failureReasonsOf, loadLogRows, segmentRecipients, timingOf } from "@/lib/campaignrecipients";
 import { explainSendFailure } from "@/lib/sendfailure";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
+import { loadCampaignResults, chosenResultEvents } from "@/lib/contactevents";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 
@@ -53,7 +54,11 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
     const failureReasons = (runReasons ?? failureReasonsOf(recipients)).map(r => ({ ...r, ...(({ reason: meaning, fix, retryable }) => ({ meaning, fix, retryable }))(explainSendFailure(r.reason)) }));
     const timing = timingOf(recipients);
     const retryable = recipients.filter(r => r.status === "failed" && r.retryable).length;
-    const perDay = await campaignPerDay(ids, clicks.perDayClicks);
+    const [perDay, results] = await Promise.all([
+      campaignPerDay(ids, clicks.perDayClicks),
+      // What the people it reached did next: registered, verified, ordered (contactevents.ts).
+      loadCampaignResults(logRows, await chosenResultEvents()),
+    ]);
     return NextResponse.json({
       funnel,
       clicked: clicks.clicked,
@@ -65,6 +70,7 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       timing,
       // Failed people a retry can reach (not "not on WhatsApp" / "stopped marketing").
       retryable,
+      results,
       info: {
         ...scope.info,
         ctaUrl: clicks.ctaUrl,

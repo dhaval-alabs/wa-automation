@@ -7504,6 +7504,8 @@ type CampaignStats = {
   timing?: { avgToDeliveredMs: number | null; avgToReadMs: number | null; medianToReadMs: number | null; deliveredSamples: number; readSamples: number };
   /** Failed people a "Retry failed" can reach. */
   retryable?: number;
+  /** What the people it reached did next: registered, verified, ordered (contactevents.ts). */
+  results?: CampaignResultsUi;
   // series: one History entry for every send of a recurring sender (fee reminders).
   info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; ctaUrl: string | null; clickTracking: boolean; series?: boolean };
 };
@@ -7603,6 +7605,126 @@ function fmtDuration(ms: number | null | undefined): string {
 // was sent, delivered and read, and for a failure what it means. Filter, search,
 // page, and download as CSV.
 type RecipientRowUi = { phone: string; name: string; status: "read" | "delivered" | "sent" | "failed" | "skipped"; sentAt: string | null; deliveredAt: string | null; readAt: string | null; reason: string | null; fix: string | null; error: string | null };
+type ResultLineUi = { event: string; label: string; people: number; bySource: { source: string; people: number }[] };
+type CampaignResultsUi = { reached: number; windowDays: number; chosen: boolean; results: ResultLineUi[] };
+
+// What a broadcast led to, after delivery: of the people it reached, how many
+// clicked, then did each thing the business counts as a result (registered,
+// verified, ordered), within a week of getting it, and where they came from.
+function CampaignResultsCard({ results, clicked, clickTracking, isAdmin, onChanged }: {
+  results: CampaignResultsUi; clicked: number; clickTracking: boolean; isAdmin: boolean; onChanged: () => void;
+}) {
+  const [choosing, setChoosing] = useState(false);
+  const [options, setOptions] = useState<{ event: string; label: string }[]>([]);
+  const [picked, setPicked] = useState<{ event: string; label: string }[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const of = results.reached;
+  const share = (n: number) => (of > 0 ? Math.round((n / of) * 100) : 0);
+
+  async function openChooser() {
+    setErr("");
+    setChoosing(true);
+    try {
+      const d = await fetch("/api/admin/campaign-results").then(r => r.json());
+      if (d.error) { setErr(d.error); return; }
+      const chosen: { event: string; label: string }[] = d.chosen ?? [];
+      const seen: { event: string; label: string }[] = d.events ?? [];
+      setPicked(chosen);
+      setOptions([...chosen, ...seen.filter(e => !chosen.some(c => c.event === e.event))]);
+    } catch { setErr("Could not load your events."); }
+  }
+  async function save() {
+    setSaving(true); setErr("");
+    try {
+      const d = await fetch("/api/admin/campaign-results", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ events: picked }) }).then(r => r.json());
+      if (d.error) { setErr(d.error); return; }
+      setChoosing(false);
+      onChanged();
+    } catch { setErr("Could not save. Please try again."); }
+    finally { setSaving(false); }
+  }
+  const toggle = (o: { event: string; label: string }) =>
+    setPicked(p => p.some(x => x.event === o.event) ? p.filter(x => x.event !== o.event) : p.length >= 6 ? p : [...p, o]);
+  const rename = (event: string, label: string) => setPicked(p => p.map(x => x.event === event ? { ...x, label } : x));
+
+  const steps: { label: string; n: number | null; note?: string; sources?: ResultLineUi["bySource"] }[] = [
+    { label: "Reached", n: of, note: "got the message" },
+    clickTracking ? { label: "Clicked the link", n: clicked } : { label: "Clicked the link", n: null, note: "Not tracked: this template has no tracked link button" },
+    ...results.results.map(r => ({ label: r.label, n: r.people, sources: r.bySource })),
+  ];
+
+  return (
+    <div className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <p className="text-sm font-extrabold text-brand-dark">Results</p>
+          <p className="text-[11px] text-slate-400">What people did within {results.windowDays} days of getting this message. Each person counts once.</p>
+        </div>
+        {isAdmin && (
+          <button onClick={openChooser} className="px-3 py-1.5 rounded-control border border-line text-xs font-semibold text-slate-600 hover:bg-slate-50">Choose results</button>
+        )}
+      </div>
+      <div className="space-y-3">
+        {steps.map(st => (
+          <div key={st.label}>
+            <div className="flex items-baseline gap-3">
+              <span className="w-40 shrink-0 text-xs font-semibold text-slate-600">{st.label}</span>
+              {st.n === null ? (
+                <span className="text-[11px] text-slate-400">{st.note}</span>
+              ) : (
+                <>
+                  <span className="text-sm font-extrabold text-brand-dark tabular-nums">{st.n.toLocaleString()}</span>
+                  <span className="text-[11px] text-slate-400 tabular-nums">{share(st.n)}%</span>
+                  {st.note && <span className="text-[11px] text-slate-400">{st.note}</span>}
+                </>
+              )}
+            </div>
+            {st.n !== null && (
+              <div className="ml-40 pl-3 mt-1 h-1.5 rounded-full bg-slate-100 overflow-hidden"><div className="h-full bg-brand-700" style={{ width: `${share(st.n)}%` }} /></div>
+            )}
+            {st.sources && st.sources.length > 0 && (
+              <p className="ml-40 pl-3 mt-1 text-[11px] text-slate-500 break-words">
+                {st.sources.map(s => `${s.source}: ${s.people.toLocaleString()}`).join(" · ")}
+              </p>
+            )}
+          </div>
+        ))}
+        {!results.results.length && (
+          <p className="text-[11px] text-slate-400">
+            No results yet. Results come from events your other systems send to Mindbird (a sign-up, a payment). {results.chosen ? "None of the people reached has done the chosen ones yet." : "None of the people reached has done any yet."}
+          </p>
+        )}
+      </div>
+      <Modal open={choosing} onClose={() => setChoosing(false)} size="sm" title="Choose results"
+        subtitle="Pick up to 6 events that count as a result of a broadcast, and name them. With none picked, every event shows."
+        footer={<>
+          <button disabled={saving} onClick={save} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">{saving ? "Saving…" : "Save"}</button>
+          <button onClick={() => setChoosing(false)} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+          {err && <span className="text-xs text-red-600 font-semibold">{err}</span>}
+        </>}>
+        {options.length === 0 ? (
+          <p className="text-sm text-slate-500">No events have reached Mindbird yet. They appear here once your other systems send one.</p>
+        ) : (
+          <div className="space-y-2">
+            {options.map(o => {
+              const on = picked.find(x => x.event === o.event);
+              return (
+                <div key={o.event} className="flex items-center gap-2">
+                  <input type="checkbox" checked={!!on} onChange={() => toggle(o)} className="accent-brand-700" aria-label={o.event} />
+                  <span className="w-40 shrink-0 text-xs font-mono text-slate-500 truncate">{o.event}</span>
+                  <input value={on?.label ?? o.label} disabled={!on} maxLength={40} onChange={e => rename(o.event, e.target.value)}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-control border border-line text-sm disabled:bg-slate-50 disabled:text-slate-400" />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
 function CampaignRecipients({ campaignId }: { campaignId: string }) {
   const [status, setStatus] = useState("all");
   const [q, setQ] = useState("");
@@ -7888,6 +8010,11 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
                 </div>
               ))}
             </div>
+
+            {stats.results && (
+              <CampaignResultsCard results={stats.results} clicked={stats.clicked} clickTracking={stats.info.clickTracking}
+                isAdmin={isAdmin} onChanged={() => loadStats(detailId)} />
+            )}
 
             <div className="grid md:grid-cols-[1fr_200px] gap-5">
               <div className="bg-white rounded-card border border-line p-5 grid grid-cols-2 gap-x-6 gap-y-4">
