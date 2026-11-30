@@ -21,6 +21,16 @@ export function isSeriesKey(v: unknown): v is string {
   return typeof v === "string" && SERIES_KEY.test(v);
 }
 
+/**
+ * The group "Retry failed" makes (campaigns/[id]/retry-failed): an original and
+ * its retries. Unlike a recurring sender's runs, it reads as the ORIGINAL
+ * broadcast: its name, its place in History, its recipients, with the people a
+ * retry fixed no longer counted as failed.
+ */
+export function isRetrySeriesKey(v: unknown): v is string {
+  return typeof v === "string" && /^retry-[0-9a-f]{12}$/.test(v);
+}
+
 /** What History shows for one campaign (stored counts, plus live receipts when the view exists). */
 export interface HistoryRow {
   id: string;
@@ -57,6 +67,8 @@ export function historyRow(c: Campaign, s: BatchDeliveryStats | undefined): Hist
 export interface SeriesRow extends HistoryRow {
   series: string;
   runs: number;
+  /** A retried broadcast: how many people were sent it again. */
+  retried?: number;
 }
 
 /** "Fee reminders · 28 Oct 2026, 10:20 AM" → "Fee reminders": a run's name without its timestamp. */
@@ -80,6 +92,7 @@ export function summariseSeries(runs: HistoryRow[]): SeriesRow[] {
   }
   const out: SeriesRow[] = [];
   for (const [key, group] of groups) {
+    if (isRetrySeriesKey(key)) { out.push(retriedRow(key, group)); continue; }
     const sorted = [...group].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const latest = sorted[0];
     const live = sorted.every(r => r.attempted !== undefined);
@@ -100,6 +113,42 @@ export function summariseSeries(runs: HistoryRow[]): SeriesRow[] {
     });
   }
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/**
+ * An original and its retries, as the original. Every retry recipient had
+ * failed in an earlier run (retryPlan sends only those), so each one takes a
+ * failure off the count and adds their new outcome: failed = all failures −
+ * people retried; attempted = all attempts − people retried; the rest add up.
+ */
+function retriedRow(key: string, group: HistoryRow[]): SeriesRow {
+  const sorted = [...group].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const original = sorted[0];
+  const retries = sorted.slice(1);
+  const live = sorted.every(r => r.attempted !== undefined);
+  const sum = (rows: HistoryRow[], k: keyof HistoryRow) => rows.reduce((n, r) => n + (Number(r[k]) || 0), 0);
+  const retried = sum(retries, "totalRecipients");
+  const retriedLive = live ? sum(retries, "attempted") : retried;
+  return {
+    id: `series:${key}`,
+    series: key,
+    name: original.name,
+    templateName: original.templateName,
+    status: sorted.some(r => r.status === "sending") ? "sending" : sorted.some(r => r.status === "scheduled") ? "scheduled" : original.status,
+    totalRecipients: original.totalRecipients,
+    sentCount: sum(sorted, "sentCount"),
+    failedCount: Math.max(0, sum(sorted, "failedCount") - retried),
+    createdAt: original.createdAt,
+    runs: sorted.length,
+    retried,
+    ...(original.note ? { note: original.note } : {}),
+    ...(original.scheduledFor ? { scheduledFor: original.scheduledFor } : {}),
+    ...(live ? {
+      attempted: Math.max(0, sum(sorted, "attempted") - retriedLive),
+      accepted: sum(sorted, "accepted"), delivered: sum(sorted, "delivered"), read: sum(sorted, "read"),
+      failed: Math.max(0, sum(sorted, "failed") - retriedLive), skipped: sum(sorted, "skipped"),
+    } : {}),
+  };
 }
 
 /**

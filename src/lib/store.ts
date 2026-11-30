@@ -741,7 +741,7 @@ export async function listSeriesRuns(series?: string): Promise<Campaign[]> {
   if (!cols.series) return [];
   try {
     const rows = await pageAll<Record<string, unknown>>(() => {
-      let q = db().from("wa_campaigns").select("*").eq("auto_send_enabled", false);
+      let q = ownRows(db().from("wa_campaigns").select("*")).eq("auto_send_enabled", false);
       q = series ? q.eq("series", series) : q.not("series", "is", null);
       if (cols.deletedAt) q = q.is("deleted_at", null);
       return q.order("created_at", { ascending: false }).order("id");

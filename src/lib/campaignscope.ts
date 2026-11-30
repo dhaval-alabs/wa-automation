@@ -2,7 +2,7 @@
 // ("series:<key>", e.g. series:fee-reminders) read as one campaign over all its
 // runs. Shared by the funnel, the recipient list and "Retry failed".
 import { getCampaign, listSeriesRuns } from "./store";
-import { historyRow, isSeriesKey, summariseSeries } from "./series";
+import { historyRow, isRetrySeriesKey, isSeriesKey, summariseSeries } from "./series";
 
 export type Scope = {
   ids: string[];
@@ -28,6 +28,8 @@ export async function scopeFor(id: string): Promise<Scope | null> {
   }
   const campaign = await getCampaign(id);
   if (!campaign) return null;
+  // A retried broadcast: the original's page shows its retries too, as one campaign.
+  if (campaign.series && isRetrySeriesKey(campaign.series)) return scopeFor(`series:${campaign.series}`);
   const sentOn = campaign.sentAt ?? campaign.createdAt;
   return {
     ids: [campaign.id],

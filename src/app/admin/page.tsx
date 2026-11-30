@@ -7517,7 +7517,7 @@ type BatchRow = {
   attempted?: number; accepted?: number; delivered?: number; read?: number; failed?: number; skipped?: number;
   // A series (e.g. the fee-reminder sheet) arrives as one row summed over its
   // runs; `runs` is set only on that summary row (src/lib/series.ts).
-  name?: string | null; series?: string | null; runs?: number;
+  name?: string | null; series?: string | null; runs?: number; retried?: number;
   scheduledFor?: string; note?: string;
 };
 
@@ -8060,7 +8060,8 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
             const accepted = live ? (c.accepted ?? 0) : c.sentCount;
             const failed = live ? (c.failed ?? 0) : c.failedCount;
             const failPct = rate(failed, base);
-            const isSeries = c.runs !== undefined;
+            // A retried broadcast reads as the original (series.ts retriedRow), Stop included.
+            const isSeries = c.runs !== undefined && c.retried === undefined;
             return (
               <tr key={c.id} onClick={() => onOpen(c)} className="border-b border-line last:border-0 hover:bg-canvas cursor-pointer">
                 {onSelect && (
@@ -8083,6 +8084,7 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
                   </p>
                   {c.scheduledFor && <p className="text-[11px] text-brand-700 font-semibold">Starts {fmtIst(c.scheduledFor)} IST</p>}
                   {c.note && <p className="text-[11px] text-slate-500">{c.note}</p>}
+                  {c.retried !== undefined && <p className="text-[11px] text-slate-500">Failed ones retried {c.retried.toLocaleString()} · counted in this row</p>}
                   {onStop && !isSeries && (c.status === "scheduled" || c.status === "sending") && (
                     <button onClick={e => { e.stopPropagation(); onStop(c); }} className="mt-1 text-[11px] font-bold text-red-600 hover:underline">Stop</button>
                   )}
