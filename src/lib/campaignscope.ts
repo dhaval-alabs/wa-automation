@@ -5,6 +5,8 @@ import { getCampaign, listSeriesRuns } from "./store";
 import { historyRow, isRetrySeriesKey, isSeriesKey, summariseSeries } from "./series";
 
 export type Scope = {
+  /** Which dashboard this is: "series:<key>" or the campaign id. A broadcast's own result choice is kept under it. */
+  key: string;
   ids: string[];
   repliedSince: string;
   /** A campaign and its retries: every person counted once, by their best result. */
@@ -23,6 +25,7 @@ export async function scopeFor(id: string): Promise<Scope | null> {
     const s = summariseSeries(runs.map(r => historyRow(r, undefined)))[0];
     const first = runs[runs.length - 1], latest = runs[0];
     return {
+      key: `series:${key}`,
       ids: runs.map(r => r.id),
       repliedSince: first.sentAt ?? first.createdAt,
       retryGroup: isRetrySeriesKey(key),
@@ -35,6 +38,7 @@ export async function scopeFor(id: string): Promise<Scope | null> {
   if (campaign.series && isRetrySeriesKey(campaign.series)) return scopeFor(`series:${campaign.series}`);
   const sentOn = campaign.sentAt ?? campaign.createdAt;
   return {
+    key: campaign.id,
     ids: [campaign.id],
     repliedSince: sentOn,
     retryGroup: false,

@@ -7606,48 +7606,60 @@ function fmtDuration(ms: number | null | undefined): string {
 // page, and download as CSV.
 type RecipientRowUi = { phone: string; name: string; status: "read" | "delivered" | "sent" | "failed" | "skipped"; sentAt: string | null; deliveredAt: string | null; readAt: string | null; reason: string | null; fix: string | null; error: string | null };
 type ResultLineUi = { event: string; label: string; people: number; bySource: { source: string; people: number }[] };
-type CampaignResultsUi = { reached: number; windowDays: number; chosen: boolean; results: ResultLineUi[] };
+type ResultEventUi = { event: string; label: string };
+type CampaignResultsUi = { reached: number; windowDays: number; from: "broadcast" | "template" | "none"; template: string; results: ResultLineUi[] };
 
 // What a broadcast led to, after delivery: of the people it reached, how many
-// clicked, then did each thing the business counts as a result (registered,
-// verified, ordered), within a week of getting it, and where they came from.
-function CampaignResultsCard({ results, clicked, clickTracking, isAdmin, onChanged }: {
-  results: CampaignResultsUi; clicked: number; clickTracking: boolean; isAdmin: boolean; onChanged: () => void;
+// clicked, then did each thing its TEMPLATE counts as a result (an invite counts
+// sign-ups, a reminder counts attendance), within a week, and where they came
+// from. One broadcast can count something else; a template with nothing set
+// shows nothing, so an unrelated event never reads as a result.
+function CampaignResultsCard({ campaignId, results, clicked, clickTracking, isAdmin, onChanged }: {
+  campaignId: string; results: CampaignResultsUi; clicked: number; clickTracking: boolean; isAdmin: boolean; onChanged: () => void;
 }) {
   const [choosing, setChoosing] = useState(false);
-  const [options, setOptions] = useState<{ event: string; label: string }[]>([]);
-  const [picked, setPicked] = useState<{ event: string; label: string }[]>([]);
+  const [options, setOptions] = useState<ResultEventUi[]>([]);
+  const [picked, setPicked] = useState<ResultEventUi[]>([]);
+  const [apply, setApply] = useState<"template" | "broadcast">("template");
+  const [templateEvents, setTemplateEvents] = useState<ResultEventUi[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const of = results.reached;
   const share = (n: number) => (of > 0 ? Math.round((n / of) * 100) : 0);
+  const tracked = results.results.length > 0;
 
   async function openChooser() {
     setErr("");
     setChoosing(true);
+    setApply(results.from === "broadcast" ? "broadcast" : "template");
     try {
-      const d = await fetch("/api/admin/campaign-results").then(r => r.json());
+      const d = await fetch(`/api/admin/campaign-results?campaign=${encodeURIComponent(campaignId)}`).then(r => r.json());
       if (d.error) { setErr(d.error); return; }
-      const chosen: { event: string; label: string }[] = d.chosen ?? [];
-      const seen: { event: string; label: string }[] = d.events ?? [];
+      const chosen: ResultEventUi[] = d.choice?.events ?? [];
+      const seen: ResultEventUi[] = d.events ?? [];
+      setTemplateEvents(d.templateEvents ?? null);
       setPicked(chosen);
       setOptions([...chosen, ...seen.filter(e => !chosen.some(c => c.event === e.event))]);
     } catch { setErr("Could not load your events."); }
   }
-  async function save() {
+  async function save(mode: "template" | "broadcast" | "reset") {
     setSaving(true); setErr("");
     try {
-      const d = await fetch("/api/admin/campaign-results", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ events: picked }) }).then(r => r.json());
+      const d = await fetch("/api/admin/campaign-results", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ campaign: campaignId, apply: mode, events: picked }),
+      }).then(r => r.json());
       if (d.error) { setErr(d.error); return; }
       setChoosing(false);
       onChanged();
     } catch { setErr("Could not save. Please try again."); }
     finally { setSaving(false); }
   }
-  const toggle = (o: { event: string; label: string }) =>
+  const toggle = (o: ResultEventUi) =>
     setPicked(p => p.some(x => x.event === o.event) ? p.filter(x => x.event !== o.event) : p.length >= 6 ? p : [...p, o]);
   const rename = (event: string, label: string) => setPicked(p => p.map(x => x.event === event ? { ...x, label } : x));
 
+  const whereSet = results.from === "broadcast" ? "Set for this broadcast only." : results.from === "template" ? `Set for the template ${results.template}.` : "";
   const steps: { label: string; n: number | null; note?: string; sources?: ResultLineUi["bySource"] }[] = [
     { label: "Reached", n: of, note: "got the message" },
     clickTracking ? { label: "Clicked the link", n: clicked } : { label: "Clicked the link", n: null, note: "Not tracked: this template has no tracked link button" },
@@ -7659,67 +7671,87 @@ function CampaignResultsCard({ results, clicked, clickTracking, isAdmin, onChang
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <p className="text-sm font-extrabold text-brand-dark">Results</p>
-          <p className="text-[11px] text-slate-400">What people did within {results.windowDays} days of getting this message. Each person counts once.</p>
+          {tracked ? (
+            <p className="text-[11px] text-slate-400">What people did within {results.windowDays} days of getting this message. Each person counts once. {whereSet}</p>
+          ) : (
+            <p className="text-[11px] text-slate-400">
+              {results.from === "broadcast" ? "Not tracked for this broadcast." : `Not tracked for the template ${results.template}.`}{" "}
+              {isAdmin ? "Choose what counts as a result, such as a sign-up or a payment, and it shows here." : "An admin can choose what counts as a result."}
+            </p>
+          )}
         </div>
         {isAdmin && (
-          <button onClick={openChooser} className="px-3 py-1.5 rounded-control border border-line text-xs font-semibold text-slate-600 hover:bg-slate-50">Choose results</button>
+          <button onClick={openChooser} className="px-3 py-1.5 rounded-control border border-line text-xs font-semibold text-slate-600 hover:bg-slate-50">{tracked ? "Change results" : "Track results"}</button>
         )}
       </div>
-      <div className="space-y-3">
-        {steps.map(st => (
-          <div key={st.label}>
-            <div className="flex items-baseline gap-3">
-              <span className="w-40 shrink-0 text-xs font-semibold text-slate-600">{st.label}</span>
-              {st.n === null ? (
-                <span className="text-[11px] text-slate-400">{st.note}</span>
-              ) : (
-                <>
-                  <span className="text-sm font-extrabold text-brand-dark tabular-nums">{st.n.toLocaleString()}</span>
-                  <span className="text-[11px] text-slate-400 tabular-nums">{share(st.n)}%</span>
-                  {st.note && <span className="text-[11px] text-slate-400">{st.note}</span>}
-                </>
+      {tracked && (
+        <div className="space-y-3">
+          {steps.map(st => (
+            <div key={st.label}>
+              <div className="flex items-baseline gap-3">
+                <span className="w-40 shrink-0 text-xs font-semibold text-slate-600">{st.label}</span>
+                {st.n === null ? (
+                  <span className="text-[11px] text-slate-400">{st.note}</span>
+                ) : (
+                  <>
+                    <span className="text-sm font-extrabold text-brand-dark tabular-nums">{st.n.toLocaleString()}</span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">{share(st.n)}%</span>
+                    {st.note && <span className="text-[11px] text-slate-400">{st.note}</span>}
+                  </>
+                )}
+              </div>
+              {st.n !== null && (
+                <div className="ml-40 pl-3 mt-1 h-1.5 rounded-full bg-slate-100 overflow-hidden"><div className="h-full bg-brand-700" style={{ width: `${share(st.n)}%` }} /></div>
+              )}
+              {st.sources && st.sources.length > 0 && (
+                <p className="ml-40 pl-3 mt-1 text-[11px] text-slate-500 break-words">
+                  {st.sources.map(s => `${s.source}: ${s.people.toLocaleString()}`).join(" · ")}
+                </p>
               )}
             </div>
-            {st.n !== null && (
-              <div className="ml-40 pl-3 mt-1 h-1.5 rounded-full bg-slate-100 overflow-hidden"><div className="h-full bg-brand-700" style={{ width: `${share(st.n)}%` }} /></div>
-            )}
-            {st.sources && st.sources.length > 0 && (
-              <p className="ml-40 pl-3 mt-1 text-[11px] text-slate-500 break-words">
-                {st.sources.map(s => `${s.source}: ${s.people.toLocaleString()}`).join(" · ")}
-              </p>
-            )}
-          </div>
-        ))}
-        {!results.results.length && (
-          <p className="text-[11px] text-slate-400">
-            No results yet. Results come from events your other systems send to Mindbird (a sign-up, a payment). {results.chosen ? "None of the people reached has done the chosen ones yet." : "None of the people reached has done any yet."}
-          </p>
-        )}
-      </div>
+          ))}
+        </div>
+      )}
       <Modal open={choosing} onClose={() => setChoosing(false)} size="sm" title="Choose results"
-        subtitle="Pick up to 6 events that count as a result of a broadcast, and name them. With none picked, every event shows."
+        subtitle="Pick up to 6 events that count as this message working, and name them. Leave all unticked to track nothing."
         footer={<>
-          <button disabled={saving} onClick={save} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">{saving ? "Saving…" : "Save"}</button>
+          <button disabled={saving} onClick={() => save(apply)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">{saving ? "Saving…" : "Save"}</button>
           <button onClick={() => setChoosing(false)} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+          {results.from === "broadcast" && (
+            <button disabled={saving} onClick={() => save("reset")} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Use the template&apos;s results</button>
+          )}
           {err && <span className="text-xs text-red-600 font-semibold">{err}</span>}
         </>}>
-        {options.length === 0 ? (
-          <p className="text-sm text-slate-500">No events have reached Mindbird yet. They appear here once your other systems send one.</p>
-        ) : (
-          <div className="space-y-2">
-            {options.map(o => {
-              const on = picked.find(x => x.event === o.event);
-              return (
-                <div key={o.event} className="flex items-center gap-2">
-                  <input type="checkbox" checked={!!on} onChange={() => toggle(o)} className="accent-brand-700" aria-label={o.event} />
-                  <span className="w-40 shrink-0 text-xs font-mono text-slate-500 truncate">{o.event}</span>
-                  <input value={on?.label ?? o.label} disabled={!on} maxLength={40} onChange={e => rename(o.event, e.target.value)}
-                    className="flex-1 min-w-0 px-2 py-1 rounded-control border border-line text-sm disabled:bg-slate-50 disabled:text-slate-400" />
-                </div>
-              );
-            })}
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold text-slate-400 uppercase">Apply to</p>
+            <label className="flex items-start gap-2 text-sm text-slate-700">
+              <input type="radio" name="results-apply" checked={apply === "template"} onChange={() => setApply("template")} className="accent-brand-700 mt-1" />
+              <span>Every broadcast that uses this template <span className="font-mono text-xs text-slate-500">({results.template})</span>, including messages your rules send with it</span>
+            </label>
+            <label className="flex items-start gap-2 text-sm text-slate-700">
+              <input type="radio" name="results-apply" checked={apply === "broadcast"} onChange={() => setApply("broadcast")} className="accent-brand-700 mt-1" />
+              <span>Only this broadcast{templateEvents?.length ? <span className="text-slate-400"> (the template counts {templateEvents.map(e => e.label).join(", ")})</span> : null}</span>
+            </label>
           </div>
-        )}
+          {options.length === 0 ? (
+            <p className="text-sm text-slate-500">No events have reached Mindbird yet. They appear here once your other systems send one, such as a sign-up or a payment.</p>
+          ) : (
+            <div className="space-y-2">
+              {options.map(o => {
+                const on = picked.find(x => x.event === o.event);
+                return (
+                  <div key={o.event} className="flex items-center gap-2">
+                    <input type="checkbox" checked={!!on} onChange={() => toggle(o)} className="accent-brand-700" aria-label={o.event} />
+                    <span className="w-40 shrink-0 text-xs font-mono text-slate-500 truncate">{o.event}</span>
+                    <input value={on?.label ?? o.label} disabled={!on} maxLength={40} onChange={e => rename(o.event, e.target.value)}
+                      className="flex-1 min-w-0 px-2 py-1 rounded-control border border-line text-sm disabled:bg-slate-50 disabled:text-slate-400" />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );
@@ -8012,7 +8044,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
             </div>
 
             {stats.results && (
-              <CampaignResultsCard results={stats.results} clicked={stats.clicked} clickTracking={stats.info.clickTracking}
+              <CampaignResultsCard campaignId={detailId} results={stats.results} clicked={stats.clicked} clickTracking={stats.info.clickTracking}
                 isAdmin={isAdmin} onChanged={() => loadStats(detailId)} />
             )}
 

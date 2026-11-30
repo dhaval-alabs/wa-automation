@@ -1,16 +1,19 @@
 // What people did after a broadcast (30 Nov): registered, verified, ordered.
 // Counted per person, from the moment the message reached THEM, for 7 days.
+// What counts is set per TEMPLATE (an invite counts sign-ups, a reminder counts
+// attendance, a fee reminder counts nothing), and one broadcast can override it.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import {
-  eventSource, eventRow, reachedAt, campaignResults, parseResultEvents, RESULT_WINDOW_DAYS,
-  type ContactEvent,
+  eventSource, eventRow, reachedAt, campaignResults, parseResultEvents, parseResultMap, resolveResultChoice, nextResultSettings,
+  RESULT_WINDOW_DAYS, type ContactEvent, type ResultChoice,
 } from "../contactevents";
 import type { LogRow } from "../campaignrecipients";
 
 const read = (p: string) => readFileSync(`${process.cwd()}/${p}`, "utf8");
 const log = (phone: string, status: string, sent_at: string | null, campaign_id = "c1"): LogRow =>
   ({ campaign_id, phone, recipient_name: null, status, error_detail: null, sent_at, delivered_at: null, read_at: null });
+const choice = (events: { event: string; label: string }[], from: ResultChoice["from"] = "template"): ResultChoice => ({ events, from, template: "tpl" });
 const ev = (phone10: string, event: string, occurredAt: string, source: string | null = null): ContactEvent =>
   ({ phone10, event, occurredAt, source });
 
@@ -66,23 +69,23 @@ describe("results", () => {
   ];
   it("counts each reached person once per event, within the window after their own send", () => {
     expect(RESULT_WINDOW_DAYS).toBe(7);
-    const r = campaignResults(reached, events, [{ event: "mc_registered", label: "Registered" }, { event: "mc_verified", label: "Verified (OTP)" }]);
+    const r = campaignResults(reached, events, choice([{ event: "mc_registered", label: "Registered" }, { event: "mc_verified", label: "Verified (OTP)" }]));
     expect(r.reached).toBe(3);
     expect(r.results.map(x => [x.event, x.label, x.people])).toEqual([["mc_registered", "Registered", 2], ["mc_verified", "Verified (OTP)", 1]]);
     expect(r.results[0].bySource).toEqual([{ source: "facebook", people: 1 }, { source: "whatsapp / past_registrants", people: 1 }]);
-    expect(r.chosen).toBe(true);
+    expect([r.from, r.template]).toEqual(["template", "tpl"]);
   });
-  it("with nothing chosen, shows every event reached people did, most first, named from the event", () => {
-    const r = campaignResults(reached, events, []);
-    expect(r.results.map(x => [x.label, x.people])).toEqual([["Mc registered", 2], ["Mc verified", 1]]);
-    expect(r.chosen).toBe(false);
+  it("with nothing chosen, nothing is counted: an unrelated event is not a result", () => {
+    const r = campaignResults(reached, events, choice([], "none"));
+    expect(r.results).toEqual([]);
+    expect(r.from).toBe("none");
   });
   it("a chosen event nobody did still shows, as 0", () => {
-    const r = campaignResults(reached, events, [{ event: "order_paid", label: "Paid" }]);
+    const r = campaignResults(reached, events, choice([{ event: "order_paid", label: "Paid" }]));
     expect(r.results).toEqual([{ event: "order_paid", label: "Paid", people: 0, bySource: [] }]);
   });
   it("unknown sources group as 'Not known'", () => {
-    const r = campaignResults(reached, events, [{ event: "mc_verified", label: "Verified" }]);
+    const r = campaignResults(reached, events, choice([{ event: "mc_verified", label: "Verified" }]));
     expect(r.results[0].bySource).toEqual([{ source: "Not known", people: 1 }]);
   });
 });
@@ -93,6 +96,42 @@ describe("the chosen results setting", () => {
       .toEqual([{ event: "mc_registered", label: "Registered" }, { event: "mc_verified", label: "Mc verified" }]);
     expect(parseResultEvents(Array.from({ length: 9 }, (_, i) => ({ event: `e${i}`, label: "" })))).toHaveLength(6);
     expect(parseResultEvents(null)).toEqual([]);
+  });
+});
+
+describe("what counts, per template and per broadcast", () => {
+  const REG = [{ event: "mc_registered", label: "Registered" }];
+  const ATT = [{ event: "mc_attended", label: "Attended" }];
+  const templates = { mc_next_session_invite: REG, fee_installment_reminder: [] };
+  const broadcasts = { "series:retry-a8b764942364": ATT, "c-off": [] };
+  it("a broadcast's own choice wins, then its template's, else nothing", () => {
+    expect(resolveResultChoice("mc_next_session_invite", "series:retry-a8b764942364", templates, broadcasts)).toEqual({ events: ATT, from: "broadcast", template: "mc_next_session_invite" });
+    expect(resolveResultChoice("mc_next_session_invite", "c-new", templates, broadcasts)).toEqual({ events: REG, from: "template", template: "mc_next_session_invite" });
+    expect(resolveResultChoice("mc_next_session_invite", "c-off", templates, broadcasts)).toEqual({ events: [], from: "broadcast", template: "mc_next_session_invite" });
+    expect(resolveResultChoice("fee_installment_reminder", "f1", templates, broadcasts)).toEqual({ events: [], from: "template", template: "fee_installment_reminder" });
+    expect(resolveResultChoice("offer_sale", "o1", templates, broadcasts)).toEqual({ events: [], from: "none", template: "offer_sale" });
+  });
+  it("saving for the template, for one broadcast, or going back to the template", () => {
+    const t = nextResultSettings({ templates: {}, broadcasts: { b1: ATT } }, { apply: "template", template: "tpl", scopeKey: "b1", events: REG });
+    expect(t).toEqual({ templates: { tpl: REG }, broadcasts: { b1: ATT } });
+    const b = nextResultSettings(t, { apply: "broadcast", template: "tpl", scopeKey: "b2", events: [] });
+    expect(b.broadcasts).toEqual({ b1: ATT, b2: [] });
+    const r = nextResultSettings(b, { apply: "reset", template: "tpl", scopeKey: "b1", events: [] });
+    expect(r.broadcasts).toEqual({ b2: [] });
+    expect(r.templates).toEqual({ tpl: REG });
+  });
+  it("keeps at most 300 broadcast choices, dropping the oldest", () => {
+    let cur = { templates: {}, broadcasts: {} as Record<string, typeof REG> };
+    for (let i = 0; i < 305; i++) cur = nextResultSettings(cur, { apply: "broadcast", template: "tpl", scopeKey: `b${i}`, events: REG });
+    expect(Object.keys(cur.broadcasts)).toHaveLength(300);
+    expect(cur.broadcasts.b0).toBeUndefined();
+    expect(cur.broadcasts.b304).toEqual(REG);
+  });
+  it("reads a stored map safely: bad keys and bad events dropped, an empty list kept as 'none'", () => {
+    expect(parseResultMap({ ok_tpl: [{ event: "mc_verified", label: "Verified" }], none_tpl: [], "bad key!": REG, junk: "x" }))
+      .toEqual({ ok_tpl: [{ event: "mc_verified", label: "Verified" }], none_tpl: [] });
+    expect(parseResultMap(null)).toEqual({});
+    expect(parseResultMap([1, 2])).toEqual({});
   });
 });
 
@@ -107,16 +146,22 @@ describe("wiring", () => {
     expect(read("src/lib/contactevents.ts")).toContain('ownRows(db().from("wa_contact_events").select("phone10, event, occurred_at, source"))');
   });
   it("the campaign page gets results; choosing them is for admins", () => {
-    expect(read("src/app/api/admin/campaigns/[id]/funnel/route.ts")).toContain("loadCampaignResults(logRows, await chosenResultEvents())");
+    expect(read("src/app/api/admin/campaigns/[id]/funnel/route.ts")).toContain("loadCampaignResults(logRows, await resultChoiceFor(scope.key, scope.info.templateName))");
     const r = read("src/app/api/admin/campaign-results/route.ts");
     expect(r).toContain("if (!(await requireAdmin()))");
     expect(r).toContain('featureGate("broadcast_insights")');
+    // The template comes from the campaign on the server, never from the request.
+    expect(r).toContain("template: scope.info.templateName");
+    expect(r).not.toMatch(/body\.template/);
+    expect(read("src/lib/campaignscope.ts")).toContain("key: `series:${key}`,");
   });
   it("the campaign page shows Results, says when clicks are not tracked, and chooses in an overlay", () => {
     const page = read("src/app/admin/page.tsx");
-    expect(page).toContain("<CampaignResultsCard results={stats.results} clicked={stats.clicked} clickTracking={stats.info.clickTracking}");
+    expect(page).toContain("<CampaignResultsCard campaignId={detailId} results={stats.results} clicked={stats.clicked} clickTracking={stats.info.clickTracking}");
     expect(page).toContain("Not tracked: this template has no tracked link button");
     expect(page).toContain('<Modal open={choosing} onClose={() => setChoosing(false)} size="sm" title="Choose results"');
+    expect(page).toContain("Every broadcast that uses this template");
+    expect(page).toContain("Only this broadcast");
   });
   it("the table is tenant-isolated and a rerun adds nothing", () => {
     const sql = read("supabase/migrations/0135_contact_events.sql");
@@ -126,12 +171,12 @@ describe("wiring", () => {
 });
 
 describe("results never break the campaign page", () => {
-  it("an unreadable setting reads as 'every event'", async () => {
+  it("an unreadable setting reads as 'not tracked'", async () => {
     const { vi } = await import("vitest");
     vi.resetModules();
     vi.doMock("../store", () => ({ getSetting: () => { throw new Error("settings down"); } }));
-    const { chosenResultEvents } = await import("../contactevents");
-    await expect(chosenResultEvents()).resolves.toEqual([]);
+    const { resultChoiceFor } = await import("../contactevents");
+    await expect(resultChoiceFor("c1", "tpl")).resolves.toEqual({ events: [], from: "none", template: "tpl" });
     vi.doUnmock("../store");
   });
 });

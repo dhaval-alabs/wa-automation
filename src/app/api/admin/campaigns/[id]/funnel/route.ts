@@ -5,7 +5,7 @@ import { scopeFor } from "@/lib/campaignscope";
 import { collapseRecipients, failureReasonsOf, loadLogRows, segmentRecipients, timingOf } from "@/lib/campaignrecipients";
 import { explainSendFailure } from "@/lib/sendfailure";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
-import { loadCampaignResults, chosenResultEvents } from "@/lib/contactevents";
+import { loadCampaignResults, resultChoiceFor } from "@/lib/contactevents";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 
@@ -56,8 +56,8 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
     const retryable = recipients.filter(r => r.status === "failed" && r.retryable).length;
     const [perDay, results] = await Promise.all([
       campaignPerDay(ids, clicks.perDayClicks),
-      // What the people it reached did next: registered, verified, ordered (contactevents.ts).
-      loadCampaignResults(logRows, await chosenResultEvents()),
+      // What the people it reached did next, as its template (or it) counts them (contactevents.ts).
+      loadCampaignResults(logRows, await resultChoiceFor(scope.key, scope.info.templateName)),
     ]);
     return NextResponse.json({
       funnel,

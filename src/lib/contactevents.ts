@@ -12,6 +12,11 @@
 //
 // Counted: each person the broadcast REACHED, from their own first send (a paced
 // broadcast reaches people over days), once per event, within RESULT_WINDOW_DAYS.
+//
+// What counts depends on what the message is for, so it is set per TEMPLATE (an
+// invite counts sign-ups, a reminder counts attendance, a fee reminder counts
+// nothing), and one broadcast can override its template. Nothing set = nothing
+// counted: an unrelated event is never shown as a broadcast's result.
 
 import { db } from "./supabase";
 import { ownRows } from "./tenantfilter";
@@ -25,12 +30,19 @@ export const RESULT_WINDOW_DAYS = 7;
 const WINDOW_MS = RESULT_WINDOW_DAYS * 86_400_000;
 const MAX_RESULTS = 6;
 const EVENT_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
-export const RESULT_EVENTS_SETTING = "campaign_result_events";
+export const TEMPLATE_RESULTS_SETTING = "template_result_events";
+export const BROADCAST_RESULTS_SETTING = "broadcast_result_events";
+const MAX_TEMPLATES = 300;
+const MAX_BROADCASTS = 300;
+const KEY_RE = /^[A-Za-z0-9_:.-]{1,200}$/;
 
 export interface ContactEvent { phone10: string; event: string; occurredAt: string; source: string | null }
 export interface ResultEvent { event: string; label: string }
 export interface ResultLine { event: string; label: string; people: number; bySource: { source: string; people: number }[] }
-export interface CampaignResults { reached: number; windowDays: number; chosen: boolean; results: ResultLine[] }
+/** What a broadcast counts, and where that came from: its own choice, its template's, or nothing. */
+export interface ResultChoice { events: ResultEvent[]; from: "broadcast" | "template" | "none"; template: string }
+export interface CampaignResults { reached: number; windowDays: number; from: ResultChoice["from"]; template: string; results: ResultLine[] }
+export type ResultMap = Record<string, ResultEvent[]>;
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 const clip = (s: string, n: number) => s.trim().slice(0, n);
@@ -96,8 +108,51 @@ export function parseResultEvents(raw: unknown): ResultEvent[] {
   return out;
 }
 
+/** A stored map (template or broadcast → results). Bad keys and events dropped; an empty list is kept: it means "none". */
+export function parseResultMap(raw: unknown): ResultMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: ResultMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!KEY_RE.test(k) || !Array.isArray(v)) continue;
+    out[k] = parseResultEvents(v);
+  }
+  return out;
+}
+
+/** A broadcast's own choice wins, then its template's; with neither, nothing is counted. */
+export function resolveResultChoice(template: string, scopeKey: string, templates: ResultMap, broadcasts: ResultMap): ResultChoice {
+  if (Object.prototype.hasOwnProperty.call(broadcasts, scopeKey)) return { events: broadcasts[scopeKey], from: "broadcast", template };
+  if (Object.prototype.hasOwnProperty.call(templates, template)) return { events: templates[template], from: "template", template };
+  return { events: [], from: "none", template };
+}
+
+/** The two settings after saving for the template, for this broadcast only, or going back to the template. */
+export function nextResultSettings(
+  cur: { templates: ResultMap; broadcasts: ResultMap },
+  change: { apply: "template" | "broadcast" | "reset"; template: string; scopeKey: string; events: ResultEvent[] },
+): { templates: ResultMap; broadcasts: ResultMap } {
+  const templates = { ...cur.templates };
+  const broadcasts = { ...cur.broadcasts };
+  const events = parseResultEvents(change.events);
+  if (change.apply === "template") {
+    delete templates[change.template];
+    templates[change.template] = events;
+    const keys = Object.keys(templates);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_TEMPLATES))) delete templates[k];
+  } else if (change.apply === "broadcast") {
+    delete broadcasts[change.scopeKey];          // re-added last: the newest choice is kept longest
+    broadcasts[change.scopeKey] = events;
+    const keys = Object.keys(broadcasts);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_BROADCASTS))) delete broadcasts[k];
+  } else {
+    delete broadcasts[change.scopeKey];
+  }
+  return { templates, broadcasts };
+}
+
 /** Pure: who, of the people reached, did each event within the window after their own send. */
-export function campaignResults(reached: Map<string, string>, events: ContactEvent[], chosen: ResultEvent[]): CampaignResults {
+export function campaignResults(reached: Map<string, string>, events: ContactEvent[], choice: ResultChoice): CampaignResults {
+  const chosen = choice.events;
   // event → person → source of their first qualifying event
   const did = new Map<string, Map<string, { at: number; source: string | null }>>();
   for (const e of events) {
@@ -118,32 +173,37 @@ export function campaignResults(reached: Map<string, string>, events: ContactEve
       .sort((a, b) => b.people - a.people || a.source.localeCompare(b.source));
     return { event, label, people: people.size, bySource };
   };
-  const results = chosen.length
-    ? chosen.map(c => line(c.event, c.label))
-    : [...did.keys()].map(k => line(k, humanize(k))).sort((a, b) => b.people - a.people || a.event.localeCompare(b.event)).slice(0, MAX_RESULTS);
-  return { reached: reached.size, windowDays: RESULT_WINDOW_DAYS, chosen: chosen.length > 0, results };
+  return { reached: reached.size, windowDays: RESULT_WINDOW_DAYS, from: choice.from, template: choice.template, results: chosen.map(c => line(c.event, c.label)) };
 }
 
 /** Results for a broadcast's send log: this business's events in the window, then campaignResults. */
-export async function loadCampaignResults(logRows: LogRow[], chosen: ResultEvent[]): Promise<CampaignResults> {
+export async function loadCampaignResults(logRows: LogRow[], choice: ResultChoice): Promise<CampaignResults> {
   const reached = reachedAt(logRows);
-  if (!reached.size) return campaignResults(reached, [], chosen);
+  const chosen = choice.events;
+  if (!reached.size || !chosen.length) return campaignResults(reached, [], choice);
   const times = [...reached.values()].map(Date.parse);
   const from = new Date(Math.min(...times)).toISOString();
   const to = new Date(Math.max(...times) + WINDOW_MS).toISOString();
   let rows: { phone10: string; event: string; occurred_at: string; source: string | null }[] = [];
   try {
     rows = await pageAll(() => {
-      let q = ownRows(db().from("wa_contact_events").select("phone10, event, occurred_at, source")).gt("occurred_at", from).lte("occurred_at", to);
-      if (chosen.length) q = q.in("event", chosen.map(c => c.event));
-      return q.order("id") as never;
+      return ownRows(db().from("wa_contact_events").select("phone10, event, occurred_at, source"))
+        .gt("occurred_at", from).lte("occurred_at", to).in("event", chosen.map(c => c.event)).order("id") as never;
     }, { label: "campaign_results" });
   } catch { rows = []; }   // table missing (0135 not applied) → no results yet
-  return campaignResults(reached, rows.map(r => ({ phone10: r.phone10, event: r.event, occurredAt: r.occurred_at, source: r.source })), chosen);
+  return campaignResults(reached, rows.map(r => ({ phone10: r.phone10, event: r.event, occurredAt: r.occurred_at, source: r.source })), choice);
 }
 
-/** This business's chosen results (setting), or [] for "every event". Never throws. */
-export async function chosenResultEvents(): Promise<ResultEvent[]> {
-  try { return parseResultEvents(await getSetting<unknown>(RESULT_EVENTS_SETTING, [])); }
-  catch { return []; }   // an unreadable setting shows every event, never breaks the page
+/** The two stored maps. Never throws: unreadable reads as empty. */
+export async function readResultSettings(): Promise<{ templates: ResultMap; broadcasts: ResultMap }> {
+  try {
+    const [t, b] = await Promise.all([getSetting<unknown>(TEMPLATE_RESULTS_SETTING, {}), getSetting<unknown>(BROADCAST_RESULTS_SETTING, {})]);
+    return { templates: parseResultMap(t), broadcasts: parseResultMap(b) };
+  } catch { return { templates: {}, broadcasts: {} }; }
+}
+
+/** What this broadcast counts. Never throws: an unreadable setting reads as "not tracked", never breaks the page. */
+export async function resultChoiceFor(scopeKey: string, template: string): Promise<ResultChoice> {
+  const { templates, broadcasts } = await readResultSettings();
+  return resolveResultChoice(template, scopeKey, templates, broadcasts);
 }
