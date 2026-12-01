@@ -15,7 +15,7 @@ export type StopResult = { ok: true; cancelled: number; status: string; summary:
 
 export async function stopBroadcast(campaignId: string, actor: string, now = new Date()): Promise<StopResult> {
   // ownRows: the id comes from a request; it must be the caller's own campaign.
-  const { data: c, error } = await ownRows(db().from("wa_campaigns").select("id, status")).eq("id", campaignId).maybeSingle();
+  const { data: c, error } = await ownRows(db().from("wa_campaigns").select("id, status, sent_count, failed_count")).eq("id", campaignId).maybeSingle();
   if (error) return { ok: false, error: error.message, status: 500 };
   if (!c) return { ok: false, error: "Broadcast not found.", status: 404 };
   if (c.status !== "scheduled" && c.status !== "sending") {
@@ -30,9 +30,11 @@ export async function stopBroadcast(campaignId: string, actor: string, now = new
   if (qErr) return { ok: false, error: qErr.message, status: 500 };
   const cancelled = dropped?.length ?? 0;
 
-  const counts = await logCounts(campaignId);
-  const status = counts.sent + counts.failed === 0 ? "draft" : counts.failed > 0 ? "partial" : "sent";
-  const summary = c.status === "scheduled" && counts.sent === 0
+  // Unreadable: decide from the campaign's last numbers rather than fail the Stop.
+  const counts = await logCounts(campaignId).catch(() => null);
+  const known = counts ?? { sent: Number(c.sent_count ?? 0), failed: Number(c.failed_count ?? 0) };
+  const status = known.sent + known.failed === 0 ? "draft" : known.failed > 0 ? "partial" : "sent";
+  const summary = c.status === "scheduled" && known.sent === 0
     ? `Stopped by ${actor} on ${when} IST, before it started.`
     : `Stopped by ${actor} on ${when} IST. ${cancelled.toLocaleString("en-IN")} not sent.`;
   const { error: uErr } = await ownRows(db().from("wa_campaigns").update({ status, scheduled_for: null, error_summary: summary }))

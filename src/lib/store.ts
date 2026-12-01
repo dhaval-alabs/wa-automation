@@ -1063,7 +1063,9 @@ async function bestStatusPerPhone(campaignIds: CampaignIds, acrossRuns = false):
       const q = db().from("wa_send_log").select("campaign_id, phone, status");
       const { data, error } = await (part.length === 1 ? q.eq("campaign_id", part[0]) : q.in("campaign_id", part))
         .order("id").range(from, from + PAGE - 1);
-      if (error) break;
+      // An error is an error, never "that's everyone": a partial count was written
+      // back onto the campaign as its sent/failed numbers (logCounts callers).
+      if (error) throw new Error(`Could not read the send log: ${error.message}`);
       for (const r of data ?? []) {
         const k = acrossRuns ? last10(r.phone as string) : `${r.campaign_id as string}|${last10(r.phone as string)}`, st = r.status as string;
         const cur = best.get(k);
@@ -2721,23 +2723,33 @@ export async function campaignFailureReasons(campaignIds: CampaignIds, limit = 2
 }
 
 // Recipients for a behavioral retarget — excludes anyone who has opted out since.
+// People whose BEST result in a run is the segment, as the page's numbers count
+// them: someone who failed and then went through is not "failed". In a recurring
+// sender each run counts on its own; a person is listed once. Opted-out people
+// are left out.
 export async function retargetRecipients(campaignIds: CampaignIds, segment: RetargetSegment): Promise<{ phone: string; fullName: string }[]> {
-  const data: Record<string, unknown>[] = [];
+  const rank: Record<string, number> = { read: 4, delivered: 3, sent: 2, failed: 1, skipped: 0 };
+  const best = new Map<string, { phone: string; name: string; status: string }>();
   for (const part of idChunks(campaignIdList(campaignIds))) {
-    data.push(...await pageAll<Record<string, unknown>>(() => {
-      const q = db().from("wa_send_log").select("phone, recipient_name");
-      return (part.length === 1 ? q.eq("campaign_id", part[0]) : q.in("campaign_id", part))
-        .eq("status", SEGMENT_STATUS[segment]).order("id");
-    }, { label: "retarget_recipients" }));
+    const rows = await pageAll<Record<string, unknown>>(() => {
+      const q = db().from("wa_send_log").select("campaign_id, phone, recipient_name, status");
+      return (part.length === 1 ? q.eq("campaign_id", part[0]) : q.in("campaign_id", part)).order("id");
+    }, { label: "retarget_recipients" });
+    for (const r of rows) {
+      const phone = (r.phone as string) ?? "";
+      const key = `${r.campaign_id as string}|${last10(phone)}`, st = r.status as string;
+      const cur = best.get(key);
+      if (!cur || (rank[st] ?? -1) > (rank[cur.status] ?? -1)) best.set(key, { phone, name: (r.recipient_name as string) ?? "", status: st });
+    }
   }
   const optedOut = await optoutSet();
   const seen = new Set<string>();
   const out: { phone: string; fullName: string }[] = [];
-  for (const r of data) {
-    const phone = (r.phone as string) ?? "";
-    if (seen.has(phone) || optedOut.has(last10(phone))) continue;
-    seen.add(phone);
-    out.push({ phone, fullName: (r.recipient_name as string) ?? "" });
+  for (const b of best.values()) {
+    const k = last10(b.phone);
+    if (b.status !== SEGMENT_STATUS[segment] || seen.has(k) || optedOut.has(k)) continue;
+    seen.add(k);
+    out.push({ phone: b.phone, fullName: b.name });
   }
   return out;
 }

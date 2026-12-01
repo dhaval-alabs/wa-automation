@@ -98,18 +98,20 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
     }
   }
 
-  const counts = await logCounts(campaignId);
+  // Unreadable: keep the last numbers rather than write a short count onto the campaign.
+  const counts = await logCounts(campaignId).catch(() => null);
+  const known = counts ?? { sent: campaign.sentCount ?? 0, failed: campaign.failedCount ?? 0 };
   const queuedRemaining = await countPending(campaignId);
   const queueTotal = await countQueueTotal(campaignId);
   const status: Campaign["status"] =
     queuedRemaining > 0 ? "sending" :
-    counts.sent > 0 ? (counts.failed === 0 ? "sent" : "partial") :
-    counts.failed > 0 ? "failed" : "sent";
+    known.sent > 0 ? (known.failed === 0 ? "sent" : "partial") :
+    known.failed > 0 ? "failed" : "sent";
 
   // Held back but nothing technically wrong — still the answer to "why did it
   // send to nobody?", so it must reach the caller rather than only the log.
   const skipNote = skipNotes.length ? `Skipped ${skipNotes.join(", ")}.` : null;
-  const failNote = counts.failed > 0 ? (errs.slice(0, 3).join(" | ") || `${counts.failed} failed`) : null;
+  const failNote = known.failed > 0 ? (errs.slice(0, 3).join(" | ") || `${known.failed} failed`) : null;
   const errorSummary = queuedRemaining > 0
     ? (headroom <= 0 ? `Daily limit (${cap}, ${reserve} kept for automatic messages) reached — ${queuedRemaining} queued, resumes after reset.`
       : paceNote ? `${queuedRemaining} queued. ${paceNote}` : `${queuedRemaining} queued — sending in the background.`)
@@ -123,8 +125,9 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
     ?? (claim <= 0 && paceNote ? paceNote : null);
 
   await updateCampaign(campaignId, {
-    status, sentCount: counts.sent, failedCount: counts.failed,
-    ...(queueTotal > 0 ? { totalRecipients: Math.max(queueTotal, counts.sent + counts.failed) } : {}),
+    status,
+    ...(counts ? { sentCount: counts.sent, failedCount: counts.failed } : {}),
+    ...(queueTotal > 0 ? { totalRecipients: Math.max(queueTotal, known.sent + known.failed) } : {}),
     sentAt: campaign.sentAt ?? new Date().toISOString(), errorSummary,
   });
 
