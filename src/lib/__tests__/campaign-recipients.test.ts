@@ -83,7 +83,7 @@ describe("Retry failed", () => {
   it("retries as a new run in the SAME History entry, with the original's template, values, image and number", () => {
     expect(route).toContain("`retry-${run.id.replace(/-/g, \"\").slice(0, 12)}`");
     expect(route).toContain('await db().from("wa_campaigns").update({ series }).eq("id", run.id);');
-    for (const f of ["templateName: run.templateName", "languageCode: run.languageCode", "variables: run.variables", "headerImageUrl: run.headerImageUrl", "channelId: run.channelId ?? await ruleChannelForCampaign(run.id).catch(() => null)", "series,"]) expect(route, f).toContain(f);
+    for (const f of ["templateName: run.templateName", "languageCode: run.languageCode", "variables: run.variables", "headerImageUrl: run.headerImageUrl", "channelId: run.channelId", "series,"]) expect(route, f).toContain(f);
   });
   it("each person keeps their own template values; numbers asked 200 at a time", () => {
     expect(route).toContain('.select("phone, variables").eq("campaign_id", run.id).in("phone", people.slice(i, i + 200)');

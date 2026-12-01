@@ -9,7 +9,7 @@ import { scopeFor } from "@/lib/campaignscope";
 import { collapseRecipients, loadLogRows, retryPlan, type Recipient } from "@/lib/campaignrecipients";
 import { runBroadcast, BroadcastError } from "@/lib/broadcast";
 import { isSeriesKey } from "@/lib/series";
-import { ruleChannelForCampaign } from "@/lib/apirules";
+import { ruleForCampaigns, requeueRuleSends } from "@/lib/apirules-retry";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
@@ -62,6 +62,20 @@ export const POST = scoped(async (_req: Request, { params }: { params: Promise<{
     if (!p) return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
     if (!p.plan.send.length) return NextResponse.json({ error: "Nobody to retry: every failure left is one a retry can't fix.", leftOut: p.plan.leftOut }, { status: 400 });
 
+    // A rule's messages go back through the rule (apirules-retry.ts): each
+    // person's own values and image, the rule's number, logged in this entry.
+    const rule = await ruleForCampaigns(p.scope.ids);
+    if (rule) {
+      if (!rule.active) return NextResponse.json({ error: "This automatic message is switched off. Turn it on to retry its failed messages." }, { status: 409 });
+      const { queued, missing } = await requeueRuleSends(rule, p.plan.send.map(r => r.phone));
+      void logActivity(await currentUser(), "broadcast.retry_failed", `${p.scope.info.name}: ${queued} queued through the rule`);
+      return NextResponse.json({
+        success: queued > 0, totalRecipients: queued, sent: 0, failed: 0,
+        errors: missing ? [`${missing} had no earlier message from this rule to copy, so they were left out.`] : [],
+        leftOut: p.plan.leftOut, dashboardId: p.scope.key,
+      });
+    }
+
     // One retry per original run: runs of a series can differ in template and values.
     const byRun = new Map<string, Recipient[]>();
     for (const r of p.plan.send) byRun.set(r.campaignId, [...(byRun.get(r.campaignId) ?? []), r]);
@@ -95,8 +109,7 @@ export const POST = scoped(async (_req: Request, { params }: { params: Promise<{
           languageCode: run.languageCode,
           variables: run.variables,
           headerImageUrl: run.headerImageUrl,
-          // A rule's History entry has no number of its own: send from the rule's.
-          channelId: run.channelId ?? await ruleChannelForCampaign(run.id).catch(() => null),
+          channelId: run.channelId,
           replyFlowId: run.replyFlowId,
           series,
         }, { recipientsLeft: await trialRecipientsLeft(callerTenantId()) });
