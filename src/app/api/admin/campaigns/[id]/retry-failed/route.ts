@@ -9,6 +9,7 @@ import { scopeFor } from "@/lib/campaignscope";
 import { collapseRecipients, loadLogRows, retryPlan, type Recipient } from "@/lib/campaignrecipients";
 import { runBroadcast, BroadcastError } from "@/lib/broadcast";
 import { isSeriesKey } from "@/lib/series";
+import { ruleChannelForCampaign } from "@/lib/apirules";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 
@@ -94,7 +95,8 @@ export const POST = scoped(async (_req: Request, { params }: { params: Promise<{
           languageCode: run.languageCode,
           variables: run.variables,
           headerImageUrl: run.headerImageUrl,
-          channelId: run.channelId,
+          // A rule's History entry has no number of its own: send from the rule's.
+          channelId: run.channelId ?? await ruleChannelForCampaign(run.id).catch(() => null),
           replyFlowId: run.replyFlowId,
           series,
         }, { recipientsLeft: await trialRecipientsLeft(callerTenantId()) });

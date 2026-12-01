@@ -97,6 +97,16 @@ export async function listRules(): Promise<ApiRule[]> {
   return (data ?? []).map(mapRule);
 }
 
+/**
+ * The number a rule sends from, found by its History entry. That entry is only
+ * an analytics anchor (saveRule) and carries no number of its own, so anything
+ * that sends again for it (Retry failed) asks here.
+ */
+export async function ruleChannelForCampaign(campaignId: string): Promise<string | null> {
+  const { data } = await ownRows(db().from("wa_api_rules").select("channel_id")).eq("campaign_id", campaignId).not("channel_id", "is", null).limit(1);
+  return ((data?.[0] as { channel_id?: string | null } | undefined)?.channel_id) ?? null;
+}
+
 export async function saveRule(input: Partial<ApiRule> & { name: string; eventKey: string; templateName: string }): Promise<ApiRule> {
   // Each rule owns a hidden campaign so its sends get funnel + click analytics.
   let campaignId = input.campaignId ?? null;
