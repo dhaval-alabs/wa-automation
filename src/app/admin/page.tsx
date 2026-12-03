@@ -1308,6 +1308,52 @@ function SettingsRail({ goTo }: { goTo: (t: Tab) => void }) {
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 // ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
+// ── Pick, don't type (3 Dec) ──────────────────────────────────────────────
+// Tags, contact details and their values come from this business's contacts
+// (contactfacets.ts), each with how many people it reaches, so nobody has to
+// remember "webinar-june" or "Pune" exactly and a typo can't send to nobody.
+type FacetUi = { value: string; count: number };
+type DetailUi = { key: string; label: string };
+function useContactFacets(): { tags: FacetUi[] | null; details: DetailUi[] | null } {
+  const [data, setData] = useState<{ tags: FacetUi[] | null; details: DetailUi[] | null }>({ tags: null, details: null });
+  useEffect(() => {
+    fetch("/api/admin/contacts/facets").then(r => r.json())
+      .then(d => setData({ tags: d.tags ?? [], details: d.details ?? [] }))
+      .catch(() => setData({ tags: [], details: [] }));
+  }, []);
+  return data;
+}
+const peopleCount = (n: number) => `${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
+
+function DetailPicker({ details, detailKey, onDetailKey, value, onValue }: {
+  details: DetailUi[] | null; detailKey: string; onDetailKey: (k: string) => void; value: string; onValue: (v: string) => void;
+}) {
+  const [values, setValues] = useState<{ values: FacetUi[]; tooMany: boolean } | null>(null);
+  useEffect(() => {
+    setValues(null);
+    if (!detailKey) return;
+    let live = true;
+    fetch(`/api/admin/contacts/facets?key=${encodeURIComponent(detailKey)}`).then(r => r.json())
+      .then(d => { if (live) setValues({ values: d.values ?? [], tooMany: !!d.tooMany }); })
+      .catch(() => { if (live) setValues({ values: [], tooMany: false }); });
+    return () => { live = false; };
+  }, [detailKey]);
+  const sel = "w-full px-3 py-2 rounded-control border border-line text-sm bg-white";
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <select className={sel} value={detailKey} onChange={e => { onDetailKey(e.target.value); onValue(""); }} aria-label="Contact detail">
+        <option value="">{details === null ? "Loading…" : "Pick a detail…"}</option>
+        {(details ?? []).map(d => <option key={d.key} value={d.key}>{d.label}</option>)}
+      </select>
+      <select className={sel} value={value} onChange={e => onValue(e.target.value)} disabled={!detailKey} aria-label="Value">
+        <option value="">{!detailKey ? "Then pick a value" : values === null ? "Loading…" : values.values.length ? "Pick a value…" : "Nobody has this detail yet"}</option>
+        {(values?.values ?? []).map(v => <option key={v.value} value={v.value}>{v.value} · {peopleCount(v.count)}</option>)}
+      </select>
+      {values?.tooMany && <p className="sm:col-span-2 text-[11px] text-amber-700">This detail has hundreds of different values (like names or numbers), so only the most common are listed. A saved list usually works better.</p>}
+    </div>
+  );
+}
+
 // "mc_next_session_invite" → "Mc next session invite": a template's name as a
 // person reads it; the exact name stays on hover.
 function friendlyTemplateName(name: string): string {
@@ -1506,6 +1552,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   // of the way of someone who only needs who / what / when.
   const [moreOpen, setMoreOpen] = useState(false);
   const [csvNote, setCsvNote] = useState<string | null>(null);
+  const facets = useContactFacets();
   const [tag, setTag] = useState("");
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
   // Several batches can be picked; the audience is everyone in any of them,
@@ -1936,14 +1983,17 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
         })()}
         {audMode === "tag" && (
           <div className="space-y-1">
-            <input className={`${inp} w-full`} placeholder="Type the tag, e.g. webinar-june" value={tag} onChange={e => setTag(e.target.value)} />
-            <p className="text-[11px] text-slate-500">Everyone whose contact has this tag. Tags are shown on each contact in Contacts.</p>
+            <select className={`${inp} w-full`} value={tag} onChange={e => setTag(e.target.value)} aria-label="Tag">
+              <option value="">{facets.tags === null ? "Loading…" : facets.tags.length ? "Pick a tag…" : "No tags yet: add them to contacts in Contacts"}</option>
+              {(facets.tags ?? []).map(t => <option key={t.value} value={t.value}>{t.value} · {peopleCount(t.count)}</option>)}
+            </select>
+            <p className="text-[11px] text-slate-500">Everyone whose contact has this tag.</p>
           </div>
         )}
         {audMode === "attribute" && (
-          <div className="grid grid-cols-2 gap-2">
-            <input className={inp} placeholder="Detail, e.g. city" value={attrKey} onChange={e => setAttrKey(e.target.value)} />
-            <input className={inp} placeholder="Equals, e.g. Mumbai" value={attrValue} onChange={e => setAttrValue(e.target.value)} />
+          <div className="space-y-1">
+            <DetailPicker details={facets.details} detailKey={attrKey} onDetailKey={setAttrKey} value={attrValue} onValue={setAttrValue} />
+            <p className="text-[11px] text-slate-500">Everyone whose contact has this detail, e.g. City is Pune.</p>
           </div>
         )}
         {audMode === "recipients"
@@ -2060,24 +2110,31 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           ) : (
             <div className="space-y-1.5">
               <p className="text-xs font-bold text-slate-500">Fill in the blanks</p>
-              {varsArr.map((v, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <span className="text-xs font-mono text-slate-400 max-w-[9rem] truncate shrink-0" title={varLabel(i)}>{varLabel(i)}</span>
-                  <input className={`${inp} flex-1`} placeholder={i === 0 ? "{name} — fills each contact's first name" : `Value for ${varLabel(i)}`} value={v} onChange={e => setVar(i, e.target.value)} />
-                </div>
-              ))}
-              <p className="text-[11px] text-slate-400">Tip: <b>{"{name}"}</b> is replaced with each recipient&apos;s first name automatically.</p>
+              {varsArr.map((v, i) => {
+                const isName = v.trim().toLowerCase() === "{name}";
+                return (
+                  <div key={i} className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-mono text-slate-400 max-w-[9rem] truncate shrink-0" title={varLabel(i)}>{varLabel(i)}</span>
+                    <select className={`${inp} w-48`} value={isName ? "name" : "text"} onChange={e => setVar(i, e.target.value === "name" ? "{name}" : "")} aria-label={`Blank ${i + 1}`}>
+                      <option value="name">Their first name</option>
+                      <option value="text">Same text for everyone</option>
+                    </select>
+                    {!isName && <input className={`${inp} flex-1 min-w-[10rem]`} placeholder="e.g. Sun 13 Dec, 8 PM" value={v} onChange={e => setVar(i, e.target.value)} />}
+                  </div>
+                );
+              })}
             </div>
           )
-        ) : (
-          <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Variables, one per line\n{name}"} value={variables} onChange={e => setVariables(e.target.value)} />
-        )}
+        ) : null}
 
-        {(!selected || needsImage) && (
+        {selected && needsImage && (
           <div className="space-y-1">
-            {needsImage && <p className="text-[11px] font-bold text-amber-600">This template has an image header — an image is required.</p>}
+            <p className="text-[11px] font-bold text-amber-600">This message has a picture at the top — choose one.</p>
             <div className="flex items-center gap-3">
-              <input className={`${inp} flex-1`} placeholder={needsImage ? "Header image URL (required)" : "Header image URL (only if the template has an image header)"} value={headerImageUrl} onChange={e => setHeaderImageUrl(e.target.value)} />
+              {headerImageUrl
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={headerImageUrl} alt="" className="h-14 w-14 rounded-control object-cover border border-line" />
+                : <span className="text-[12px] text-slate-500">No picture yet.</span>}
               <ImageUpload onUploaded={setHeaderImageUrl} />
             </div>
             {creativeNote && headerImageUrl === creativeNote.url && (
@@ -2126,10 +2183,8 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
         </label>
         {skipOn && (
           <div className="pl-6 space-y-1">
-            <div className="flex items-center gap-2 flex-wrap text-sm text-ink-700">
-              Skip anyone whose <input className={`${inp} w-40 font-mono`} placeholder="field" value={skipKey} onChange={e => setSkipKey(e.target.value)} aria-label="Contact field" />
-              is <input className={`${inp} w-40`} placeholder="value" value={skipValue} onChange={e => setSkipValue(e.target.value)} aria-label="Value" />
-            </div>
+            <p className="text-sm text-ink-700">Skip anyone whose</p>
+            <DetailPicker details={facets.details} detailKey={skipKey} onDetailKey={setSkipKey} value={skipValue} onValue={setSkipValue} />
             <p className="text-[11px] text-slate-500">Checked on each person just before they are sent to, e.g. someone who signed up after the first day&apos;s messages.</p>
           </div>
         )}
