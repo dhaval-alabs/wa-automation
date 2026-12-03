@@ -74,7 +74,7 @@ describe("wired end to end", () => {
   it("the composer offers a tick-list and sends the list", () => {
     const page = read("app/admin/page.tsx");
     const tab = page.slice(page.indexOf("function BroadcastTab("), page.indexOf("function BroadcastTab(") + 40000);
-    expect(tab).toContain('aria-label="Batches to send to"');
+    expect(tab).toContain('aria-label="Lists to send to"');
     expect(tab).toContain('batchIds: audMode === "batch" ? batchIds : undefined');
     expect(tab).toContain("batchIds=${encodeURIComponent(batchIds.join(\",\"))}");
     expect(tab).not.toMatch(/value=\{batchId\}/);

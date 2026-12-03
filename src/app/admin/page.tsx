@@ -42,7 +42,7 @@ import { Drawer, Modal } from "@/components/overlay";
 import { csvToRecipients } from "@/lib/csvrecipients";
 import { campaignOptionLabel } from "@/lib/campaignlabel";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
-import type { StoredRule } from "@/lib/rulesimple";
+import { ruleLine, type StoredRule } from "@/lib/rulesimple";
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
@@ -1032,6 +1032,9 @@ const TIER_LABELS: Record<string, string> = {
 };
 
 // Broadcast: daily limit & number status, sending health, templates, campaigns.
+// A broadcast's state in a word.
+const CAMPAIGN_STATUS_WORDS: Record<string, string> = { draft: "not sent", scheduled: "scheduled", sending: "sending", sent: "done", completed: "done", partial: "partly sent", failed: "failed", cancelled: "stopped" };
+
 function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: React.ReactNode }) {
   const a = useAnalytics();
   const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
@@ -1068,23 +1071,23 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
               blocked WABA with a GREEN quality rating gives no other clue. */}
           {limits.sendBlocked?.blocked && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 space-y-1">
-              <p className="text-[12px] font-bold text-red-700">Meta has blocked business-initiated messages on this number</p>
+              <p className="text-[12px] font-bold text-red-700">WhatsApp has stopped this number from messaging people first</p>
               {limits.sendBlocked.reasons.slice(0, 2).map((r, i) => (
                 <p key={i} className="text-[11px] text-red-700/90 leading-snug">
                   {r.description}{r.fix ? <> <span className="text-red-600/80">{r.fix}</span></> : null}
                 </p>
               ))}
-              <p className="text-[11px] text-red-600/80">Replies inside the 24-hour window still work; templates and broadcasts will fail.</p>
+              <p className="text-[11px] text-red-600/80">You can still reply to people who wrote in the last 24 hours, but broadcasts and templates won&apos;t go through.</p>
             </div>
           )}
-          <RailBar label="Used today" count={limits.sentToday} pct={usedPct} color={usedPct >= 90 ? "bg-red-400" : usedPct >= 70 ? "bg-amber-400" : "bg-brand-500"} />
-          <StatRow label="Platform cap" value={`${limits.sentToday.toLocaleString()} / ${limits.dailyCap.toLocaleString()}`} tone={usedPct >= 90 ? "bad" : usedPct >= 70 ? "warn" : undefined} />
+          <RailBar label="Sent today" count={limits.sentToday} pct={usedPct} color={usedPct >= 90 ? "bg-red-400" : usedPct >= 70 ? "bg-amber-400" : "bg-brand-500"} />
+          <StatRow label="Your daily limit" value={limits.dailyCap.toLocaleString()} tone={usedPct >= 90 ? "bad" : usedPct >= 70 ? "warn" : undefined} />
           {/* Editable here because Meta will not tell us the real ceiling — the
               operator reads it in WhatsApp Manager, so they must be able to set
               it without a redeploy. */}
           {capEdit === null ? (
             <button onClick={() => setCapEdit(String(limits.dailyCap))} className="text-[11px] font-bold text-brand-700 underline self-start">
-              Change daily cap
+              Change daily limit
             </button>
           ) : (
             <div className="space-y-1.5">
@@ -1097,77 +1100,77 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
               </div>
               {limits.capSource === "portal" && (
                 <button disabled={capBusy} onClick={() => saveCap(null)} className="text-[11px] text-slate-400 underline">
-                  Clear — go back to the Meta/env value
+                  Use the default limit again
                 </button>
               )}
               <p className="text-[10px] text-slate-400 leading-snug">
-                Meta shows your real limit under WhatsApp Manager › Account tools › Messaging limits, per number.
-                A value above Meta&apos;s limit is capped to it.
+                WhatsApp shows each number&apos;s real limit in WhatsApp Manager › Account tools › Messaging limits.
+                A number higher than WhatsApp&apos;s is lowered to it.
               </p>
             </div>
           )}
-          <StatRow label="Meta tier limit" value={
+          <StatRow label="WhatsApp's limit for this number" value={
             limits.tier ? (TIER_LABELS[limits.tier] ?? limits.tier)
-            : limits.metaError ? "unavailable"
-            : "not published"
+            : limits.metaError ? "couldn't check"
+            : "not shared"
           } />
           {/* Meta retired per-number daily tiers for verified accounts; throughput
               (messages per second) is what it publishes now, so show that instead
               of leaving a permanently blank row. */}
-          {limits.throughput && <StatRow label="Meta throughput" value={limits.throughput === "HIGH" ? "HIGH (≈1000 msg/s)" : `${limits.throughput} (≈80 msg/s)`} />}
+          {limits.throughput && <StatRow label="Sending speed" value={limits.throughput === "HIGH" ? "1,000 a second" : "80 a second"} />}
           <StatRow label="Number quality" value={
-            quality === "GREEN" ? <span className="text-brand-700">● GREEN</span>
-            : quality === "YELLOW" ? <span className="text-amber-600">● YELLOW</span>
-            : quality === "RED" ? <span className="text-red-600">● RED</span>
-            : limits.metaError ? "unavailable" : (quality ?? "—")
+            quality === "GREEN" ? <span className="text-brand-700">● Good</span>
+            : quality === "YELLOW" ? <span className="text-amber-600">● Fair</span>
+            : quality === "RED" ? <span className="text-red-600">● Poor</span>
+            : limits.metaError ? "couldn't check" : (quality ?? "—")
           } />
           {limits.metaError && <p className="text-[11px] text-amber-600">Couldn&apos;t check the number with Meta. {plainError(limits.metaError)}</p>}
+          {/* Over the limit, sends wait and go out after midnight. */}
           <p className="text-[11px] text-slate-400">{
             limits.capSource === "portal"
-              ? <>Cap of <b>{limits.dailyCap.toLocaleString()}/day</b> was set here in the portal{limits.capClamped ? <> (capped to Meta&apos;s limit)</> : null}. Meta doesn&apos;t expose the real ceiling through its API, so this is the number the app enforces.</>
+              ? <>Mindbird stops at <b>{limits.dailyCap.toLocaleString()} a day</b>, the limit set here{limits.capClamped ? <> (lowered to WhatsApp&apos;s limit)</> : null}. Anything over it waits and goes out after midnight.</>
             : limits.capSource === "meta" && limits.metaTierCap
-              ? <>Cap = <b>{limits.safetyPct}%</b> of your Meta tier ({limits.metaTierCap.toLocaleString()}/day) — kept low for safety, and it rises automatically as Meta lifts your tier.</>
+              ? <>Your limit is <b>{limits.safetyPct}%</b> of WhatsApp&apos;s ({limits.metaTierCap.toLocaleString()} a day), kept lower to be safe. It rises on its own when WhatsApp raises yours.</>
             : limits.capReason === "no_tier_published"
-              /* The steady state for a verified, approved WABA — not a failure.
-                 Saying "your own limit" stops the number looking Meta-issued. */
-              ? <>Meta no longer publishes a daily tier for this number, so <b>{limits.dailyCap.toLocaleString()}/day</b> is <b>your own</b> limit (<code>WA_DAILY_LIMIT</code>), not Meta&apos;s. Meta now governs sending by number quality and throughput instead. When the cap is reached, sends queue and resume after midnight.</>
-              : <>Couldn&apos;t reach Meta, so using your fallback cap of <b>{limits.dailyCap.toLocaleString()}/day</b>. When the cap is reached, sends queue and resume after midnight.</>
+              /* The steady state for a verified, approved account, not a failure. */
+              ? <>WhatsApp no longer shares a daily limit for this number, so <b>{limits.dailyCap.toLocaleString()} a day</b> is <b>your own</b> limit, not WhatsApp&apos;s. Anything over it waits and goes out after midnight.</>
+              : <>Couldn&apos;t reach WhatsApp, so using your backup limit of <b>{limits.dailyCap.toLocaleString()} a day</b>. Anything over it waits and goes out after midnight.</>
           }</p>
         </>}
       </RailCard>
       <RailCard title="Sending health" action="Analytics" onAction={() => goTo("analytics")}>
         {!a ? railLoading : <>
           <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
-          <StatRow label="Opted out (auto-skipped)" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
-          <StatRow label={`Failed (${a.range.short})`} value={a.messaging.totals.failed} tone={a.messaging.totals.failed > 0 ? "warn" : undefined} />
+          <StatRow label="Unsubscribed (always skipped)" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
+          <StatRow label={`Didn't go through (${a.range.short})`} value={a.messaging.totals.failed} tone={a.messaging.totals.failed > 0 ? "warn" : undefined} />
         </>}
       </RailCard>
       <RailCard title="Templates" action="Manage" onAction={() => goTo("templates")}>
         {!tpls ? railLoading : <>
-          <StatRow label="Approved — ready to send" value={byStatus("APPROVED")} />
-          <StatRow label="Pending Meta review" value={byStatus("PENDING")} tone={byStatus("PENDING") > 0 ? "warn" : undefined} />
+          <StatRow label="Approved, ready to send" value={byStatus("APPROVED")} />
+          <StatRow label="Waiting for WhatsApp's review" value={byStatus("PENDING")} tone={byStatus("PENDING") > 0 ? "warn" : undefined} />
           <StatRow label="Rejected" value={byStatus("REJECTED")} tone={byStatus("REJECTED") > 0 ? "bad" : undefined} />
           {tpls.filter(t => t.status === "APPROVED").slice(0, 3).map(t => (
-            <p key={t.name} className="text-[11px] font-mono text-ink-600 truncate border-t border-line pt-1.5">{t.name}</p>
+            <p key={t.name} title={t.name} className="text-[11px] text-ink-600 truncate border-t border-line pt-1.5">{friendlyTemplateName(t.name)}</p>
           ))}
         </>}
       </RailCard>
       <RailCard title="Recent campaigns" action="History" onAction={() => goTo("campaigns")}>
         {!camps ? railLoading : camps.length === 0
-          ? <p className="text-xs text-slate-400">No campaigns yet — your first send shows up here with its delivery funnel.</p>
+          ? <p className="text-xs text-slate-400">Nothing sent yet. Your first broadcast shows up here.</p>
           : camps.map(c => (
             <div key={c.id} className="flex items-center justify-between gap-2 py-0.5 cursor-pointer hover:bg-canvas rounded-md px-1 -mx-1" onClick={() => goTo("campaigns")}>
               <span className="text-xs font-semibold text-ink-900 truncate">{c.name || c.templateName}</span>
-              <span className="text-[11px] text-slate-400 shrink-0">{c.sentCount}/{c.totalRecipients} · {c.status}</span>
+              <span className="text-[11px] text-slate-400 shrink-0">{c.sentCount.toLocaleString()} of {c.totalRecipients.toLocaleString()} · {CAMPAIGN_STATUS_WORDS[c.status] ?? c.status}</span>
             </div>
           ))}
       </RailCard>
       <RailCard title="Good to know">
         <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
-          <li>Marketing templates need Meta approval — submit from <b>Templates</b>, status updates here.</li>
-          <li>Opted-out numbers are skipped automatically on every send.</li>
-          <li>Use <b>Test before sending</b> to preview the exact message on your own phone.</li>
-          <li>Event-driven sends (e.g. from your website/CRM) live in <b>API broadcasting</b> with rules and frequency caps.</li>
+          <li>Every message must be approved by WhatsApp first. Make one in <b>Templates</b>.</li>
+          <li>People who unsubscribed are always skipped.</li>
+          <li>Use <b>Try it on your own phone first</b> to see the exact message before everyone else.</li>
+          <li>Messages that go out by themselves, like after a sign-up on your website, are set up in <b>Automatic messages</b>.</li>
         </ul>
       </RailCard>
     </aside>
@@ -1650,15 +1653,26 @@ function TemplateCopyModal({ open, onClose, toId, onDone }: { open: boolean; onC
   );
 }
 
+// The three ways a message goes out from Broadcast, each with one line on what
+// it is for, so nobody has to know what "API" means to pick the right one.
+const BROADCAST_PARTS: { key: "now" | "api" | "auto"; label: string; icon: React.ReactNode; help: string }[] = [
+  { key: "now", label: "Send a broadcast", icon: <Send className="w-4 h-4" />, help: "One message to many people, now or at a time you pick. Nothing goes out until you confirm." },
+  { key: "api", label: "Automatic messages", icon: <Zap className="w-4 h-4" />, help: "Messages that go out on their own when your website, form or CRM tells Mindbird something happened, like a sign-up." },
+  { key: "auto", label: "Simple auto-sends", icon: <Workflow className="w-4 h-4" />, help: "One fixed message, like a welcome when a contact is added. To send only to some people, at set hours, or with details from your website, use Automatic messages." },
+];
+
 function BroadcastTab({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdmin?: boolean }) {
   const [sub, setSub] = useState<"now" | "api" | "auto">("now");
   const seg = (active: boolean) => `px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5 ${active ? "bg-brand-700 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`;
   return (
     <div className="space-y-5">
-      <div className="flex gap-2">
-        <button className={seg(sub === "now")} onClick={() => setSub("now")}><Send className="w-4 h-4" />Broadcast now</button>
-        <button className={seg(sub === "api")} onClick={() => setSub("api")}><Globe className="w-4 h-4" />API broadcasting</button>
-        <button className={seg(sub === "auto")} onClick={() => setSub("auto")}><Zap className="w-4 h-4" />Auto-sends</button>
+      <div>
+        <div className="flex gap-2 flex-wrap" role="group" aria-label="How to send">
+          {BROADCAST_PARTS.map(p => (
+            <button key={p.key} className={seg(sub === p.key)} aria-pressed={sub === p.key} onClick={() => setSub(p.key)}>{p.icon}{p.label}</button>
+          ))}
+        </div>
+        <p className="text-sm text-ink-500 mt-2">{BROADCAST_PARTS.find(p => p.key === sub)?.help}</p>
       </div>
       {sub === "now" && <BroadcastNow goTo={goTo} isAdmin={isAdmin} />}
       {sub === "api" && <ApiBroadcasting />}
@@ -1730,7 +1744,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   const [skipKey, setSkipKey] = useState("");
   const [skipValue, setSkipValue] = useState("");
   // History group (series, 0113): repeated broadcasts folded into ONE History
-  // entry, like the fee reminders. "" = its own entry; "__new" = type a name.
+  // entry, like a monthly reminder. "" = its own entry; "__new" = type a name.
   const [seriesPick, setSeriesPick] = useState("");
   const [newSeries, setNewSeries] = useState("");
   const [seriesList, setSeriesList] = useState<string[]>([]);
@@ -2066,15 +2080,13 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
             ))}
           </div>
         </div>
-      ) : <p className="text-xs text-ink-400">Pick a template above to preview the message your contacts will see.</p>}
+      ) : <p className="text-xs text-ink-400">Pick a message in step 2 to see it here, the way people will get it.</p>}
     </div>
   );
 
   return (
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-2xl space-y-5">
-      <h2 className="text-xl font-extrabold text-brand-dark">Broadcast</h2>
-      <p className="text-sm text-slate-500 -mt-3">Three steps: choose who gets it, choose the message, then send. Nothing goes out until you confirm.</p>
 
       {retargetNote && (
         <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-sm text-brand-700 flex items-center justify-between">
@@ -2099,15 +2111,15 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           <div className="space-y-2">
             {live.length === 0 ? (
               <>
-                <p className="text-sm text-slate-500">No batches yet. A batch is a saved list of people you can send to.</p>
-                <button onClick={() => goTo("contacts")} className="text-xs font-bold text-brand-700 underline">Create a batch in Contacts →</button>
+                <p className="text-sm text-slate-500">No saved lists yet. A saved list is a group of people you can send to again and again.</p>
+                <button onClick={() => goTo("contacts")} className="text-xs font-bold text-brand-700 underline">Make a list in Contacts →</button>
               </>
             ) : (<>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[12px] text-slate-500">Tick one or more batches. Someone in several of them gets the message once.</p>
+                <p className="text-[12px] text-slate-500">Tick one or more lists. Someone on several lists gets it once.</p>
                 {batchIds.length > 0 && <button type="button" onClick={() => setBatchIds([])} className="text-xs font-bold text-slate-500 hover:text-ink-900 shrink-0">Clear</button>}
               </div>
-              <div className="max-h-64 overflow-y-auto rounded-lg border border-line divide-y divide-line" role="group" aria-label="Batches to send to">
+              <div className="max-h-64 overflow-y-auto rounded-lg border border-line divide-y divide-line" role="group" aria-label="Lists to send to">
                 {live.map(b => {
                   const on = batchIds.includes(b.id);
                   return (
@@ -2120,7 +2132,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                 })}
               </div>
               {batchIds.length > 1 && count !== null && pickedSize > count && (
-                <p className="text-[12px] text-slate-500">{(pickedSize - count).toLocaleString()} {pickedSize - count === 1 ? "person is" : "people are"} in more than one of these batches and will get it once.</p>
+                <p className="text-[12px] text-slate-500">{(pickedSize - count).toLocaleString()} {pickedSize - count === 1 ? "person is" : "people are"} on more than one of these lists and will get it once.</p>
               )}
             </>)}
           </div>
@@ -2168,15 +2180,15 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           )
           : (
             <div className="space-y-1">
-              <p className="text-sm text-slate-600">{recipientCount === null ? "—" : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> {recipientCount === 1 ? "person" : "people"} will get this.</>}</p>
+              <p className="text-sm text-slate-600">{recipientCount === null ? <span className="text-slate-400">Pick who gets it to see how many people that is.</span> : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> {recipientCount === 1 ? "person" : "people"} will get this.</>}</p>
               {/* Meta requires opt-in before a marketing template, so recipients
                   with no consent on record are held back at send time. Say so
                   here rather than letting the delivery report explain it later. */}
               {!!noConsent && recipientCount !== null && (
                 <p className="text-[12px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                  <b>{noConsent.toLocaleString()}</b> have no opt-in on record and will be skipped on a marketing template —
-                  {" "}<b>{Math.max(0, recipientCount - noConsent).toLocaleString()}</b> will actually receive it.
-                  {" "}Record consent in Contacts, or send a utility/authentication template.
+                  <b>{noConsent.toLocaleString()}</b> of them haven&apos;t agreed to promotional messages, so a promotional message skips them
+                  {" "}and <b>{Math.max(0, recipientCount - noConsent).toLocaleString()}</b> will get it. An update message reaches everyone.
+                  {" "}You can record who agreed in Contacts.
                 </p>
               )}
             </div>
@@ -2234,13 +2246,12 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           <div className="rounded-control border border-red-200 bg-red-50 px-3 py-2.5 space-y-1">
             <p className="text-[12px] font-bold text-red-700 flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              This template isn&apos;t approved on {sendingFromName}
+              This message isn&apos;t approved on {sendingFromName}
             </p>
             <p className="text-[11.5px] text-red-700/90 leading-relaxed">
-              <span className="font-mono font-semibold">{templateName.trim()}</span> belongs to a different
-              WhatsApp Business Account. Meta would accept the broadcast and then reject every
-              message (#132001) — it would report as sent and arrive nowhere.
-              Pick a template from this number&apos;s list above, or switch the number back.
+              <span className="font-semibold" title={templateName.trim()}>{friendlyTemplateName(templateName.trim())}</span> belongs to
+              another WhatsApp account, so every message would show as sent and reach no one.
+              Pick a message from this number&apos;s list above, or switch the number back.
             </p>
           </div>
         )}
@@ -2251,7 +2262,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
 
         {selected ? (
           varCount === 0 ? (
-            <p className="text-[11px] text-slate-400">This template has no variables — nothing else to fill in.</p>
+            <p className="text-[11px] text-slate-400">Nothing to fill in for this message.</p>
           ) : (
             <div className="space-y-1.5">
               <p className="text-xs font-bold text-slate-500">Fill in the blanks</p>
@@ -2288,7 +2299,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           </div>
         )}
         {selected && headerFormat && headerFormat !== "IMAGE" && headerFormat !== "TEXT" && (
-          <p className="text-[11px] text-amber-600">This template has a {headerFormat.toLowerCase()} header — broadcasting that header type isn&apos;t supported yet.</p>
+          <p className="text-[11px] text-amber-600">This message has a {headerFormat.toLowerCase()} at the top, and those can&apos;t be broadcast yet. Pick another message.</p>
         )}
       </section>
 
@@ -2306,7 +2317,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           </div>
         )}
         <button type="button" onClick={() => setMoreOpen(o => !o)} className="text-xs font-bold text-brand-700 flex items-center gap-1">
-          {moreOpen || paceOn || skipOn || seriesPick || replyFlowId ? "Hide more options" : "More options"} <span className="font-normal text-slate-400">(spread over days, skip people, History, reply flow)</span>
+          {moreOpen || paceOn || skipOn || seriesPick || replyFlowId ? "Hide more options" : "More options"} <span className="font-normal text-slate-400">(spread over days, skip people, group in History, start a chatbot on reply)</span>
         </button>
         {(moreOpen || paceOn || skipOn || seriesPick || replyFlowId) && (<>
         <label className="flex items-center gap-2 text-sm text-ink-900">
@@ -2338,8 +2349,8 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
 
       {(moreOpen || paceOn || skipOn || seriesPick || replyFlowId) && (<>
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
-        <p className="text-xs font-bold text-slate-400 uppercase">History <span className="text-slate-300 normal-case font-normal">(optional)</span></p>
-        <p className="text-xs text-slate-500">Broadcasts you send again and again can share ONE History entry, like the fee reminders: its numbers add up every send, and opening it shows one dashboard over all of them.</p>
+        <p className="text-xs font-bold text-slate-400 uppercase">Group in History <span className="text-slate-300 normal-case font-normal">(optional)</span></p>
+        <p className="text-xs text-slate-500">Sending the same kind of message again and again, like a monthly reminder? Put every send in one History entry, so the numbers add up in one place.</p>
         <select className={`${inp} w-full`} value={seriesPick} onChange={e => setSeriesPick(e.target.value)} aria-label="History entry">
           <option value="">Its own entry in History</option>
           {seriesList.map(k => <option key={k} value={k}>Add to the &quot;{k}&quot; entry</option>)}
@@ -2354,17 +2365,17 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       </section>
 
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
-        <p className="text-xs font-bold text-slate-400 uppercase">When they reply — start a flow <span className="text-slate-300 normal-case font-normal">(optional)</span></p>
-        <p className="text-xs text-slate-500">Pick a chatbot flow to run automatically when a recipient replies to this broadcast — a tap on a template button or any message. Their first reply starts it (no trigger keyword needed); it stays armed for 7 days.</p>
+        <p className="text-xs font-bold text-slate-400 uppercase">When someone replies, start a chatbot <span className="text-slate-300 normal-case font-normal">(optional)</span></p>
+        <p className="text-xs text-slate-500">The chatbot starts when someone replies to this broadcast, by tapping a button or typing anything. It stays ready for 7 days.</p>
         <select className={`${inp} w-full`} value={replyFlowId} onChange={e => setReplyFlowId(e.target.value)}>
-          <option value="">No flow — replies go to Live Chat / AI as usual</option>
+          <option value="">No chatbot. Replies go to Live Chat and the AI as usual</option>
           {flows.filter(f => f.active).map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
         </select>
         {replyFlowId && (() => {
           const f = flows.find(x => x.id === replyFlowId);
           return f ? <p className="text-[11px] text-brand-700 font-semibold">▶ Replies to this broadcast will start <b>{f.name}</b> from its first step.</p> : null;
         })()}
-        {flows.filter(f => f.active).length === 0 && <p className="text-[11px] text-amber-600">No active flows yet — build one in the Flows tab first.</p>}
+        {flows.filter(f => f.active).length === 0 && <p className="text-[11px] text-amber-600">No chatbots switched on yet. Build one in Chatbot Flows first.</p>}
       </section>
       </>)}
 
@@ -8911,6 +8922,9 @@ function ApiBroadcasting() {
   // The simple editor's dropdowns (rulechoices.ts): loaded when a rule is first opened.
   const [ruleChoices, setRuleChoices] = useState<RuleChoices | null>(null);
   const channelRows = useChannelList();
+  // The address, the key and the test tool are for whoever wires up the
+  // website or CRM; folded away so the rules come first for everyone else.
+  const [devOpen, setDevOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   // Dry-run tester
   const [tEvent, setTEvent] = useState("");
@@ -8984,28 +8998,12 @@ function ApiBroadcasting() {
   return (
     <div className="max-w-4xl space-y-5">
       <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-extrabold text-brand-dark">API broadcasting</h2>
-          <p className="text-sm text-slate-500">Your systems fire one event — the rules you define here decide what gets sent, to whom, and when.</p>
-        </div>
+        <p className="text-sm text-ink-700 pt-2"><b>Each rule says:</b> when this happens, send this message.</p>
         <button onClick={() => openEdit()} className="shrink-0 px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2"><Plus className="w-4 h-4" /> New rule</button>
       </div>
 
-      {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice} — apply migration <code className="font-mono">0012_api_rules.sql</code> in Supabase.</div>}
+      {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
 
-      <section className="bg-slate-900 rounded-card p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-bold text-slate-400 uppercase">Endpoint — fire from your backend, CRM, or website</p>
-          <button onClick={() => { navigator.clipboard.writeText(curl).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}
-            className="px-2.5 py-1 rounded-lg bg-white/10 text-white text-[11px] font-bold flex items-center gap-1.5 hover:bg-white/20">
-            {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}{copied ? "Copied" : "Copy cURL"}
-          </button>
-        </div>
-        <pre className="text-[11px] leading-relaxed text-brand-500 font-mono overflow-x-auto whitespace-pre">{curl}</pre>
-        <p className="text-[11px] text-slate-400">
-          Auth: <code className="text-slate-300">Bearer BROADCAST_API_KEY</code> (env). Everything inside <code className="text-slate-300">data</code> is available to rule conditions and template variables as <code className="text-slate-300">{"{{payload.field}}"}</code>.
-        </p>
-      </section>
 
       <Drawer open={!!editing} onClose={() => setEditing(null)} width="lg" title={editing?.id ? "Edit rule" : "New rule"}>
         {editing && (<RuleEditor key={editing.id ?? "new"} rule={editing} isNew={!editing.id} choices={ruleChoices}
@@ -9024,57 +9022,79 @@ function ApiBroadcasting() {
             </button>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-brand-dark truncate">{r.name}</p>
-              <p className="text-[11px] text-slate-400 truncate">
-                <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-slate-500">{r.eventKey}</span>
-                {" → "}<span className="font-mono">{r.templateName}</span>
-                {r.conditions.length > 0 && ` · ${r.conditions.length} condition${r.conditions.length > 1 ? "s" : ""}`}
-                {r.anchorField
-                  ? ` · ${r.delayValue} ${r.delayUnit} ${r.anchorDirection === "after" ? "after" : "before"} ${r.anchorField}`
-                  : r.delayValue > 0 && ` · after ${r.delayValue} ${r.delayUnit}`}
-                {r.recheckAtSend && " · re-checked before sending"}
-                {r.headerImageMode === "creative" && ` · image from ${r.creativeSet} creatives`}
-                {r.windowStartHour !== null && r.windowEndHour !== null && ` · ${r.windowStartHour}:00–${r.windowEndHour}:00 IST`}
-                {r.frequencyCapHours > 0 && ` · max 1/${r.frequencyCapHours}h`}
+              <p className="text-[12px] text-ink-600 truncate">
+                When <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[11px] text-slate-500" title="The event your website or CRM sends">{r.eventKey}</span> happens,
+                {" "}send <span className="font-semibold" title={r.templateName}>{friendlyTemplateName(r.templateName)}</span>
               </p>
+              <p className="text-[11px] text-slate-400 truncate">{ruleLine(r).join(" · ")}</p>
             </div>
             <button onClick={() => openEdit(r)} className="px-3 py-1.5 rounded-lg border border-line text-xs font-bold text-slate-500 hover:bg-slate-50 shrink-0">Edit</button>
             <button onClick={() => removeRule(r.id!)} className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
           </div>
         ))}
-        {rules.length === 0 && !notice && <p className="text-center text-slate-400 text-sm py-6">No rules yet — create one above, then fire the event from your system.</p>}
+        {rules.length === 0 && !notice && <p className="text-center text-slate-400 text-sm py-6">No rules yet. Make one with New rule, then ask whoever runs your website or CRM to send the event (see For your developer below).</p>}
       </div>
 
-      <section className="bg-white rounded-card border border-line p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2"><FlaskConical className="w-4 h-4" /> Test an event (dry run — nothing is sent or queued)</p>
-        <div className="grid grid-cols-2 gap-2">
-          <input className={inp} placeholder="event, e.g. demo_booked" value={tEvent} onChange={e => setTEvent(e.target.value)} />
-          <input className={inp} placeholder="phone, e.g. 919876543210" value={tPhone} onChange={e => setTPhone(e.target.value)} />
-        </div>
-        <textarea className={`${inp} w-full font-mono`} rows={3} placeholder='{"product": "Premium plan"}' value={tData} onChange={e => setTData(e.target.value)} />
-        <button onClick={dryRun} disabled={tBusy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-          {tBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FlaskConical className="w-4 h-4" />} Dry run
+      <div className="rounded-card border border-line bg-white">
+        <button type="button" onClick={() => setDevOpen(o => !o)} aria-expanded={devOpen} className="w-full flex items-center justify-between gap-3 px-5 py-3 text-left">
+          <span>
+            <span className="block text-sm font-bold text-ink-900">For your developer</span>
+            <span className="block text-xs text-ink-500">The address and key your website or CRM uses, and a way to try an event without sending anything.</span>
+          </span>
+          <ChevronDown className={`w-4 h-4 text-ink-400 shrink-0 transition-transform ${devOpen ? "rotate-180" : ""}`} />
         </button>
-        {tErr && <p className="text-xs text-red-500">{tErr}</p>}
-        {tResults && (
-          <div className="space-y-2">
-            {tResults.length === 0 && <p className="text-xs text-slate-400">No active rules listen to this event.</p>}
-            {tResults.map((r, i) => (
-              <div key={i} className={`rounded-lg border px-3 py-2 text-xs ${r.outcome === "dry_run_match" ? "border-brand-100 bg-brand-50" : "border-amber-200 bg-amber-50"}`}>
-                <p className="font-bold text-slate-700">{r.rule} — {r.outcome === "dry_run_match" ? "✓ would send" : `skipped (${r.detail})`}</p>
-                {r.outcome === "dry_run_match" && (
-                  <p className="text-slate-500 mt-0.5">
-                    at {r.sendAfter ? new Date(r.sendAfter).toLocaleString() : "now"}
-                    {r.variables?.length ? ` · variables: ${r.variables.map(v => `"${v}"`).join(", ")}` : ""}
-                  </p>
-                )}
+        {devOpen && (
+          <div className="px-5 pb-5 space-y-4">
+          <section className="bg-slate-900 rounded-card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-slate-400 uppercase">The address your website or CRM sends events to</p>
+              <button onClick={() => { navigator.clipboard.writeText(curl).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}
+                className="px-2.5 py-1 rounded-lg bg-white/10 text-white text-[11px] font-bold flex items-center gap-1.5 hover:bg-white/20">
+                {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}{copied ? "Copied" : "Copy cURL"}
+              </button>
+            </div>
+            <pre className="text-[11px] leading-relaxed text-brand-500 font-mono overflow-x-auto whitespace-pre">{curl}</pre>
+            <p className="text-[11px] text-slate-400">
+              Auth: <code className="text-slate-300">Bearer BROADCAST_API_KEY</code> (env). Everything inside <code className="text-slate-300">data</code> is available to rule conditions and template variables as <code className="text-slate-300">{"{{payload.field}}"}</code>.
+            </p>
+          </section>
+          <section className="bg-white rounded-card border border-line p-5 space-y-3">
+            <p className="text-xs font-bold text-slate-400 uppercase flex items-center gap-2"><FlaskConical className="w-4 h-4" /> Try an event (nothing is sent)</p>
+            <div className="grid grid-cols-2 gap-2">
+              <input className={inp} placeholder="event, e.g. demo_booked" value={tEvent} onChange={e => setTEvent(e.target.value)} />
+              <input className={inp} placeholder="phone, e.g. 919876543210" value={tPhone} onChange={e => setTPhone(e.target.value)} />
+            </div>
+            <textarea className={`${inp} w-full font-mono`} rows={3} placeholder='{"product": "Premium plan"}' value={tData} onChange={e => setTData(e.target.value)} />
+            <button onClick={dryRun} disabled={tBusy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
+              {tBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FlaskConical className="w-4 h-4" />} Try it
+            </button>
+            {tErr && <p className="text-xs text-red-500">{tErr}</p>}
+            {tResults && (
+              <div className="space-y-2">
+                {tResults.length === 0 && <p className="text-xs text-slate-400">No switched-on rule uses this event.</p>}
+                {tResults.map((r, i) => (
+                  <div key={i} className={`rounded-lg border px-3 py-2 text-xs ${r.outcome === "dry_run_match" ? "border-brand-100 bg-brand-50" : "border-amber-200 bg-amber-50"}`}>
+                    <p className="font-bold text-slate-700">{r.rule} — {r.outcome === "dry_run_match" ? "✓ would send" : `would skip: ${r.detail}`}</p>
+                    {r.outcome === "dry_run_match" && (
+                      <p className="text-slate-500 mt-0.5">
+                        at {r.sendAfter ? new Date(r.sendAfter).toLocaleString() : "now"}
+                        {r.variables?.length ? ` · variables: ${r.variables.map(v => `"${v}"`).join(", ")}` : ""}
+                      </p>
+                    )}
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
+          </section>
           </div>
         )}
-      </section>
+      </div>
     </div>
   );
 }
+
+// What starts a simple auto-send, in words.
+const AUTO_TRIGGER_WORDS: Record<string, string> = { contact_added: "When a contact is added", api_event: "When an event arrives" };
 
 function AutomationsTab() {
   const [list, setList] = useState<{ id: string; name: string | null; templateName: string; autoSendTrigger: string; triggerKey: string | null; delayValue: number; delayUnit: string }[]>([]);
@@ -9102,29 +9122,27 @@ function AutomationsTab() {
 
   return (
     <div className="max-w-2xl space-y-5">
-      <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Auto-sends</h2>
-        <p className="text-sm text-slate-500">Simple fixed-template triggers (welcome on contact added, legacy named events). For conditional sends with payload variables, windows and caps, use <b>API broadcasting</b>.</p>
-      </div>
-
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">New automation</p>
+        <p className="text-xs font-bold text-slate-400 uppercase">New auto-send</p>
         <div className="grid grid-cols-2 gap-2">
           <select className={inp} value={trigger} onChange={e => setTrigger(e.target.value)}>
-            <option value="contact_added">When a contact is added</option>
-            <option value="api_event">On API event (named)</option>
+            <option value="contact_added">{AUTO_TRIGGER_WORDS.contact_added}</option>
+            <option value="api_event">{AUTO_TRIGGER_WORDS.api_event}</option>
           </select>
-          <input className={inp} placeholder="event name (for api_event)" value={triggerKey} onChange={e => setTriggerKey(e.target.value)} disabled={trigger !== "api_event"} />
+          <input className={inp} placeholder={trigger === "api_event" ? "Event name, e.g. demo_booked" : "Not needed for this one"} value={triggerKey} onChange={e => setTriggerKey(e.target.value)} disabled={trigger !== "api_event"} />
         </div>
         {/* These send from the default number, so its approved templates. */}
         <TemplateSelect channelId={null} name={templateName} language={tplLanguage} className={`${inp} w-full`}
-          placeholder="Choose an approved template (default number)…"
+          placeholder="Choose an approved message (sent from your default number)…"
           onChange={t => { setTemplateName(t.name); setTplLanguage(t.language || "en_US"); }} />
-        <textarea className={`${inp} w-full font-mono`} rows={2} placeholder="{name}" value={variables} onChange={e => setVariables(e.target.value)} />
+        <label className="block space-y-1">
+          <span className="text-xs font-semibold text-slate-500">Fill-ins for the message&apos;s blanks, one per line. <span className="font-mono">{"{name}"}</span> is their first name.</span>
+          <textarea className={`${inp} w-full font-mono`} rows={2} placeholder="{name}" value={variables} onChange={e => setVariables(e.target.value)} />
+        </label>
         <div className="flex items-center gap-2 text-sm">
-          <span className="text-xs font-semibold text-slate-500">Delay</span>
+          <span className="text-xs font-semibold text-slate-500">Wait before sending</span>
           <input type="number" min={0} className={`${inp} w-20`} value={delayValue} onChange={e => setDelayValue(parseInt(e.target.value || "0", 10))} />
-          <select className={inp} value={delayUnit} onChange={e => setDelayUnit(e.target.value)}><option value="minutes">min</option><option value="hours">hours</option><option value="days">days</option></select>
+          <select className={inp} value={delayUnit} onChange={e => setDelayUnit(e.target.value)}><option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option></select>
           <button onClick={add} disabled={saving} className="ml-auto px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">{saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save</button>
         </div>
       </section>
@@ -9132,11 +9150,11 @@ function AutomationsTab() {
       <div className="space-y-2">
         {list.map(a => (
           <div key={a.id} className="bg-white rounded-card border border-line p-4 flex items-center justify-between">
-            <div><p className="text-sm font-semibold text-brand-dark">{a.autoSendTrigger}{a.triggerKey ? ` · ${a.triggerKey}` : ""}</p><p className="text-[11px] text-slate-400 font-mono">{a.templateName} · after {a.delayValue} {a.delayUnit}</p></div>
-            <button onClick={() => disable(a.id)} className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+            <div><p className="text-sm font-semibold text-brand-dark">{AUTO_TRIGGER_WORDS[a.autoSendTrigger] ?? a.autoSendTrigger}{a.triggerKey ? `: ${a.triggerKey}` : ""}</p><p className="text-[11px] text-slate-400"><span title={a.templateName}>{friendlyTemplateName(a.templateName)}</span> · {a.delayValue > 0 ? `${a.delayValue} ${a.delayValue === 1 ? a.delayUnit.replace(/s$/, "") : a.delayUnit} later` : "right away"}</p></div>
+            <button onClick={() => disable(a.id)} title="Stop this auto-send" aria-label="Stop this auto-send" className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
           </div>
         ))}
-        {list.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No automations yet.</p>}
+        {list.length === 0 && <p className="text-center text-slate-400 text-sm py-6">No auto-sends yet.</p>}
       </div>
     </div>
   );

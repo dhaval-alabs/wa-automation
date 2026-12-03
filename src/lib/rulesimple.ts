@@ -255,6 +255,25 @@ export function describeRule(form: RuleForm, labels: { event: (k: string) => str
     + `send ${form.templateName || "(no template yet)"} from ${labels.channel} ${when}${hours}, ${repeat}.`;
 }
 
+/** A saved rule as short phrases for its row in the list: when, which checks,
+ *  and how often. Field names read as words ("session_at" → "session at"). */
+export function ruleLine(r: StoredRule): string[] {
+  const words = (f: string) => f.replace(/[_.]+/g, " ").trim();
+  const unit = (["minutes", "hours", "days"].includes(r.delayUnit) ? r.delayUnit : "minutes") as Unit;
+  const out: string[] = [];
+  if (r.anchorField) out.push(`${amount(r.delayValue, unit)} ${r.anchorDirection === "after" ? "after" : "before"} ${words(r.anchorField)}`);
+  else out.push(r.delayValue > 0 ? `${amount(r.delayValue, unit)} later` : "Right away");
+  const n = r.conditions.length;
+  if (n > 0) out.push(n === 1 ? "only if 1 check passes" : `only if ${n} checks pass`);
+  if (r.recheckAtSend) out.push("checked again just before sending");
+  if (r.headerImageMode === "creative" && r.creativeSet) out.push(`picture from the ${r.creativeSet} set`);
+  if (r.windowStartHour !== null && r.windowEndHour !== null) out.push(`only ${hourLabel(r.windowStartHour)} to ${hourLabel(r.windowEndHour)} IST`);
+  const h = r.frequencyCapHours;
+  out.push(h <= 0 ? "every time" : h === 24 ? "at most once a day per person" : h === 72 ? "at most once every 3 days per person"
+    : h === 168 ? "at most once a week per person" : `at most once every ${h} hours per person`);
+  return out;
+}
+
 // ── Checks before saving ────────────────────────────────────────────────────
 
 /** `blanks`: the chosen template's blank count when known; each must be filled. */
