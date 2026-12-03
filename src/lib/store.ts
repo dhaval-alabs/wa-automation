@@ -1659,7 +1659,9 @@ export async function listConversations(
   if (opts.channelIds && opts.channelIds.length === 0) return [];
   const limit = Math.min(200, opts.limit ?? 100);
   const page = (col: "last_inbound_at" | "last_outbound_at") => {
-    let q = db().from("wa_conversations").select("*")
+    // ownRows: a super admin has no number filter, so without this the inbox
+    // would list every business's chats on the company's unconfined client.
+    let q = ownRows(db().from("wa_conversations").select("*"))
       .order(col, { ascending: false, nullsFirst: false })
       .limit(limit);
     if (opts.status) q = q.eq("status", opts.status);

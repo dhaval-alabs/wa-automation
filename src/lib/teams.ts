@@ -9,6 +9,7 @@
 // there is one rule to audit rather than one per endpoint.
 
 import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
 import type { SessionUser } from "./auth";
 
 export const TEAMS = ["marketing", "sales", "ops", "api"] as const;
@@ -107,7 +108,8 @@ export async function visibleChannelIds(user: SessionUser | null): Promise<strin
   // same numbers, not a wider set of them.
   const team = user.team ?? null;
   if (!team) return null;                  // unassigned member → legacy full access
-  const { data } = await db().from("wa_channels").select("id").eq("team", team);
+  // ownRows: "sales" is a team name every business can use.
+  const { data } = await ownRows(db().from("wa_channels").select("id")).eq("team", team);
   return (data ?? []).map(r => (r as { id: string }).id);
 }
 
