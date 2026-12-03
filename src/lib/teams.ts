@@ -127,6 +127,32 @@ export function resolveChannelScope(
     : { ids: [], denied: true };
 }
 
+// ── Inbox views by purpose (3 Dec) ──────────────────────────────────────────
+//
+// One inbox held broadcast replies, counsellors' own chats and the website chat
+// together, and the sales team could not tell where to work. A view is a set of
+// numbers, chosen by what the number is FOR: a counsellor's 1:1 line (mode
+// "manual"), a shared WhatsApp number that broadcasts go out from, or the
+// website widget.
+export type InboxPurpose = "counsellors" | "broadcast" | "website";
+
+export function purposeChannelIds(
+  channels: { id: string; kind?: string | null; mode?: string | null }[],
+  purpose: InboxPurpose,
+): string[] {
+  return channels.filter(c => {
+    const kind = c.kind ?? "whatsapp";
+    if (purpose === "website") return kind === "webchat";
+    if (kind !== "whatsapp") return false;
+    return purpose === "counsellors" ? c.mode === "manual" : c.mode !== "manual";
+  }).map(c => c.id);
+}
+
+/** A view narrows what a person may see; it never widens it. */
+export function narrowToPurpose(allowed: string[] | null, purposeIds: string[]): string[] {
+  return allowed === null ? purposeIds : purposeIds.filter(id => allowed.includes(id));
+}
+
 // Whether a single conversation is inside the user's scope. Conversations with
 // a null channel_id are env-era rows that belong to no number; a team-scoped
 // member must not see them, but an unrestricted user still can.

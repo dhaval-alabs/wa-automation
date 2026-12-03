@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { listConversations, type ConvStatus } from "@/lib/store";
 import { currentUser } from "@/lib/auth";
-import { visibleChannelIds, resolveChannelScope } from "@/lib/teams";
+import { visibleChannelIds, resolveChannelScope, purposeChannelIds, narrowToPurpose } from "@/lib/teams";
+import { listChannels } from "@/lib/channels";
 import { stagesByPhone } from "@/lib/pipeline";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
@@ -33,7 +34,12 @@ export const GET = scoped(async (req: Request) => {
     // but not heard back from below the 150-row page.
     const onlyRaw = url.searchParams.get("only");
     const only = onlyRaw === "needs_reply" || onlyRaw === "escalated" || onlyRaw === "bot_off" ? onlyRaw : null;
-    const conversations = await listConversations({ status, limit: 150, channelIds: scope.ids, order: "activity", only });
+    // A view by purpose (counsellors' chats, broadcast replies, website chat)
+    // is applied AFTER the person's own scope, so it can only narrow it.
+    const purposeRaw = url.searchParams.get("purpose");
+    const purpose = purposeRaw === "counsellors" || purposeRaw === "broadcast" || purposeRaw === "website" ? purposeRaw : null;
+    const ids = purpose ? narrowToPurpose(scope.ids, purposeChannelIds(await listChannels(), purpose)) : scope.ids;
+    const conversations = await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only });
     // Pipeline stage per chat, so the inbox shows WHERE each lead is, not just
     // which number it came in on. One batched query for the whole page —
     // best-effort, because a missing pipeline table must not blank the inbox.

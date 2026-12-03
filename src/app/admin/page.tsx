@@ -61,26 +61,46 @@ type ChatIntent = {
 };
 type GoTo = (t: Tab, intent?: ChatIntent) => void;
 
+// Grouped by what the work is FOR (3 Dec meeting): talking to people,
+// broadcasting, sales, reports, then the set-up screens. Who may open each
+// screen is still decided by portal-tabs.ts; a group a person has no screens in
+// is not shown.
 const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
   {
-    group: "Main Menu",
+    group: "Chats",
     items: [
       { key: "home", label: "Home", icon: <Home className="w-[18px] h-[18px]" /> },
       { key: "livechat", label: "Live Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
-      { key: "broadcast", label: "Broadcast", icon: <Send className="w-[18px] h-[18px]" /> },
-      { key: "contacts", label: "Contacts", icon: <Users className="w-[18px] h-[18px]" /> },
-      { key: "pipeline", label: "Sales Pipeline", icon: <KanbanSquare className="w-[18px] h-[18px]" /> },
-      { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
-      { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
-      { key: "team", label: "Team Progress", icon: <UserCheck className="w-[18px] h-[18px]" /> },
-      { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
+      { key: "webchat", label: "Website Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
       { key: "instagram", label: "Instagram", icon: <Instagram className="w-[18px] h-[18px]" /> },
       { key: "facebook", label: "Facebook", icon: <Facebook className="w-[18px] h-[18px]" /> },
-      { key: "webchat", label: "Web Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     ],
   },
   {
-    group: "Features",
+    group: "Broadcasting",
+    items: [
+      { key: "broadcast", label: "Broadcast", icon: <Send className="w-[18px] h-[18px]" /> },
+      { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
+      { key: "contacts", label: "Contacts", icon: <Users className="w-[18px] h-[18px]" /> },
+      { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Sales",
+    items: [
+      { key: "pipeline", label: "Sales Pipeline", icon: <KanbanSquare className="w-[18px] h-[18px]" /> },
+      { key: "team", label: "Team Progress", icon: <UserCheck className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Reports",
+    items: [
+      { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
+      { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Automation",
     items: [
       { key: "assistant", label: "AI Knowledge Base", icon: <Bot className="w-[18px] h-[18px]" /> },
       { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-[18px] h-[18px]" /> },
@@ -89,12 +109,11 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
       { key: "growth", label: "Growth Tools", icon: <TrendingUp className="w-[18px] h-[18px]" /> },
       { key: "handlehub", label: "Tracked Links", icon: <Link2 className="w-[18px] h-[18px]" /> },
       { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-[18px] h-[18px]" /> },
-      { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
       { key: "forms", label: "WhatsApp Forms", icon: <ClipboardList className="w-[18px] h-[18px]" /> },
     ],
   },
   {
-    group: "General",
+    group: "Setup",
     items: [
       { key: "integrations", label: "Integrations", icon: <Plug className="w-[18px] h-[18px]" /> },
       { key: "security", label: "Sign-in security", icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
@@ -104,7 +123,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   },
 ];
 const TAB_TITLES: Record<Tab, string> = {
-  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Web Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
+  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Website Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
   contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security", integrations: "Integrations",
@@ -2681,6 +2700,10 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   // Narrow further to ONE number/account/Page of the selected platform — only
   // shown when that platform has 2+ connected channels.
   const [channelFilter, setChannelFilter] = useState<string | null>(null);
+  // Which part of the work this inbox shows (3 Dec meeting): counsellors' own
+  // chats, replies to broadcasts on the shared numbers, or the website chat.
+  // Narrowed on the server, inside the person's own team scope (teams.ts).
+  const [purpose, setPurpose] = useState<"all" | "counsellors" | "broadcast" | "website">("all");
   // Set when the signed-in member is pinned to one team (0073) — the inbox then
   // only ever contains that team's numbers, and we say so rather than letting it
   // look like chats went missing.
@@ -2705,10 +2728,11 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     const p = new URLSearchParams();
     if (channelFilter) p.set("channelId", channelFilter);
     if (filter !== "all") p.set("only", filter);
+    if (purpose !== "all") p.set("purpose", purpose);
     const qs = p.toString() ? `?${p}` : "";
     fetch(`/api/admin/conversations${qs}`).then(r => r.ok ? r.json() : { conversations: [] })
       .then(d => { setConvos(d.conversations ?? []); setStages(d.stages ?? {}); setScopedTeam(d.scopedToTeam ?? null); }).catch(() => {});
-  }, [channelFilter, filter]);
+  }, [channelFilter, filter, purpose]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
@@ -2893,6 +2917,12 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               <option value="__none">No stage set</option>
             </select>
           )}
+          <div className="grid grid-cols-2 gap-1" role="group" aria-label="Which chats">
+            {([["all", "All chats"], ["counsellors", "Counsellors' chats"], ["broadcast", "Broadcast replies"], ["website", "Website chat"]] as const).map(([k, label]) => (
+              <button key={k} onClick={() => { setPurpose(k); setChannelFilter(null); setSelected(null); }}
+                className={`px-2 py-1.5 rounded-control text-[11px] font-bold border ${purpose === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-ink-500 hover:bg-canvas"}`}>{label}</button>
+            ))}
+          </div>
           <div className="flex gap-1 flex-wrap">
             {([["all", "All"], ["needs_reply", "Needs reply"], ["escalated", "Escalated"], ["bot_off", "Human"]] as const).map(([k, label]) => (
               <button key={k} onClick={() => setFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${filter === k ? "bg-ink-950 text-white" : "bg-canvas text-ink-400 hover:text-ink-600"}`}>{label}</button>
