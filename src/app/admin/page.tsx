@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 import { GENERAL_GUIDE } from "@/lib/kblibrary";
 
 type GuideArea = { slug: string; title: string; description: string; examples: string[] };
-import { Loader2, Send, Users, History, Zap, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Columns3} from "lucide-react";
+import { Loader2, CheckCircle2, Send, Users, History, Zap, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Columns3} from "lucide-react";
 import { fieldKeysOf, fieldValueText, readShownFields, saveShownFields, MAX_SHOWN_FIELDS } from "@/lib/contactcolumns";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
@@ -31,7 +31,8 @@ import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, type Team, type Role } from "@/lib/teams";
 import { canOpenTab, type Tab } from "@/lib/portal-tabs";
-import { JOBS, jobOf, jobsFor, screenFor, type JobKey } from "@/lib/portal-jobs";
+import { JOBS, jobOf, jobsFor, screenFor, type Job, type JobKey } from "@/lib/portal-jobs";
+import { needsYou, setupSteps, greeting, type NeedsInput, type SetupInput } from "@/lib/homeitems";
 import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { foreignCountry } from "@/lib/country";
@@ -322,7 +323,7 @@ export default function Admin() {
               <button onClick={() => goTo("home")} className="mt-4 px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold">Back to Home</button>
             </div>
           ) : (<>
-          {tab === "home" && <HomeTab goTo={goTo} />}
+          {tab === "home" && <HomeTab goTo={goTo} name={me?.name ?? ""} isAdmin={isAdmin} jobs={jobs.filter(j => j.key !== "home")} openJob={k => goTo(screenFor(k, canOpen, lastInJob))} />}
           {tab === "livechat" && <LiveChatTab goTo={goTo} intent={chatIntent} clearIntent={clearChatIntent} />}
           {tab === "broadcast" && <BroadcastTab goTo={goTo} isAdmin={isAdmin} />}
           {tab === "ads" && <AdsTab goTo={goTo} />}
@@ -622,101 +623,128 @@ function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp"
   );
 }
 
-// ── Home: setup checklist + how the platform works ───────────────────────────
-interface SetupStep { ok: boolean; label: string; detail: string }
-// The setup checklist (steps … live) is sent to the platform owner only;
-// counts and router go to everyone.
-interface SystemStatus {
-  steps?: Record<string, SetupStep>;
-  completed?: number;
-  totalRequired?: number;
-  live?: boolean;
-  router?: { enabled: boolean; faqEntries: number };
-  counts: { contacts: number; kbDocuments: number; conversations: number; needsAttention: number };
-}
+// ── Home (4 Dec) ─────────────────────────────────────────────────────────────
+// Three questions anyone can answer here with no training: what needs me now,
+// what can I do here, and (for a business still setting up) what is left. The
+// wording lives in homeitems.ts. The old side panel of counters moved to
+// Results; the technical AI-grounding numbers are no longer on Home.
+function HomeTab({ goTo, name, isAdmin, jobs, openJob }: {
+  goTo: GoTo; name: string; isAdmin: boolean; jobs: Job[]; openJob: (k: JobKey) => void;
+}) {
+  const [waiting, setWaiting] = useState<number | null>(null);
+  const [crm, setCrm] = useState<NeedsInput["crm"]>(null);
+  const [tplCounts, setTplCounts] = useState<{ approved: number; rejected: number } | null>(null);
+  const [setup, setSetup] = useState<SetupInput | null>(null);
+  const week = useAnalytics("7d");
 
-function HomeTab({ goTo }: { goTo: GoTo }) {
-  const [s, setS] = useState<SystemStatus | null>(null);
-  const [statusError, setStatusError] = useState<string | null>(null);
-
-  // A 500 from this endpoint answers with `{ error: "…" }`, which is valid
-  // JSON — so the old code stored it as the status and the first read of
-  // `s.counts.contacts` took the whole dashboard down. The shape is checked
-  // here because a 200 carrying the wrong body would do exactly the same.
-  const loadStatus = useCallback(() => {
-    setStatusError(null);
-    getJson<SystemStatus>("/api/admin/system/status")
-      .then(d => {
-        if (!d || typeof d !== "object" || !d.counts) throw new Error("The server sent a status we could not read.");
-        setS(d);
-      })
-      .catch(e => { setS(null); setStatusError(apiErrorText(e)); });
+  useEffect(() => {
+    getJson<{ count: number }>("/api/admin/inbox/waiting").then(d => setWaiting(d?.count ?? 0)).catch(() => setWaiting(null));
   }, []);
-  useEffect(() => { loadStatus(); }, [loadStatus]);
+  useEffect(() => {
+    if (!isAdmin) return;
+    getJson<{ configured: boolean; state: string; detail: string }>("/api/admin/crm/health").then(setCrm).catch(() => setCrm(null));
+    Promise.all([
+      getJson<{ templates?: { status: string }[] }>("/api/admin/templates").catch(() => null),
+      getJson<{ channels?: unknown[]; envPrimary?: unknown }>("/api/admin/channels").catch(() => null),
+      getJson<{ campaigns?: unknown[] }>("/api/admin/campaigns").catch(() => null),
+      getJson<{ counts?: { contacts: number; kbDocuments: number } }>("/api/admin/system/status").catch(() => null),
+    ]).then(([t, ch, ca, st]) => {
+      const tpl = t?.templates ?? [];
+      const counts = { approved: tpl.filter(x => x.status === "APPROVED").length, rejected: tpl.filter(x => x.status === "REJECTED").length };
+      setTplCounts(counts);
+      // Only judge the setup when every answer came back; a failed call must
+      // not tell a working business it has no number.
+      if (t && ch && ca && st?.counts) setSetup({
+        hasNumber: (ch.channels?.length ?? 0) > 0 || !!ch.envPrimary,
+        approvedTemplates: counts.approved, contacts: st.counts.contacts,
+        broadcasts: ca.campaigns?.length ?? 0, knowledgeDocs: st.counts.kbDocuments,
+      });
+    });
+  }, [isAdmin]);
 
-  const guide: { icon: React.ReactNode; title: string; text: string; cta: string; tab: Tab }[] = [
-    { icon: <Database className="w-5 h-5" />, title: "1 · Teach the AI", text: "Upload your business docs (PDF, text, website URL) so the assistant can answer customer questions.", cta: "Add knowledge", tab: "assistant" },
-    { icon: <FlaskConical className="w-5 h-5" />, title: "2 · Test it", text: "Ask the assistant questions in the test box — no WhatsApp needed. See whether the answer came from FAQ, cache, or AI.", cta: "Test assistant", tab: "assistant" },
-    { icon: <Users className="w-5 h-5" />, title: "3 · Add contacts", text: "Import an Excel or CSV file (a Batch Name column becomes a broadcast batch), or add contacts with tags and attributes for targeted broadcasts.", cta: "Import contacts", tab: "contacts" },
-    { icon: <Send className="w-5 h-5" />, title: "4 · Broadcast", text: "Pick an approved template, choose an audience (all / tag / attribute), and send. Replies land in Live Chat where the AI answers automatically.", cta: "Send a broadcast", tab: "broadcast" },
-  ];
+  const items = waiting === null ? null : needsYou({ waiting, isAdmin, rejectedTemplates: tplCounts?.rejected, crm });
+  const steps = setup ? setupSteps(setup) : null;
+  const doneCount = steps?.filter(x => x.done).length ?? 0;
+  const t = week?.messaging.totals;
 
   return (
-    <div className="flex gap-6 items-start">
-    <div className="flex-1 min-w-0 max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <FeedbackAsk />
       <div>
-        <h2 className="text-xl font-bold">Welcome 👋</h2>
-        <p className="text-sm text-slate-500 mt-1">This platform sends WhatsApp broadcasts, and an AI assistant answers replies automatically using your knowledge base. Humans take over anytime from Live Chat.</p>
+        <h2 className="text-2xl font-bold text-ink-900">{greeting(new Date().getHours(), name)}</h2>
+        <p className="text-sm text-ink-500 mt-1">Here&apos;s what needs you today, and everything you can do in Mindbird.</p>
       </div>
 
-      {/* At a glance */}
-      {statusError && (
-        <div role="alert" className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex items-start justify-between gap-4">
-          <div>
-            <p className="text-sm font-bold text-amber-900">Could not load your numbers</p>
-            <p className="text-xs text-amber-800 mt-0.5">{statusError}</p>
+      <section className="bg-white border border-line rounded-card p-5">
+        <h3 className="text-sm font-bold text-ink-900 mb-3">What needs you now</h3>
+        {items === null ? railLoading : items.length === 0 ? (
+          <p className="flex items-center gap-2 text-sm text-ink-600"><CheckCircle2 className="w-5 h-5 text-brand-600" /> You&apos;re all caught up. Nothing needs you right now.</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {items.map(i => (
+              <li key={i.key} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${i.tone === "bad" ? "bg-red-500" : "bg-amber-500"}`} aria-hidden />
+                <p className="flex-1 min-w-0 text-sm text-ink-900">{i.text}</p>
+                <button onClick={() => goTo(i.tab, i.intent)} className={`${btnPrimary} shrink-0`}>{i.action}</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {steps && doneCount < steps.length && (
+        <section className="bg-white border border-line rounded-card p-5">
+          <div className="flex items-baseline justify-between gap-3 mb-1">
+            <h3 className="text-sm font-bold text-ink-900">Getting started</h3>
+            <p className="text-xs text-ink-500">{doneCount} of {steps.length} done</p>
           </div>
-          <button onClick={loadStatus} className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-bold">Try again</button>
-        </div>
-      )}
-      {s && (
-        <div className="grid grid-cols-4 gap-3">
-          {([
-            { label: "Contacts", value: s.counts.contacts, tab: "contacts" },
-            { label: "Knowledge docs", value: s.counts.kbDocuments, tab: "assistant" },
-            { label: "Conversations", value: s.counts.conversations, tab: "livechat" },
-            // "Need attention" counts escalated chats — open Live Chat already
-            // filtered to exactly that set.
-            { label: "Need attention", value: s.counts.needsAttention, tab: "livechat", intent: { filter: "escalated" } },
-          ] as { label: string; value: number; tab: Tab; intent?: ChatIntent }[]).map(c => (
-            <button key={c.label} onClick={() => goTo(c.tab, c.intent)} className="bg-white border border-line rounded-2xl p-4 text-left hover:border-brand-500">
-              <p className={`text-2xl font-extrabold ${c.label === "Need attention" && c.value > 0 ? "text-red-500" : ""}`}>{c.value}</p>
-              <p className="text-xs text-slate-500 font-medium">{c.label}</p>
-            </button>
-          ))}
-        </div>
+          <div className="h-1.5 rounded-full bg-canvas overflow-hidden mb-3" aria-hidden><div className="h-full bg-brand-600 rounded-full" style={{ width: `${(doneCount / steps.length) * 100}%` }} /></div>
+          <ol className="space-y-2">
+            {steps.map(st => (
+              <li key={st.label} className="flex items-start gap-3">
+                {st.done
+                  ? <CheckCircle2 className="w-5 h-5 text-brand-600 shrink-0 mt-0.5" aria-label="Done" />
+                  : <span className="w-5 h-5 rounded-full border-2 border-ink-300 shrink-0 mt-0.5" aria-label="Not done yet" />}
+                <div className="flex-1 min-w-0">
+                  <p className={`text-sm font-semibold ${st.done ? "text-ink-400 line-through" : "text-ink-900"}`}>{st.label}</p>
+                  {!st.done && <p className="text-xs text-ink-500">{st.help}</p>}
+                </div>
+                {!st.done && <button onClick={() => goTo(st.tab)} className="shrink-0 text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-2 transition-all">Start <ArrowRight className="w-3.5 h-3.5" /></button>}
+              </li>
+            ))}
+          </ol>
+        </section>
       )}
 
-      {/* How to use */}
       <section>
-        <h3 className="font-bold text-sm mb-3">How to use this platform</h3>
-        <div className="grid grid-cols-2 gap-3">
-          {guide.map(g => (
-            <div key={g.title} className="bg-white border border-line rounded-2xl p-4 flex flex-col">
-              <div className="flex items-center gap-2 text-brand-600 mb-1.5">{g.icon}<p className="font-bold text-sm">{g.title}</p></div>
-              <p className="text-xs text-slate-500 flex-1">{g.text}</p>
-              <button onClick={() => goTo(g.tab)} className="mt-3 self-start text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-2 transition-all">{g.cta} <ArrowRight className="w-3.5 h-3.5" /></button>
-            </div>
+        <h3 className="text-sm font-bold text-ink-900 mb-3">What do you want to do?</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {jobs.map(j => (
+            <button key={j.key} onClick={() => openJob(j.key)} className="group flex flex-col items-start justify-start bg-white border border-line rounded-card p-4 text-left hover:border-brand-500 transition-colors">
+              <span className="w-9 h-9 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center mb-2.5">{JOB_ICONS[j.key]}</span>
+              <p className="text-sm font-bold text-ink-900 flex items-center gap-1">{j.label} <ArrowRight className="w-3.5 h-3.5 text-ink-300 group-hover:text-brand-700 transition-colors" /></p>
+              <p className="text-xs text-ink-500 mt-1">{j.help}</p>
+            </button>
           ))}
         </div>
       </section>
 
-      {s?.router?.enabled && (
-        <p className="text-xs text-slate-400 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Knowledge Router active — {s.router.faqEntries} FAQs answer instantly before the AI is called.</p>
+      {t && t.sent + t.failed > 0 && (
+        <section className="bg-white border border-line rounded-card p-5">
+          <div className="flex items-baseline justify-between gap-3 mb-3">
+            <h3 className="text-sm font-bold text-ink-900">Your messages in the last 7 days</h3>
+            <button onClick={() => goTo("analytics")} className="text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-2 transition-all">See results <ArrowRight className="w-3.5 h-3.5" /></button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {([["Sent", t.sent], ["Delivered", t.delivered], ["Read", t.read], ["Didn't go through", t.failed]] as [string, number][]).map(([label, n]) => (
+              <div key={label}>
+                <p className={`text-2xl font-extrabold tabular-nums ${label === "Didn't go through" && n > 0 ? "text-red-600" : "text-ink-900"}`}>{n.toLocaleString()}</p>
+                <p className="text-xs text-ink-500">{label}</p>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
-    </div>
-    <HomeRail goTo={goTo} />
     </div>
   );
 }
@@ -813,107 +841,6 @@ function RailBar({ label, pct, count, color }: { label: string; pct: number; cou
 const railLoading = <Loader2 className="w-4 h-4 animate-spin text-slate-300" />;
 
 // Home: inbox pulse, 14-day delivery funnel, audience health, quick actions.
-function HomeRail({ goTo }: { goTo: GoTo }) {
-  const [range, setRange] = useState<RangeKey>(DEFAULT_RANGE);
-  const a = useAnalytics(range);
-  const t = a?.messaging.totals;
-  // Delivered and Read are SUBSETS of sent, so they are a share of sent.
-  // Failed is not: a failed message never counted as sent (see getAnalytics —
-  // "failed" increments only `failed`). Dividing it by sent produced bars over
-  // 100% — 5 sent with 7 failed rendered as "140%". Its denominator is everything
-  // that was ATTEMPTED.
-  const pctOfSent = (n: number) => t && t.sent ? Math.round((n / t.sent) * 100) : 0;
-  const attempted = t ? t.sent + t.failed : 0;
-  const pctFailed = attempted ? Math.round((t!.failed / attempted) * 100) : 0;
-  return (
-    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
-      <RailCard title="Inbox pulse" action="Live Chat" onAction={() => goTo("livechat")}>
-        {!a ? railLoading : <>
-          <StatRow label="Awaiting your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat", { filter: "needs_reply" })} />
-          <StatRow label="Escalated to humans" value={a.conversations.escalated} tone={a.conversations.escalated > 0 ? "bad" : undefined} onClick={() => goTo("livechat", { filter: "escalated" })} />
-          <StatRow label="Active conversations" value={a.conversations.active} onClick={() => goTo("livechat", { filter: "all" })} />
-        </>}
-      </RailCard>
-      <GroundingRail goTo={goTo} range={range} />
-      <RailCard title="Delivery" action="Analytics" onAction={() => goTo("analytics")}>
-        {/* The range control lives on the delivery card because that is the one
-            people question first, and it drives every window-scoped figure in
-            the rail — one period for the whole dashboard, not per card. */}
-        <RangePicker value={range} onChange={setRange} className="w-full border border-line rounded-control px-2 py-1.5 text-[11px] font-semibold bg-white text-ink-900 mb-1" />
-        {!t ? railLoading : attempted === 0
-          ? <p className="text-xs text-slate-400">No sends in this period{range === "all" ? " yet — this fills in after your first broadcast" : " — try a longer range"}.</p>
-          : <div className="space-y-2">
-              <RailBar label="Sent" count={t.sent} pct={t.sent ? 100 : 0} color="bg-ink-900" />
-              <RailBar label="Delivered" count={t.delivered} pct={pctOfSent(t.delivered)} color="bg-brand-500" />
-              <RailBar label="Read" count={t.read} pct={pctOfSent(t.read)} color="bg-brand-700" />
-              <RailBar label="Failed" count={t.failed} pct={pctFailed} color="bg-red-400" />
-              {t.failed > 0 && (
-                <p className="text-[10px] text-ink-400 pt-0.5">Failed is a share of all {attempted.toLocaleString()} attempted; delivered and read are shares of sent.</p>
-              )}
-            </div>}
-      </RailCard>
-      <RailCard title="Audience" action="Contacts" onAction={() => goTo("contacts")}>
-        {!a ? railLoading : <>
-          <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
-          <StatRow label="Opted out" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
-          <StatRow label={`New (${a.range.short})`} value={a.contacts.newInRange} onClick={() => goTo("contacts")} />
-          <StatRow label="Sent today" value={a.messaging.sentToday} />
-        </>}
-      </RailCard>
-      <RailCard title="Quick actions">
-        <div className="grid grid-cols-2 gap-1.5">
-          {([["New broadcast", "broadcast"], ["Templates", "templates"], ["Chatbot Flows", "flows"], ["Import contacts", "contacts"], ["WhatsApp Forms", "forms"], ["AI Hub", "aihub"]] as [string, Tab][]).map(([label, tab]) => (
-            <button key={tab + label} onClick={() => goTo(tab)} className="px-2.5 py-2 rounded-control border border-line text-[11px] font-bold text-ink-600 hover:border-brand-500 hover:text-brand-700 text-left">{label}</button>
-          ))}
-        </div>
-      </RailCard>
-    </aside>
-  );
-}
-
-// Grounding health — the anti-hallucination feedback loop. Shows how often the
-// firewall had to defer a specific (a KB-gap signal) and the AI replies the async
-// auditor flagged as likely-ungrounded, each opening the chat for review.
-type GroundingData = {
-  stats: { deferred: number; flagged: number; audited: number };
-  flagged: { id: string; conversationId: string; question: string; reply: string; coverageBand: string | null; unsupportedClaims: unknown; createdAt: string; contactName: string | null; phone: string | null }[];
-};
-function GroundingRail({ goTo, range }: { goTo: GoTo; range: RangeKey }) {
-  const [g, setG] = useState<GroundingData | null>(null);
-  useEffect(() => {
-    setG(null);
-    // Silent on failure BY CHOICE — this is a side rail, not the page. What it
-    // must not do is store an error body and then read `g.stats` off it.
-    getJson<GroundingData>(`/api/admin/grounding?range=${range}`)
-      .then(d => setG(d && typeof d === "object" && d.stats ? d : null))
-      .catch(() => setG(null));
-  }, [range]);
-  if (!g?.stats) return null;
-  const claims = (c: unknown): string[] => Array.isArray(c) ? c.filter(x => typeof x === "string") : [];
-  return (
-    <RailCard title={`Grounding health · ${RANGES.find(r => r.key === range)?.short ?? ""}`} action="Live Chat" onAction={() => goTo("livechat", { filter: "escalated" })}>
-      <StatRow label="Specifics deferred" value={g.stats.deferred} tone={g.stats.deferred > 0 ? "warn" : undefined} />
-      <StatRow label="Replies flagged" value={g.stats.flagged} tone={g.stats.flagged > 0 ? "bad" : undefined} />
-      {g.stats.audited === 0 && g.stats.deferred === 0 && (
-        <p className="text-[11px] text-slate-400 pt-1">No grounding issues — or the auditor isn’t enabled yet (set <code className="text-[10px]">GROUNDING_AUDIT</code>).</p>
-      )}
-      {g.flagged.length > 0 && (
-        <div className="pt-1.5 mt-1 border-t border-line space-y-1.5">
-          <p className="text-[10px] font-bold text-slate-400 uppercase">Flagged replies</p>
-          {g.flagged.slice(0, 4).map(f => (
-            <button key={f.id} onClick={() => goTo("livechat", { filter: "all" })} className="block w-full text-left rounded-md px-1.5 py-1 hover:bg-canvas">
-              <p className="text-[11px] font-semibold text-ink-800 truncate">{f.question || "(reply)"}</p>
-              {claims(f.unsupportedClaims).length > 0 && (
-                <p className="text-[10px] text-rose-600 truncate">⚠ {claims(f.unsupportedClaims)[0]}</p>
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-    </RailCard>
-  );
-}
-
 // Tier values Meta returns on the phone number node → plain language.
 const TIER_LABELS: Record<string, string> = {
   TIER_50: "50 / day", TIER_250: "250 / day", TIER_1K: "1,000 / day",
@@ -1252,7 +1179,7 @@ function SettingsRail({ goTo }: { goTo: (t: Tab) => void }) {
           <li><b>Quick replies</b> — type <b>/</b> in the Live Chat composer to use them.</li>
         </ul>
       </RailCard>
-      <RailCard title="Go-live reminders" action="Checklist" onAction={() => goTo("home")}>
+      <RailCard title="Go-live reminders" action="Getting started" onAction={() => goTo("home")}>
         <ul className="space-y-1.5 text-[11px] text-slate-500 list-disc pl-4">
           <li>Keep your WhatsApp two-step PIN recorded somewhere safe.</li>
           <li>Rotate the admin password once setup is done.</li>
