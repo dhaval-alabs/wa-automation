@@ -4,6 +4,7 @@ import { currentUser } from "@/lib/auth";
 import { visibleChannelIds, resolveChannelScope, purposeChannelIds, narrowToPurpose } from "@/lib/teams";
 import { listChannels } from "@/lib/channels";
 import { broadcastReplyConversations } from "@/lib/broadcastreplies";
+import { conversationsForCampaign } from "@/lib/campaignfilter";
 import { stagesByPhone } from "@/lib/pipeline";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
@@ -42,9 +43,14 @@ export const GET = scoped(async (req: Request) => {
     const ids = purpose ? narrowToPurpose(scope.ids, purposeChannelIds(await listChannels(), purpose)) : scope.ids;
     // "Broadcast replies" is people who got a broadcast and wrote after it, not
     // every chat on a shared number (broadcastreplies.ts).
-    const conversations = purpose === "broadcast"
-      ? await broadcastReplyConversations({ channelIds: ids, status, only, limit: 150 })
-      : await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only });
+    // A campaign: the chats of everyone it went out to (campaignfilter.ts),
+    // still inside the person's scope and the view above.
+    const campaign = url.searchParams.get("campaign");
+    const conversations = campaign
+      ? await conversationsForCampaign(campaign, { channelIds: ids, status, only, limit: 150 })
+      : purpose === "broadcast"
+        ? await broadcastReplyConversations({ channelIds: ids, status, only, limit: 150 })
+        : await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only });
     // Pipeline stage per chat, so the inbox shows WHERE each lead is, not just
     // which number it came in on. One batched query for the whole page —
     // best-effort, because a missing pipeline table must not blank the inbox.

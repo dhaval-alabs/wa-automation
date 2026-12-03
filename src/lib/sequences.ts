@@ -10,6 +10,7 @@
 import { resumedQuiet } from "./botresume";
 import { db } from "./supabase";
 import { ownRows } from "./tenantfilter";
+import { dripCampaignId } from "./dripcampaign";
 import { getChannel } from "./channels";
 import { sendText, sendTemplateSingle, sendMedia, renderTemplateBody, WA_NOT_ON_WHATSAPP } from "./whatsapp";
 import { getDailyCap } from "./quota";
@@ -964,7 +965,7 @@ async function logDripSend(
     await touchOutbound(convId, body);
     // A receipt Meta's delivery callback can find. Without one, an accepted
     // send that Meta then drops is recorded nowhere at all.
-    await recordSequenceSend({ phone: enr.phone as string, name: null, metaMessageId: metaId ?? null });
+    await recordSequenceSend({ phone: enr.phone as string, name: null, metaMessageId: metaId ?? null, campaignId: await dripCampaignId(seq).catch(() => null) });
   } catch (e) {
     console.error(JSON.stringify({ tag: "sequence_log_failed", seq: seq.id, error: String(e) }));
   }

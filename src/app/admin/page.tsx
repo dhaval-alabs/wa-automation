@@ -38,6 +38,7 @@ import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
 import { csvToRecipients } from "@/lib/csvrecipients";
+import { campaignKind, campaignOptionLabel, type CampaignKind } from "@/lib/campaignlabel";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
 import type { StoredRule } from "@/lib/rulesimple";
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
@@ -1308,6 +1309,42 @@ function SettingsRail({ goTo }: { goTo: (t: Tab) => void }) {
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 // ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
+// ── Filter by campaign (4 Dec) ───────────────────────────────────────────────
+// One dropdown, used by Live Chat and Contacts: the campaigns in History, grouped
+// by what they are (broadcasts, drips, automatic messages). Picking one shows
+// only the people it went out to (campaignfilter.ts).
+function CampaignFilterSelect({ value, onChange, className }: { value: string; onChange: (v: string) => void; className?: string }) {
+  const [opts, setOpts] = useState<{ id: string; name: string }[] | null>(null);
+  useEffect(() => {
+    Promise.all([1, 2].map(p => fetch(`/api/admin/campaigns?page=${p}`).then(r => r.json()).catch(() => ({ campaigns: [] }))))
+      .then(pages => {
+        const seen = new Set<string>();
+        const rows: { id: string; name: string }[] = [];
+        for (const c of pages.flatMap(d => (d.campaigns ?? []) as { id: string; name?: string | null; templateName: string }[])) {
+          if (seen.has(c.id)) continue;
+          seen.add(c.id);
+          rows.push({ id: c.id, name: c.name || c.templateName });
+        }
+        setOpts(rows);
+      });
+  }, []);
+  const groups: [CampaignKind, string][] = [["broadcast", "Broadcasts"], ["drip", "Drips"], ["automatic", "Automatic messages"]];
+  return (
+    <select aria-label="Campaign" value={value} onChange={e => onChange(e.target.value)} className={className}
+      title="Show only the people a campaign went out to">
+      <option value="">{opts === null ? "Loading campaigns…" : "All campaigns"}</option>
+      {groups.map(([kind, label]) => {
+        const items = (opts ?? []).filter(o => campaignKind(o.name) === kind);
+        return items.length ? (
+          <optgroup key={kind} label={label}>
+            {items.map(o => <option key={o.id} value={o.id}>{campaignOptionLabel(o.name).replace(/^(Broadcast|Drip|Automatic) · /, "")}</option>)}
+          </optgroup>
+        ) : null;
+      })}
+    </select>
+  );
+}
+
 // ── Pick, don't type (3 Dec) ──────────────────────────────────────────────
 // Tags, contact details and their values come from this business's contacts
 // (contactfacets.ts), each with how many people it reaches, so nobody has to
@@ -2448,7 +2485,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
 const MAIN_NUMBER = "__main__";
 type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; mediaRemovedAt?: string | null; metaMessageId?: string | null;
   // A broadcast or automatic message, shown from the send log (convbroadcasts.ts).
-  broadcast?: { name: string; template: string; status: string; automatic: boolean; error: string | null } | null };
+  broadcast?: { name: string; template: string; status: string; kind: "broadcast" | "automatic" | "drip"; error: string | null } | null };
 const BROADCAST_STATUS: Record<string, string> = { read: "Read", delivered: "Delivered", sent: "Sent", failed: "Not delivered", skipped: "Skipped" };
 // One step in a lead's ownership trail (which number owned it, and who moved it).
 type OwnerHistoryRow = { id: string; channelId: string | null; changedBy: string; reason: string | null; createdAt: string };
@@ -2762,6 +2799,8 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   // chats, replies to broadcasts on the shared numbers, or the website chat.
   // Narrowed on the server, inside the person's own team scope (teams.ts).
   const [purpose, setPurpose] = useState<"all" | "counsellors" | "broadcast" | "website">("all");
+  // Only the chats of people one campaign went out to (campaignfilter.ts).
+  const [campaignFilter, setCampaignFilter] = useState("");
   // Set when the signed-in member is pinned to one team (0073) — the inbox then
   // only ever contains that team's numbers, and we say so rather than letting it
   // look like chats went missing.
@@ -2787,10 +2826,11 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     if (channelFilter) p.set("channelId", channelFilter);
     if (filter !== "all") p.set("only", filter);
     if (purpose !== "all") p.set("purpose", purpose);
+    if (campaignFilter) p.set("campaign", campaignFilter);
     const qs = p.toString() ? `?${p}` : "";
     fetch(`/api/admin/conversations${qs}`).then(r => r.ok ? r.json() : { conversations: [] })
       .then(d => { setConvos(d.conversations ?? []); setStages(d.stages ?? {}); setScopedTeam(d.scopedToTeam ?? null); }).catch(() => {});
-  }, [channelFilter, filter, purpose]);
+  }, [channelFilter, filter, purpose, campaignFilter]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
@@ -2957,6 +2997,8 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               ))}
             </select>
           )}
+          <CampaignFilterSelect value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); }}
+            className={`${inp} w-full !py-1.5 text-xs ${campaignFilter ? "!border-brand-700 !text-brand-800 font-semibold" : ""}`} />
           {/* A pinned member's inbox is a subset by design. Saying so stops it
               reading as missing data — the failure mode this whole split risks. */}
           {scopedTeam && (
@@ -3486,8 +3528,8 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                   {/* Which broadcast or automatic message the lead got, so a
                       reply can be read against what it answers. */}
                   {m.broadcast && (
-                    <p className="text-[10px] font-bold mb-1 flex items-center gap-1 text-brand-800" title={`Template: ${m.broadcast.template}`}>
-                      <Megaphone className="w-3 h-3 shrink-0" /> {m.broadcast.automatic ? "Automatic message" : "Broadcast"} · {m.broadcast.name}
+                    <p className="text-[10px] font-bold mb-1 flex items-center gap-1 text-brand-800" title={m.broadcast.kind === "drip" ? undefined : `Template: ${m.broadcast.template}`}>
+                      <Megaphone className="w-3 h-3 shrink-0" /> {m.broadcast.kind === "drip" ? "Drip" : m.broadcast.kind === "automatic" ? "Automatic message" : "Broadcast"} · {m.broadcast.name}
                     </p>
                   )}
                   {isMedia ? (
@@ -6545,6 +6587,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [skipBlocked, setSkipBlocked] = useState(true);
   const [adv, setAdv] = useState<AdvFilters>(EMPTY_ADV);          // draft (being edited)
   const [applied, setApplied] = useState<AdvFilters>(EMPTY_ADV);  // active (drives the query)
+  // Everyone one campaign went out to (campaignfilter.ts). Never combined with a
+  // batch: picking either clears the other.
+  const [campaignFilter, setCampaignFilter] = useState("");
   const [importing, setImporting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [quota, setQuota] = useState<{ sentToday: number } | null>(null);
@@ -6600,11 +6645,12 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     if (applied.seenTo) params.set("seenTo", applied.seenTo);
     if (applied.source) params.set("source", applied.source);
     if (applied.batchId) params.set("batchId", applied.batchId);
+    if (campaignFilter) params.set("campaign", campaignFilter);
     if (statusFilter !== "all") params.set("status", statusFilter);
     const attrs = applied.attrs.filter(a => a.key.trim());
     if (attrs.length) params.set("attrs", JSON.stringify(attrs));
     return params;
-  }, [search, tagFilter, statusFilter, applied]);
+  }, [search, tagFilter, statusFilter, applied, campaignFilter]);
   const load = useCallback(() => {
     const params = listParams(offset, perPage);
     const mine = gen.current.next();
@@ -7113,13 +7159,16 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         <div className="flex-1" />
         {/* Table view controls: one batch's people, and which saved details show as columns. */}
         <select aria-label="Show one batch" value={applied.batchId}
-          onChange={e => { setApplied(prev => ({ ...prev, batchId: e.target.value })); setAdv(prev => ({ ...prev, batchId: e.target.value })); }}
+          onChange={e => { setApplied(prev => ({ ...prev, batchId: e.target.value })); setAdv(prev => ({ ...prev, batchId: e.target.value })); if (e.target.value) setCampaignFilter(""); }}
           className={`px-3 py-1.5 rounded-full border text-xs font-semibold max-w-[16rem] ${applied.batchId ? "bg-ink-950 border-ink-950 text-white" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`}>
           <option value="">All batches</option>
           {batches.filter(b => !b.archivedAt || b.id === applied.batchId).map(b => (
             <option key={b.id} value={b.id}>{b.name} ({b.size.toLocaleString()})</option>
           ))}
         </select>
+        <CampaignFilterSelect value={campaignFilter}
+          onChange={v => { setCampaignFilter(v); setOffset(0); if (v) { setApplied(prev => ({ ...prev, batchId: "" })); setAdv(prev => ({ ...prev, batchId: "" })); } }}
+          className={`px-3 py-1.5 rounded-full border text-xs font-semibold max-w-[16rem] ${campaignFilter ? "bg-ink-950 border-ink-950 text-white" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`} />
         <button type="button" onClick={() => togglePanel("columns")} aria-expanded={showColumns} title="Show saved details, like city or a score, as columns in the table"
           className={`px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${showColumns || shownFields.length ? "bg-ink-950 border-ink-950 text-white hover:bg-ink-900" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`}>
           <Columns3 className="w-3.5 h-3.5" /> Columns{shownFields.length ? ` (${shownFields.length})` : ""}

@@ -25,7 +25,7 @@ describe("one broadcast send, as a chat message", () => {
     expect(m).toMatchObject({
       id: "bc:l1", role: "assistant", source: "bot", body: "Hi Asha, join us on Sun 13 Dec", createdAt: "2026-11-28T05:00:00Z",
       channelId: "mc", mediaUrl: "https://media.example/w014.png", mediaType: "image/jpeg", metaMessageId: "wamid.1",
-      broadcast: { name: "Past registrants · W014 invite", template: "mc_next_session_invite", status: "read", automatic: false, error: null },
+      broadcast: { name: "Past registrants · W014 invite", template: "mc_next_session_invite", status: "read", kind: "broadcast", error: null },
     });
   });
   it("names the template when its text can't be read, and says when it failed", () => {
@@ -34,7 +34,7 @@ describe("one broadcast send, as a chat message", () => {
       { ...campaign, name: "API rule: Masterclass · 1h reminder", header_image_url: null }, null, true,
     );
     expect(m.body).toBe('Template "mc_next_session_invite"');
-    expect(m.broadcast).toMatchObject({ name: "Masterclass · 1h reminder", automatic: true, status: "failed", error: "(#131049) held back" });
+    expect(m.broadcast).toMatchObject({ name: "Masterclass · 1h reminder", kind: "automatic", status: "failed", error: "(#131049) held back" });
     expect(m.mediaUrl).toBeNull();
   });
   it("{name} becomes the lead's first name, as it did when sent", () => {
@@ -59,12 +59,12 @@ describe("in the thread", () => {
 describe("wiring", () => {
   it("opening a chat merges them in, scoped to this business, never failing the chat", () => {
     const r = read("src/app/api/admin/conversations/[id]/route.ts");
-    expect(r).toContain("const messages = mergeTimeline(history, await broadcastMessagesFor(conversation.phone, conversation.name).catch(() => []));");
+    expect(r).toContain("const messages = await fillTemplatePlaceholders(mergeTimeline(history, await broadcastMessagesFor(conversation.phone, conversation.name).catch(() => [])));");
     expect(read("src/lib/convbroadcasts.ts")).toContain('ownRows(db().from("wa_send_log")');
   });
   it("the bubble says which broadcast it was and how it went", () => {
     const page = read("src/app/admin/page.tsx");
-    expect(page).toContain("m.broadcast.automatic ? \"Automatic message\" : \"Broadcast\"");
+    expect(page).toContain('m.broadcast.kind === "automatic" ? "Automatic message" : "Broadcast"');
   });
 });
 

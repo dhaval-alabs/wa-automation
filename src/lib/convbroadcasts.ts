@@ -31,22 +31,50 @@ export function fillNamePlaceholder(vars: readonly string[], fullName: string): 
   return vars.map(v => String(v ?? "").replace(/\{name\}/gi, first));
 }
 
+export type SendKind = "broadcast" | "automatic" | "drip";
+const DRIP_PREFIX = "Drip: ";
+
+/** What sent it: a drip (its hidden campaign), a rule's automatic message, or a broadcast. */
+export function sendKind(campaignName: string | null | undefined, isRule: boolean): SendKind {
+  const n = String(campaignName ?? "");
+  if (n.startsWith(DRIP_PREFIX)) return "drip";
+  if (isRule || n.startsWith(RULE_PREFIX)) return "automatic";
+  return "broadcast";
+}
+
+/** `template "rnr_03_about_us"`: what a drip send was logged as when its text couldn't be filled in. */
+export function templatePlaceholderName(body: string): string | null {
+  const m = /^template "([A-Za-z0-9_]{1,512})"$/.exec(String(body ?? "").trim());
+  return m ? m[1] : null;
+}
+
+/** A template's text shown without its values: each blank reads as "…". */
+export const tidyUnfilled = (text: string): string => text.replace(/\{\{[^}]+\}\}/g, "…");
+
 /** Pure: one send-log row → a chat message. */
-export function toBroadcastMessage(row: SendLogRow, c: CampaignRow, rendered: string | null, automatic: boolean): ConvMessage {
-  const name = (c.name ?? c.template_name).replace(new RegExp(`^${RULE_PREFIX}`), "");
+export function toBroadcastMessage(row: SendLogRow, c: CampaignRow, rendered: string | null, isRule: boolean): ConvMessage {
+  const kind = sendKind(c.name, isRule);
+  const name = (c.name ?? c.template_name).replace(new RegExp(`^(${RULE_PREFIX}|${DRIP_PREFIX})`), "");
   return {
     id: `bc:${row.id}`, role: "assistant", source: "bot",
     body: rendered ?? `Template "${c.template_name}"`,
     createdAt: row.sent_at ?? "",
     channelId: c.channel_id, mediaUrl: c.header_image_url ?? null, mediaType: c.header_image_url ? "image/jpeg" : null,
     metaMessageId: row.meta_message_id,
-    broadcast: { name, template: c.template_name, status: row.status, automatic, error: row.error_detail ?? null },
+    broadcast: { name, template: c.template_name, status: row.status, kind, error: row.error_detail ?? null },
   };
 }
 
 /** The chat's messages and the broadcasts, in time order; a send already in the chat is not shown twice. */
 export function mergeTimeline(chat: ConvMessage[], broadcasts: ConvMessage[]): ConvMessage[] {
+  // A send already in the chat (a drip, a portal template) keeps the chat's own
+  // text and gains the label: which drip or broadcast it was, and how it went.
+  const byMeta = new Map(broadcasts.filter(b => b.metaMessageId).map(b => [b.metaMessageId as string, b]));
   const inChat = new Set(chat.map(m => m.metaMessageId).filter(Boolean) as string[]);
+  chat = chat.map(m => {
+    const b = m.metaMessageId ? byMeta.get(m.metaMessageId) : undefined;
+    return b && !m.broadcast ? { ...m, broadcast: b.broadcast } : m;
+  });
   const extra = broadcasts.filter(b => !b.metaMessageId || !inChat.has(b.metaMessageId));
   // Older sends were stamped when their batch was SAVED, minutes after they went
   // out. A lead's message in the few minutes before that stamp can only be a
@@ -102,8 +130,27 @@ export async function broadcastMessagesFor(phone: string, leadName: string): Pro
     }
     const params = fillNamePlaceholder(vars ?? c.variables ?? [], leadName);
     const creds = await credsFor(c.channel_id ?? rule?.channel_id ?? null).catch(() => undefined);
-    const rendered = await renderTemplateBody(c.template_name, c.language_code ?? undefined, params, creds);
-    out.push(toBroadcastMessage(r, { ...c, channel_id: c.channel_id ?? rule?.channel_id ?? null }, rendered, !!rule || (c.name ?? "").startsWith(RULE_PREFIX)));
+    const rendered = sendKind(c.name, !!rule) === "drip" ? null : await renderTemplateBody(c.template_name, c.language_code ?? undefined, params, creds);
+    out.push(toBroadcastMessage(r, { ...c, channel_id: c.channel_id ?? rule?.channel_id ?? null }, rendered, !!rule));
+  }
+  return out;
+}
+
+/**
+ * Chat lines still reading `template "name"` (a drip send whose text could not
+ * be filled in at the time) show the template's own text instead, with "…" for
+ * the values that were not kept. Never throws; a line it can't fill stays.
+ */
+export async function fillTemplatePlaceholders(messages: ConvMessage[]): Promise<ConvMessage[]> {
+  const out: ConvMessage[] = [];
+  for (const m of messages) {
+    const name = m.role === "assistant" ? templatePlaceholderName(m.body) : null;
+    if (!name) { out.push(m); continue; }
+    try {
+      const creds = await credsFor(m.channelId ?? null).catch(() => undefined);
+      const text = await renderTemplateBody(name, undefined, [], creds);
+      out.push(text ? { ...m, body: tidyUnfilled(text) } : m);
+    } catch { out.push(m); }
   }
   return out;
 }

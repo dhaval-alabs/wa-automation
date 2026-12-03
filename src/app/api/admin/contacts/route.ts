@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { listContacts, upsertContacts, getContactByPhone, type ContactAttrFilter } from "@/lib/store";
+import { contactsForCampaign } from "@/lib/campaignfilter";
 import { fireTrigger } from "@/lib/autosend";
 import { grantConsentBulk, consentMissing, addBatchMembers } from "@/lib/audience";
 import { currentUser } from "@/lib/auth";
@@ -23,6 +24,19 @@ export const GET = scoped(async (req: Request) => {
     if (raw) attrs = (JSON.parse(raw) as ContactAttrFilter[]).filter(a => a?.key && ["is", "is_not", "contains"].includes(a.op)).slice(0, 10);
   } catch { /* malformed attrs → ignore */ }
   try {
+    // A campaign: everyone it went out to (campaignfilter.ts), with the other
+    // filters that apply to a person. The screen never combines it with a batch.
+    const campaign = url.searchParams.get("campaign");
+    if (campaign) {
+      const { data, total } = await contactsForCampaign(campaign, {
+        tag, search, offset, limit, attrs,
+        status: url.searchParams.get("status"),
+        source: url.searchParams.get("source"),
+        createdFrom: url.searchParams.get("createdFrom"),
+        createdTo: url.searchParams.get("createdTo"),
+      });
+      return NextResponse.json({ contacts: data, total });
+    }
     const { data, total } = await listContacts({
       tag, search, offset, limit, attrs,
       batchId: url.searchParams.get("batchId") || undefined,

@@ -88,7 +88,7 @@ function mapCampaign(r: Record<string, unknown>): Campaign {
   };
 }
 
-function mapContact(r: Record<string, unknown>): Contact {
+export function mapContact(r: Record<string, unknown>): Contact {
   return {
     id: r.id as string,
     phone: r.phone as string,
@@ -505,11 +505,14 @@ export async function clearNumberNotOnWhatsApp(phone: string): Promise<void> {
 // are sends; Meta's limits apply to them exactly as they do to a broadcast,
 // so leaving them out was the bug rather than the feature.
 export async function recordSequenceSend(
-  p: { phone: string; name?: string | null; metaMessageId?: string | null },
+  p: { phone: string; name?: string | null; metaMessageId?: string | null; campaignId?: string | null },
 ): Promise<void> {
   if (!p.metaMessageId) return;          // nothing for a callback to match on
   try {
     await db().from("wa_send_log").insert({
+      // The drip's hidden campaign (dripcampaign.ts): what sent it, for Live
+      // Chat's label, History and the campaign filter.
+      ...(p.campaignId ? { campaign_id: p.campaignId } : {}),
       phone: digits(p.phone),
       recipient_name: (p.name ?? "").slice(0, 200),
       status: "sent",
@@ -1230,10 +1233,10 @@ export interface ConvMessage {
   mediaRemovedAt?: string | null;  // the file was removed under the plan's retention (0125); the message stays
   metaMessageId?: string | null;   // Meta's wamid — needed to target a reaction at this message
   /** Set on a broadcast or automatic message shown in the chat from the send log (convbroadcasts.ts). */
-  broadcast?: { name: string; template: string; status: string; automatic: boolean; error: string | null } | null;
+  broadcast?: { name: string; template: string; status: string; kind: "broadcast" | "automatic" | "drip"; error: string | null } | null;
 }
 
-function mapConversation(r: Record<string, unknown>): Conversation {
+export function mapConversation(r: Record<string, unknown>): Conversation {
   return {
     id: r.id as string,
     phone: r.phone as string,
