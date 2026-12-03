@@ -93,7 +93,7 @@ describe("Retry failed", () => {
     expect(route.match(/featureGate\("broadcast_insights"\)/g)?.length).toBe(2);
     const page = read("src/app/admin/page.tsx");
     expect(page.indexOf("retry-failed`).then(r => r.json())")).toBeLessThan(page.indexOf('retry-failed`, { method: "POST" })'));
-    expect(page).toContain('confirmLabel: "Retry failed"');
+    expect(page).toContain('confirmLabel: "Try again"');
   });
 });
 

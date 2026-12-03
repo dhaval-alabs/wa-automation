@@ -43,6 +43,7 @@ import { csvToRecipients } from "@/lib/csvrecipients";
 import { campaignOptionLabel } from "@/lib/campaignlabel";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
 import { ruleLine, type StoredRule } from "@/lib/rulesimple";
+import { campaignTitle } from "@/lib/campaigntitle";
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
@@ -1160,7 +1161,7 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
           ? <p className="text-xs text-slate-400">Nothing sent yet. Your first broadcast shows up here.</p>
           : camps.map(c => (
             <div key={c.id} className="flex items-center justify-between gap-2 py-0.5 cursor-pointer hover:bg-canvas rounded-md px-1 -mx-1" onClick={() => goTo("campaigns")}>
-              <span className="text-xs font-semibold text-ink-900 truncate">{c.name || c.templateName}</span>
+              <span className="text-xs font-semibold text-ink-900 truncate">{campaignTitle(c.name || c.templateName)}</span>
               <span className="text-[11px] text-slate-400 shrink-0">{c.sentCount.toLocaleString()} of {c.totalRecipients.toLocaleString()} · {CAMPAIGN_STATUS_WORDS[c.status] ?? c.status}</span>
             </div>
           ))}
@@ -2090,7 +2091,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
 
       {retargetNote && (
         <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-sm text-brand-700 flex items-center justify-between">
-          <span><b>{retargetNote}</b> — recipients prefilled below. Pick a template and send.</span>
+          <span><b>{retargetNote}</b>. They&apos;re filled in below; pick a message and send.</span>
           <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setAudMode("batch"); }} className="text-brand-600 font-bold">×</button>
         </div>
       )}
@@ -8598,7 +8599,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
       const d = await fetch(`/api/admin/campaigns/${campaignId}/funnel?segment=${segment}`).then(r => r.json());
       const recipients: { phone: string; fullName: string }[] = d.recipients ?? [];
       if (!recipients.length) { notify(`No recipients in "${label}".`); return; }
-      sessionStorage.setItem("wa_retarget", JSON.stringify({ note: `Retarget: ${label} (${recipients.length} recipients)`, recipients }));
+      sessionStorage.setItem("wa_retarget", JSON.stringify({ note: `Sending again to people who ${label} (${recipients.length.toLocaleString()} ${recipients.length === 1 ? "person" : "people"})`, recipients }));
       goTo("broadcast");
     } finally { setRetargeting(false); }
   }
@@ -8622,7 +8623,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
           ...leftOut.slice(0, 4).map(l => ({ label: "Left out", value: `${l.count.toLocaleString()}: ${l.reason}` })),
         ],
         tone: "caution",
-        confirmLabel: "Retry failed",
+        confirmLabel: "Try again",
       });
       if (!ok) return;
       const d = await fetch(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/retry-failed`, { method: "POST" }).then(r => r.json());
@@ -8642,7 +8643,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
     const cumDelivered = f ? f.delivered + f.read : 0;
     const pct = (n: number) => (total ? Math.round((n / total) * 100) : 0);
     const tiles: { label: string; n: number; pct: number; icon: React.ReactNode; hot?: boolean }[] = f ? [
-      { label: "Overview", n: total, pct: 100, icon: <BarChart3 className="w-3.5 h-3.5" /> },
+      { label: "Everyone", n: total, pct: 100, icon: <BarChart3 className="w-3.5 h-3.5" /> },
       { label: "Sent", n: cumSent, pct: pct(cumSent), icon: <Check className="w-3.5 h-3.5" /> },
       { label: "Delivered", n: cumDelivered, pct: pct(cumDelivered), icon: <CircleCheck className="w-3.5 h-3.5" /> },
       { label: "Read", n: f.read, pct: pct(f.read), icon: <MessageSquare className="w-3.5 h-3.5" /> },
@@ -8651,16 +8652,16 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
       { label: "Failed", n: f.failed, pct: pct(f.failed), icon: <AlertTriangle className="w-3.5 h-3.5" /> },
     ] : [];
     const SEGMENTS: { label: string; segment: string; n: number }[] = f ? [
-      { label: "Read, not replied", segment: "read", n: f.read },
-      { label: "Delivered, not read", segment: "delivered_not_read", n: f.delivered },
-      { label: "Sent, no receipt", segment: "sent_not_delivered", n: f.sent },
-      { label: "Failed", segment: "failed", n: f.failed },
+      { label: "read it but didn't reply", segment: "read", n: f.read },
+      { label: "got it but didn't read it", segment: "delivered_not_read", n: f.delivered },
+      { label: "were sent it, but it never showed as arrived", segment: "sent_not_delivered", n: f.sent },
+      { label: "didn't get it", segment: "failed", n: f.failed },
     ] : [];
     return (
       <div className="max-w-4xl space-y-5">
         <div className="flex items-center gap-3">
           <button onClick={() => setDetailId(null)} className="p-2 rounded-lg hover:bg-slate-100"><ArrowLeft className="w-5 h-5 text-slate-500" /></button>
-          <h2 className="text-xl font-extrabold text-brand-dark uppercase tracking-wide">{stats?.info.name ?? "Campaign"}</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark">{campaignTitle(stats?.info.name ?? "") || "Broadcast"}</h2>
         </div>
 
         {!stats ? <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-slate-300" /></div> : (
@@ -8683,11 +8684,12 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
 
             <div className="grid md:grid-cols-[1fr_200px] gap-5">
               <div className="bg-white rounded-card border border-line p-5 grid grid-cols-2 gap-x-6 gap-y-4">
-                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Campaign name</p><p className="text-sm font-semibold text-brand-dark font-mono">{stats.info.templateName}</p></div>
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Message</p><p className="text-sm font-semibold text-brand-dark" title={stats.info.templateName}>{campaignTitle(stats.info.templateName)}</p></div>
                 <div><p className="text-[10px] font-bold text-slate-400 uppercase">{stats.info.series ? "Last sent" : "Sent on"}</p><p className="text-sm font-semibold text-brand-dark">{new Date(stats.info.sentOn).toLocaleString()}</p></div>
-                <div><p className="text-[10px] font-bold text-slate-400 uppercase">CTA (URL)</p><p className="text-sm font-semibold text-brand-dark truncate">{stats.info.ctaUrl ?? "—"}</p></div>
-                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Recipients</p><p className="text-sm font-semibold text-brand-dark">{stats.info.totalRecipients.toLocaleString()} · {stats.info.status}</p></div>
-                {!stats.info.clickTracking && <p className="col-span-2 text-[11px] text-slate-400">Click data appears for templates submitted with click tracking enabled.</p>}
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Link button</p><p className="text-sm font-semibold text-brand-dark truncate">{stats.info.ctaUrl ?? "—"}</p></div>
+                {/* The same count as "Everyone" above: a rule's own row keeps 0 here. */}
+                <div><p className="text-[10px] font-bold text-slate-400 uppercase">Sent to</p><p className="text-sm font-semibold text-brand-dark">{(total || stats.info.totalRecipients).toLocaleString()} {(total || stats.info.totalRecipients) === 1 ? "person" : "people"} · {CAMPAIGN_STATUS_WORDS[stats.info.status] ?? stats.info.status}</p></div>
+                {!stats.info.clickTracking && <p className="col-span-2 text-[11px] text-slate-400">Clicks are counted only for messages with a tracked link button.</p>}
               </div>
               <div className="bg-white rounded-card border border-line p-4 flex items-center justify-center">
                 <Donut pct={total ? (stats.clicked / total) * 100 : 0} label="clicked" />
@@ -8695,7 +8697,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
             </div>
 
             <div className="bg-white rounded-card border border-line p-5">
-              <p className="text-sm font-extrabold text-brand-dark mb-3">Audience (per day)</p>
+              <p className="text-sm font-extrabold text-brand-dark mb-3">Read and clicked, per day</p>
               <PerDayChart days={stats.perDay} />
             </div>
 
@@ -8703,9 +8705,9 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
               <div className="bg-white rounded-card border border-line p-5">
                 <p className="text-sm font-extrabold text-brand-dark mb-3">How fast</p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">Average time to delivered</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.avgToDeliveredMs)}</p><p className="text-[11px] text-slate-400">over {stats.timing.deliveredSamples.toLocaleString()} delivered</p></div>
-                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">Average time to read</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.avgToReadMs)}</p><p className="text-[11px] text-slate-400">over {stats.timing.readSamples.toLocaleString()} read</p></div>
-                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">Half had read it within</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.medianToReadMs)}</p><p className="text-[11px] text-slate-400">the median, less skewed by late readers</p></div>
+                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">On average, arrived in</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.avgToDeliveredMs)}</p><p className="text-[11px] text-slate-400">over {stats.timing.deliveredSamples.toLocaleString()} delivered</p></div>
+                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">On average, read in</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.avgToReadMs)}</p><p className="text-[11px] text-slate-400">over {stats.timing.readSamples.toLocaleString()} read</p></div>
+                  <div><p className="text-[10px] font-bold text-slate-400 uppercase">Half had read it within</p><p className="text-lg font-extrabold text-brand-dark">{fmtDuration(stats.timing.medianToReadMs)}</p><p className="text-[11px] text-slate-400">half the readers were this quick or quicker</p></div>
                 </div>
               </div>
             )}
@@ -8716,11 +8718,11 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
             {f && f.failed > 0 && (
               <div className="bg-white rounded-card border border-line p-5 space-y-2">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <p className="text-sm font-extrabold text-brand-dark flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 text-red-500" /> Why {f.failed.toLocaleString()} failed</p>
+                  <p className="text-sm font-extrabold text-brand-dark flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 text-red-500" /> Why {f.failed.toLocaleString()} didn&apos;t get it</p>
                   {isAdmin && (stats.retryable ?? 0) > 0 && (
                     <button disabled={retrying} onClick={() => retryFailed(detailId)}
                       className="px-3 py-1.5 rounded-control bg-ink-900 text-white text-xs font-semibold disabled:opacity-50 flex items-center gap-1.5">
-                      {retrying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Retry failed ({(stats.retryable ?? 0).toLocaleString()})
+                      {retrying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Try them again ({(stats.retryable ?? 0).toLocaleString()})
                     </button>
                   )}
                 </div>
@@ -8733,14 +8735,19 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
                           <div className="h-1.5 rounded-full bg-red-100 overflow-hidden"><div className="h-full bg-red-500" style={{ width: `${rate(r.count, f.failed)}%` }} /></div>
                           <p className="text-[11px] text-slate-700 mt-1 break-words font-semibold">{r.meaning ?? r.reason} <span className="text-slate-400 font-normal">· {r.count.toLocaleString()}</span></p>
                           {r.fix && <p className="text-[11px] text-slate-500 break-words">What to do: {r.fix}</p>}
-                          {r.meaning && <p className="text-[10px] text-slate-400 break-words font-mono">{r.reason}</p>}
+                          {r.meaning && (
+                            <details className="text-[10px] text-slate-400">
+                              <summary className="cursor-pointer select-none w-fit">Details</summary>
+                              <p className="break-words font-mono mt-0.5">{r.reason}</p>
+                            </details>
+                          )}
                         </div>
                       </div>
                     ))}
                   </div>
                 ) : (
                   <p className="text-[11px] text-slate-400">
-                    No reasons recorded for this batch. Reasons are captured going forward — older sends, and any that failed after Meta accepted them, were logged before failure reasons were kept.
+                    No reasons were saved for this send. Older sends, and ones that failed after WhatsApp accepted them, don&apos;t have them.
                   </p>
                 )}
               </div>
@@ -8749,15 +8756,15 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
             <CampaignRecipients campaignId={detailId} />
 
             <div className="bg-white rounded-card border border-line p-5 space-y-2">
-              <p className="text-sm font-extrabold text-brand-dark">Smart retargeting</p>
+              <p className="text-sm font-extrabold text-brand-dark">Send again to the people who…</p>
               {SEGMENTS.map(s => (
                 <div key={s.segment} className="flex items-center gap-3 text-xs">
-                  <span className="w-40 shrink-0 text-slate-500 font-medium">{s.label}</span>
+                  <span className="w-72 shrink-0 text-slate-500 font-medium">…{s.label}</span>
                   <span className="w-12 font-bold text-slate-600">{s.n}</span>
                   {s.n > 0 && (
                     <button disabled={retargeting} onClick={() => retarget(detailId, s.segment, s.label.toLowerCase())}
                       className="px-2 py-0.5 rounded-full border border-brand-dark text-brand-dark font-bold hover:bg-brand-600 hover:text-white">
-                      Retarget →
+                      Send again →
                     </button>
                   )}
                 </div>
@@ -8773,20 +8780,20 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
   return (
     <div className="max-w-3xl space-y-4">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Campaign history</h2>
-        <p className="text-sm text-slate-500">Every batch with its delivery, read and failure rates. Click one for the full dashboard — funnel, clicks, replies, failure reasons and retargeting.</p>
+        <h2 className="text-xl font-extrabold text-brand-dark">History</h2>
+        <p className="text-sm text-slate-500">Every message you sent, and how many people got it, read it, or didn&apos;t get it. Open one to see who replied, why some didn&apos;t get it, and to send it again to the people it missed.</p>
       </div>
 
       {!hasDeliveryStats && campaigns.length > 0 && (
         <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-control px-3 py-2">
-          Showing stored send counts only — apply migration <span className="font-mono">0069_campaign_delivery_views.sql</span> for live delivery / read / failure rates.
+          Showing sent counts only. Delivered and read figures appear once your account&apos;s setup is finished; ask Mindbird support.
         </p>
       )}
 
       {/* Rates are over ATTEMPTED (audience minus opt-out skips). Delivered and
           read are receipt-based, so they lag a fresh send by minutes. */}
       {selection}
-      <BatchTable rows={campaigns} onOpen={openRow} empty="No campaigns yet." {...selectProps} onStop={stopRow}
+      <BatchTable rows={campaigns} onOpen={openRow} empty="Nothing sent yet. Your broadcasts show up here." {...selectProps} onStop={stopRow}
         footer={<HistoryPager info={listPage} onPage={p => setListPage(i => ({ ...i, page: p }))} />} />
     </div>
   );
@@ -8833,11 +8840,11 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
           <tr className="text-left text-[10px] font-bold text-slate-400 uppercase border-b border-line">
             {onSelect && (
               <th className="pl-4 py-2.5 w-4">
-                <input type="checkbox" aria-label="Select every batch on this page" checked={allPicked} disabled={!pick.length}
+                <input type="checkbox" aria-label="Select every send on this page" checked={allPicked} disabled={!pick.length}
                   onChange={e => onSelect(pick, e.target.checked)} className="accent-brand-600" />
               </th>
             )}
-            <th className="px-4 py-2.5">Batch</th>
+            <th className="px-4 py-2.5">Message</th>
             <th className="px-3 py-2.5 text-right">Sent</th>
             <th className="px-3 py-2.5 text-right">Delivered</th>
             <th className="px-3 py-2.5 text-right">Read</th>
@@ -8866,17 +8873,17 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
                 )}
                 <td className="px-4 py-3">
                   {isSeries ? (
-                    <p className="text-[13px] font-semibold text-brand-dark">{c.name}</p>
+                    <p className="text-[13px] font-semibold text-brand-dark">{campaignTitle(c.name ?? "")}</p>
                   ) : (
-                    <p className="font-mono text-[13px] font-semibold text-brand-dark">{c.templateName}</p>
+                    <p className="text-[13px] font-semibold text-brand-dark" title={c.templateName}>{campaignTitle(c.templateName)}</p>
                   )}
                   <p className="text-[11px] text-slate-400">
-                    {isSeries ? <>Last sent {new Date(c.createdAt).toLocaleString()} · <span className="font-mono">{c.templateName}</span></> : new Date(c.createdAt).toLocaleString()}
-                    {" "}· {c.status} · {base.toLocaleString()} recipients{c.skipped ? ` · ${c.skipped} skipped` : ""}
+                    {isSeries ? <>Last sent {new Date(c.createdAt).toLocaleString()} · <span title={c.templateName}>{campaignTitle(c.templateName)}</span></> : new Date(c.createdAt).toLocaleString()}
+                    {" "}· {CAMPAIGN_STATUS_WORDS[c.status] ?? c.status} · {base.toLocaleString()} {base === 1 ? "person" : "people"}{c.skipped ? ` · ${c.skipped} skipped` : ""}
                   </p>
                   {c.scheduledFor && <p className="text-[11px] text-brand-700 font-semibold">Starts {fmtIst(c.scheduledFor)} IST</p>}
                   {c.note && <p className="text-[11px] text-slate-500">{c.note}</p>}
-                  {c.retried !== undefined && <p className="text-[11px] text-slate-500">Failed ones retried {c.retried.toLocaleString()} · counted in this row</p>}
+                  {c.retried !== undefined && <p className="text-[11px] text-slate-500">{c.retried.toLocaleString()} that didn&apos;t get it were sent again · counted here</p>}
                   {onStop && !isSeries && (c.status === "scheduled" || c.status === "sending") && (
                     <button onClick={e => { e.stopPropagation(); onStop(c); }} className="mt-1 text-[11px] font-bold text-red-600 hover:underline">Stop</button>
                   )}

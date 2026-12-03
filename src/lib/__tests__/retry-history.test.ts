@@ -49,7 +49,7 @@ describe("wiring", () => {
   it("History reads a retried broadcast like the original, with Stop", () => {
     const page = read("src/app/admin/page.tsx");
     expect(page).toContain("const isSeries = c.runs !== undefined && c.retried === undefined;");
-    expect(page).toContain("retried {c.retried.toLocaleString()}");
+    expect(page).toContain("{c.retried.toLocaleString()} that didn&apos;t get it were sent again");
   });
   it("Stop on it stops every run still going out", () => {
     const route = read("src/app/api/admin/campaigns/[id]/stop/route.ts");
