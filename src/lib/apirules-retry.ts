@@ -14,6 +14,7 @@
 import { db } from "./supabase";
 import { ownRows } from "./tenantfilter";
 import { pageAll } from "./pagedselect";
+import { ruleIdForRoundCampaigns } from "./rulerounds";
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
@@ -24,8 +25,12 @@ export interface RuleSendRow { phone: string; recipient_name: string | null; var
 export async function ruleForCampaigns(campaignIds: string[]): Promise<RuleRef | null> {
   if (!campaignIds.length) return null;
   const { data, error } = await ownRows(db().from("wa_api_rules").select("id, active")).in("campaign_id", campaignIds).limit(1);
-  if (error || !data?.length) return null;
-  return { id: data[0].id as string, active: data[0].active === true };
+  if (!error && data?.length) return { id: data[0].id as string, active: data[0].active === true };
+  // A round's campaign (rulerounds.ts) belongs to the rule that sent it.
+  const ruleId = await ruleIdForRoundCampaigns(campaignIds).catch(() => null);
+  if (!ruleId) return null;
+  const { data: r } = await ownRows(db().from("wa_api_rules").select("id, active")).eq("id", ruleId).maybeSingle();
+  return r ? { id: r.id as string, active: r.active === true } : null;
 }
 
 /** Pure: each wanted person's latest rule send, by last ten digits. */

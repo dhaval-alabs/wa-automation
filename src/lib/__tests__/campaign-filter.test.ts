@@ -44,8 +44,8 @@ describe("wiring", () => {
     expect(read("src/lib/campaignfilter.ts")).toContain('ownRows(db().from("wa_conversations")');
     expect(read("src/lib/campaignfilter.ts")).toContain('ownRows(db().from("contacts")');
   });
-  it("one campaign dropdown in each screen", () => {
+  it("one campaign picker in each screen (campaign-picker.test.ts)", () => {
     const page = read("src/app/admin/page.tsx");
-    expect(page.match(/<CampaignFilterSelect /g)?.length).toBe(2);
+    expect(page.match(/<CampaignPicker /g)?.length).toBe(2);
   });
 });

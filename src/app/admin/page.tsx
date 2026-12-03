@@ -38,7 +38,7 @@ import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
 import { csvToRecipients } from "@/lib/csvrecipients";
-import { campaignKind, campaignOptionLabel, type CampaignKind } from "@/lib/campaignlabel";
+import { campaignOptionLabel } from "@/lib/campaignlabel";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
 import type { StoredRule } from "@/lib/rulesimple";
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
@@ -1309,39 +1309,80 @@ function SettingsRail({ goTo }: { goTo: (t: Tab) => void }) {
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 // ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
-// ── Filter by campaign (4 Dec) ───────────────────────────────────────────────
-// One dropdown, used by Live Chat and Contacts: the campaigns in History, grouped
-// by what they are (broadcasts, drips, automatic messages). Picking one shows
-// only the people it went out to (campaignfilter.ts).
-function CampaignFilterSelect({ value, onChange, className }: { value: string; onChange: (v: string) => void; className?: string }) {
-  const [opts, setOpts] = useState<{ id: string; name: string }[] | null>(null);
+// ── Campaign picker (4 Dec) ──────────────────────────────────────────────────
+// Live Chat and Contacts: not a year of campaigns, only the ones in play (sent
+// in the last 14 days, or someone waiting for a reply), waiting replies first;
+// typing searches all of them (campaignpicker.ts). Picking one shows only the
+// people it went out to (campaignfilter.ts).
+type PickerOptionUi = { id: string; name: string; lastSentAt: string | null; waiting: number };
+const sentAgo = (iso: string | null): string => {
+  if (!iso) return "";
+  const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  if (m < 60) return `${m || 1}m ago`;
+  if (m < 1440) return `${Math.round(m / 60)}h ago`;
+  return `${Math.round(m / 1440)}d ago`;
+};
+function CampaignPicker({ value, onChange, pill = false }: { value: string; onChange: (id: string) => void; pill?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [list, setList] = useState<PickerOptionUi[] | null>(null);
+  const [picked, setPicked] = useState<{ id: string; name: string } | null>(null);
+  const box = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    Promise.all([1, 2].map(p => fetch(`/api/admin/campaigns?page=${p}`).then(r => r.json()).catch(() => ({ campaigns: [] }))))
-      .then(pages => {
-        const seen = new Set<string>();
-        const rows: { id: string; name: string }[] = [];
-        for (const c of pages.flatMap(d => (d.campaigns ?? []) as { id: string; name?: string | null; templateName: string }[])) {
-          if (seen.has(c.id)) continue;
-          seen.add(c.id);
-          rows.push({ id: c.id, name: c.name || c.templateName });
-        }
-        setOpts(rows);
-      });
-  }, []);
-  const groups: [CampaignKind, string][] = [["broadcast", "Broadcasts"], ["drip", "Drips"], ["automatic", "Automatic messages"]];
+    if (!open) return;
+    let live = true;
+    setList(null);
+    const t = setTimeout(() => {
+      fetch(`/api/admin/campaigns/active${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`).then(r => r.json())
+        .then(d => { if (live) setList(d.campaigns ?? []); }).catch(() => { if (live) setList([]); });
+    }, q ? 250 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [open, q]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+  useEffect(() => { if (!value) setPicked(null); }, [value]);
+  const choose = (o: { id: string; name: string } | null) => { setPicked(o); onChange(o?.id ?? ""); setOpen(false); setQ(""); };
+  const kindLabel = (n: string) => campaignOptionLabel(n).split(" · ")[0];
+  const plainName = (n: string) => campaignOptionLabel(n).replace(/^(Broadcast|Drip|Automatic) · /, "");
+  const current = value && picked ? plainName(picked.name) : "";
   return (
-    <select aria-label="Campaign" value={value} onChange={e => onChange(e.target.value)} className={className}
-      title="Show only the people a campaign went out to">
-      <option value="">{opts === null ? "Loading campaigns…" : "All campaigns"}</option>
-      {groups.map(([kind, label]) => {
-        const items = (opts ?? []).filter(o => campaignKind(o.name) === kind);
-        return items.length ? (
-          <optgroup key={kind} label={label}>
-            {items.map(o => <option key={o.id} value={o.id}>{campaignOptionLabel(o.name).replace(/^(Broadcast|Drip|Automatic) · /, "")}</option>)}
-          </optgroup>
-        ) : null;
-      })}
-    </select>
+    <div ref={box} className="relative">
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
+        className={pill
+          ? `px-3 py-1.5 rounded-full border text-xs font-semibold max-w-[16rem] truncate ${value ? "bg-ink-950 border-ink-950 text-white" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`
+          : `w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-control border text-xs ${value ? "border-brand-700 text-brand-800 font-semibold bg-brand-50" : "border-line text-ink-600 bg-white"}`}>
+        <span className="truncate">{value ? `Campaign: ${current || "selected"}` : "All campaigns"}</span>
+        {!pill && <span className="text-ink-400">▾</span>}
+      </button>
+      {open && (
+        <div className="absolute z-30 mt-1 left-0 w-[22rem] max-w-[90vw] bg-white border border-line rounded-card shadow-lg p-2 space-y-1.5">
+          <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Find a campaign by name"
+            className="w-full px-3 py-1.5 rounded-control border border-line text-sm" />
+          <div className="max-h-80 overflow-y-auto divide-y divide-line/70">
+            <button type="button" onClick={() => choose(null)} className={`w-full text-left px-2.5 py-2 text-[13px] hover:bg-canvas ${!value ? "font-bold text-brand-800" : "text-ink-700"}`}>All campaigns</button>
+            {list === null && <p className="px-2.5 py-2 text-[12px] text-ink-400">Loading…</p>}
+            {list?.length === 0 && <p className="px-2.5 py-2 text-[12px] text-ink-400">{q ? "No campaign by that name." : "No campaign sent in the last 14 days."}</p>}
+            {(list ?? []).map(o => (
+              <button key={o.id} type="button" onClick={() => choose({ id: o.id, name: o.name })}
+                className={`w-full text-left px-2.5 py-2 hover:bg-canvas flex items-start gap-2 ${value === o.id ? "bg-brand-50" : ""}`}>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-semibold text-ink-900 truncate">{plainName(o.name)}</span>
+                  <span className="block text-[11px] text-ink-400">{kindLabel(o.name)}{o.lastSentAt ? ` · sent ${sentAgo(o.lastSentAt)}` : ""}</span>
+                </span>
+                {o.waiting > 0
+                  ? <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800">{o.waiting} waiting</span>
+                  : !q && <span className="shrink-0 text-[10px] text-ink-400 mt-0.5">no replies waiting</span>}
+              </button>
+            ))}
+          </div>
+          {!q && <p className="px-1 text-[10px] text-ink-400">Campaigns sent in the last 14 days, or with replies waiting. Type to find older ones.</p>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -2803,6 +2844,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const [campaignFilter, setCampaignFilter] = useState("");
   // With a campaign picked: only the people who wrote to us after it reached them.
   const [repliedOnly, setRepliedOnly] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   // Set when the signed-in member is pinned to one team (0073) — the inbox then
   // only ever contains that team's numbers, and we say so rather than letting it
   // look like chats went missing.
@@ -2962,52 +3004,103 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
             <Search className="w-3.5 h-3.5 text-ink-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input className="w-full border border-line rounded-control pl-8 pr-3 py-2 text-sm bg-canvas text-ink-900 placeholder:text-ink-400" placeholder="Search name or number" value={search} onChange={e => setSearch(e.target.value)} />
           </div>
-          {/* Platform toggle — only for Chats; comments are Instagram-only. */}
-          {view === "chats" && (
-          <div className="flex flex-wrap gap-1 p-0.5 bg-canvas rounded-control">
-            {([
-              ["all", "All", inView.length],
-              ["whatsapp", "WhatsApp", waCount],
-              ["instagram", "Instagram", igCount],
-              // All channels always show (like WhatsApp/Instagram) so a connected
-              // channel is visible even before its first conversation lands.
-              ["messenger", "Facebook", fbCount],
-              ["webchat", "Web chat", wcCount],
-            ] as const).map(([k, label, n]) => (
-              <button key={k} onClick={() => { setPlatform(k); setChannelFilter(null); }} className={`flex-1 min-w-[68px] px-2 py-1.5 rounded-[7px] text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${platform === k ? "bg-white shadow-sm text-ink-900" : "text-ink-400 hover:text-ink-600"}`}>
-                {k === "whatsapp" && <MessageCircle className="w-3 h-3 text-green-600" />}
-                {k === "instagram" && <Instagram className="w-3 h-3 text-pink-600" />}
-                {k === "messenger" && <Facebook className="w-3 h-3 text-blue-600" />}
-                {k === "webchat" && <MessageSquare className="w-3 h-3 text-brand-700" />}
-                {label} <span className="opacity-60">{n}</span>
-              </button>
-            ))}
-          </div>
-          )}
-          {/* Which specific number/account/Page. Previously this only appeared
-              once a platform was selected, so there was no way to jump straight
-              to one number from the "All" view — the thing you actually want
-              when marketing, sales and ops share an inbox. Now it is always
-              available, and grouped by team so the funnel phases are visible. */}
-          {numberOptions.length > 1 && (
-            <select className={`${inp} w-full !py-1.5 text-xs`} value={channelFilter ?? ""} onChange={e => { setChannelFilter(e.target.value || null); setSelected(null); }}
-              title="Show the chats each number owns. A chat stays with its owner even when the customer writes to another number; the chat header shows both.">
-              <option value="">{platform === "instagram" ? "All accounts" : platform === "messenger" ? "All Pages" : platform === "webchat" ? "All sites" : platform === "whatsapp" ? "Owned by any number" : "All numbers & accounts"}</option>
-              {numberGroups.map(([team, chans]) => (
-                <optgroup key={team ?? "unassigned"} label={team ? TEAM_LABELS[team] : "No team assigned"}>
-                  {chans.map(c => <option key={c.id} value={c.id}>{c.name}{platform === "all" ? ` · ${channelShort((c.kind ?? "whatsapp") as Platform)}` : ""}</option>)}
-                </optgroup>
-              ))}
-            </select>
-          )}
-          <CampaignFilterSelect value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); if (!v) setRepliedOnly(false); }}
-            className={`${inp} w-full !py-1.5 text-xs ${campaignFilter ? "!border-brand-700 !text-brand-800 font-semibold" : ""}`} />
-          {campaignFilter && (
-            <label className="flex items-center gap-2 text-[12px] font-semibold text-ink-600 px-1">
-              <input type="checkbox" checked={repliedOnly} onChange={e => { setRepliedOnly(e.target.checked); setSelected(null); }} className="accent-brand-700" />
-              Only people who replied
-            </label>
-          )}
+          {/* Simple first (4 Dec): four one-tap views and the campaign picker;
+              everything else sits in "More filters". Nothing was removed. */}
+          {view === "chats" && (() => {
+            const quick = purpose === "counsellors" && filter === "all" ? "counsellors"
+              : purpose === "website" && filter === "all" ? "website"
+              : purpose === "all" && filter === "needs_reply" ? "needs_reply"
+              : purpose === "all" && filter === "all" ? "all" : null;
+            const moreCount = (platform !== "all" ? 1 : 0) + (channelFilter ? 1 : 0) + (purpose === "broadcast" ? 1 : 0)
+              + (filter === "escalated" || filter === "bot_off" ? 1 : 0) + (stageFilter ? 1 : 0);
+            const pickQuick = (k: "all" | "needs_reply" | "counsellors" | "website") => {
+              setPurpose(k === "counsellors" ? "counsellors" : k === "website" ? "website" : "all");
+              setFilter(k === "needs_reply" ? "needs_reply" : "all");
+              setChannelFilter(null); setSelected(null);
+            };
+            return (<>
+              <div className="grid grid-cols-2 gap-1" role="group" aria-label="Which chats">
+                {([["all", "All chats"], ["needs_reply", "Needs reply"], ["counsellors", "Counsellors"], ["website", "Website"]] as const).map(([k, label]) => (
+                  <button key={k} onClick={() => pickQuick(k)}
+                    className={`px-2 py-1.5 rounded-control text-[12px] font-bold border ${quick === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-ink-600 hover:bg-canvas"}`}>{label}</button>
+                ))}
+              </div>
+              <CampaignPicker value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); if (!v) setRepliedOnly(false); }} />
+              {campaignFilter && (
+                <label className="flex items-center gap-2 text-[12px] font-semibold text-ink-600 px-1">
+                  <input type="checkbox" checked={repliedOnly} onChange={e => { setRepliedOnly(e.target.checked); setSelected(null); }} className="accent-brand-700" />
+                  Only people who replied
+                </label>
+              )}
+              <div className="flex items-center justify-between">
+                <button type="button" onClick={() => setMoreOpen(true)} className="text-[12px] font-bold text-brand-700 flex items-center gap-1.5">
+                  <Filter className="w-3.5 h-3.5" /> More filters{moreCount ? ` (${moreCount})` : ""}
+                </button>
+                {moreCount > 0 && (
+                  <button type="button" onClick={() => { setPlatform("all"); setChannelFilter(null); setStageFilter(""); if (purpose === "broadcast") setPurpose("all"); if (filter === "escalated" || filter === "bot_off") setFilter("all"); }}
+                    className="text-[11px] font-semibold text-ink-400 hover:text-ink-700">Clear</button>
+                )}
+              </div>
+              <Modal open={moreOpen} onClose={() => setMoreOpen(false)} size="sm" title="More filters"
+                subtitle="Narrow the chat list. The four buttons and the campaign picker cover most days."
+                footer={<button onClick={() => setMoreOpen(false)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Done</button>}>
+                <div className="space-y-4">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold text-slate-500">Channel</span>
+                    <select className={`${inp} w-full`} value={platform} onChange={e => { setPlatform(e.target.value as typeof platform); setChannelFilter(null); }}>
+                      <option value="all">All channels ({inView.length})</option>
+                      <option value="whatsapp">WhatsApp ({waCount})</option>
+                      <option value="instagram">Instagram ({igCount})</option>
+                      <option value="messenger">Facebook ({fbCount})</option>
+                      <option value="webchat">Website chat ({wcCount})</option>
+                    </select>
+                  </label>
+                  {numberOptions.length > 1 && (
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold text-slate-500">Number or account</span>
+                      <select className={`${inp} w-full`} value={channelFilter ?? ""} onChange={e => { setChannelFilter(e.target.value || null); setSelected(null); }}
+                        title="Show the chats each number owns. A chat stays with its owner even when the customer writes to another number; the chat header shows both.">
+                        <option value="">{platform === "instagram" ? "All accounts" : platform === "messenger" ? "All Pages" : platform === "webchat" ? "All sites" : platform === "whatsapp" ? "Owned by any number" : "All numbers & accounts"}</option>
+                        {numberGroups.map(([team, chans]) => (
+                          <optgroup key={team ?? "unassigned"} label={team ? TEAM_LABELS[team] : "No team assigned"}>
+                            {chans.map(c => <option key={c.id} value={c.id}>{c.name}{platform === "all" ? ` · ${channelShort((c.kind ?? "whatsapp") as Platform)}` : ""}</option>)}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold text-slate-500">Kind of chat</span>
+                    <select className={`${inp} w-full`} value={purpose} onChange={e => { setPurpose(e.target.value as typeof purpose); setChannelFilter(null); setSelected(null); }}>
+                      <option value="all">All chats</option>
+                      <option value="counsellors">Counsellors&apos; own numbers</option>
+                      <option value="broadcast">Replies to a broadcast</option>
+                      <option value="website">Website chat</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold text-slate-500">Status</span>
+                    <select className={`${inp} w-full`} value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
+                      <option value="all">Any status</option>
+                      <option value="needs_reply">Needs a reply</option>
+                      <option value="escalated">Escalated</option>
+                      <option value="bot_off">A person is handling it (bot off)</option>
+                    </select>
+                  </label>
+                  {stageNames.length > 0 && (
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold text-slate-500">Pipeline stage</span>
+                      <select className={`${inp} w-full`} value={stageFilter} onChange={e => { setStageFilter(e.target.value); setSelected(null); }}>
+                        <option value="">All stages</option>
+                        {stageNames.map(n => <option key={n} value={n}>{n}</option>)}
+                        <option value="__none">No stage set</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
+              </Modal>
+            </>);
+          })()}
           {/* A pinned member's inbox is a subset by design. Saying so stops it
               reading as missing data — the failure mode this whole split risks. */}
           {scopedTeam && (
@@ -3015,28 +3108,6 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               Showing the <b>{TEAM_SHORT[scopedTeam]}</b> team&apos;s numbers only. Other teams&apos; chats are handled in their own inbox.
             </p>
           )}
-          {/* Pipeline stage — the "where is this lead" axis, next to the "which
-              number" one. Stages come from the Pipeline tab, so this needs no
-              configuration of its own. */}
-          {stageNames.length > 0 && (
-            <select className={`${inp} w-full !py-1.5 text-xs`} value={stageFilter} onChange={e => { setStageFilter(e.target.value); setSelected(null); }}
-              title="Show only leads sitting at one pipeline stage">
-              <option value="">All stages</option>
-              {stageNames.map(n => <option key={n} value={n}>Stage: {n}</option>)}
-              <option value="__none">No stage set</option>
-            </select>
-          )}
-          <div className="grid grid-cols-2 gap-1" role="group" aria-label="Which chats">
-            {([["all", "All chats"], ["counsellors", "Counsellors' chats"], ["broadcast", "Broadcast replies"], ["website", "Website chat"]] as const).map(([k, label]) => (
-              <button key={k} onClick={() => { setPurpose(k); setChannelFilter(null); setSelected(null); }}
-                className={`px-2 py-1.5 rounded-control text-[11px] font-bold border ${purpose === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-ink-500 hover:bg-canvas"}`}>{label}</button>
-            ))}
-          </div>
-          <div className="flex gap-1 flex-wrap">
-            {([["all", "All"], ["needs_reply", "Needs reply"], ["escalated", "Escalated"], ["bot_off", "Human"]] as const).map(([k, label]) => (
-              <button key={k} onClick={() => setFilter(k)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${filter === k ? "bg-ink-950 text-white" : "bg-canvas text-ink-400 hover:text-ink-600"}`}>{label}</button>
-            ))}
-          </div>
         </div>
         <div className="flex-1 overflow-y-auto">
           {visible.map(c => (
@@ -7175,9 +7246,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <option key={b.id} value={b.id}>{b.name} ({b.size.toLocaleString()})</option>
           ))}
         </select>
-        <CampaignFilterSelect value={campaignFilter}
-          onChange={v => { setCampaignFilter(v); setOffset(0); if (v) { setApplied(prev => ({ ...prev, batchId: "" })); setAdv(prev => ({ ...prev, batchId: "" })); } }}
-          className={`px-3 py-1.5 rounded-full border text-xs font-semibold max-w-[16rem] ${campaignFilter ? "bg-ink-950 border-ink-950 text-white" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`} />
+        <CampaignPicker pill value={campaignFilter}
+          onChange={v => { setCampaignFilter(v); setOffset(0); if (v) { setApplied(prev => ({ ...prev, batchId: "" })); setAdv(prev => ({ ...prev, batchId: "" })); } }} />
         <button type="button" onClick={() => togglePanel("columns")} aria-expanded={showColumns} title="Show saved details, like city or a score, as columns in the table"
           className={`px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${showColumns || shownFields.length ? "bg-ink-950 border-ink-950 text-white hover:bg-ink-900" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`}>
           <Columns3 className="w-3.5 h-3.5" /> Columns{shownFields.length ? ` (${shownFields.length})` : ""}

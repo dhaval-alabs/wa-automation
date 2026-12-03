@@ -7,6 +7,7 @@ import { credsFor } from "./channels";
 import { getDailyCap } from "./quota";
 import { recordSeenEvent } from "./seenevents";
 import { recordContactEvent } from "./contactevents";
+import { roundCampaignId } from "./rulerounds";
 
 // ── API broadcasting rules engine ─────────────────────────────────────────────
 // One generic inbound event (name + phone + free-form data) fans out through
@@ -605,7 +606,9 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
       // One-recipient campaign send → logs under the rule's hidden campaign,
       // so opt-outs, click tracking, and the funnel dashboard all apply.
       const r = await sendCampaign({
-        campaignId: rule.campaignId ?? "",
+        // A rule that runs every round logs each round under its own campaign
+        // (rulerounds.ts), so History and results are per masterclass.
+        campaignId: (await roundCampaignId(rule, (row.payload as Json) ?? {}).catch(() => null)) ?? rule.campaignId ?? "",
         templateName: rule.templateName,
         languageCode: rule.languageCode,
         variables: (row.variables as string[]) ?? [],

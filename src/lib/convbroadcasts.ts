@@ -16,6 +16,7 @@ import { ownRows } from "./tenantfilter";
 import { credsFor } from "./channels";
 import { renderTemplateBody } from "./whatsapp";
 import type { ConvMessage } from "./store";
+import { roundCampaignRules } from "./rulerounds";
 
 const MAX_SENDS = 50;
 /** How late an older send's recorded time can be (a batch saved at its end). */
@@ -107,6 +108,14 @@ export async function broadcastMessagesFor(phone: string, leadName: string): Pro
   // An automatic message's own values live on the rule send; a broadcast's in its queue.
   const { data: rules } = await ownRows(db().from("wa_api_rules").select("id, campaign_id, channel_id")).in("campaign_id", ids);
   const ruleByCampaign = new Map(((rules ?? []) as { id: string; campaign_id: string; channel_id: string | null }[]).map(r => [r.campaign_id, r]));
+  // A round's campaign (rulerounds.ts) reads its values from the rule that sent it.
+  const roundRules = await roundCampaignRules().catch(() => new Map<string, string>());
+  const roundIds = ids.filter(id => roundRules.has(id) && !ruleByCampaign.has(id));
+  if (roundIds.length) {
+    const { data: rr } = await ownRows(db().from("wa_api_rules").select("id, campaign_id, channel_id")).in("id", [...new Set(roundIds.map(id => roundRules.get(id)!))]);
+    const byId = new Map(((rr ?? []) as { id: string; campaign_id: string; channel_id: string | null }[]).map(r => [r.id, r]));
+    for (const id of roundIds) { const r = byId.get(roundRules.get(id)!); if (r) ruleByCampaign.set(id, r); }
+  }
   const phones = [...new Set(rows.map(r => r.phone))];
   const { data: queued } = await ownRows(db().from("wa_send_queue").select("campaign_id, phone, variables")).in("campaign_id", ids).in("phone", phones);
   const queueVars = new Map(((queued ?? []) as { campaign_id: string; phone: string; variables: string[] | null }[]).map(q => [`${q.campaign_id}|${q.phone}`, q.variables]));

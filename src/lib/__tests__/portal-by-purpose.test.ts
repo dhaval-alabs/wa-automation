@@ -44,8 +44,9 @@ describe("wiring", () => {
   });
   it("Live Chat offers the views; the menu is grouped by purpose", () => {
     const page = read("src/app/admin/page.tsx");
-    expect(page).toContain("Counsellors' chats");
-    expect(page).toContain("Broadcast replies");
+    // 4 Dec: four quick views up front; every kind of chat stays in More filters.
+    expect(page).toContain('["counsellors", "Counsellors"]');
+    expect(page).toContain("Replies to a broadcast");
     for (const g of ['group: "Chats"', 'group: "Broadcasting"', 'group: "Sales"', 'group: "Reports"']) expect(page).toContain(g);
   });
 });
