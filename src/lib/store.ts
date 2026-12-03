@@ -1703,6 +1703,27 @@ export async function listConversations(
     .slice(0, limit);
 }
 
+/**
+ * Chats the lead wrote in since `since`, on these numbers, newest first, paged
+ * past the 200-row inbox page (up to `cap`). For views that filter by something
+ * the database can't (broadcastreplies.ts). Confined to this business (ownRows).
+ */
+export async function listConversationsInboundSince(opts: {
+  since: string; channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | null; cap?: number;
+}): Promise<Conversation[]> {
+  if (opts.channelIds && opts.channelIds.length === 0) return [];
+  const rows = await pageAll<Record<string, unknown>>(() => {
+    let q = ownRows(db().from("wa_conversations").select("*")).gte("last_inbound_at", opts.since);
+    if (opts.status) q = q.eq("status", opts.status);
+    if (opts.channelIds) q = q.in("channel_id", opts.channelIds);
+    if (opts.only === "needs_reply") q = q.eq("needs_reply", true);
+    else if (opts.only === "escalated") q = q.eq("status", "escalated");
+    else if (opts.only === "bot_off") q = q.eq("bot_enabled", false);
+    return q.order("last_inbound_at", { ascending: false }).order("id") as never;
+  }, { cap: opts.cap ?? 5000, label: "conversations_inbound_since" });
+  return rows.map(mapConversation);
+}
+
 // Returns the persisted row's id + created_at so callers (e.g. the web-chat
 // widget) can seed their client-side dedup state and avoid double-rendering a
 // reply that also arrives via polling. null when the insert was swallowed (dup).

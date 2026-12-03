@@ -3,6 +3,7 @@ import { listConversations, type ConvStatus } from "@/lib/store";
 import { currentUser } from "@/lib/auth";
 import { visibleChannelIds, resolveChannelScope, purposeChannelIds, narrowToPurpose } from "@/lib/teams";
 import { listChannels } from "@/lib/channels";
+import { broadcastReplyConversations } from "@/lib/broadcastreplies";
 import { stagesByPhone } from "@/lib/pipeline";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
@@ -39,7 +40,11 @@ export const GET = scoped(async (req: Request) => {
     const purposeRaw = url.searchParams.get("purpose");
     const purpose = purposeRaw === "counsellors" || purposeRaw === "broadcast" || purposeRaw === "website" ? purposeRaw : null;
     const ids = purpose ? narrowToPurpose(scope.ids, purposeChannelIds(await listChannels(), purpose)) : scope.ids;
-    const conversations = await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only });
+    // "Broadcast replies" is people who got a broadcast and wrote after it, not
+    // every chat on a shared number (broadcastreplies.ts).
+    const conversations = purpose === "broadcast"
+      ? await broadcastReplyConversations({ channelIds: ids, status, only, limit: 150 })
+      : await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only });
     // Pipeline stage per chat, so the inbox shows WHERE each lead is, not just
     // which number it came in on. One batched query for the whole page —
     // best-effort, because a missing pipeline table must not blank the inbox.
