@@ -37,6 +37,7 @@ import { foreignCountry } from "@/lib/country";
 import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
+import { csvToRecipients } from "@/lib/csvrecipients";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
 import type { StoredRule } from "@/lib/rulesimple";
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
@@ -1288,6 +1289,13 @@ function SettingsRail({ goTo }: { goTo: (t: Tab) => void }) {
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 // ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
+// "mc_next_session_invite" → "Mc next session invite": a template's name as a
+// person reads it; the exact name stays on hover.
+function friendlyTemplateName(name: string): string {
+  const s = name.replace(/_+/g, " ").trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : name;
+}
+
 type CopyNumberUi = { id: string; name: string; active: boolean; state: string; message: string; approved: number | null };
 type CopyTemplateUi = { name: string; language: string; category: string; copyable: boolean; reason: string | null };
 type CopyOutcomeUi = { name: string; outcome: "submitted" | "exists" | "skipped" | "failed"; detail?: string };
@@ -1474,7 +1482,11 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   // account — templates are WABA-scoped, four of the numbers are payment
   // blocked — so the confirmation shows it by name, not by id.
   const channelRows = useChannelList();
-  const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "batch" | "recipients">("all");
+  const [audMode, setAudMode] = useState<"all" | "tag" | "attribute" | "batch" | "recipients">("batch");
+  // "More options": pacing, skipping, History grouping and the reply flow, out
+  // of the way of someone who only needs who / what / when.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [csvNote, setCsvNote] = useState<string | null>(null);
   const [tag, setTag] = useState("");
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
   // Several batches can be picked; the audience is everyone in any of them,
@@ -1851,20 +1863,21 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-2xl space-y-5">
       <h2 className="text-xl font-extrabold text-brand-dark">Broadcast</h2>
+      <p className="text-sm text-slate-500 -mt-3">Three steps: choose who gets it, choose the message, then send. Nothing goes out until you confirm.</p>
 
       {retargetNote && (
         <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-sm text-brand-700 flex items-center justify-between">
           <span><b>{retargetNote}</b> — recipients prefilled below. Pick a template and send.</span>
-          <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setAudMode("all"); }} className="text-brand-600 font-bold">×</button>
+          <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setAudMode("batch"); }} className="text-brand-600 font-bold">×</button>
         </div>
       )}
 
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">Who</p>
+        <p className="text-sm font-extrabold text-brand-dark">1 · Who gets this message</p>
         <div className="flex gap-2 flex-wrap">
-          {(["all", "batch", "tag", "attribute", "recipients"] as const).map(m => (
+          {(["batch", "recipients", "all", "tag", "attribute"] as const).map(m => (
             <button key={m} onClick={() => setAudMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${audMode === m ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>
-              {m === "all" ? "All contacts" : m === "batch" ? "Batch" : m === "tag" ? "By tag" : m === "attribute" ? "By attribute" : "Paste list"}
+              {m === "all" ? "Everyone" : m === "batch" ? "A saved list" : m === "tag" ? "People with a tag" : m === "attribute" ? "Advanced: a contact detail" : "Upload a list"}
             </button>
           ))}
         </div>
@@ -1902,18 +1915,46 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           </div>
           );
         })()}
-        {audMode === "tag" && <input className={`${inp} w-full`} placeholder="tag (e.g. webinar-june)" value={tag} onChange={e => setTag(e.target.value)} />}
+        {audMode === "tag" && (
+          <div className="space-y-1">
+            <input className={`${inp} w-full`} placeholder="Type the tag, e.g. webinar-june" value={tag} onChange={e => setTag(e.target.value)} />
+            <p className="text-[11px] text-slate-500">Everyone whose contact has this tag. Tags are shown on each contact in Contacts.</p>
+          </div>
+        )}
         {audMode === "attribute" && (
           <div className="grid grid-cols-2 gap-2">
-            <input className={inp} placeholder="attribute key (e.g. city)" value={attrKey} onChange={e => setAttrKey(e.target.value)} />
-            <input className={inp} placeholder="value (e.g. Mumbai)" value={attrValue} onChange={e => setAttrValue(e.target.value)} />
+            <input className={inp} placeholder="Detail, e.g. city" value={attrKey} onChange={e => setAttrKey(e.target.value)} />
+            <input className={inp} placeholder="Equals, e.g. Mumbai" value={attrValue} onChange={e => setAttrValue(e.target.value)} />
           </div>
         )}
         {audMode === "recipients"
-          ? <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha\n919812345678, Ravi"} value={recipientsText} onChange={e => setRecipientsText(e.target.value)} />
+          ? (
+            <div className="space-y-2">
+              <label className="flex items-center justify-center gap-2 rounded-control border-2 border-dashed border-line px-3 py-4 text-sm font-semibold text-brand-700 cursor-pointer hover:bg-brand-50">
+                <UploadCloud className="w-4 h-4" /> Choose a CSV file
+                <input type="file" accept=".csv,.txt,text/csv" className="hidden" onChange={async e => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!f) return;
+                  const r = csvToRecipients(await f.text());
+                  setRecipientsText(r.text);
+                  const notes = [
+                    `${r.recipients.length.toLocaleString()} ${r.recipients.length === 1 ? "person" : "people"} from ${f.name}.`,
+                    r.noCountryCode ? `${r.noCountryCode} left out: the number has no country code (add it, e.g. 91 for India).` : "",
+                    r.duplicates ? `${r.duplicates} repeated ${r.duplicates === 1 ? "number" : "numbers"} counted once.` : "",
+                    r.noNumber ? `${r.noNumber} ${r.noNumber === 1 ? "row has" : "rows have"} no phone number.` : "",
+                  ].filter(Boolean);
+                  setCsvNote(notes.join(" "));
+                }} />
+              </label>
+              <p className="text-[11px] text-slate-500">A spreadsheet saved as CSV, with a phone number column (with country code, e.g. 919876543210) and, if you like, a name column. Or type one per line below as <span className="font-mono">phone, name</span>.</p>
+              {csvNote && <p className="text-[12px] text-brand-700 font-semibold">{csvNote}</p>}
+              <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha\n919812345678, Ravi"} value={recipientsText} onChange={e => { setRecipientsText(e.target.value); setCsvNote(null); }} />
+            </div>
+          )
           : (
             <div className="space-y-1">
-              <p className="text-sm text-slate-600">{recipientCount === null ? "—" : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> active contacts selected.</>}</p>
+              <p className="text-sm text-slate-600">{recipientCount === null ? "—" : <><b className="text-brand-dark">{recipientCount.toLocaleString()}</b> {recipientCount === 1 ? "person" : "people"} will get this.</>}</p>
               {/* Meta requires opt-in before a marketing template, so recipients
                   with no consent on record are held back at send time. Say so
                   here rather than letting the delivery report explain it later. */}
@@ -1929,18 +1970,20 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       </section>
 
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-xs font-bold text-slate-400 uppercase">Message (approved template)</p>
-          <ChannelSelect pickPrimary value={channelId} onChange={setChannelId} allLabel="Send from: default number" className={`${inp} !py-1.5 text-xs`} />
+        <p className="text-sm font-extrabold text-brand-dark">2 · What to send</p>
+        <div className="space-y-1">
+          <p className="text-xs font-bold text-slate-500">Send from</p>
+          <ChannelSelect pickPrimary value={channelId} onChange={setChannelId} allLabel="The default number" className={`${inp} w-full`} />
         </div>
+        <p className="text-xs font-bold text-slate-500">Message</p>
         {/* A dropdown of the selected number's approved templates only — no typed
             names: a template has to exist on the number that sends it. */}
         {(
           <select className={`${inp} w-full`} value={selected ? `${selected.name}|${selected.language}` : ""} onChange={e => pickTemplate(e.target.value)}>
-            <option value="">{approved.length ? "Choose an approved template…" : numberProblem ? "This number can't send right now" : "No approved templates on this number"}</option>
+            <option value="">{approved.length ? "Choose a message…" : numberProblem ? "This number can't send right now" : "No approved messages on this number"}</option>
             {approved.map(t => (
-              <option key={`${t.name}-${t.language}`} value={`${t.name}|${t.language}`}>
-                {t.name} · {t.language} · {t.category}{t.components?.some(c => c.type === "HEADER" && c.format === "IMAGE") ? " · 🖼 image" : ""}
+              <option key={`${t.name}-${t.language}`} value={`${t.name}|${t.language}`} title={t.name}>
+                {friendlyTemplateName(t.name)} · {t.category === "MARKETING" ? "promotional" : t.category === "UTILITY" ? "update" : t.category.toLowerCase()}{t.components?.some(c => c.type === "HEADER" && c.format === "IMAGE") ? " · with image" : ""}{t.language.startsWith("en") ? "" : ` · ${t.language}`}
               </option>
             ))}
           </select>
@@ -1997,6 +2040,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
             <p className="text-[11px] text-slate-400">This template has no variables — nothing else to fill in.</p>
           ) : (
             <div className="space-y-1.5">
+              <p className="text-xs font-bold text-slate-500">Fill in the blanks</p>
               {varsArr.map((v, i) => (
                 <div key={i} className="flex items-center gap-2">
                   <span className="text-xs font-mono text-slate-400 max-w-[9rem] truncate shrink-0" title={varLabel(i)}>{varLabel(i)}</span>
@@ -2028,10 +2072,11 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       </section>
 
       <section className="bg-white rounded-card border border-line p-5 space-y-3">
-        <p className="text-xs font-bold text-slate-400 uppercase">When to send <span className="text-slate-300 normal-case font-normal">(optional, times in IST)</span></p>
-        <label className="flex items-center gap-2 text-sm text-ink-900">
-          <input type="checkbox" checked={startLater} onChange={e => setStartLater(e.target.checked)} /> Start at a set time
-        </label>
+        <p className="text-sm font-extrabold text-brand-dark">3 · When to send</p>
+        <div className="flex gap-2 flex-wrap">
+          <button type="button" onClick={() => setStartLater(false)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${!startLater ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>Send now</button>
+          <button type="button" onClick={() => setStartLater(true)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${startLater ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>At a set time (IST)</button>
+        </div>
         {startLater && (
           <div className="pl-6 space-y-1">
             <input type="datetime-local" className={inp} value={startAt} onChange={e => setStartAt(e.target.value)} aria-label="Start date and time (IST)" />
@@ -2039,6 +2084,10 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
             {audMode === "recipients" && <p className="text-[11px] text-amber-700">A typed list sends right away. Pick an audience to start later.</p>}
           </div>
         )}
+        <button type="button" onClick={() => setMoreOpen(o => !o)} className="text-xs font-bold text-brand-700 flex items-center gap-1">
+          {moreOpen || paceOn || skipOn || seriesPick || replyFlowId ? "Hide more options" : "More options"} <span className="font-normal text-slate-400">(spread over days, skip people, History, reply flow)</span>
+        </button>
+        {(moreOpen || paceOn || skipOn || seriesPick || replyFlowId) && (<>
         <label className="flex items-center gap-2 text-sm text-ink-900">
           <input type="checkbox" checked={paceOn} onChange={e => setPaceOn(e.target.checked)} /> Spread it over several days
         </label>
@@ -2065,8 +2114,10 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
             <p className="text-[11px] text-slate-500">Checked on each person just before they are sent to, e.g. someone who signed up after the first day&apos;s messages.</p>
           </div>
         )}
+        </>)}
       </section>
 
+      {(moreOpen || paceOn || skipOn || seriesPick || replyFlowId) && (<>
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
         <p className="text-xs font-bold text-slate-400 uppercase">History <span className="text-slate-300 normal-case font-normal">(optional)</span></p>
         <p className="text-xs text-slate-500">Broadcasts you send again and again can share ONE History entry, like the fee reminders: its numbers add up every send, and opening it shows one dashboard over all of them.</p>
@@ -2096,10 +2147,11 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
         })()}
         {flows.filter(f => f.active).length === 0 && <p className="text-[11px] text-amber-600">No active flows yet — build one in the Flows tab first.</p>}
       </section>
+      </>)}
 
       <section className="bg-white rounded-card border border-line p-5 space-y-2">
-        <p className="text-xs font-bold text-slate-400 uppercase">Test before sending</p>
-        <p className="text-xs text-slate-500">Sends this exact template to one WhatsApp number — not saved as a campaign, contact, or log entry.</p>
+        <p className="text-xs font-bold text-slate-400 uppercase">Try it on your own phone first</p>
+        <p className="text-xs text-slate-500">Sends this exact message to one WhatsApp number, so you can see it before everyone else does. Nothing is saved.</p>
         <div className="flex items-center gap-2">
           <input
             className={`${inp} flex-1`} placeholder="919876543210, Name (optional)"
@@ -2117,7 +2169,11 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       {result && <div className="bg-brand-green/10 border border-brand-green/40 rounded-lg px-4 py-3 text-sm text-brand-dark font-semibold">{result}</div>}
 
       <button onClick={send} disabled={sending} className="w-full py-3 rounded-card bg-brand-green text-brand-dark font-bold flex items-center justify-center gap-2 disabled:opacity-60">
-        {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} {startLater ? "Schedule broadcast" : paceOn ? "Start broadcast" : "Send broadcast"}
+        {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} {(() => {
+          const n = audMode === "recipients" ? parseRecipients().length : count;
+          const who = n == null ? "" : ` to ${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
+          return startLater ? `Schedule${who}` : paceOn ? `Start sending${who}` : `Send now${who}`;
+        })()}
       </button>
     </div>
     <BroadcastRail goTo={goTo} preview={previewCard} />
