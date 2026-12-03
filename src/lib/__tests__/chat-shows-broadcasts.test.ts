@@ -67,3 +67,27 @@ describe("wiring", () => {
     expect(page).toContain("m.broadcast.automatic ? \"Automatic message\" : \"Broadcast\"");
   });
 });
+
+// A broadcast's recorded time was when its BATCH was saved, minutes after the
+// message went out, so a student's Opt-In tap showed ABOVE the broadcast it
+// answered (12 Nov: tap 10:13:10, recorded send 10:13:43). New sends carry their
+// own time; for older ones the chat puts the broadcast before a reply that came
+// in during the few minutes before its recorded time.
+describe("a reply never shows above the broadcast it answers", () => {
+  it("a reply just before the recorded send time goes after the broadcast", () => {
+    const chat = [msg("optin", "2026-11-12T10:13:10Z"), msg("later", "2026-11-17T05:32:25Z")];
+    const bc = [{ ...msg("bc:1", "2026-11-12T10:13:43Z", "assistant"), metaMessageId: "wamid.x" }];
+    expect(mergeTimeline(chat, bc).map(m => m.id)).toEqual(["bc:1", "optin", "later"]);
+  });
+  it("a message long before the broadcast stays before it", () => {
+    const chat = [msg("old", "2026-11-12T09:00:00Z")];
+    const bc = [{ ...msg("bc:1", "2026-11-12T10:13:43Z", "assistant"), metaMessageId: "wamid.x" }];
+    expect(mergeTimeline(chat, bc).map(m => m.id)).toEqual(["old", "bc:1"]);
+  });
+  it("each message's send time is stamped when it goes out, not when the batch is saved", () => {
+    const wa = read("src/lib/whatsapp.ts");
+    const fn = wa.slice(wa.indexOf("export async function sendCampaign"), wa.indexOf("export async function sendCampaign") + 8000);
+    expect(fn).not.toMatch(/log\.push\(\{ campaignId/);
+    expect(read("src/lib/store.ts")).toContain("...(e.at ? { sent_at: e.at } : {}),");
+  });
+});

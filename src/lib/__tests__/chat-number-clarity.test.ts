@@ -11,7 +11,8 @@ describe("the chat says where the customer wrote and where replies go", () => {
     expect(page).toContain('title="Replies to this chat go out from this number (it owns the chat)">Replies from · {c.name}</span>');
   });
   it("and, when they wrote somewhere else, the number their last message arrived on", () => {
-    expect(page).toContain("{conv && lastInboundOn && lastInboundOn !== conv.channelId && (");
+    // Inside the chips row, which renders only with a conversation (4 Dec header).
+    expect(page).toContain("{lastInboundOn && lastInboundOn !== conv.channelId && (");
     expect(page).toContain("Last message on · {numberName(lastInboundOn)}");
   });
   it("the latest message is the customer's last inbound, including one with no listed number", () => {

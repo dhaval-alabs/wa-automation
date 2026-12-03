@@ -3383,26 +3383,17 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     <>
       {/* ── Middle: thread ── */}
       <section className="flex-1 flex flex-col min-w-0 min-h-0">
-        <div className="h-14 shrink-0 px-5 border-b border-line flex items-center justify-between gap-3 bg-white">
-          <div className="min-w-0 flex items-center gap-3">
+        {/* Two rows: the person (never squeezed) and the actions, then the
+            chips underneath, free to wrap. On one row the chips and buttons
+            took the width and the name shrank to its first letter. */}
+        <div className="shrink-0 px-5 py-2.5 border-b border-line bg-white space-y-1.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 flex items-center gap-3">
             <ConvAvatar url={conv?.avatarUrl} label={conv ? contactDisplayName(conv) : "?"} size={36} />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-ink-900 truncate leading-tight flex items-center gap-1.5 min-w-0"><span className="truncate">{conv ? contactDisplayName(conv) : "Conversation"}</span>{conv && <CountryFlag phone={conv.platform === "whatsapp" || !conv.platform ? conv.phone : conv.leadPhone} iso={conv.country} />}</p>
               {conv && <p className={`text-[11px] text-ink-400 leading-tight truncate ${subtitleIsPhone(conv) ? "font-mono" : ""}`}>{contactSubtitle(conv)}</p>}
             </div>
-            {conv && <span className={statusBadge(conv.status)}>{conv.status}</span>}
-            {/* Which number/account/Page this chat lives on — replies always
-                leave from it, so the agent should see it at a glance. */}
-            {conv?.channelId && <ChannelNameBadge channelId={conv.channelId} />}
-            {/* The customer can write to any number; the chat stays with its
-                owner. Say so when their last message arrived somewhere else. */}
-            {conv && lastInboundOn && lastInboundOn !== conv.channelId && (
-              <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800" title="The number the customer's last message arrived on">Last message on · {numberName(lastInboundOn)}</span>
-            )}
-            {/* Has this specific conversation landed on the lead's LeadSquared
-                timeline? The bar above answers it for the whole inbox; sales
-                asks it about the person they're looking at. */}
-            {conv && crm && <CrmChatPill status={crmStatusFor(conv, crm)} lastError={crmError ?? ""} />}
           </div>
           {conv && (
             <div className="flex items-center gap-2 shrink-0 text-xs">
@@ -3415,6 +3406,24 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                 : <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} className="px-2.5 py-1.5 rounded-control border border-line text-ink-600 font-semibold hover:bg-canvas">Mark active</button>}
             </div>
           )}
+        </div>
+        {conv && (
+          <div className="flex items-center gap-1.5 flex-wrap pl-12">
+            <span className={statusBadge(conv.status)}>{conv.status}</span>
+            {/* Which number/account/Page this chat lives on — replies always
+                leave from it, so the agent should see it at a glance. */}
+            {conv.channelId && <ChannelNameBadge channelId={conv.channelId} />}
+            {/* The customer can write to any number; the chat stays with its
+                owner. Say so when their last message arrived somewhere else. */}
+            {lastInboundOn && lastInboundOn !== conv.channelId && (
+              <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800" title="The number the customer's last message arrived on">Last message on · {numberName(lastInboundOn)}</span>
+            )}
+            {/* Has this specific conversation landed on the lead's LeadSquared
+                timeline? The bar above answers it for the whole inbox; sales
+                asks it about the person they're looking at. */}
+            {crm && <CrmChatPill status={crmStatusFor(conv, crm)} lastError={crmError ?? ""} />}
+          </div>
+        )}
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-1.5 bg-canvas/60">

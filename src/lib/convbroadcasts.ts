@@ -18,6 +18,8 @@ import { renderTemplateBody } from "./whatsapp";
 import type { ConvMessage } from "./store";
 
 const MAX_SENDS = 50;
+/** How late an older send's recorded time can be (a batch saved at its end). */
+const BATCH_SAVE_LAG_MS = 5 * 60_000;
 const RULE_PREFIX = "API rule: ";
 
 export interface SendLogRow { id: string; campaign_id: string; status: string; sent_at: string | null; meta_message_id: string | null; error_detail: string | null }
@@ -46,7 +48,17 @@ export function toBroadcastMessage(row: SendLogRow, c: CampaignRow, rendered: st
 export function mergeTimeline(chat: ConvMessage[], broadcasts: ConvMessage[]): ConvMessage[] {
   const inChat = new Set(chat.map(m => m.metaMessageId).filter(Boolean) as string[]);
   const extra = broadcasts.filter(b => !b.metaMessageId || !inChat.has(b.metaMessageId));
-  return [...chat, ...extra].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  // Older sends were stamped when their batch was SAVED, minutes after they went
+  // out. A lead's message in the few minutes before that stamp can only be a
+  // reply to it, so the broadcast is placed just before that message.
+  const sortAt = new Map<string, number>();
+  for (const b of extra) {
+    const t = Date.parse(b.createdAt);
+    const replies = chat.filter(m => m.role === "user").map(m => Date.parse(m.createdAt)).filter(x => x < t && t - x <= BATCH_SAVE_LAG_MS);
+    sortAt.set(b.id, replies.length ? Math.min(...replies) - 1 : t);
+  }
+  const at = (m: ConvMessage) => sortAt.get(m.id) ?? Date.parse(m.createdAt);
+  return [...chat, ...extra].sort((a, b) => at(a) - at(b));
 }
 
 /** The broadcasts this person received from this business, newest 50, as chat messages. Throws only on a read error. */

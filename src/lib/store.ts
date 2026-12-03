@@ -1023,11 +1023,16 @@ export async function clearArmedFlow(phone: string): Promise<void> {
 }
 
 // ── Send log ──────────────────────────────────────────────────────────────────
-export async function insertLog(entries: { campaignId: string; phone: string; recipientName: string; status: "sent" | "failed" | "skipped"; errorDetail?: string; metaMessageId?: string }[]): Promise<void> {
+// `at`: when THIS message went out. Without it sent_at is the moment the row is
+// saved, and a batch is saved once at the end, so every recipient got the
+// batch's finish time, minutes late (a student's reply then showed above the
+// broadcast it answered).
+export async function insertLog(entries: { campaignId: string; phone: string; recipientName: string; status: "sent" | "failed" | "skipped"; errorDetail?: string; metaMessageId?: string; at?: string }[]): Promise<void> {
   if (entries.length === 0) return;
   await db().from("wa_send_log").insert(entries.map(e => ({
     campaign_id: e.campaignId, phone: e.phone, recipient_name: e.recipientName,
     status: e.status, error_detail: e.errorDetail ?? null, meta_message_id: e.metaMessageId ?? null,
+    ...(e.at ? { sent_at: e.at } : {}),
   })));
 }
 

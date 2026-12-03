@@ -226,7 +226,7 @@ export async function sendCampaign(params: {
     const digitsPhone = (r.phone || "").replace(/\D/g, "");
     if (optouts.has(last10(r.phone))) {
       skippedCount++; skip("opted out");
-      log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opted out" });
+      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opted out" });
       continue;
     }
     // Skipped, never failed: nothing went wrong technically — we are choosing
@@ -234,12 +234,12 @@ export async function sendCampaign(params: {
     // shows exactly who was held back and why.
     if (consentUnknown) {
       skippedCount++; skip("opt-in check failed");
-      log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opt-in check failed" });
+      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opt-in check failed" });
       continue;
     }
     if (noConsent.has(last10(r.phone))) {
       skippedCount++; skip("no opt-in on record");
-      log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });
+      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });
       continue;
     }
 
@@ -277,18 +277,18 @@ export async function sendCampaign(params: {
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.messages?.[0]?.id) {
         sentCount++; consecutiveErrors = 0;
-        log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "sent", metaMessageId: data.messages[0].id });
+        log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "sent", metaMessageId: data.messages[0].id });
       } else {
         failedCount++; consecutiveErrors++;
         const msg = data?.error?.message || `HTTP ${res.status}`;
         if (errors.length < 5) errors.push(msg);
-        log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
+        log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
       }
     } catch (err) {
       failedCount++; consecutiveErrors++;
       const msg = err instanceof Error ? err.message : String(err);
       if (errors.length < 5) errors.push(msg);
-      log.push({ campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
+      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
     }
 
     // Abort early if Meta is rejecting everything (bad token/template).
