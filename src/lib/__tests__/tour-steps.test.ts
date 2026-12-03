@@ -6,6 +6,7 @@ import path from "node:path";
 import { TOUR_STEPS, stepsForRole } from "../tour/steps";
 
 const SHELL = fs.readFileSync(path.resolve(__dirname, "../../app/admin/page.tsx"), "utf8");
+const JOBS_SRC = fs.readFileSync(path.resolve(__dirname, "../portal-jobs.ts"), "utf8");
 
 describe("every step has a real target", () => {
   it("each one resolves to a control the shell renders", () => {
@@ -13,11 +14,11 @@ describe("every step has a real target", () => {
     // the page when it cannot find the element, which reads as a broken
     // product rather than a missing step.
     //
-    // Nav buttons are tagged from a template literal — data-tour={`nav-
-    // ${n.key}`} — so the literal string is not in the source. Checking the
-    // KEY is the stronger test anyway: it fails if somebody renames a tab.
+    // Menu buttons are tagged from a template literal — data-tour={`nav-
+    // ${j.key}`} — one per job in portal-jobs.ts. Checking the KEY is the
+    // stronger test anyway: it fails if somebody renames a job.
     const navKeys = new Set(
-      [...SHELL.matchAll(/\{ key: "([a-z]+)", label:/g)].map(m => m[1]),
+      [...JOBS_SRC.matchAll(/\{ key: "([a-z]+)", label:/g)].map(m => m[1]),
     );
     const missing = TOUR_STEPS.filter(s => {
       if (s.target.startsWith("nav-")) return !navKeys.has(s.target.slice(4));
@@ -27,7 +28,7 @@ describe("every step has a real target", () => {
   });
 
   it("the nav really is tagged, however the attribute is built", () => {
-    expect(SHELL).toMatch(/data-tour=\{`nav-\$\{n\.key\}`\}/);
+    expect(SHELL).toMatch(/data-tour=\{`nav-\$\{j\.key\}`\}/);
   });
 
   it("has a title and a description worth reading", () => {
@@ -52,7 +53,7 @@ describe("who sees what", () => {
   it("a member is not shown Settings", () => {
     const targets = stepsForRole("member").map(s => s.target);
     expect(targets).not.toContain("nav-settings");
-    expect(targets).toContain("nav-livechat");
+    expect(targets).toContain("nav-chats");
   });
 
   it("an unknown role still gets the unrestricted steps", () => {

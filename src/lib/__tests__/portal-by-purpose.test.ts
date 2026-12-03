@@ -42,11 +42,11 @@ describe("wiring", () => {
     const r = read("src/app/api/admin/conversations/route.ts");
     expect(r).toContain("const ids = purpose ? narrowToPurpose(scope.ids, purposeChannelIds(await listChannels(), purpose)) : scope.ids;");
   });
-  it("Live Chat offers the views; the menu is grouped by purpose", () => {
+  it("Live Chat offers the views; the menu is by job (portal-jobs.test.ts)", () => {
     const page = read("src/app/admin/page.tsx");
     // 4 Dec: four quick views up front; every kind of chat stays in More filters.
     expect(page).toContain('["counsellors", "Counsellors"]');
     expect(page).toContain("Replies to a broadcast");
-    for (const g of ['group: "Chats"', 'group: "Broadcasting"', 'group: "Sales"', 'group: "Reports"']) expect(page).toContain(g);
+    expect(page).toContain("jobsFor(canOpen)");
   });
 });

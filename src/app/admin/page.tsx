@@ -1,7 +1,7 @@
 "use client";
 
 import { TemplateSelect } from "@/components/template-select";
-import { useState, useEffect, useCallback, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { recordHighlights, humanizeKey } from "@/lib/recordview";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 import { GENERAL_GUIDE } from "@/lib/kblibrary";
 
 type GuideArea = { slug: string; title: string; description: string; examples: string[] };
-import { Loader2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug, Columns3} from "lucide-react";
+import { Loader2, Send, Users, History, Zap, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Columns3} from "lucide-react";
 import { fieldKeysOf, fieldValueText, readShownFields, saveShownFields, MAX_SHOWN_FIELDS } from "@/lib/contactcolumns";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
@@ -30,7 +30,8 @@ import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, type Team, type Role } from "@/lib/teams";
-import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
+import { canOpenTab, type Tab } from "@/lib/portal-tabs";
+import { JOBS, jobOf, jobsFor, screenFor, type JobKey } from "@/lib/portal-jobs";
 import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { foreignCountry } from "@/lib/country";
@@ -63,73 +64,20 @@ type ChatIntent = {
 };
 type GoTo = (t: Tab, intent?: ChatIntent) => void;
 
-// Grouped by what the work is FOR (3 Dec meeting): talking to people,
-// broadcasting, sales, reports, then the set-up screens. Who may open each
-// screen is still decided by portal-tabs.ts; a group a person has no screens in
-// is not shown.
-const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
-  {
-    group: "Chats",
-    items: [
-      { key: "home", label: "Home", icon: <Home className="w-[18px] h-[18px]" /> },
-      { key: "livechat", label: "Live Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
-      { key: "webchat", label: "Website Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
-      { key: "instagram", label: "Instagram", icon: <Instagram className="w-[18px] h-[18px]" /> },
-      { key: "facebook", label: "Facebook", icon: <Facebook className="w-[18px] h-[18px]" /> },
-    ],
-  },
-  {
-    group: "Broadcasting",
-    items: [
-      { key: "broadcast", label: "Broadcast", icon: <Send className="w-[18px] h-[18px]" /> },
-      { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
-      { key: "contacts", label: "Contacts", icon: <Users className="w-[18px] h-[18px]" /> },
-      { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
-    ],
-  },
-  {
-    group: "Sales",
-    items: [
-      { key: "pipeline", label: "Sales Pipeline", icon: <KanbanSquare className="w-[18px] h-[18px]" /> },
-      { key: "team", label: "Team Progress", icon: <UserCheck className="w-[18px] h-[18px]" /> },
-    ],
-  },
-  {
-    group: "Reports",
-    items: [
-      { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
-      { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
-    ],
-  },
-  {
-    group: "Automation",
-    items: [
-      { key: "assistant", label: "AI Knowledge Base", icon: <Bot className="w-[18px] h-[18px]" /> },
-      { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-[18px] h-[18px]" /> },
-      { key: "sequences", label: "Sequences", icon: <Workflow className="w-[18px] h-[18px]" /> },
-      { key: "catalog", label: "Catalog", icon: <ShoppingBag className="w-[18px] h-[18px]" /> },
-      { key: "growth", label: "Growth Tools", icon: <TrendingUp className="w-[18px] h-[18px]" /> },
-      { key: "handlehub", label: "Tracked Links", icon: <Link2 className="w-[18px] h-[18px]" /> },
-      { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-[18px] h-[18px]" /> },
-      { key: "forms", label: "WhatsApp Forms", icon: <ClipboardList className="w-[18px] h-[18px]" /> },
-    ],
-  },
-  {
-    group: "Setup",
-    items: [
-      { key: "integrations", label: "Integrations", icon: <Plug className="w-[18px] h-[18px]" /> },
-      { key: "security", label: "Sign-in security", icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
-      { key: "optouts", label: "Opt-outs", icon: <Ban className="w-[18px] h-[18px]" /> },
-      { key: "settings", label: "Settings", icon: <Settings className="w-[18px] h-[18px]" /> },
-    ],
-  },
-];
-const TAB_TITLES: Record<Tab, string> = {
-  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Website Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
-  sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
-  aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
-  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security", integrations: "Integrations",
+// The sidebar is a handful of jobs in plain words (portal-jobs.ts, 4 Dec);
+// each job's screens show as tabs above the page. Who may open each screen is
+// still decided by portal-tabs.ts; a job a person has no screens in is hidden.
+const JOB_ICONS: Record<JobKey, React.ReactNode> = {
+  home: <Home className="w-[18px] h-[18px]" />,
+  chats: <MessageSquare className="w-[18px] h-[18px]" />,
+  send: <Send className="w-[18px] h-[18px]" />,
+  people: <Users className="w-[18px] h-[18px]" />,
+  results: <BarChart3 className="w-[18px] h-[18px]" />,
+  auto: <Zap className="w-[18px] h-[18px]" />,
+  settings: <Settings className="w-[18px] h-[18px]" />,
 };
+// A screen's name is the one its tab shows, so the two never disagree.
+const TAB_TITLES = Object.fromEntries(JOBS.flatMap(j => j.screens.map(sc => [sc.tab, sc.label]))) as Record<Tab, string>;
 
 // Every section the address bar may name (?tab=…).
 const ALL_TABS = Object.keys(TAB_TITLES) as Tab[];
@@ -165,6 +113,9 @@ export default function Admin() {
   // consumed by LiveChatTab on arrival). goTo switches tab and carries it along.
   const [chatIntent, setChatIntent] = useState<ChatIntent | null>(null);
   const goTo = useCallback<GoTo>((t, intent) => { setChatIntent(intent ?? null); setTab(t); }, []);
+  // Opening a job returns to the screen last used in it.
+  const [lastInJob, setLastInJob] = useState<Partial<Record<JobKey, Tab>>>({});
+  useEffect(() => { setLastInJob(m => ({ ...m, [jobOf(tab).key]: tab })); }, [tab]);
   const clearChatIntent = useCallback(() => setChatIntent(null), []);
   const [me, setMe] = useState<{
     email: string; name: string; role: Role; team?: Team | null;
@@ -220,14 +171,12 @@ export default function Admin() {
   // Four-second contextual help. Suppressed while the tour is running so the
   // two never argue over the same control.
   useHoverHelp();
-  // tabsFor, not tabsForMember: a team lead's nav has one entry a member's does
-  // not, and deriving it separately here is how the nav and canOpenTab drift.
-  const allowedTabs = tabsFor(me);
+  // Built from canOpenTab, so a visible job never holds a screen that refuses
+  // to open, and an openable screen always has a way in.
   const canOpen = useCallback((t: Tab) => canOpenTab(me, t), [me]);
-  const navGroups = allowedTabs === null
-    ? NAV_GROUPS
-    : NAV_GROUPS.map(g => ({ ...g, items: g.items.filter(n => allowedTabs.has(n.key)) }))
-                .filter(g => g.items.length > 0);
+  const jobs = useMemo(() => jobsFor(canOpen), [canOpen]);
+  const curJob = jobOf(tab);
+  const curScreens = jobs.find(j => j.key === curJob.key)?.screens ?? [];
 
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
@@ -237,7 +186,7 @@ export default function Admin() {
   // The sidebar's active pill glides to the section picked; the top bar's
   // edge shows once the page scrolls under it (lib/use-nav-motion.ts).
   const navList = useRef<HTMLDivElement>(null);
-  const pill = useSlidingPill(navList, tab, [navGroups.length, navGroups.map(g => g.items.length).join(",")]);
+  const pill = useSlidingPill(navList, curJob.key, [jobs.length]);
   const scrolled = useScrolled();
   // Chats waiting for a person: the bell, the tab title, a chime and desktop
   // notifications, on every screen (lib/use-inbox-alerts.ts).
@@ -260,26 +209,21 @@ export default function Admin() {
         <nav className="flex-1 px-3 py-2 overflow-y-auto">
           <div ref={navList} className="relative">
           <span aria-hidden className="nav-pill absolute left-0 right-0 top-0 rounded-full bg-ink-950" style={pill.style} data-ready={pill.ready || undefined} />
-          {navGroups.map(g => (
-            <div key={g.group} className="mb-4">
-              <p className="px-3 mb-1.5 text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">{g.group}</p>
-              <div className="space-y-0.5">
-                {g.items.map(n => {
-                  const active = tab === n.key;
-                  return (
-                    <button key={n.key} onClick={() => goTo(n.key)}
-                      data-tour={`nav-${n.key}`} data-nav-key={n.key} aria-current={active ? "page" : undefined}
-                      className={`nav-item relative w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left ${active ? "text-white" : "text-ink-600 hover:bg-canvas"}`}>
-                      {n.icon}{n.label}
-                      {n.key === "livechat" && alerts.count > 0 && (
-                        <span aria-label={`${alerts.count} waiting`} className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-5 text-center tabular-nums">{alerts.count > 99 ? "99+" : alerts.count}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+          <div className="space-y-1">
+            {jobs.map(j => {
+              const active = curJob.key === j.key;
+              return (
+                <button key={j.key} onClick={() => goTo(screenFor(j.key, canOpen, lastInJob))}
+                  data-tour={`nav-${j.key}`} data-nav-key={j.key} data-help={j.help} aria-current={active ? "page" : undefined}
+                  className={`nav-item relative w-full flex items-center gap-3 h-11 px-3.5 rounded-full text-[14px] font-medium text-left ${active ? "text-white" : "text-ink-600 hover:bg-canvas"}`}>
+                  {JOB_ICONS[j.key]}{j.label}
+                  {j.key === "chats" && alerts.count > 0 && (
+                    <span aria-label={`${alerts.count} waiting`} className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-5 text-center tabular-nums">{alerts.count > 99 ? "99+" : alerts.count}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
           </div>
         </nav>
 
@@ -323,7 +267,7 @@ export default function Admin() {
         {/* Topbar */}
         <header className="glass-bar h-16 shrink-0 border-b flex items-center justify-between px-6 sticky top-0 z-10" data-scrolled={scrolled || undefined}>
           <p className="text-[13px] text-ink-400">
-            Mindbird <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
+            {curJob.label}{curJob.screens.length > 1 && <><span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span></>}
           </p>
           <div className="flex items-center gap-2">
             <AlertsBell alerts={alerts} onOpen={chat => goTo("livechat", { openPhone: chat.phone })} />
@@ -353,6 +297,17 @@ export default function Admin() {
         <main className="flex-1 p-6 overflow-x-hidden">
           {isAdmin && <StorageNotice />}
           {isAdmin && <AiCreditsNotice />}
+          {/* The screens of this job, one tap apart. */}
+          {curScreens.length > 1 && (
+            <div role="tablist" aria-label="Screens in this section" className="mb-5 flex flex-wrap items-center gap-1.5">
+              {curScreens.map(sc => (
+                <button key={sc.tab} role="tab" aria-selected={sc.tab === tab} onClick={() => goTo(sc.tab)} data-tour={`screen-${sc.tab}`}
+                  className={`h-9 px-4 rounded-full text-[13px] font-semibold transition-colors ${sc.tab === tab ? "bg-ink-950 text-white" : "bg-white border border-line text-ink-600 hover:text-ink-900 hover:border-ink-300"}`}>
+                  {sc.label}
+                </button>
+              ))}
+            </div>
+          )}
           {/* One guard for every route into a tab — goTo, the topbar button, and
               anything added later. Hiding the nav item is presentation; this is
               what actually stops a member rendering an admin screen. */}
@@ -446,7 +401,7 @@ function TeamProgressTab({ me, goTo }: { me: { role: Role; team?: Team | null } 
     <div className="space-y-4">
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-lg font-semibold text-ink-900">Team Progress</h2>
+          <h2 className="text-lg font-semibold text-ink-900">Team progress</h2>
           <p className="text-xs text-ink-400 mt-0.5">
             {isSuper
               ? "Every team, or one at a time. Each row is a number — with the person who works it, when one is attached."
@@ -2425,7 +2380,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex-1 min-w-0 max-w-4xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI Knowledge Base</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI answers</h2>
           <p className="text-sm text-slate-500">Teach and test the AI here — knowledge base + dry-run testing. Customer conversations live in <b>Live Chat</b>.</p>
         </div>
         <span className={statusBadge(enabled ? "active" : enabled === false ? "paused" : "processing")}>
@@ -9074,7 +9029,7 @@ function OptoutsTab() {
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-xl space-y-4">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Opt-outs</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark">Unsubscribed</h2>
         <p className="text-sm text-slate-500">Numbers that asked to stop hearing from you. Every broadcast, auto-send, and AI reply skips them automatically.</p>
       </div>
       <div className="flex gap-2">
@@ -9405,7 +9360,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   if (blocked) {
     return (
       <div className="max-w-2xl space-y-4">
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Ads</h2>
         <div className="bg-amber-50 border border-amber-200 rounded-card px-5 py-4 text-sm text-amber-900 space-y-2">
           <p className="font-bold">An ad blocker is blocking this page.</p>
           <p>Your browser extension (uBlock Origin, AdBlock, Brave Shields, Privacy Badger, etc.) is blocking the request because the address contains advertising-related words. This is a browser issue, not a problem with the platform — every other tab works.</p>
@@ -9425,7 +9380,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     return (
       <div className="max-w-2xl space-y-5">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Ads</h2>
           <p className="text-sm text-slate-500">Run and monitor your Facebook &amp; Instagram ads right here — and see exactly which ad brings WhatsApp leads, not just clicks.</p>
         </div>
 
@@ -9488,7 +9443,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Ads</h2>
           {data?.account && <p className="text-sm text-slate-500">{data.account.name} · {data.account.currency} · {data.account.status === 1 ? <span className="text-brand-700 font-semibold">● active</span> : <span className="text-amber-600 font-semibold">status {data.account.status}</span>}</p>}
         </div>
         <div className="flex gap-2 items-center">
@@ -15540,7 +15495,7 @@ function SequencesTab() {
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Workflow className="w-5 h-5" /> Sequences</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Workflow className="w-5 h-5" /> Follow-up messages</h2>
           <p className="text-sm text-slate-500">Timed multi-step follow-ups. Triggered by keywords, opt-ins, story replies, abandoned carts, and more — they run automatically and respect the 24-hour window.</p>
         </div>
         <button onClick={() => { setForm({ ...EMPTY_SEQ }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New sequence</button>
@@ -15798,7 +15753,7 @@ function CatalogTab() {
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><ShoppingBag className="w-5 h-5" /> Catalog</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><ShoppingBag className="w-5 h-5" /> Product catalog</h2>
           <p className="text-sm text-slate-500">Products you can send in chat and sell via in-chat checkout. Abandoned carts auto-enroll into your cart-recovery sequence.</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -16020,7 +15975,7 @@ function PipelineTab({ goTo }: { goTo: GoTo }) {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><KanbanSquare className="w-5 h-5" /> Sales Pipeline</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><KanbanSquare className="w-5 h-5" /> Sales pipeline</h2>
           <p className="text-sm text-slate-500">Drag a lead between stages. Each card is a contact with their latest WhatsApp message — moving it can auto-tag, start a sequence, and sync the stage to LeadSquared. {total} lead{total === 1 ? "" : "s"} on the board.</p>
         </div>
         <button onClick={() => setManage(m => !m)} className="shrink-0 px-3 py-1.5 rounded-control bg-white border border-line hover:bg-canvas text-ink-700 text-xs font-bold flex items-center gap-1.5"><Settings className="w-3.5 h-3.5" /> {manage ? "Done" : "Manage stages"}</button>
@@ -16119,7 +16074,7 @@ function GrowthTab() {
     <div className="max-w-3xl space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><TrendingUp className="w-5 h-5" /> Growth Tools</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><TrendingUp className="w-5 h-5" /> Chat links &amp; QR codes</h2>
           <p className="text-sm text-slate-500">Ref links, QR codes and opt-in widgets that send people into WhatsApp/Instagram with a prefilled message — then start a flow or sequence and tag them.</p>
         </div>
         <button onClick={() => { setForm({ ...EMPTY_GROWTH }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New tool</button>
@@ -16313,7 +16268,7 @@ function HandleHubTab() {
   return (
     <div className="max-w-3xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Link2 className="w-5 h-5" /> Tracked Links</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Link2 className="w-5 h-5" /> Tracked links</h2>
         <p className="text-sm text-slate-500">One WhatsApp link per campaign. Each carries a hidden tag so every chat it starts is attributed — and its new CRM leads land under the source name you choose. Run this on as many WhatsApp numbers as you like.</p>
       </div>
 
@@ -18152,7 +18107,7 @@ function FlowsTab() {
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Chatbot Flows</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark">Chatbot</h2>
         <p className="text-sm text-slate-500">Drag-and-drop conversation flows triggered by keywords (e.g. &quot;hi&quot;, &quot;menu&quot;). Anything a flow can&apos;t handle falls through to the AI assistant — never a dead-end.</p>
       </div>
 
@@ -18252,7 +18207,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Sparkles className="w-5 h-5" /> AI Hub</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Sparkles className="w-5 h-5" /> AI tools</h2>
         <p className="text-sm text-slate-500">Three simple things live here: <b>AI agents</b> — who the AI is when it replies, <b>Lead capture</b> — the details it saves mid-chat, and <b>Writing tools</b> — one-tap rewrites for your team in Live Chat.</p>
       </div>
 
