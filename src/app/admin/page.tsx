@@ -3909,7 +3909,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
               this lead belongs in "Aug weekend batch" — making them leave, find
               the contact and tick a row is how it never gets done. */}
           <div>
-            <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Batches</p>
+            <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Lists</p>
             {leadBatches.length > 0 && (
               <div className="flex gap-1.5 flex-wrap mb-1.5">
                 {leadBatches.map(b => (
@@ -6481,7 +6481,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
                       <button onClick={() => setEdit({ name: c.name, email: c.email ?? "" })} className="ml-2 text-[11px] font-bold text-brand-700 hover:underline">edit</button>
                     </p>
                     <p className="text-xs font-mono text-ink-600">{c.phone}</p>
-                    <p className="text-[11px] text-slate-400 truncate">{c.email || "no email"} · {c.source?.toUpperCase() ?? "—"} · lead since {new Date(c.createdAt).toLocaleDateString()}</p>
+                    <p className="text-[11px] text-slate-400 truncate">{c.email || "No email"} · {sourceWords(c.source)} · added {new Date(c.createdAt).toLocaleDateString()}</p>
                   </>
                 )}
               </div>
@@ -6557,9 +6557,9 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
             {/* Engagement summary */}
             <div className="grid grid-cols-3 gap-2">
               {[
-                { label: "Msgs from lead", value: p?.msgCounts.inbound ?? 0 },
-                { label: "Replies to lead", value: p?.msgCounts.outbound ?? 0 },
-                { label: "Campaigns read", value: `${reads}/${p?.campaigns.length ?? 0}` },
+                { label: "Messages from them", value: p?.msgCounts.inbound ?? 0 },
+                { label: "Replies sent", value: p?.msgCounts.outbound ?? 0 },
+                { label: "Broadcasts read", value: `${reads}/${p?.campaigns.length ?? 0}` },
               ].map(s => (
                 <div key={s.label} className="bg-canvas rounded-control p-2.5 text-center">
                   <p className="text-base font-extrabold text-ink-900">{s.value}</p>
@@ -6572,21 +6572,21 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
             {/* User journey — every channel this lead has talked on, oldest first */}
             {(p?.journey?.length ?? 0) > 0 && (
               <div className="space-y-2">
-                <p className={sectionTitle}>User journey{journeyChannels > 1 ? ` — ${journeyChannels} channels` : ""}</p>
+                <p className={sectionTitle}>Where they talked to you{journeyChannels > 1 ? ` · ${journeyChannels} places` : ""}</p>
                 <div className="border border-line rounded-control divide-y divide-line">
                   {p?.journey?.map((j, i) => (
                     <div key={i} className="px-3 py-1.5 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-ink-900">
                           {chanLabel(j.platform)}
-                          {i === 0 && <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[9px] font-bold align-middle">FIRST CONTACT</span>}
+                          {i === 0 && <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-brand-50 text-brand-700 text-[9px] font-bold align-middle">First contact</span>}
                         </p>
                         <p className="text-[10px] text-slate-400">
                           since {new Date(j.startedAt).toLocaleDateString()}
                           {j.lastInboundAt ? ` · last heard ${new Date(j.lastInboundAt).toLocaleDateString()}` : ""}
                         </p>
                       </div>
-                      {j.status === "escalated" && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-600 text-[10px] font-bold shrink-0">ESCALATED</span>}
+                      {j.status === "escalated" && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-600 text-[10px] font-bold shrink-0">Needs a person</span>}
                     </div>
                   ))}
                 </div>
@@ -6623,13 +6623,13 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
 
             {/* Lead details (attributes) */}
             <div className="space-y-2">
-              <p className={sectionTitle}>Lead details — collected by AI, flows & forms</p>
+              <p className={sectionTitle} title="Saved by the AI, the chatbot and forms, or added here">Details we know</p>
               {leadAttrs.length === 0 && <p className="text-xs text-slate-400">Nothing collected yet — details appear here as the AI, chatbot flows, and WhatsApp forms learn about this lead.</p>}
               {leadAttrs.length > 0 && (
                 <div className="border border-line rounded-control divide-y divide-line">
                   {leadAttrs.map(([k, v]) => (
                     <div key={k} className="px-3 py-1.5 flex items-start justify-between gap-3">
-                      <span className="text-[11px] font-semibold text-slate-400 pt-0.5">{k}</span>
+                      <span className="text-[11px] font-semibold text-slate-400 pt-0.5" title={k}>{humanizeKey(k)}</span>
                       <span className="text-xs text-ink-900 text-right flex-1">{v}</span>
                       <button disabled={busy} onClick={() => { const next = { ...c.attributes }; delete next[k]; patch({ attributes: next }); }} className="text-ink-300 hover:text-red-500 text-xs">×</button>
                     </div>
@@ -6637,7 +6637,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
                 </div>
               )}
               <div className="flex gap-1.5">
-                <input className={`${inp} w-28 !py-1.5 text-xs`} placeholder="field" value={attrKey} onChange={e => setAttrKey(e.target.value)} />
+                <input className={`${inp} w-28 !py-1.5 text-xs`} placeholder="detail, e.g. city" value={attrKey} onChange={e => setAttrKey(e.target.value)} />
                 <input className={`${inp} flex-1 !py-1.5 text-xs`} placeholder="value (e.g. Premium plan)" value={attrVal} onChange={e => setAttrVal(e.target.value)}
                   onKeyDown={e => { if (e.key === "Enter" && attrKey.trim() && attrVal.trim()) { patch({ attributes: { ...c.attributes, [attrKey.trim()]: attrVal.trim() } }); setAttrKey(""); setAttrVal(""); } }} />
                 <button disabled={busy || !attrKey.trim() || !attrVal.trim()} onClick={() => { patch({ attributes: { ...c.attributes, [attrKey.trim()]: attrVal.trim() } }); setAttrKey(""); setAttrVal(""); }} className="px-2.5 rounded-control bg-brand-700 text-white text-xs font-bold disabled:opacity-50">+</button>
@@ -6688,7 +6688,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
 
             {/* Campaign history */}
             <div className="space-y-2">
-              <p className={sectionTitle}>Campaigns received</p>
+              <p className={sectionTitle}>Broadcasts they got</p>
               {(p?.campaigns.length ?? 0) === 0 ? <p className="text-xs text-slate-400">No broadcasts sent to this lead yet.</p> : (
                 <div className="border border-line rounded-control divide-y divide-line">
                   {p?.campaigns.map((x, i) => (
@@ -6782,7 +6782,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [batches, setBatches] = useState<AudienceBatch[]>([]);
   const [batchTab, setBatchTab] = useState<"active" | "archived">("active");
   const [transferBatch, setTransferBatch] = useState<AudienceBatch | null>(null);
-  // "Record opt-in for everyone in this batch": a stated basis, saved per person
+  // "Record opt-in for everyone on this list": a stated basis, saved per person
   // in the consent log. Only people with no opt-in and not opted out are touched.
   const [consentBatch, setConsentBatch] = useState<{ id: string; name: string; missing: number } | null>(null);
   const [consentReason, setConsentReason] = useState("");
@@ -6872,14 +6872,14 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   async function createBatchNow() {
     const name = newBatchName.trim();
-    if (!name) { setMsg("Give the batch a name."); return; }
+    if (!name) { setMsg("Give the list a name."); return; }
     const res = await fetch("/api/admin/batches", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, kind: newBatchKind }),
     });
     const d = await res.json();
-    if (!res.ok) { setMsg(d.error || "Could not create the batch"); return; }
-    setNewBatchName(""); setMsg(`Batch "${name}" created.`); loadBatches();
+    if (!res.ok) { setMsg(d.error || "Could not make the list"); return; }
+    setNewBatchName(""); setMsg(`List "${name}" made.`); loadBatches();
   }
 
   async function addSelectedToBatch(id: string) {
@@ -6892,8 +6892,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     // added < requested is normal (already a member) — report both so it never
     // looks like contacts went missing.
     setMsg(res.ok
-      ? `Added ${d.added} of ${d.requested} to the batch${d.added < d.requested ? " (the rest were already in it)" : ""}.`
-      : (d.error || "Could not add to the batch"));
+      ? `Added ${d.added} of ${d.requested} to the list${d.added < d.requested ? " (the rest were already in it)" : ""}.`
+      : (d.error || "Could not add to the list"));
     if (res.ok) {
       setSelected(new Set());
       loadBatches();
@@ -6904,7 +6904,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const openBatchDetail = useCallback(async (id: string, offset = 0) => {
     const d = await fetch(`/api/admin/batches/${id}?offset=${offset}&limit=50`).then(r => r.json()).catch(() => null);
     if (d?.batch) { setOpenBatch(d); setBatchOffset(offset); }
-    else setMsg("Could not load that batch.");
+    else setMsg("Could not open that list.");
   }, []);
 
   // Debounced contact lookup for the add box.
@@ -6934,7 +6934,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "archive" }),
     });
-    setMsg(res.ok ? `Archived "${name}".` : "Could not archive that batch");
+    setMsg(res.ok ? `Archived "${name}".` : "Could not archive that list");
     if (res.ok) loadBatches();
   }
 
@@ -6943,19 +6943,19 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "restore" }),
     });
-    setMsg(res.ok ? `Restored "${name}".` : "Could not restore that batch");
+    setMsg(res.ok ? `Restored "${name}".` : "Could not restore that list");
     if (res.ok) loadBatches();
   }
 
   async function deleteBatchNow(id: string, name: string) {
     if (!(await ask({
-      title: "Delete this batch for good?", tone: "danger", confirmLabel: "Delete batch",
-      message: "The batch and its list of people are removed. The contacts themselves stay. This cannot be undone.",
-      facts: [{ label: "Batch", value: name }],
+      title: "Delete this list for good?", tone: "danger", confirmLabel: "Delete list",
+      message: "The list is removed. The contacts themselves stay. This cannot be undone.",
+      facts: [{ label: "List", value: name }],
     }))) return;
     const res = await fetch(`/api/admin/batches/${id}`, { method: "DELETE" });
     const d = await res.json().catch(() => ({}));
-    setMsg(res.ok ? `Deleted batch "${name}".` : (d.error || "Could not delete batch"));
+    setMsg(res.ok ? `Deleted list "${name}".` : (d.error || "Could not delete the list"));
     if (res.ok) {
       if (openBatch?.batch.id === id) setOpenBatch(null);
       loadBatches();
@@ -6974,7 +6974,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       if (!res.ok) {
         setMsg(d.error || "Transfer failed");
       } else {
-        setMsg(`Transferred ${d.transferred ?? 0} contacts to target batch.`);
+        setMsg(`Moved ${d.transferred ?? 0} contacts to the other list.`);
         setTransferBatch(null);
         setTransferTargetId("");
         loadBatches();
@@ -7073,9 +7073,9 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       const id = name ? await ensureBatch(name) : null;
       const ok = await importRows(group, true, id ?? undefined);
       allOk = allOk && ok;
-      notes.push(`${name || "no batch"}: ${group.length}`);
+      notes.push(`${name || "no list"}: ${group.length}`);
     }
-    setMsg(`Imported ${usable.length} across ${groups.size} batch(es) — ${notes.join(", ")}.`
+    setMsg(`Imported ${usable.length} across ${groups.size} ${groups.size === 1 ? "list" : "lists"}: ${notes.join(", ")}.`
       + (heldBack ? ` ${heldBack} blocked contact(s) skipped.` : ""));
     return allOk;
   }
@@ -7099,7 +7099,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       setMsg(res.ok
         ? [`Imported ${d.inserted} new${d.updated ? `, updated ${d.updated} existing` : ""}${d.skipped ? `, skipped ${d.skipped} (invalid)` : ""}.`,
            d.consented ? `Opt-in recorded for ${d.consented}.` : null,
-           d.addedToBatch ? `${d.addedToBatch} added to the batch.` : null,
+           d.addedToBatch ? `${d.addedToBatch} added to the list.` : null,
            d.warning].filter(Boolean).join(" ")
         : (d.error || "Import failed"));
       if (res.ok) {
@@ -7185,10 +7185,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   const activeFiltersList: { id: string; label: string; onRemove: () => void }[] = [];
   if (applied.batchId) {
-    const bName = batches.find(b => b.id === applied.batchId)?.name || "Batch";
+    const bName = batches.find(b => b.id === applied.batchId)?.name || "List";
     activeFiltersList.push({
       id: "batch",
-      label: `Batch: ${bName}`,
+      label: `List: ${bName}`,
       onRemove: () => {
         setApplied(prev => ({ ...prev, batchId: "" }));
         setAdv(prev => ({ ...prev, batchId: "" }));
@@ -7301,7 +7301,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       <div className="flex items-end justify-between gap-4 flex-wrap">
         <div>
           <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-500">({total.toLocaleString()}{noFilters ? "" : " match"})</span></h2>
-          <p className="text-sm text-slate-500 mt-0.5">Everyone who has messaged you, plus anyone you have added. Tick people to message them or save them as a batch.</p>
+          <p className="text-sm text-slate-500 mt-0.5">Everyone who has messaged you, plus anyone you have added.</p>
         </div>
         <p className="text-xs text-slate-500" title={`WhatsApp lets this account start conversations with ${dailyCap.toLocaleString()} people every 24 hours. Replies to people who message you are not counted.`}>
           {remainingToday === null
@@ -7325,7 +7325,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         </button>
         <div className="flex-1" />
         <button onClick={() => togglePanel("batches")} aria-expanded={showBatches} className={tb(showBatches ? "open" : "idle")} title="Saved lists of people you can pick when you send a broadcast">
-          <Users className="w-4 h-4" /> Batches{batches.filter(b => !b.archivedAt).length ? ` (${batches.filter(b => !b.archivedAt).length})` : ""}
+          <Users className="w-4 h-4" /> Lists{batches.filter(b => !b.archivedAt).length ? ` (${batches.filter(b => !b.archivedAt).length})` : ""}
         </button>
         <button onClick={exportCsv} className={toolbarBtn} title="Download the ticked contacts, or everyone who matches the filters, as a spreadsheet" disabled={exporting}><Download className="w-4 h-4" /> {exporting ? "Exporting…" : "Export"}</button>
         <button onClick={() => togglePanel("import")} aria-expanded={showImport} className={tb(showImport ? "open" : "idle")} title="Add many people at once from an Excel or CSV file"><UploadCloud className="w-4 h-4" /> Import a list</button>
@@ -7341,10 +7341,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         ))}
         <div className="flex-1" />
         {/* Table view controls: one batch's people, and which saved details show as columns. */}
-        <select aria-label="Show one batch" value={applied.batchId}
+        <select aria-label="Show one list" value={applied.batchId}
           onChange={e => { setApplied(prev => ({ ...prev, batchId: e.target.value })); setAdv(prev => ({ ...prev, batchId: e.target.value })); if (e.target.value) setCampaignFilter(""); }}
           className={`px-3 py-1.5 rounded-full border text-xs font-semibold max-w-[16rem] ${applied.batchId ? "bg-ink-950 border-ink-950 text-white" : "bg-white border-line text-slate-600 hover:bg-slate-50"}`}>
-          <option value="">All batches</option>
+          <option value="">All lists</option>
           {batches.filter(b => !b.archivedAt || b.id === applied.batchId).map(b => (
             <option key={b.id} value={b.id}>{b.name} ({b.size.toLocaleString()})</option>
           ))}
@@ -7364,18 +7364,18 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <button onClick={broadcastSelected} className="px-3.5 py-1.5 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-1.5 hover:bg-brand-800">
             <Send className="w-4 h-4" /> Send them a broadcast
           </button>
-          <select className="px-3 py-1.5 rounded-lg border border-brand-700 bg-white text-sm font-semibold text-brand-dark" value="" aria-label="Add the ticked contacts to a batch"
+          <select className="px-3 py-1.5 rounded-lg border border-brand-700 bg-white text-sm font-semibold text-brand-dark" value="" aria-label="Add the ticked contacts to a list"
             onChange={e => { if (e.target.value === "__new") togglePanel("batches"); else if (e.target.value) addSelectedToBatch(e.target.value); }}>
-            <option value="">Add to a batch…</option>
+            <option value="">Add to a list…</option>
             {batches.filter(b => b.kind === "static" && !b.archivedAt).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-            <option value="__new">+ Create a new batch…</option>
+            <option value="__new">+ Make a new list…</option>
           </select>
           <button onClick={exportCsv} className="px-3 py-1.5 rounded-lg border border-line bg-white text-sm font-semibold text-slate-600 hover:bg-slate-50 flex items-center gap-1.5"><Download className="w-4 h-4" /> Export</button>
           <div className="flex-1" />
           <button onClick={() => setSelected(new Set())} className="text-xs font-bold text-slate-500 hover:text-ink-900">Untick all</button>
         </div>
       ) : contacts.length > 0 && (
-        <p className="text-xs text-slate-500 -mt-1">Tick people in the list to send them a broadcast or add them to a batch.</p>
+        <p className="text-xs text-slate-500 -mt-1">Tick people in the table to send them a broadcast or add them to a list.</p>
       )}
 
       {/* Active filters chips bar */}
@@ -7453,7 +7453,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 {adv.batchId && <button onClick={() => setAdvField({ batchId: "" })} className="text-slate-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>}
               </p>
               <select className={`${inp} w-72`} value={adv.batchId} onChange={e => setAdvField({ batchId: e.target.value })}>
-                <option value="">Any (do not filter by batch)</option>
+                <option value="">Any list</option>
                 {batches.map(b => (
                   <option key={b.id} value={b.id}>
                     {b.name} ({b.size.toLocaleString()} contacts){b.archivedAt ? " [Archived]" : ""}
@@ -7500,7 +7500,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                       <option value="is_not">is not</option>
                       <option value="contains">contains</option>
                     </select>
-                    <input className={`${inp} flex-1 max-w-xs`} placeholder="value, e.g. Data Analytics" value={a.value} onChange={e => setAttr(i, { value: e.target.value })} />
+                    <input className={`${inp} flex-1 max-w-xs`} placeholder="value, e.g. Pune" value={a.value} onChange={e => setAttr(i, { value: e.target.value })} />
                     {i < adv.attrs.length - 1 && <span className="text-xs text-slate-400 font-semibold">and</span>}
                     <button onClick={() => setAdv(x => ({ ...x, attrs: x.attrs.filter((_, j) => j !== i) }))} className="p-1 text-slate-300 hover:text-red-500"><X className="w-4 h-4" /></button>
                   </div>
@@ -7566,22 +7566,20 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <button type="button" disabled={!fieldDraft.trim() || shownFields.length >= MAX_SHOWN_FIELDS} onClick={() => { setFields([...shownFields, fieldDraft.trim()]); setFieldDraft(""); }}
               className="px-3 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">Add</button>
           </div>
-          <p className="text-[11px] text-slate-400">Up to {MAX_SHOWN_FIELDS} columns. Export includes the columns you show. The list comes from the people on this page; filter or pick a batch first to see its fields.</p>
+          <p className="text-[11px] text-slate-400">Up to {MAX_SHOWN_FIELDS} columns. Export includes the columns you show. The list comes from the people on this page; filter or pick a list first to see its details.</p>
           {shownFields.length > 0 && <button type="button" onClick={() => setFields([])} className="text-sm font-semibold text-slate-500 underline">Hide all extra columns</button>}
         </div>
       </Drawer>
 
       {/* Batches, Add and Import open as overlays, one at a time: the contact
           table stays where it is instead of being pushed down the page. */}
-      <Drawer open={showBatches} onClose={() => setPanel(null)} width="xl" title="Batches"
-        subtitle="Named audiences you can pick in Broadcast.">
+      <Drawer open={showBatches} onClose={() => setPanel(null)} width="xl" title="Lists"
+        subtitle="Saved groups of people you can pick when you send a broadcast.">
         <div className="space-y-4">
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div>
-              <p className="text-sm font-bold text-brand-dark">Batches</p>
-              <p className="text-xs text-slate-500 mt-0.5">
-                A batch is a saved list of people, like &ldquo;Diwali offer list&rdquo;, that you can pick when you send a broadcast.
-                A <b>fixed list</b> holds exactly the people you add. An <b>auto-updating</b> one is everyone matching a filter at the moment you send.
+              <p className="text-xs text-slate-500">
+                For example &ldquo;Diwali offer&rdquo;. A <b>fixed list</b> holds exactly the people you add. An <b>auto-updating</b> one is everyone matching a filter at the moment you send.
               </p>
             </div>
             {consentStats && (
@@ -7590,7 +7588,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                  of how much of the base can legally be marketed to. */
               <div className="text-xs text-slate-600 bg-slate-50 border border-line rounded-lg px-3 py-2 space-y-0.5">
                 <p><b className="text-brand-dark">{consentStats.granted.toLocaleString()}</b> with opt-in on record</p>
-                {consentStats.missing > 0 && <p className="text-amber-700"><b>{consentStats.missing.toLocaleString()}</b> without — skipped on marketing</p>}
+                {consentStats.missing > 0 && <p className="text-amber-700"><b>{consentStats.missing.toLocaleString()}</b> without: promotional messages skip them</p>}
                 {consentStats.withdrawn > 0 && <p className="text-slate-400">{consentStats.withdrawn.toLocaleString()} withdrawn</p>}
               </div>
             )}
@@ -7614,7 +7612,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
           {batchTab === "active" && (
             <div className="flex items-end gap-2 flex-wrap">
-              <input className={`${inp} w-64`} placeholder="New batch name (e.g. Aug weekend batch)"
+              <input className={`${inp} w-64`} placeholder="New list name (e.g. Weekend offer)"
                 value={newBatchName} onChange={e => setNewBatchName(e.target.value)} />
               <select className={inp} value={newBatchKind} onChange={e => setNewBatchKind(e.target.value as "static" | "dynamic")}>
                 <option value="static">Fixed list: the people I add</option>
@@ -7630,8 +7628,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               return (
                 <p className="text-xs text-slate-400 py-3">
                   {batchTab === "active"
-                    ? "No active batches. Create one, then tick contacts in the table and use Add to batch."
-                    : "No archived batches."}
+                    ? "No lists yet. Make one, then tick contacts in the table and use Add to a list."
+                    : "No archived lists."}
                 </p>
               );
             }
@@ -7640,7 +7638,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <table className="w-full text-sm">
                   <thead className="bg-slate-50 text-slate-500 text-left text-xs">
                     <tr>
-                      <th className="px-3 py-2">Batch</th>
+                      <th className="px-3 py-2">List</th>
                       <th className="px-3 py-2">Type</th>
                       <th className="px-3 py-2">Contacts</th>
                       {batchTab === "archived" && <th className="px-3 py-2">Archived On</th>}
@@ -7739,10 +7737,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                                 disabled={already}
                                 onClick={async () => {
                                   const r = await batchAction(d.batch.id, { action: "addMembers", contactIds: [c.id] });
-                                  if (r) { setMsg(r.added ? `Added ${c.name || c.phone}.` : `${c.name || c.phone} was already in this batch.`); setAddQuery(""); }
+                                  if (r) { setMsg(r.added ? `Added ${c.name || c.phone}.` : `${c.name || c.phone} was already on this list.`); setAddQuery(""); }
                                 }}
                                 className="px-2.5 py-1 rounded-lg bg-brand-700 text-white text-[11px] font-bold disabled:opacity-40 shrink-0">
-                                {already ? "In batch" : "Add"}
+                                {already ? "On the list" : "Add"}
                               </button>
                             </div>
                           );
@@ -7755,14 +7753,14 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   </div>
                 ) : (
                   <p className="text-[11px] text-slate-500 bg-slate-50 border border-line rounded-lg px-3 py-2">
-                    This batch is a live filter, so its people can&apos;t be added or removed one by one — change the filter instead.
+                    This list is a live filter, so its people can&apos;t be added or removed one by one — change the filter instead.
                     Everyone matching it at send time receives the broadcast.
                   </p>
                 )}
 
                 {d.members.length === 0 ? (
                   <p className="text-xs text-slate-400">
-                    No one in this batch yet.{isStatic ? " Search above, or tick contacts in the table and use Add to batch." : ""}
+                    No one on this list yet.{isStatic ? " Search above, or tick contacts in the table and use Add to a list." : ""}
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
@@ -7781,7 +7779,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                             <td className="px-3 py-2 text-xs">
                               {m.optinAt
                                 ? <span className="text-brand-700">● on record</span>
-                                : <span className="text-amber-700">● none — skipped on marketing</span>}
+                                : <span className="text-amber-700">● none: promotional messages skip them</span>}
                             </td>
                             {isStatic && (
                               <td className="px-3 py-2 text-right">
@@ -7818,7 +7816,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       </Drawer>
       <Modal open={!!consentBatch} onClose={() => { if (!consentSaving) setConsentBatch(null); }} size="sm"
         title={consentBatch ? `Record opt-in for "${consentBatch.name}"` : "Record opt-in"}
-        subtitle={consentBatch ? `${consentBatch.missing.toLocaleString()} ${consentBatch.missing === 1 ? "person" : "people"} in this batch have no opt-in on record, so Marketing messages skip them. This records that they agreed to hear from you, and why.` : undefined}
+        subtitle={consentBatch ? `${consentBatch.missing.toLocaleString()} ${consentBatch.missing === 1 ? "person" : "people"} on this list have no opt-in on record, so promotional messages skip them. This records that they agreed to hear from you, and why.` : undefined}
         footer={<>
           <button disabled={consentSaving || consentReason.trim().length < 10} onClick={async () => {
             if (!consentBatch) return;
@@ -7849,12 +7847,12 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
         <Modal open={true} onClose={() => { setTransferBatch(null); setTransferTargetId(""); }} size="sm" title={`Transfer contacts from "${transferBatch.name}"`}>
           <div className="space-y-4">
             <p className="text-xs text-slate-500">
-              Transfer <b>{transferBatch.size.toLocaleString()}</b> contact{transferBatch.size === 1 ? "" : "s"} to another static batch.
+              Transfer <b>{transferBatch.size.toLocaleString()}</b> contact{transferBatch.size === 1 ? "" : "s"} to another fixed list.
             </p>
             <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Target Batch *</p>
+              <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Move them to *</p>
               <select className={`${inp} w-full`} value={transferTargetId} onChange={e => setTransferTargetId(e.target.value)}>
-                <option value="">Choose a target batch…</option>
+                <option value="">Choose a list…</option>
                 {batches.filter(b => !b.archivedAt && b.kind === "static" && b.id !== transferBatch.id).map(b => (
                   <option key={b.id} value={b.id}>{b.name} ({b.size.toLocaleString()} contacts)</option>
                 ))}
@@ -7865,11 +7863,11 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <div className="space-y-1.5 text-xs">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="radio" name="transferMode" value="move" checked={transferMode === "move"} onChange={() => setTransferMode("move")} />
-                  <span><b>Move</b> — add to target batch and remove from &quot;{transferBatch.name}&quot;</span>
+                  <span><b>Move</b> — add them to that list and take them off &quot;{transferBatch.name}&quot;</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="radio" name="transferMode" value="copy" checked={transferMode === "copy"} onChange={() => setTransferMode("copy")} />
-                  <span><b>Copy</b> — add to target batch and keep in &quot;{transferBatch.name}&quot; too</span>
+                  <span><b>Copy</b> — add them to that list and keep them on &quot;{transferBatch.name}&quot; too</span>
                 </label>
               </div>
             </div>
@@ -7903,7 +7901,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 onDrop={e => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) onCsvFile(f); }}>
                 <UploadCloud className="w-8 h-8 text-slate-300" />
                 <span className="text-sm font-semibold text-slate-500">Drop an Excel or CSV file here, or click to browse</span>
-                <span className="text-[11px] text-slate-400">.xlsx, .csv, .tsv — we auto-detect the phone, name, email and batch columns; every other column becomes a contact attribute</span>
+                <span className="text-[11px] text-slate-400">.xlsx, .csv or .tsv. We find the phone, name, email and list columns ourselves; every other column is saved as a detail on the contact</span>
                 <input type="file" accept=".csv,.tsv,.txt,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) onCsvFile(f); e.target.value = ""; }} />
               </label>
               <p className="text-[11px] text-slate-400">
@@ -7948,7 +7946,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
               </div>
               <div className="border border-slate-100 rounded-lg overflow-hidden">
                 <table className="w-full text-xs">
-                  <thead className="bg-slate-50 text-slate-400 text-left"><tr><th className="px-3 py-1.5">Phone (as stored)</th><th className="px-3 py-1.5">Name</th><th className="px-3 py-1.5">Batch</th><th className="px-3 py-1.5">Attributes</th></tr></thead>
+                  <thead className="bg-slate-50 text-slate-400 text-left"><tr><th className="px-3 py-1.5">Phone (as stored)</th><th className="px-3 py-1.5">Name</th><th className="px-3 py-1.5">List</th><th className="px-3 py-1.5">Attributes</th></tr></thead>
                   <tbody className="divide-y divide-slate-100">
                     {csvPreview.rows.slice(0, 4).map((r, i) => (
                       <tr key={i}>
@@ -7969,7 +7967,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                 <p className="text-[11px] text-amber-800/90 leading-relaxed">
                   Meta requires opt-in before a marketing template, and expects you to hold the record — there is no API to check it.
                   Fill this in and every contact in the file is recorded as opted in, with the evidence.
-                  Leave it blank and the import still works, but these contacts are <b>skipped on marketing broadcasts</b>.
+                  Leave it blank and the import still works, but promotional broadcasts <b>skip these contacts</b>.
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <select className={inp} value={impSource} onChange={e => setImpSource(e.target.value)}>
@@ -7986,7 +7984,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                   <input className={inp} placeholder="Proof: form id, page URL, signed-form ref" value={impEvidence} onChange={e => setImpEvidence(e.target.value)} />
                 </div>
                 <select className={`${inp} w-full`} value={impBatchId} onChange={e => setImpBatchId(e.target.value)}>
-                  <option value="">Also add this import to a batch (optional)…</option>
+                  <option value="">Also add everyone in this file to a list (optional)…</option>
                   {batches.filter(b => b.kind === "static").map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
                 {impSource && !impMethod.trim() && (

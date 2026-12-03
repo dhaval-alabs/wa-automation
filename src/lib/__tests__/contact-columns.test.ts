@@ -51,10 +51,10 @@ describe("the contacts screen", () => {
     expect(viewRow).toContain('togglePanel("columns")');
   });
   it("pick a batch right above the table and the list shows only its people, at once", () => {
-    expect(viewRow).toContain('aria-label="Show one batch"');
+    expect(viewRow).toContain('aria-label="Show one list"');
     expect(viewRow).toContain("value={applied.batchId}");
     expect(viewRow).toContain("setApplied(prev => ({ ...prev, batchId: e.target.value }))");
-    expect(viewRow).toContain('<option value="">All batches</option>');
+    expect(viewRow).toContain('<option value="">All lists</option>');
   });
   it("an open panel's button stays readable when hovered: only colours the theme defines", () => {
     const styles = tab.slice(tab.indexOf("const toolbarBase"), tab.indexOf("const activeFiltersList"));

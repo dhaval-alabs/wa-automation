@@ -22,7 +22,7 @@ describe("contacts screen", () => {
     const bar = tab.slice(tab.indexOf("{/* The selection bar"), tab.indexOf("{/* Not when a one-tap view"));
     expect(bar).toContain("selected.size > 0 ?");
     expect(bar).toContain("Send them a broadcast");
-    expect(bar).toContain("Add to a batch…");
+    expect(bar).toContain("Add to a list…");
     const toolbar = tab.slice(tab.indexOf("{/* The toolbar holds only"), tab.indexOf('aria-label="Quick views"'));
     expect(toolbar).not.toMatch(/disabled=\{selected\.size === 0\}/);
     expect(toolbar).not.toContain("broadcastSelected");
