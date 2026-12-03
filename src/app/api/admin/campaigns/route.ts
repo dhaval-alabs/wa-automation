@@ -4,6 +4,7 @@ import { historyRow, summariseSeries, historyPage, pageParam, HISTORY_PAGE_SIZE 
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -44,7 +45,7 @@ export const GET = scoped(async (req: Request) => {
       hasDeliveryStats: stats.size > 0,
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });
 
@@ -69,6 +70,6 @@ export const DELETE = scoped(async (req: Request) => {
     }
     return NextResponse.json(result);
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });

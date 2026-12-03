@@ -3,6 +3,7 @@ import { listBatches, createBatch, batchSize, consentStats, type BatchFilter } f
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export const GET = scoped(async (req: Request) => {
     })));
     return NextResponse.json({ batches: sized, consent: await consentStats().catch(() => null) });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });
 
@@ -45,6 +46,6 @@ export const POST = scoped(async (req: Request) => {
     // createBatch turns a name collision into a readable message — a 409 tells
     // the UI to keep the typed name rather than treating it as a server fault.
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: /already exists/i.test(msg) ? 409 : 500 });
+    return NextResponse.json({ ...errorBody(msg) }, { status: /already exists/i.test(msg) ? 409 : 500 });
   }
 });

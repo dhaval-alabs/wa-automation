@@ -5,6 +5,7 @@ import { exchangeSignupCode, subscribeWaba, registerPhone } from "@/lib/embedded
 import { saveChannel, claimForConnect, type Channel } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -46,7 +47,7 @@ export const POST = scoped(async (req: Request) => {
   // number another workspace already has is refused rather than re-pointed at
   // this login (channels.ts claimForConnect; fails closed with a 503).
   const claim = await claimForConnect("whatsapp", [phoneNumberId]);
-  if (!claim.ok) return NextResponse.json({ error: claim.error }, { status: claim.status });
+  if (!claim.ok) return NextResponse.json({ ...errorBody(claim.error) }, { status: claim.status });
   const existing: Channel | undefined = claim.prior ?? undefined;
 
   // Plan limit on WhatsApp numbers (entitlements.ts). A reconnect of a number
@@ -58,7 +59,7 @@ export const POST = scoped(async (req: Request) => {
 
   // 1. code → business access token
   const ex = await exchangeSignupCode(code);
-  if (!ex.ok || !ex.token) return NextResponse.json({ error: ex.error || "Token exchange failed" }, { status: 502 });
+  if (!ex.ok || !ex.token) return NextResponse.json({ ...errorBody(ex.error || "Token exchange failed") }, { status: 502 });
 
   // 2. subscribe our app to this WABA (inbound → our webhook)
   const sub = await subscribeWaba(wabaId, ex.token);
@@ -107,6 +108,6 @@ export const POST = scoped(async (req: Request) => {
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Failed to save channel";
-    return NextResponse.json({ error: coex ? `${msg} — if this mentions a missing "coex" column, apply migration 0063_coex.sql` : msg }, { status: 500 });
+    return NextResponse.json({ ...errorBody(coex ? `${msg} — if this mentions a missing "coex" column, apply migration 0063_coex.sql` : msg) }, { status: 500 });
   }
 });

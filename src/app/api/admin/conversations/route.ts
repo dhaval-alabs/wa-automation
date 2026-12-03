@@ -6,8 +6,8 @@ import { listChannels } from "@/lib/channels";
 import { broadcastReplyConversations } from "@/lib/broadcastreplies";
 import { conversationsForCampaign } from "@/lib/campaignfilter";
 import { stagesByPhone } from "@/lib/pipeline";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +57,6 @@ export const GET = scoped(async (req: Request) => {
     const stages = await stagesByPhone(conversations.map(c => c.phone)).catch(() => ({}));
     return NextResponse.json({ conversations, stages, scopedToTeam: user.team ?? null });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

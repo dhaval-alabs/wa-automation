@@ -7,6 +7,7 @@ import { getSequence, enroll } from "@/lib/sequences";
 import { optoutSet } from "@/lib/store";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +26,7 @@ export const POST = scoped(async (req: Request) => {
   const max = Math.min(Math.max(body.max ?? 2000, 1), 5000);
 
   const r = await fetchLeads(conditions, max);
-  if (r.error) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (r.error) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
 
   if (body.action === "preview") {
     return NextResponse.json({ count: r.leads.length, scanned: r.scanned, truncated: r.truncated, sample: r.leads.slice(0, 5).map(l => l.name || l.phone) });

@@ -6,6 +6,7 @@ import { enrolledEmails, resetTwoFactor, twoFactorStatus } from "@/lib/twofactor
 import { recoveryDirectory } from "@/lib/recovery";
 import { passkeyCounts } from "@/lib/passkeys";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -70,6 +71,6 @@ export const DELETE = scoped(async (req: Request) => {
     logActivity(await currentUser(), "auth.2fa.reset", `cleared two-factor for ${email}`);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not reset" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not reset") }, { status: 500 });
   }
 });

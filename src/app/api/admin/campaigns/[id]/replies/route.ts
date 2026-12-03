@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { featureGate } from "@/lib/featuregate";
 import { campaignReplies } from "@/lib/campaignreplies";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +13,6 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
   try {
     return NextResponse.json(await campaignReplies(decodeURIComponent((await params).id)));
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

@@ -4,6 +4,7 @@ import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { listApiKeys, mintApiKey, revokeApiKey, mintProblem, API_SCOPES, type ApiScope } from "@/lib/apikeys";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export const GET = scoped(async () => {
     // The table may not exist yet on a deployment that is a migration behind.
     // Say so, rather than showing an empty list that reads as "no keys".
     return NextResponse.json(
-      { error: e instanceof Error ? e.message : "Could not read the keys", scopes: API_SCOPES, keys: [] },
+      { ...errorBody(e instanceof Error ? e.message : "Could not read the keys"), scopes: API_SCOPES, keys: [] },
       { status: 503 },
     );
   }
@@ -38,7 +39,7 @@ export const POST = scoped(async (req: Request) => {
   const name = (body.name ?? "").trim();
   const scopes = Array.isArray(body.scopes) ? body.scopes : [];
   const problem = mintProblem(name, scopes);
-  if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+  if (problem) return NextResponse.json({ ...errorBody(problem) }, { status: 400 });
 
   const user = await currentUser();
   try {
@@ -47,7 +48,7 @@ export const POST = scoped(async (req: Request) => {
     logActivity(user, "apikey.create", `${name} [${scopes.join(", ")}] ${record.prefix}…`);
     return NextResponse.json({ key, record });
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : "Could not create the key" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "Could not create the key") }, { status: 500 });
   }
 });
 
@@ -68,6 +69,6 @@ export const DELETE = scoped(async (req: Request) => {
     // never showed it to us. Both are "it is not live", which is what was asked.
     return NextResponse.json({ success: true, changed: done });
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : "Could not revoke the key" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "Could not revoke the key") }, { status: 500 });
   }
 });

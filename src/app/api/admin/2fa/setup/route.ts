@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { verifyPendingTicket } from "@/lib/auth";
 import { beginEnrolment } from "@/lib/twofactor";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 // Hands back a fresh secret to put in an authenticator app. Reachable only with
 // an "enrol" ticket — i.e. the password has already been proven in this same
@@ -24,6 +25,6 @@ export const POST = scoped(async (req: Request) => {
     const qr = await QRCode.toDataURL(uri, { margin: 1, width: 240 });
     return NextResponse.json({ secret, uri, qr });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not start setup" }, { status: 400 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not start setup") }, { status: 400 });
   }
 });

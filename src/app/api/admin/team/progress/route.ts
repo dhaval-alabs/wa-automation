@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/auth";
 import { teamProgress, allTeamsProgress, type ProgressRow } from "@/lib/teamprogress";
 import { TEAMS, isTeam, isSuperAdmin, canWatchTeam, type Team } from "@/lib/teams";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +53,7 @@ export const GET = scoped(async (req: Request) => {
     const p = await teamProgress(team, { from, to });
     return NextResponse.json({ scope: "team", ...p, days, canFilter: isSuperAdmin(user), teams: isSuperAdmin(user) ? TEAMS : [team] });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 

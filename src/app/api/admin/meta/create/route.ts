@@ -5,6 +5,7 @@ import { setFlowTrigger } from "@/lib/adflow";
 import { recordPortalCampaign } from "@/lib/adsmeta";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -33,7 +34,7 @@ export const POST = scoped(async (req: Request) => {
   const [accountId, pageId] = await Promise.all([getAdsAccountId(), getAdsPageId()]);
   if (!accountId) return NextResponse.json({ error: "Connect an ad account first" }, { status: 400 });
   if (!pageId) return NextResponse.json({ error: "Set your Facebook Page ID first (Meta Ads → settings)" }, { status: 400 });
-  if (!body.name?.trim()) return NextResponse.json({ error: body.campaignId ? "Give the ad set a name" : "Give the campaign a name" }, { status: 400 });
+  if (!body.name?.trim()) return NextResponse.json({ ...errorBody(body.campaignId ? "Give the ad set a name" : "Give the campaign a name") }, { status: 400 });
   // A new campaign always needs a budget; adding an ad set to an EXISTING campaign
   // needs one only when it's ABO (per-ad-set budget). A CBO campaign holds the budget.
   const budgetRequired = !body.campaignId || body.budgetLevel === "adset";

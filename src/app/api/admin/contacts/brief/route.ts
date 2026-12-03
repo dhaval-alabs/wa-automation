@@ -9,6 +9,7 @@ import { leadContextLines } from "@/lib/leadbrief";
 import { generateSalesBrief } from "@/lib/llm";
 import { db } from "@/lib/supabase";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // LLM call — must outlast Vercel's ~10s default
@@ -95,6 +96,6 @@ export const POST = scoped(async (req: Request) => {
     const msg = /GEMINI_API_KEY/.test(m) ? "AI isn't configured (GEMINI_API_KEY missing)."
       : /AI_BUSY/.test(m) ? "AI is busy right now (model overloaded) — tap Generate to try again."
       : "Could not generate the brief — try again.";
-    return NextResponse.json({ error: msg }, { status: /AI_BUSY/.test(m) ? 503 : 500 });
+    return NextResponse.json({ ...errorBody(msg) }, { status: /AI_BUSY/.test(m) ? 503 : 500 });
   }
 });

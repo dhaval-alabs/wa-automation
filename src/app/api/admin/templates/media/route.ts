@@ -4,6 +4,7 @@ import { uploadSampleMedia } from "@/lib/whatsapp";
 import { getChannel } from "@/lib/channels";
 import { requireRoleAdmin } from "@/lib/auth";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -38,9 +39,9 @@ export const POST = scoped(async (req: Request) => {
     const channel = channelId ? (await getChannel(channelId)) ?? undefined : undefined;
     if (channelId && !channel) return NextResponse.json({ error: "That number is not connected to this workspace." }, { status: 404 });
     const r = await uploadSampleMedia({ bytes: await f.arrayBuffer(), mime: f.type }, channel);
-    if (r.error) return NextResponse.json({ error: r.error }, { status: 502 });
+    if (r.error) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
     return NextResponse.json({ handle: r.handle });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });

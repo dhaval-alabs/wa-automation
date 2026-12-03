@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isPlatformOwner } from "@/lib/auth";
 import { listTenants } from "@/lib/tenant";
 import { feedbackReport } from "@/lib/feedback";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,6 @@ export async function GET() {
     const names = new Map((await listTenants()).map(t => [t.id, t.name]));
     return NextResponse.json({ ...(await feedbackReport(names)), checkedAt: new Date().toISOString() });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not read feedback" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not read feedback") }, { status: 500 });
   }
 }

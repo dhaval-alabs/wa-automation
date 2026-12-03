@@ -3,8 +3,8 @@ import { getConversation, listConversationNotes, addConversationNote, deleteConv
 import { currentUser } from "@/lib/auth";
 import { visibleChannelIds, canSeeConversation } from "@/lib/teams";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -54,7 +54,7 @@ export const POST = scoped(async (req: Request, ctx: Ctx) => {
     logActivity(a.user, "note.add", `conversation ${a.id}`);
     return NextResponse.json({ note });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -69,6 +69,6 @@ export const DELETE = scoped(async (req: Request, ctx: Ctx) => {
     logActivity(a.user, "note.delete", `conversation ${a.id}`);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { crmChatStatuses } from "@/lib/leadsquared";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +21,6 @@ export const GET = scoped(async () => {
     // Per-chat markers are an overlay on the inbox; a failure here must never
     // be the reason Live Chat won't load. Answer "we don't know" and let the
     // list render without them.
-    return NextResponse.json({ configured: false, statuses: {}, lastError: errorMessage(err) });
+    return NextResponse.json({ configured: false, statuses: {}, lastError: plainError(err) });
   }
 });

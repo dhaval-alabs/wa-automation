@@ -9,6 +9,7 @@ import {
 } from "@/lib/handlehub";
 import { siteUrl } from "@/lib/links";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -72,7 +73,7 @@ export const POST = scoped(async (req: Request) => {
       if (id) await updateEntryPoint(id, fields);
       else await createEntryPoint({ number: fields.number ?? "", label: fields.label, handle: fields.handle, greeting: fields.greeting });
     } catch (err) {
-      return NextResponse.json({ error: err instanceof Error ? err.message : "Save failed" }, { status: 400 });
+      return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Save failed") }, { status: 400 });
     }
     return NextResponse.json({ success: true });
   }
@@ -92,7 +93,7 @@ export const POST = scoped(async (req: Request) => {
           return NextResponse.json({ success: true, shortSlug: slug, short: shortUrl(originFrom(req), slug) });
         }
       } catch (err) {
-        return NextResponse.json({ error: err instanceof Error ? err.message : "Save failed" }, { status: 400 });
+        return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Save failed") }, { status: 400 });
       }
       return NextResponse.json({ success: true });
     }
@@ -112,7 +113,7 @@ export const POST = scoped(async (req: Request) => {
         bridge: bridgeUrl(originFrom(req), source), starter: starterMessage(ep, source),
         qr: link ? await qrDataUrl(link).catch(() => null) : null } });
     } catch (err) {
-      return NextResponse.json({ error: err instanceof Error ? err.message : "Could not create source" }, { status: 400 });
+      return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not create source") }, { status: 400 });
     }
   }
 

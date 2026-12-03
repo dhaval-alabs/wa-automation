@@ -3,6 +3,7 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { setCampaignStatus, setCampaignDailyBudget, renameNode, duplicateCampaign } from "@/lib/ads";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export const POST = scoped(async (req: Request) => {
   else if (body.action === "duplicate") r = await duplicateCampaign(body.campaignId);
   else return NextResponse.json({ error: "Unknown action" }, { status: 400 });
 
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   logActivity(await currentUser(), `ads.${body.action}`, body.campaignId + (body.action === "budget" ? ` → ${body.dailyBudget}/day` : body.action === "rename" ? ` → ${body.name}` : ""));
   return NextResponse.json({ success: true });
 });

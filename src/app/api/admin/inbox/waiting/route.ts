@@ -4,7 +4,7 @@ import { visibleChannelIds } from "@/lib/teams";
 import { waitingForTeam } from "@/lib/store";
 import { isAiEnabled } from "@/lib/messaging-settings";
 import { scoped } from "@/lib/routescope";
-import { errorMessage } from "@/lib/errors";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +19,6 @@ export const GET = scoped(async () => {
     const [channelIds, aiOn] = await Promise.all([visibleChannelIds(user), isAiEnabled()]);
     return NextResponse.json(await waitingForTeam({ channelIds, aiOn }), { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

@@ -48,6 +48,7 @@ import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launc
 import { BrandMark } from "@/components/brand-mark";
 import { useTabInUrl } from "@/lib/tab-url";
 import { uploadFile } from "@/lib/clientupload";
+import { plainError } from "@/lib/plainerror";
 
 
 
@@ -1054,7 +1055,7 @@ function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: Re
             : quality === "RED" ? <span className="text-red-600">● RED</span>
             : limits.metaError ? "unavailable" : (quality ?? "—")
           } />
-          {limits.metaError && <p className="text-[11px] text-amber-600">Meta status check failed — {limits.metaError.length > 60 ? "Meta API unreachable right now (likely their outage)." : limits.metaError}</p>}
+          {limits.metaError && <p className="text-[11px] text-amber-600">Couldn&apos;t check the number with Meta. {plainError(limits.metaError)}</p>}
           <p className="text-[11px] text-slate-400">{
             limits.capSource === "portal"
               ? <>Cap of <b>{limits.dailyCap.toLocaleString()}/day</b> was set here in the portal{limits.capClamped ? <> (capped to Meta&apos;s limit)</> : null}. Meta doesn&apos;t expose the real ceiling through its API, so this is the number the app enforces.</>
@@ -1571,7 +1572,7 @@ function TemplateCopyModal({ open, onClose, toId, onDone }: { open: boolean; onC
                     <span className="text-[11px] text-slate-400">{n.approved === null ? "" : `· ${n.approved} approved`}</span>
                     {!canTarget(n) && n.message && <span className="block text-[11px] text-red-600">{n.message}</span>}
                     {r && <span className={`block text-[11px] ${typeof r === "string" || r.some(x => x.outcome === "failed") ? "text-red-600" : "text-brand-700"}`}>{summary(r)}</span>}
-                    {r && typeof r !== "string" && r.filter(x => x.outcome === "failed").map(x => <span key={x.name} className="block text-[11px] text-red-600 break-words">{x.name}: {x.detail}</span>)}
+                    {r && typeof r !== "string" && r.filter(x => x.outcome === "failed").map(x => <span key={x.name} className="block text-[11px] text-red-600 break-words">{x.name}: {plainError(x.detail)}</span>)}
                   </span>
                 </label>
               );
@@ -2700,7 +2701,7 @@ function CrmStatusBar() {
     <div className={`shrink-0 flex items-center gap-2 px-4 py-1.5 border-b text-[12px] ${tone.bg}`}>
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tone.dot} ${h.state === "failing" ? "animate-pulse" : ""}`} />
       <span className="font-bold text-ink-900 shrink-0">LeadSquared</span>
-      <span className={`${tone.text} truncate`}>{h.detail}</span>
+      <span className={`${tone.text} truncate`}>{plainError(h.detail)}</span>
       {/* Dead pushes never retry themselves — they are the part a person has to
           act on, so they get their own count rather than hiding inside detail. */}
       {note && <span className="shrink-0 text-ink-500">· {note}</span>}
@@ -2779,7 +2780,7 @@ function crmChatCopy(s: ChatCrmStatus, lastError: string): { tone: string; label
     case "held":
       return {
         tone: "bg-red-500", label: "Not syncing",
-        title: `This chat is NOT reaching LeadSquared — ${s.attempts} failed attempt${s.attempts === 1 ? "" : "s"}, next try ${untilShort(s.dueAt)}.${lastError ? `\n\n${lastError}` : ""}`,
+        title: `This chat is NOT reaching LeadSquared — ${s.attempts} failed attempt${s.attempts === 1 ? "" : "s"}, next try ${untilShort(s.dueAt)}.${lastError ? `\n\n${plainError(lastError)}` : ""}`,
       };
     case "dead":
       return {
@@ -3403,7 +3404,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     try {
       const res = await fetch(`/api/admin/conversations/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "suggest" }) });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) { setActError(d.error ?? `Couldn't draft a reply (HTTP ${res.status})`); return; }
+      if (!res.ok) { setActError(d.error ?? "Couldn't draft a reply. Please try again."); return; }
       if (d.suggestion?.trim()) setReply(d.suggestion.trim());
       else setActError("Nothing in the knowledge base to draft from — type your own reply.");
     } catch { setActError("Could not reach the server"); }
@@ -3415,7 +3416,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     try {
       const res = await fetch(`/api/admin/conversations/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) { setActError(d.error ?? `Failed (HTTP ${res.status})`); return false; }
+      if (!res.ok) { setActError(d.error ?? "That didn't work. Please try again."); return false; }
       load(); onChanged(); return true;
     } catch { setActError("Could not reach the server"); return false; }
     finally { setBusy(false); }
@@ -3432,7 +3433,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
         body: JSON.stringify({ action: "handToTeam", team, ...(channelId ? { channelId } : {}) }),
       });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) { setActError(d.error ?? `Failed (HTTP ${res.status})`); return; }
+      if (!res.ok) { setActError(d.error ?? "That didn't work. Please try again."); return; }
       setHandNotice(d.alreadyThere ? `Already on a ${TEAM_SHORT[team]} number.` : (d.notice ?? "Handed over."));
       load(); onChanged();
     } catch { setActError("Could not reach the server"); }
@@ -3448,7 +3449,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
         body: JSON.stringify({ action: "syncCrmOwner" }),
       });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) { setActError(d.error ?? `Failed (HTTP ${res.status})`); return; }
+      if (!res.ok) { setActError(d.error ?? "That didn't work. Please try again."); return; }
       setHandNotice(d.moved ? `Moved — ${d.note}` : `No change — ${d.note}`);
       load(); onChanged();
     } catch { setActError("Could not reach the server"); }
@@ -4635,7 +4636,7 @@ async function uploadTplSample(file: File, channelId?: string | null): Promise<{
   try {
     const res = await fetch("/api/admin/templates/media", { method: "POST", body: fd });
     const d = await res.json().catch(() => ({}));
-    return res.ok ? { handle: d.handle } : { error: d.error || `HTTP ${res.status}` };
+    return res.ok ? { handle: d.handle } : { error: d.error || "That didn't work. Please try again." };
   } catch { return { error: "Could not reach the server" }; }
 }
 
@@ -9169,7 +9170,7 @@ function AdsArchiveCard({ isAdmin, stats, onChanged }: {
       }).then(r => r.json());
       if (d.error) { setMsg(d.error); return; }
       if (typeof d.enabled === "boolean") setEnabled(d.enabled);
-      if (d.stored != null) setMsg(`Stored ${d.stored.toLocaleString()} days of data (${d.since} → ${d.until}).${d.errors?.length ? ` Some levels failed: ${d.errors.join("; ")}` : ""}`);
+      if (d.stored != null) setMsg(`Stored ${d.stored.toLocaleString()} days of data (${d.since} → ${d.until}).${d.errors?.length ? ` Some levels failed: ${d.errors.map((x: string) => plainError(x)).join(" ")}` : ""}`);
       onChanged();
     } catch { setMsg("Could not reach the server"); }
     finally { setBusy(""); }
@@ -12278,7 +12279,7 @@ function ActivityLog() {
               <p className="text-[13px] text-ink-900">
                 <span className="font-semibold">{e.userName || e.userEmail}</span>{" "}
                 <span className="text-ink-600">{ACTION_LABELS[e.action] ?? e.action}</span>
-                {e.detail && <span className="text-ink-400"> — {e.detail}</span>}
+                {e.detail && <span className="text-ink-400"> — {plainError(e.detail)}</span>}
               </p>
               <p className="text-[11px] text-ink-400">{new Date(e.at).toLocaleString()}</p>
             </div>
@@ -12709,7 +12710,7 @@ function AiSettingsCard() {
     try {
       const r = await fetch("/api/admin/ai", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: pick.provider, model: pick.model || null }) });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      if (!r.ok) throw new Error(d.error || "That didn't work. Please try again.");
       apply(d);
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
@@ -12988,7 +12989,7 @@ function SystemHealthCard() {
                     {/* A FAILING detail wraps. It used to be truncated like every other
                         row, so the one message worth reading — the reason — was clipped
                         to a hover tooltip. Healthy rows stay on one line. */}
-                    <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.detail}</p>
+                    <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.ok ? c.detail : plainError(c.detail)}</p>
                   </div>
                   {/* The recovery step, on the row that reports the problem. */}
                   {c.key === "lsq" && !c.ok && (
@@ -14390,7 +14391,7 @@ function StagePollPanel({ seqs }: { seqs: SeqRow[] }) {
         {cfg.watermark && <span>Caught up to: <b className="text-ink-900">{when(cfg.watermark)}</b></span>}
       </div>
       {cfg.lastError && (
-        <p className="text-[11px] text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-1.5">{cfg.lastError}</p>
+        <p className="text-[11px] text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-1.5">{plainError(cfg.lastError)}</p>
       )}
 
       {/* The point of the whole screen: what the dry run actually saw. */}
@@ -14825,7 +14826,7 @@ function SeqAnalyticsPanel({
       .then(async r => {
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
-          throw new Error(d.error || `HTTP ${r.status}`);
+          throw new Error(d.error || "That didn't work. Please try again.");
         }
         return r.json();
       })
@@ -15475,7 +15476,7 @@ function SeqMonitorPanel({
             <div className="col-span-3 truncate font-mono text-ink-600">{e.phone}<span className="text-ink-300"> · {e.platform === "instagram" ? "IG" : "WA"}</span></div>
             <div className="col-span-2 text-ink-600">#{(e.currentStep ?? 0) + 1}</div>
             <div className="col-span-2"><span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${ENR_BADGE[e.status] ?? "bg-slate-100 text-slate-500"}`}>{e.status}</span></div>
-            <div className="col-span-2 truncate text-[11px]">{e.lastError ? <span className="text-red-600" title={e.lastError}>⚠ {e.lastError}</span> : <span className="text-ink-400">{e.status === "active" ? fmtWhen(e.nextRunAt) : fmtWhen(e.updatedAt)}</span>}</div>
+            <div className="col-span-2 truncate text-[11px]">{e.lastError ? <span className="text-red-600" title={e.lastError}>⚠ {plainError(e.lastError)}</span> : <span className="text-ink-400">{e.status === "active" ? fmtWhen(e.nextRunAt) : fmtWhen(e.updatedAt)}</span>}</div>
           </div>
         ))}
         {/* Pagination */}
@@ -15765,7 +15766,7 @@ function CatalogTab() {
     try {
       const res = await fetch("/api/admin/checkout-flow", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Checkout" }) });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) setMsg(d.error || `Could not create checkout flow (HTTP ${res.status})`);
+      if (!res.ok) setMsg(d.error || "Could not create the checkout flow. Please try again.");
       else if (d.published) setCheckoutId(d.id);
       else setMsg(`Created the flow but Meta couldn't publish it: ${(d.validationErrors?.length ? d.validationErrors.join("; ") : d.publishError) || "the Flow JSON didn't pass validation"}`);
     } catch {
@@ -16541,7 +16542,7 @@ function InstagramManager() {
       });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Save failed");
-      else if (d.webhook && !d.webhook.ok) { setMsg(`Saved, but Meta refused the webhook subscription: ${d.webhook.detail}. DMs won't arrive until this is fixed — check the token's permissions.`); load(); }
+      else if (d.webhook && !d.webhook.ok) { setMsg(`Saved, but Meta refused the webhook subscription. ${plainError(d.webhook.detail)} DMs won't arrive until this is fixed — check the token's permissions.`); load(); }
       else { setForm(null); load(); }
     } finally { setBusy(false); }
   }
@@ -16767,7 +16768,7 @@ function InstagramManager() {
                 <p className="text-[11px] text-ink-400 mt-1.5 flex items-center gap-1.5"><Loader2 className="w-3 h-3 animate-spin" /> Loading your posts…</p>
               )}
               {postsState === "ready" && postsError && (
-                <p className="text-[11px] text-amber-600 mt-1.5">Couldn&apos;t load posts: {postsError} You can still create an &ldquo;All&rdquo; rule.</p>
+                <p className="text-[11px] text-amber-600 mt-1.5">Couldn&apos;t load posts: {plainError(postsError)} You can still create an &ldquo;All&rdquo; rule.</p>
               )}
               {postsState === "ready" && !postsError && !posts.length && (
                 <p className="text-[11px] text-ink-400 mt-1.5">This account hasn&apos;t posted yet. An &ldquo;All&rdquo; rule will cover every future post.</p>
@@ -16876,7 +16877,7 @@ function MessengerCard() {
       const res = await fetch("/api/admin/channels/messenger", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...form, agentId: form.agentId || null, kbTag: form.kbTag || null }) });
       const d = await res.json();
       if (!res.ok) setMsg(d.error || "Save failed");
-      else if (d.webhook && !d.webhook.ok) { setMsg(`Saved, but Meta refused the webhook subscription: ${d.webhook.detail}. Messages won't arrive until this is fixed — check the Page token's permissions (pages_messaging).`); load(); }
+      else if (d.webhook && !d.webhook.ok) { setMsg(`Saved, but Meta refused the webhook subscription. ${plainError(d.webhook.detail)} Messages won't arrive until this is fixed — check the Page token's permissions (pages_messaging).`); load(); }
       else { setForm(null); load(); }
     } finally { setBusy(false); }
   }
@@ -16944,7 +16945,7 @@ function MessengerCard() {
       if (!d.success) { setMsgTone("error"); setMsg(d.error || "Couldn't connect the Page."); return; }
       // A degraded connect is NOT a clean one: DMs work, comment rules cannot.
       setMsgTone(d.webhook?.degraded ? "warn" : "ok");
-      setMsg(d.webhook?.degraded ? d.webhook.detail : `${d.channel?.name ?? "Page"} is connected and receiving.`);
+      setMsg(d.webhook?.degraded ? plainError(d.webhook.detail) : `${d.channel?.name ?? "Page"} is connected and receiving.`);
       load();
     } catch (e) {
       setMsgTone("error"); setMsg(e instanceof Error ? e.message : "Couldn't connect the Page.");
@@ -17122,7 +17123,7 @@ function MessengerCard() {
                 <p className="text-[11px] text-ink-400 mt-1.5 flex items-center gap-1.5"><Loader2 className="w-3 h-3 animate-spin" /> Loading your posts…</p>
               )}
               {postsState === "ready" && postsError && (
-                <p className="text-[11px] text-amber-600 mt-1.5">Couldn&apos;t load posts: {postsError} You can still create an &ldquo;All&rdquo; rule.</p>
+                <p className="text-[11px] text-amber-600 mt-1.5">Couldn&apos;t load posts: {plainError(postsError)} You can still create an &ldquo;All&rdquo; rule.</p>
               )}
               {postsState === "ready" && !postsError && !posts.length && (
                 <p className="text-[11px] text-ink-400 mt-1.5">This Page hasn&apos;t posted yet. An &ldquo;All&rdquo; rule will cover every future post.</p>
@@ -17477,7 +17478,7 @@ function CredentialsPanel() {
         body: JSON.stringify({ key, value: drafts[key] ?? "" }),
       });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      if (!r.ok) throw new Error(d.error || "That didn't work. Please try again.");
       setSecrets(d.secrets); if (d.connections) setConn(d.connections); setDrafts(p => ({ ...p, [key]: "" }));
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
@@ -17488,7 +17489,7 @@ function CredentialsPanel() {
     try {
       const r = await fetch(`/api/admin/settings/secrets?key=${encodeURIComponent(key)}`, { method: "DELETE" });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      if (!r.ok) throw new Error(d.error || "That didn't work. Please try again.");
       setSecrets(d.secrets); if (d.connections) setConn(d.connections);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }

@@ -5,9 +5,9 @@ import { getBusinessProfile, updateBusinessProfile, setProfilePicture, type Busi
 import { credsFor, getChannel, type ChannelCreds } from "@/lib/channels";
 import { getDisplayName, requestDisplayName, applyDisplayName } from "@/lib/displayname";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { adoptProfile } from "@/lib/profileguard";
 import { scoped } from "@/lib/routescope";
+import { errorBody, plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -40,15 +40,15 @@ export const GET = scoped(async (req: Request) => {
     if (channel === null) return NextResponse.json({ profile: null, error: NOT_HERE }, { status: 404 });
     const [r, dn, full] = await Promise.all([
       getBusinessProfile(channel),
-      getDisplayName(channel).catch(err => ({ error: errorMessage(err) })),
+      getDisplayName(channel).catch(err => ({ error: plainError(err) })),
       id ? getChannel(id) : Promise.resolve(null),
     ]);
     // The name shows even when the profile can't be read, and vice versa.
     const displayName = "error" in dn ? null : { ...dn, onPhoneApp: !!full?.coex };
-    if (r.error) return NextResponse.json({ profile: null, notice: r.error, displayName });
+    if (r.error) return NextResponse.json({ profile: null, notice: plainError(r.error), displayName });
     return NextResponse.json({ profile: r.profile, displayName });
   } catch (err) {
-    return NextResponse.json({ profile: null, notice: errorMessage(err) });
+    return NextResponse.json({ profile: null, notice: plainError(err) });
   }
 });
 
@@ -69,7 +69,7 @@ export const POST = scoped(async (req: Request) => {
       const channel = await ownNumber((form.get("channelId") as string) || null);
       if (channel === null) return NextResponse.json({ error: NOT_HERE }, { status: 404 });
       const r = await setProfilePicture({ bytes: await f.arrayBuffer(), mime: f.type }, channel);
-      if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+      if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
       // Move the tamper baseline with our own edit, or the health sweep would
       // report this deliberate change as a hijack an hour from now.
       await adoptProfile(channel?.phoneId ?? "", (await getBusinessProfile(channel)).profile);
@@ -87,7 +87,7 @@ export const POST = scoped(async (req: Request) => {
     if (body.action === "requestDisplayName") {
       const name = (body.displayName ?? "").trim().replace(/\s+/g, " ");
       const r = await requestDisplayName(name, channel);
-      if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.error.startsWith("A display name") ? 400 : 502 });
+      if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: r.error.startsWith("A display name") ? 400 : 502 });
       logActivity(await currentUser(), "channel.displayname", `requested "${name}"`);
       return NextResponse.json({ success: true });
     }
@@ -95,10 +95,10 @@ export const POST = scoped(async (req: Request) => {
       const full = body.channelId ? await getChannel(body.channelId) : null;
       if (full?.coex) return NextResponse.json({ error: "This number is also on the WhatsApp Business app. Re-registering it here would disconnect the app; the approved name applies from the app instead." }, { status: 409 });
       const dn = await getDisplayName(channel);
-      if ("error" in dn) return NextResponse.json({ error: dn.error }, { status: 502 });
+      if ("error" in dn) return NextResponse.json({ ...errorBody(dn.error) }, { status: 502 });
       if (!dn.canApply) return NextResponse.json({ error: "There is no approved name waiting to be applied." }, { status: 409 });
       const r = await applyDisplayName(String(body.pin ?? ""), channel);
-      if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.error.includes("6 digits") ? 400 : 502 });
+      if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: r.error.includes("6 digits") ? 400 : 502 });
       logActivity(await currentUser(), "channel.displayname", "applied the approved name");
       return NextResponse.json({ success: true });
     }
@@ -108,11 +108,11 @@ export const POST = scoped(async (req: Request) => {
       email: body.email, vertical: body.vertical, websites: body.websites,
     };
     const r = await updateBusinessProfile(fields, channel);
-    if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+    if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
     await adoptProfile(channel?.phoneId ?? "", (await getBusinessProfile(channel)).profile);
     logActivity(await currentUser(), "channel.profile", "updated profile");
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

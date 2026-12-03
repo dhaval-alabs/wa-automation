@@ -1,9 +1,9 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { transformText } from "@/lib/llm";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 import { requireRoleAdmin } from "@/lib/auth";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +31,6 @@ export const POST = scoped(async (req: Request) => {
     if (!persona) return NextResponse.json({ error: "Generation returned empty text — try again" }, { status: 502 });
     return NextResponse.json({ persona });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

@@ -5,6 +5,7 @@ import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { openChallenge, relyingParty, savePasskey, PASSKEY_CHALLENGE_COOKIE } from "@/lib/passkeys";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export const POST = scoped(async (req: Request) => {
       requireUserVerification: true,
     });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not verify that passkey" }, { status: 400 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not verify that passkey") }, { status: 400 });
   }
 
   if (!verification.verified) return NextResponse.json({ error: "Could not verify that passkey" }, { status: 400 });

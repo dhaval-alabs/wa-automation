@@ -4,8 +4,8 @@ import { buildCheckoutFlowJson, createWaForm, publishWaForm } from "@/lib/waform
 import { credsFor, getDefaultChannel } from "@/lib/channels";
 import { getSetting, setSetting } from "@/lib/store";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -38,7 +38,7 @@ export const POST = scoped(async (req: Request) => {
       created = await createWaForm(name, buildCheckoutFlowJson(), channel ?? undefined);
       if (!created.error || !/name|exist|taken|duplicate|already/i.test(created.error)) break;
     }
-    if (created.error) return NextResponse.json({ error: created.error }, { status: 502 });
+    if (created.error) return NextResponse.json({ ...errorBody(created.error) }, { status: 502 });
     if (!created.id) return NextResponse.json({ error: "Flow not created" }, { status: 502 });
     const pub = await publishWaForm(created.id, channel ?? undefined);
     // Only remember a flow that actually PUBLISHED — caching an unpublished
@@ -47,6 +47,6 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "checkout.create", created.id);
     return NextResponse.json({ success: true, id: created.id, published: pub.success, validationErrors: created.validationErrors ?? [], publishError: pub.error });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

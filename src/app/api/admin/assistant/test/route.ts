@@ -8,6 +8,7 @@ import { routerEnabled } from "@/lib/router";
 import { scoped } from "@/lib/routescope";
 import { requireRoleAdmin } from "@/lib/auth";
 import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -58,6 +59,6 @@ export const POST = scoped(async (req: Request) => {
       retrieved: chunks.map(c => ({ similarity: Number(c.similarity.toFixed(3)), preview: c.content.slice(0, 160) })),
     });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });

@@ -5,6 +5,7 @@ import { logActivity } from "@/lib/team";
 import { stopBroadcast } from "@/lib/broadcaststop";
 import { listSeriesRuns } from "@/lib/store";
 import { isRetrySeriesKey } from "@/lib/series";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -28,13 +29,13 @@ export const POST = scoped(async (_req: Request, { params }: { params: Promise<{
       if (r.ok) cancelled += r.cancelled; else errors.push(r.error);
     }
     logActivity(who, "broadcast.stop", `${id} → ${cancelled} not sent`);
-    if (errors.length && !cancelled) return NextResponse.json({ error: errors[0] }, { status: 409 });
+    if (errors.length && !cancelled) return NextResponse.json({ ...errorBody(errors[0]) }, { status: 409 });
     return NextResponse.json({ ok: true, cancelled, summary: `Stopped. ${cancelled.toLocaleString("en-IN")} still waiting will not get it.` });
   }
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return NextResponse.json({ error: "Broadcast not found." }, { status: 404 });
   const who = await currentUser();
   const r = await stopBroadcast(id, who?.name || who?.email || "an admin");
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
+  if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: r.status });
   logActivity(who, "broadcast.stop", `${id} → ${r.cancelled} not sent`);
   return NextResponse.json(r);
 });

@@ -26,6 +26,7 @@ import { getSetting, setSetting, getContactByPhoneLoose, setContactAttributes } 
 import { tenantSecret } from "./tenantsecrets";
 import { tenantCache } from "./tenantcache";
 import { extFetch } from "./extfetch";
+import { plainError } from "./plainerror";
 
 // The tenant's own LeadSquared credentials, or none.
 //
@@ -1858,11 +1859,12 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
   const STUCK_MS = 60 * 60_000;
   const stuck = !!session.heldSince && Date.now() - new Date(session.heldSince).getTime() > STUCK_MS;
   if ((held > 0 && (lastError || stuck)) || dead > 0) {
-    const why = lastError
-      || (dead > 0 ? `${dead} push${dead === 1 ? "" : "es"} gave up after repeated failures${deadReason ? `. Last reason: ${deadReason}` : ""}` : "")
-      || `${held} conversation(s) held since ${session.heldSince?.slice(0, 10)} with no reason recorded — apply 0074_crm_session_last_error.sql`;
-    return { configured: true, state: "failing", pending, dead, held, lastOkAt, lastError,
-             detail: `Not reaching LeadSquared — ${why}` };
+    // In plain words (4 Dec): the raw LeadSquared reply stays in the logs.
+    const why = (lastError ? plainError(lastError) : "")
+      || (dead > 0 ? `${dead} update${dead === 1 ? "" : "s"} gave up after repeated failures.${deadReason ? ` ${plainError(deadReason)}` : ""}` : "")
+      || `${held} conversation${held === 1 ? "" : "s"} waiting since ${session.heldSince?.slice(0, 10)} with no reason recorded. Contact support.`;
+    return { configured: true, state: "failing", pending, dead, held, lastOkAt, lastError: plainError(lastError),
+             detail: `Not reaching LeadSquared. ${why}` };
   }
   if (pending > 0 || held > 0) {
     const n = pending + held;

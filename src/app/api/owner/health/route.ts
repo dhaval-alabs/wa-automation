@@ -2,6 +2,7 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { isPlatformOwner } from "@/lib/auth";
 import { runHealthChecks } from "@/lib/health";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,6 @@ export async function GET() {
     return NextResponse.json({ checks, checkedAt: new Date().toISOString() });
   } catch (err) {
     // A failure here must read as "could not check", never as "all clear".
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Health checks failed" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Health checks failed") }, { status: 500 });
   }
 }

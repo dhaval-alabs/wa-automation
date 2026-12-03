@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { getSetting, setSetting } from "@/lib/store";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +16,7 @@ export const GET = scoped(async () => {
     const rule = await getSetting<IgCommentRule>("ig_comment_dm", DEFAULT_RULE);
     return NextResponse.json({ rule: { ...DEFAULT_RULE, ...rule } });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -40,6 +40,6 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.save", "instagram comment-to-DM");
     return NextResponse.json({ rule: merged });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

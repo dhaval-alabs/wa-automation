@@ -4,9 +4,9 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listSequences, getSequenceSteps, createSequence, updateSequence, deleteSequence, setSequenceSteps, type SequenceTriggerKind, type SequenceStepAction } from "@/lib/sequences";
 import { resolveStepAudiences } from "@/lib/seqaudience";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { isLane, isAidaStage } from "@/lib/lanes";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +18,7 @@ export const GET = scoped(async () => {
     const withSteps = await Promise.all(seqs.map(async s => ({ ...s, steps: await getSequenceSteps(s.id) })));
     return NextResponse.json({ sequences: withSteps });
   } catch (err) {
-    return NextResponse.json({ sequences: [], error: errorMessage(err) });
+    return NextResponse.json({ sequences: [], ...errorBody(err) });
   }
 });
 
@@ -67,7 +67,7 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "sequence.save", body.name);
     return NextResponse.json({ success: true, id });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migration 0020 is applied` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -77,5 +77,5 @@ export const DELETE = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   try { await deleteSequence(body.id); return NextResponse.json({ success: true }); }
-  catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });

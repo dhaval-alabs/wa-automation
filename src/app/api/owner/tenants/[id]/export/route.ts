@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isPlatformOwner, currentUser } from "@/lib/auth";
 import { getTenant, recordTenantAudit } from "@/lib/tenantadmin";
 import { exportTenant } from "@/lib/tenantexport";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;   // a large tenant's messages take a while
@@ -40,6 +41,6 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       },
     });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 }

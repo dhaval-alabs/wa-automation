@@ -30,7 +30,7 @@ describe("a failure cannot be mistaken for a success", () => {
     // than saying nothing specific.
     mockFetch.mockResolvedValue(res(502, "<html><body>Bad Gateway</body></html>"));
     await expect(postJson("/x")).rejects.toMatchObject({ status: 502, message: "" });
-    try { await postJson("/x"); } catch (e) { expect(apiErrorText(e)).toBe("The server returned an error (502)."); }
+    try { await postJson("/x"); } catch (e) { expect(apiErrorText(e)).toBe("That didn't work. Please try again."); }
   });
 
   it("treats a 2xx with an unreadable body as a failure, not as undefined", async () => {

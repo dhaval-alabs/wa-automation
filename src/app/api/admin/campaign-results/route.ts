@@ -10,8 +10,8 @@ import {
   nextResultSettings, parseResultEvents, readResultSettings, resolveResultChoice,
   BROADCAST_RESULTS_SETTING, TEMPLATE_RESULTS_SETTING,
 } from "@/lib/contactevents";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +55,6 @@ export const PUT = scoped(async (req: Request) => {
     logActivity(await currentUser(), "campaign.results", `${apply === "template" ? `template ${scope.info.templateName}` : scope.key}: ${apply === "reset" ? "back to the template" : choice.events.map(e => e.event).join(", ") || "none"}`);
     return NextResponse.json({ choice });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

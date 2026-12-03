@@ -3,6 +3,7 @@ import { isPlatformOwner } from "@/lib/auth";
 import { listTenants } from "@/lib/tenant";
 import { tenantStats } from "@/lib/ownerstats";
 import { listPlans, limitState, monthlyCharge } from "@/lib/ownerplans";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -64,6 +65,6 @@ export async function GET() {
   } catch (err) {
     // The register failing is not "no tenants" — say so, so the board can show
     // an error rather than an empty platform.
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not read the register" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not read the register") }, { status: 500 });
   }
 }

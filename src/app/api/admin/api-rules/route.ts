@@ -5,6 +5,7 @@ import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +46,7 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "rule.save", `${rule.name} (${rule.eventKey})`);
     return NextResponse.json({ success: true, rule });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -58,6 +59,6 @@ export const DELETE = scoped(async (req: Request) => {
     logActivity(await currentUser(), "rule.delete", body.id);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

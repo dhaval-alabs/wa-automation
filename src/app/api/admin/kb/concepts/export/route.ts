@@ -6,9 +6,9 @@ import { NextResponse } from "next/server";
 // integrate with: a .tar.gz of Markdown, openable with tar, committable to
 // git, readable by an agent that has never heard of this portal.
 import { exportBundle } from "@/lib/okfbundle";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 import { requireRoleAdmin } from "@/lib/auth";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +25,7 @@ export const GET = scoped(async () => {
       },
     });
   } catch (err) {
-    return new Response(JSON.stringify({ error: errorMessage(err) }), {
+    return new Response(JSON.stringify(errorBody(err)), {
       status: 500, headers: { "Content-Type": "application/json" },
     });
   }

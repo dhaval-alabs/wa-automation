@@ -8,6 +8,7 @@ import { findByCredentialId, openChallenge, relyingParty, touchPasskey, PASSKEY_
 import { scoped } from "@/lib/routescope";
 import { signInBlockedReason } from "@/lib/tenantdelete";
 import { businessUnavailableReason } from "@/lib/tenantcontext";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -85,9 +86,9 @@ export const POST = scoped(async (req: Request) => {
   // business separation is switched off on this deployment. After the
   // verification, so neither reveals anything to someone without the key.
   const blocked = await signInBlockedReason(user.tenantId);
-  if (blocked) return NextResponse.json({ error: blocked }, { status: 403 });
+  if (blocked) return NextResponse.json({ ...errorBody(blocked) }, { status: 403 });
   const unavailable = businessUnavailableReason(user.tenantId);
-  if (unavailable) return NextResponse.json({ error: unavailable }, { status: 403 });
+  if (unavailable) return NextResponse.json({ ...errorBody(unavailable) }, { status: 403 });
 
   // Synced passkeys legitimately never advance their counter, so this is
   // recorded rather than policed — a stalled counter is normal, not a clone.

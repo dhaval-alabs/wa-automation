@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { drainSequences } from "@/lib/sequences";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -18,6 +18,6 @@ export const POST = scoped(async () => {
     logActivity(await currentUser(), "sequence.run", `processed ${processed} due step(s)`);
     return NextResponse.json({ processed });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

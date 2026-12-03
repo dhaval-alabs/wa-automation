@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isPlatformOwner, currentUser } from "@/lib/auth";
 import { requestDeletion, cancelDeletion, purgeTenant, DELETION_WINDOW_DAYS } from "@/lib/tenantdelete";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -68,7 +69,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     // "not due for purge until …", "already marked for deletion" — so they go
     // through rather than being flattened into a generic failure.
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
+      { ...errorBody(err) },
       { status: 400 },
     );
   }

@@ -3,6 +3,7 @@ import { isPlatformOwner } from "@/lib/auth";
 import { listTenants } from "@/lib/tenant";
 import { listPlans } from "@/lib/ownerplans";
 import { summarise, signupsByDay, type RevTenant, type RevPlan } from "@/lib/revenue";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +45,6 @@ export async function GET(req: Request) {
       plansAvailable: catalogue.available,
     });
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : "Revenue could not be read" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "Revenue could not be read") }, { status: 500 });
   }
 }

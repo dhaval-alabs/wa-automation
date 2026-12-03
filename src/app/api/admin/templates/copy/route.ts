@@ -8,6 +8,7 @@ import { extFetch } from "@/lib/extfetch";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -71,7 +72,7 @@ export const POST = scoped(async (req: Request) => {
   const [from, to] = await Promise.all([getChannel(fromId), getChannel(toId)]);
   if (!from || !to) return NextResponse.json({ error: "Pick numbers from this business." }, { status: 404 });
   const target = await numberState(to);
-  if (target.state !== "ok" && target.state !== "unknown") return NextResponse.json({ error: target.message }, { status: 409 });
+  if (target.state !== "ok" && target.state !== "unknown") return NextResponse.json({ ...errorBody(target.message) }, { status: 409 });
 
   const results = await copyTemplatesTo(names, {
     sourceTemplates: () => fetchTemplates(from),

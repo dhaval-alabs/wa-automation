@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isPlatformOwner, currentUser } from "@/lib/auth";
 import { serviceDb } from "@/lib/supabase";
 import { recordTenantAudit } from "@/lib/tenantadmin";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (endsAt && Number.isNaN(endsAt.getTime())) return NextResponse.json({ error: "Bad end date" }, { status: 400 });
     const { data, error } = await db.from("wa_tenant_addons")
       .insert({ tenant_id: id, addon_code: code, quantity, ends_at: endsAt?.toISOString() ?? null }).select("id").single();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json({ ...errorBody(error.message) }, { status: 500 });
     await recordTenantAudit(actor, "tenant.addon.grant", id, { code, quantity, endsAt: endsAt?.toISOString() ?? null });
     return NextResponse.json({ ok: true, id: data.id });
   }
@@ -58,7 +59,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const grantId = typeof body.grantId === "string" ? body.grantId : "";
     const { data, error } = await db.from("wa_tenant_addons").update({ ends_at: new Date().toISOString() })
       .eq("id", grantId).eq("tenant_id", id).select("addon_code").maybeSingle();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json({ ...errorBody(error.message) }, { status: 500 });
     if (!data) return NextResponse.json({ error: "No such add-on on this business" }, { status: 404 });
     await recordTenantAudit(actor, "tenant.addon.end", id, { grantId, code: data.addon_code });
     return NextResponse.json({ ok: true });
@@ -77,7 +78,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       else return NextResponse.json({ error: `${k} must be a whole number above 0, or empty` }, { status: 400 });
     }
     const { error } = await db.from("tenants").update({ limits_override: clean }).eq("id", id);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json({ ...errorBody(error.message) }, { status: 500 });
     await recordTenantAudit(actor, "tenant.limits.override", id, { limits: clean });
     return NextResponse.json({ ok: true });
   }

@@ -4,8 +4,8 @@ import { exchangeForLongLivedToken, resolveFacebookPages, grantedScopes, noGrant
 import { saveMessengerChannel, subscribePageToApp, claimForConnect } from "@/lib/channels";
 import { setSetting } from "@/lib/store";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -67,7 +67,7 @@ export const POST = scoped(async (req: Request) => {
         : scopes
           ? "Facebook granted the permissions but attached no Page to them. On Meta's \"Choose the Pages you want to use\" step, tick the Page and continue — Facebook won't ask again while the current approval stands, so first remove this app under Facebook → Settings → Business integrations."
           : res.error ?? "No Facebook Page found");
-    return NextResponse.json({ error, diagnostic: { scopes: scopes ?? undefined } }, { status: 502 });
+    return NextResponse.json({ ...errorBody(error), diagnostic: { scopes: scopes ?? undefined } }, { status: 502 });
   }
 
   const pageId = body.pageId?.trim();
@@ -88,7 +88,7 @@ export const POST = scoped(async (req: Request) => {
   const claim = await claimForConnect("messenger", [chosen.id]);
   if (!claim.ok) {
     console.warn(TAG, "page refused", { pageId: chosen.id, status: claim.status });
-    return NextResponse.json({ error: claim.error }, { status: claim.status });
+    return NextResponse.json({ ...errorBody(claim.error) }, { status: claim.status });
   }
   const prior = claim.prior;
   if (prior) console.log(TAG, "updating existing channel in place", { channelId: prior.id, pageId: chosen.id });
@@ -133,6 +133,6 @@ export const POST = scoped(async (req: Request) => {
     });
   } catch (e) {
     console.error(TAG, "channel save failed", { pageId: chosen.id, error: e });
-    return NextResponse.json({ error: errorMessage(e) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(e) }, { status: 500 });
   }
 });

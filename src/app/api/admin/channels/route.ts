@@ -4,9 +4,9 @@ import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPho
 import { subscribeWaba } from "@/lib/embeddedsignup";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 import { platformCredsAllowed } from "@/lib/platformcreds";
+import { errorBody, plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +53,7 @@ export const GET = scoped(async () => {
     const envManaged = !!envPrimary.phoneId && channels.some(c => c.phoneId === envPrimary.phoneId);
     return NextResponse.json({ channels, envMode, envPrimary, envManaged });
   } catch (err) {
-    return NextResponse.json({ channels: [], notice: errorMessage(err) });
+    return NextResponse.json({ channels: [], notice: plainError(err) });
   }
 });
 
@@ -78,7 +78,7 @@ export const POST = scoped(async (req: Request) => {
     // A number already connected to another workspace is refused, never
     // re-pointed (channels.ts claimForConnect).
     const claim = await claimForConnect("whatsapp", [body.phoneId]);
-    if (!claim.ok) return NextResponse.json({ error: claim.error }, { status: claim.status });
+    if (!claim.ok) return NextResponse.json({ ...errorBody(claim.error) }, { status: claim.status });
     let token = (body.token ?? "").trim();
     if ((!token || token.includes("…")) && existing) token = existing.token;
     if (!token) return NextResponse.json({ error: "Access token is required" }, { status: 400 });
@@ -106,7 +106,7 @@ export const POST = scoped(async (req: Request) => {
       ...(!sub.ok ? { notice: `Number saved, but the webhook subscription failed: ${sub.error}. Inbound messages/replies won't reach Live Chat until this is fixed — re-save with a token that has whatsapp_business_management, or run the subscribe manually.` } : {}),
     });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0013_channels.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -122,6 +122,6 @@ export const DELETE = scoped(async (req: Request) => {
     logActivity(await currentUser(), "channel.delete", body.id);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

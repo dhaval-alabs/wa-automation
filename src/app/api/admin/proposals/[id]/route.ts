@@ -18,7 +18,7 @@ import { runBroadcast } from "@/lib/broadcast";
 import { enroll, listSequences } from "@/lib/sequences";
 import { listContacts } from "@/lib/store";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -54,7 +54,7 @@ export const POST = scoped(async (req: Request, ctx: { params: Promise<{ id: str
   // proposal, and doing that BEFORE the work is what stops a double-click
   // sending twice — a broadcast that goes twice cannot be recalled either.
   const decided = await decideProposal(id, outcome, who);
-  if (!decided.ok) return NextResponse.json({ error: decided.reason }, { status: 409 });
+  if (!decided.ok) return NextResponse.json({ ...errorBody(decided.reason) }, { status: 409 });
   const p = decided.proposal!;
 
   if (outcome === "declined") {
@@ -120,6 +120,6 @@ export const POST = scoped(async (req: Request, ctx: { params: Promise<{ id: str
     // The proposal is already marked dispatched and must stay that way: the
     // send may have partly happened, and re-running it is the one outcome
     // worse than reporting a failure.
-    return NextResponse.json({ error: errorMessage(err), outcome, partial: true }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err), outcome, partial: true }, { status: 500 });
   }
 });

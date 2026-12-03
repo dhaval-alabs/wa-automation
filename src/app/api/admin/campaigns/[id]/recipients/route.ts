@@ -4,7 +4,7 @@ import { scoped } from "@/lib/routescope";
 import { requireAdmin } from "@/lib/auth";
 import { scopeFor } from "@/lib/campaignscope";
 import { collapseRecipients, loadLogRows, pageRecipients, recipientsCsv } from "@/lib/campaignrecipients";
-import { errorMessage } from "@/lib/errors";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +33,6 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       offset: Number(u.get("offset")) || 0, limit: Number(u.get("limit")) || 50,
     }));
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

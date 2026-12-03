@@ -1,8 +1,8 @@
 import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { listFlows, createFlow } from "@/lib/flowengine";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +11,7 @@ export const GET = scoped(async () => {
   try {
     return NextResponse.json({ flows: await listFlows() });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -27,6 +27,6 @@ export const POST = scoped(async (req: Request) => {
   try {
     return NextResponse.json({ flow: await createFlow(name) });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

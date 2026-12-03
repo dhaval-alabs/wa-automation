@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { prepareUpload, UploadRefused } from "@/lib/mediastore";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 // Step 1 of a browser upload: check the file and get somewhere to put it.
 // The business is the session's (scoped), never anything in this body.
@@ -18,7 +19,7 @@ export const POST = scoped(async (req: Request) => {
     const r = await prepareUpload(file);
     return NextResponse.json(r.kind === "exists" ? { url: r.url } : { uploadUrl: r.uploadUrl, stagingPath: r.stagingPath, uploadHeaders: r.uploadHeaders });
   } catch (err) {
-    if (err instanceof UploadRefused) return NextResponse.json({ error: err.message }, { status: 400 });
+    if (err instanceof UploadRefused) return NextResponse.json({ ...errorBody(err.message) }, { status: 400 });
     console.error("[upload/sign] failed", err);
     return NextResponse.json({ error: "Upload failed. Try again." }, { status: 500 });
   }

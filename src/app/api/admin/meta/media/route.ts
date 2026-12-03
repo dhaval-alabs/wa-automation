@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin } from "@/lib/auth";
 import { getAdsAccountId, uploadAdImage, uploadAdVideo, getAdImageUrls, getAdVideoThumb } from "@/lib/ads";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -35,10 +36,10 @@ export const POST = scoped(async (req: Request) => {
   const isVideo = file.type.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
   if (isVideo) {
     const r = await uploadAdVideo(accountId, await file.arrayBuffer(), file.name);
-    if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
+    if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
     return NextResponse.json({ success: true, videoId: r.videoId });
   }
   const r = await uploadAdImage(accountId, await file.arrayBuffer(), file.name);
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   return NextResponse.json({ success: true, imageHash: r.hash });
 });

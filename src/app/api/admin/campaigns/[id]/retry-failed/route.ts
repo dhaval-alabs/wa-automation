@@ -12,6 +12,7 @@ import { isSeriesKey } from "@/lib/series";
 import { ruleForCampaigns, requeueRuleSends } from "@/lib/apirules-retry";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -49,7 +50,7 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
     if (!p) return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
     return NextResponse.json({ willSend: p.plan.send.length, leftOut: p.plan.leftOut });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -127,6 +128,6 @@ export const POST = scoped(async (_req: Request, { params }: { params: Promise<{
       dashboardId: seriesKey ? `series:${seriesKey}` : null,
     });
   } catch (err) {
-    return NextResponse.json({ success: false, error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json({ success: false, ...errorBody(err) }, { status: 500 });
   }
 });

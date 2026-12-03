@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { ensureSeeded, saveStage, deleteStage, reorderStages } from "@/lib/pipeline";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,7 @@ export const GET = scoped(async () => {
   try {
     return NextResponse.json({ stages: await ensureSeeded() });
   } catch (err) {
-    return NextResponse.json({ stages: [], error: errorMessage(err) });
+    return NextResponse.json({ stages: [], ...errorBody(err) });
   }
 });
 
@@ -25,7 +25,7 @@ export const POST = scoped(async (req: Request) => {
 
   if (Array.isArray(body.order)) {
     try { await reorderStages(body.order as string[]); return NextResponse.json({ success: true }); }
-    catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+    catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
   }
 
   const name = String(body.name ?? "").trim();
@@ -44,7 +44,7 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.save", `pipeline stage "${stage.name}"`);
     return NextResponse.json({ stage });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migration 0042 is applied` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -59,6 +59,6 @@ export const DELETE = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.delete", `pipeline stage ${body.id}`);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

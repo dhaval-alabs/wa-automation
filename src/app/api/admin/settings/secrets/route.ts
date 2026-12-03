@@ -4,6 +4,7 @@ import { scoped } from "@/lib/routescope";
 import { secretStates, setTenantSecret, clearTenantSecret, SECRET_BY_KEY } from "@/lib/tenantsecrets";
 import { logActivity } from "@/lib/team";
 import { lsqConfigured } from "@/lib/leadsquared";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +36,7 @@ export const GET = scoped(async () => {
   try {
     return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
-    return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(String(err instanceof Error ? err.message : err)) }, { status: 500 });
   }
 });
 
@@ -57,7 +58,7 @@ export const PUT = scoped(async (req: Request) => {
     if (!tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
-    return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(String(err instanceof Error ? err.message : err)) }, { status: 500 });
   }
 });
 
@@ -74,6 +75,6 @@ export const DELETE = scoped(async (req: Request) => {
     if (!tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     return NextResponse.json({ secrets: await secretStates(tenantId), connections: await connections() });
   } catch (err) {
-    return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(String(err instanceof Error ? err.message : err)) }, { status: 500 });
   }
 });

@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { getBoard } from "@/lib/pipeline";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +12,6 @@ export const GET = scoped(async () => {
   try {
     return NextResponse.json(await getBoard());
   } catch (err) {
-    return NextResponse.json({ stages: [], cards: [], error: errorMessage(err) });
+    return NextResponse.json({ stages: [], cards: [], ...errorBody(err) });
   }
 });

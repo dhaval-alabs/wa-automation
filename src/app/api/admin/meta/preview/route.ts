@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { adPreview, generateAdPreviews, getAdsAccountId, getAdsPageId, type CtwaInput, type AdObjective } from "@/lib/ads";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -12,7 +13,7 @@ export const GET = scoped(async (req: Request) => {
   const adId = new URL(req.url).searchParams.get("adId");
   if (!adId) return NextResponse.json({ error: "adId required" }, { status: 400 });
   const r = await adPreview(adId);
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   return NextResponse.json({ html: r.html });
 });
 
@@ -44,6 +45,6 @@ export const POST = scoped(async (req: Request) => {
     ctaType: body.ctaType ?? null,
     creative: body.creative,
   });
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   return NextResponse.json({ previews: r.previews });
 });

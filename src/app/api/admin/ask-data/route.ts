@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin } from "@/lib/auth";
 import { askData } from "@/lib/askdata";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // up to five model rounds, each with a count
@@ -25,6 +26,6 @@ export const POST = scoped(async (req: Request) => {
     const msg = /GEMINI_API_KEY/.test(m) ? "AI isn't configured (GEMINI_API_KEY missing)."
       : /budget/i.test(m) ? m
       : m || "Could not answer that — try again.";
-    return NextResponse.json({ error: msg }, { status: 400 });
+    return NextResponse.json({ ...errorBody(msg) }, { status: 400 });
   }
 });

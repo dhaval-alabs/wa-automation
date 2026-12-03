@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { getNodeInsights, getNodeChildren, getAdsAccountId, getAccountTimezone, type DatePreset, type NodeInsights } from "@/lib/ads";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,6 @@ export const GET = scoped(async (req: Request) => {
     getNodeInsights(id, level, preset, tz),
     getNodeChildren(level, id, preset, tz),
   ]);
-  if (!node.ok) return NextResponse.json({ error: node.error }, { status: 502 });
+  if (!node.ok) return NextResponse.json({ ...errorBody(node.error) }, { status: 502 });
   return NextResponse.json({ node: node.node, adsets: children.adsets, ads: children.ads });
 });

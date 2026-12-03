@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { finishUpload, UploadRefused } from "@/lib/mediastore";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 // Step 2 of a browser upload: the bytes are in private staging. finishUpload
 // checks the REAL bytes (type, size, plan limits, fingerprint), stores them
@@ -20,7 +21,7 @@ export const POST = scoped(async (req: Request) => {
     });
     return NextResponse.json({ url });
   } catch (err) {
-    if (err instanceof UploadRefused) return NextResponse.json({ error: err.message }, { status: 400 });
+    if (err instanceof UploadRefused) return NextResponse.json({ ...errorBody(err.message) }, { status: 400 });
     console.error("[upload/complete] failed", err);
     return NextResponse.json({ error: "Upload failed. Try again." }, { status: 500 });
   }

@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { listAdRules, saveAdRule, deleteAdRule, type AdRule } from "@/lib/adrules";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +28,7 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "ads.rule", `${body.name} (${body.metric} ${body.op ?? "gt"} ${body.threshold})`);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — is migration 0016_ad_rules.sql applied?` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 

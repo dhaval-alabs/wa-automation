@@ -2,8 +2,8 @@ export const maxDuration = 30;
 import { NextResponse } from "next/server";
 import { transformText } from "@/lib/llm";
 import { listPrompts } from "@/lib/aihub";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +20,6 @@ export const POST = scoped(async (req: Request) => {
     const result = await transformText(prompt.prompt, text);
     return NextResponse.json({ result: result || text });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

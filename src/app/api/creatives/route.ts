@@ -5,6 +5,7 @@ import { parseCreativeSet, saveCreativeSet, roundStatus, missingTemplates, ruleT
 import { listWhatsappChannelsStrict, credsFor } from "@/lib/channels";
 import { imageHeaderTemplates } from "@/lib/whatsapp";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 // Up to 40 images downloaded and stored in one save.
@@ -39,12 +40,12 @@ export const PUT = keyScoped("creatives", async (req: Request) => {
   let body: unknown;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const parsed = parseCreativeSet(body);
-  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  if (!parsed.ok) return NextResponse.json({ ...errorBody(parsed.error) }, { status: 400 });
   try {
     const r = await saveCreativeSet(tenantId, parsed.value);
     return NextResponse.json(r);
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : "Could not save the creatives" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "Could not save the creatives") }, { status: 500 });
   }
 });
 
@@ -73,6 +74,6 @@ export const GET = keyScoped("creatives", async (req: Request) => {
       ruleMissing: missingTemplates(ruleTemplates.map(u => u.template), round?.items ?? []),
     });
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : "Could not read the creatives" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "Could not read the creatives") }, { status: 500 });
   }
 });

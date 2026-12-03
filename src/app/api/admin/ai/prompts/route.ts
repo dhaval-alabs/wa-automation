@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { listPrompts, savePrompt, deletePrompt } from "@/lib/aihub";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 import { requireRoleAdmin } from "@/lib/auth";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
 export const GET = scoped(async () => {
   try { return NextResponse.json({ prompts: await listPrompts() }); }
-  catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });
 
 export const POST = scoped(async (req: Request) => {
@@ -19,7 +19,7 @@ export const POST = scoped(async (req: Request) => {
   try {
     await savePrompt({ ...body, name: body.name, prompt: body.prompt });
     return NextResponse.json({ prompts: await listPrompts() });
-  } catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  } catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });
 
 export const DELETE = scoped(async (req: Request) => {
@@ -28,5 +28,5 @@ export const DELETE = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   try { await deletePrompt(body.id); return NextResponse.json({ success: true }); }
-  catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });

@@ -5,8 +5,8 @@ import { getDigestConfig, setDigestConfig, digestRecipients, drainDailyDigest } 
 import { getSetting } from "@/lib/store";
 import { mailProblem } from "@/lib/mail";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // a send-now waits on the AI read and the mail provider
@@ -22,7 +22,7 @@ async function status() {
 export const GET = scoped(async () => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try { return NextResponse.json(await status()); }
-  catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });
 
 // POST { enabled?, hour? } → save config
@@ -43,6 +43,6 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.daily_digest", `${cfg.enabled ? "on" : "off"} · ${cfg.hour}:00`);
     return NextResponse.json(await status());
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 400 });
+    return NextResponse.json(errorBody(err), { status: 400 });
   }
 });

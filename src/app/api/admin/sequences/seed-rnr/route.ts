@@ -22,9 +22,9 @@ import {
 import { db } from "@/lib/supabase";
 import { listChannels } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
+import { errorBody } from "@/lib/plainerror";
 
 // The RNR journey is the company's own: its templates name AnalytixLabs, its
 // programmes and its learner numbers. Another business building it would send
@@ -130,7 +130,7 @@ export const POST = scoped(async (req: Request) => {
   // A label the router does not know, a body Meta will reject, or a variable
   // with no sample: each is a step that fails long after anybody is watching.
   const problems = validateButtons(steps);
-  if (problems.length) return NextResponse.json({ error: problems.join(" · "), problems }, { status: 400 });
+  if (problems.length) return NextResponse.json({ ...errorBody(problems.join(" · ")), problems }, { status: 400 });
 
   try {
     const channel = (await listChannels()).find(c => c.id === o.channelId);
@@ -205,6 +205,6 @@ export const POST = scoped(async (req: Request) => {
       todo: outstanding(),
     });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

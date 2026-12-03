@@ -7,6 +7,7 @@ import { setTemplateMeta, getTrackedUrls, siteUrl, trackingOrigin, type TrackedU
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -98,7 +99,7 @@ export const POST = scoped(async (req: Request) => {
   if (r.error) {
     // Roll back the meta row so a failed submission doesn't leave tracking armed.
     if (trackedUrls.length) await setTemplateMeta(name, { clickTracking: false, trackedUrls: [] }).catch(() => undefined);
-    return NextResponse.json({ error: r.error }, { status: 502 });
+    return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   }
   // Fold our own template into the tamper baseline, or the health sweep would
   // report this deliberate creation as an intrusion within the hour.
@@ -154,7 +155,7 @@ export const PATCH = scoped(async (req: Request) => {
     name: current.name, language: current.language,
     category: current.category as CreateTemplateInput["category"],
   }, { category }, channel);
-  if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   logActivity(await currentUser(), "template.edit", `${current.name} (${current.language}, was ${current.status})`);
   return NextResponse.json({ success: true, name: current.name, wasStatus: current.status });
 });
@@ -166,7 +167,7 @@ export const DELETE = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "name required" }, { status: 400 });
   const r = await deleteTemplate(body.name.trim(), await credsFor(body.channelId));
-  if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   logActivity(await currentUser(), "template.delete", body.name.trim());
   return NextResponse.json({ success: true });
 });

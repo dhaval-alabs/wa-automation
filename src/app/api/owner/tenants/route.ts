@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isPlatformOwner, currentUser } from "@/lib/auth";
 import { listTenants } from "@/lib/tenant";
 import { createTenant, listTenantAudit, normaliseSlug, slugProblem } from "@/lib/tenantadmin";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,7 @@ export async function GET() {
     const [tenants, audit] = await Promise.all([listTenants(), listTenantAudit(null, 30)]);
     return NextResponse.json({ tenants, audit });
   } catch (err) {
-    return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(String(err instanceof Error ? err.message : err)) }, { status: 500 });
   }
 }
 
@@ -31,7 +32,7 @@ export async function POST(req: Request) {
   // than a database constraint.
   const slug = normaliseSlug(body.slug || body.name || "");
   const problem = slugProblem(slug);
-  if (problem) return NextResponse.json({ error: problem, field: "slug" }, { status: 400 });
+  if (problem) return NextResponse.json({ ...errorBody(problem), field: "slug" }, { status: 400 });
 
   try {
     const tenant = await createTenant({
@@ -47,6 +48,6 @@ export async function POST(req: Request) {
     const message = err instanceof Error ? err.message : String(err);
     // A taken slug or a rejected field is the caller's to fix, not a fault.
     const bad = /already taken|required|too long|too short|reserved|Unknown status|lowercase/i.test(message);
-    return NextResponse.json({ error: message }, { status: bad ? 400 : 500 });
+    return NextResponse.json({ ...errorBody(message) }, { status: bad ? 400 : 500 });
   }
 }

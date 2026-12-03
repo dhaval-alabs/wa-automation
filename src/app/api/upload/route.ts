@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { uploadPublic, UploadRefused } from "@/lib/mediastore";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return new NextResponse("Unauthorized", { status: 401 });
@@ -15,7 +16,7 @@ export const POST = scoped(async (req: Request) => {
   } catch (err) {
     // A refused file is the caller's problem and the message is written for
     // them — "SVG images can carry scripts" tells somebody what to do next.
-    if (err instanceof UploadRefused) return NextResponse.json({ error: err.message }, { status: 400 });
+    if (err instanceof UploadRefused) return NextResponse.json({ ...errorBody(err.message) }, { status: 400 });
     // Anything else is ours. `String(err)` here used to hand the browser
     // whatever the storage client threw, which is a bucket name and an
     // internal error code that the person cannot act on either way.

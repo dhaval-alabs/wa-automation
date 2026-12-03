@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { listFormResponses } from "@/lib/formresponses";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +11,6 @@ export const GET = scoped(async (req: Request) => {
     const limit = parseInt(new URL(req.url).searchParams.get("limit") ?? "100", 10) || 100;
     return NextResponse.json({ responses: await listFormResponses(limit) });
   } catch (err) {
-    return NextResponse.json({ responses: [], error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json({ responses: [], ...errorBody(err) }, { status: 500 });
   }
 });

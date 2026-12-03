@@ -29,6 +29,8 @@
 // — but then the decision is written down at the call site instead of being
 // the accident of never having checked.
 
+import { plainError } from "./plainerror";
+
 /** A non-2xx answer from our own API, carrying what the server said. */
 export class ApiError extends Error {
   constructor(
@@ -36,6 +38,8 @@ export class ApiError extends Error {
     message: string,
     /** True for 401/403 — the caller may want to offer sign-in rather than retry. */
     readonly auth: boolean = status === 401 || status === 403,
+    /** The technical text behind the message, masked (for "Details"). */
+    readonly detail?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -43,22 +47,20 @@ export class ApiError extends Error {
 }
 
 /**
- * The sentence to show a person.
- *
- * Server messages are preferred because they are specific ("migration 0020 is
- * not applied" beats "something went wrong"), but a raw network rejection has
- * no useful message of its own, so it gets one.
+ * The sentence to show a person, in plain words (plainerror.ts): what happened
+ * and what to do. A raw network rejection has no useful message of its own, so
+ * it gets one.
  */
 export function apiErrorText(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.status === 401) return "Your session has expired. Sign in again.";
-    if (e.status === 403) return e.message || "You do not have permission to do that.";
-    return e.message || `The server returned an error (${e.status}).`;
+    if (e.status === 403) return plainError(e.message) || "You do not have permission to do that.";
+    return plainError(e.message) || "That didn't work. Please try again.";
   }
   if (e instanceof Error && /fetch|network|load failed/i.test(e.message)) {
     return "Could not reach the server. Check your connection and try again.";
   }
-  return e instanceof Error && e.message ? e.message : "Something went wrong.";
+  return plainError(e) || "Something went wrong.";
 }
 
 async function parse<T>(res: Response): Promise<T> {
@@ -69,8 +71,13 @@ async function parse<T>(res: Response): Promise<T> {
     // page from the platform, an empty body) must not be shown raw to a
     // person, so it falls back to the status.
     let message = "";
-    try { message = String((JSON.parse(text) as { error?: unknown })?.error ?? ""); } catch { /* not JSON */ }
-    throw new ApiError(res.status, message);
+    let detail: string | undefined;
+    try {
+      const body = JSON.parse(text) as { error?: unknown; errorDetail?: unknown };
+      message = String(body?.error ?? "");
+      if (typeof body?.errorDetail === "string") detail = body.errorDetail;
+    } catch { /* not JSON */ }
+    throw new ApiError(res.status, message, undefined, detail);
   }
 
   // A 2xx with an unparseable body is still a broken call. Treating it as

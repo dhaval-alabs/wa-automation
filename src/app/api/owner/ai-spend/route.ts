@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isPlatformOwner } from "@/lib/auth";
 import { loadAiSpend } from "@/lib/aispend";
 import { currentPeriod, burstLimit } from "@/lib/aibudget";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,6 @@ export async function GET(req: Request) {
       basis: "Cost is priced from the tokens Google reported on each call. Revenue is at list price for paying accounts; nothing has been invoiced.",
     });
   } catch (e) {
-    return NextResponse.json({ error: e instanceof Error ? e.message : "AI spend could not be read" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "AI spend could not be read") }, { status: 500 });
   }
 }

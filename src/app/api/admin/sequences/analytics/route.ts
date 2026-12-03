@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireRoleAdmin } from "@/lib/auth";
 import { getDripAnalytics } from "@/lib/sequences";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +31,6 @@ export const GET = scoped(async (req: NextRequest) => {
 
     return NextResponse.json(analytics);
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

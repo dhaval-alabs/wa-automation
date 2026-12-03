@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { estimateAudience, getAdsAccountId, getAdsPageId, type CtwaInput, type AdObjective } from "@/lib/ads";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -36,6 +37,6 @@ export const POST = scoped(async (req: Request) => {
     positions: body.positions ?? {},
     targeting: body.targeting,
   });
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   return NextResponse.json({ lower: r.lower, upper: r.upper, ready: r.ready });
 });

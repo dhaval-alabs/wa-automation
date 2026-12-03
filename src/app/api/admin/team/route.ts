@@ -8,6 +8,7 @@ import { asTeam, asRole } from "@/lib/teams";
 import { errorMessage } from "@/lib/errors";
 import { claimForAccount } from "@/lib/recovery";
 import { scoped } from "@/lib/routescope";
+import { errorBody, plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export const GET = scoped(async () => {
     const users = (await isPlatformOwner()) ? all : all.filter(u => u.tenantId === me?.tenantId);
     return NextResponse.json({ users, owner: (await isPlatformOwner()) || me?.tenantId === COMPANY_TENANT_ID ? process.env.ADMIN_USER ?? null : null });
   } catch (err) {
-    return NextResponse.json({ users: [], notice: errorMessage(err) });
+    return NextResponse.json({ users: [], notice: plainError(err) });
   }
 });
 
@@ -89,7 +90,7 @@ export const POST = scoped(async (req: Request) => {
     // Our own validation messages are already written for the person editing
     // the team; the schema hint below would only confuse them.
     const msg = errorMessage(err);
-    if (/must be pinned to a team|migration 0076|reserved/i.test(msg)) return NextResponse.json({ error: msg }, { status: 400 });
+    if (/must be pinned to a team|migration 0076|reserved/i.test(msg)) return NextResponse.json({ ...errorBody(msg) }, { status: 400 });
     return NextResponse.json({ error: `${msg} — is migration 0014_team.sql applied?` }, { status: 500 });
   }
 });
@@ -106,6 +107,6 @@ export const DELETE = scoped(async (req: Request) => {
     logActivity(await currentUser(), "team.remove", body.email ?? body.id);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

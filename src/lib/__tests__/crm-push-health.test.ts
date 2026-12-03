@@ -227,8 +227,9 @@ describe("held rows whose error string has been wiped", () => {
     h.oldestHeld = { last_error: "HTTP 500 (event 210): MXInvalidActivityException", created_at: "2026-08-26T09:00:00Z" };
     const r = await health();
     expect(r.state).toBe("failing");
-    expect(r.detail).toContain("MXInvalidActivityException");
-    expect(r.detail).toContain("210");        // names the activity code a person must fix
+    // In plain words (4 Dec), still naming the activity code a person must fix.
+    expect(r.detail).toContain("activity type");
+    expect(r.detail).toContain("210");
   });
 
   it("falls back to the per-tick error when the row has none (pre-0074)", async () => {

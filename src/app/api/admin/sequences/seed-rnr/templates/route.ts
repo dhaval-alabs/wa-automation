@@ -27,8 +27,8 @@ import { rnrTemplates, templateDrafts, validateButtons, type RnrSeedOptions } fr
 import { createTemplate, fetchTemplates } from "@/lib/whatsapp";
 import { credsFor, listChannels } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;        // nine sequential Graph calls
@@ -76,7 +76,7 @@ export const GET = scoped(async (req: Request) => {
       })),
     });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -95,7 +95,7 @@ export const POST = scoped(async (req: Request) => {
   // later, and a button Meta silently truncates is a step whose taps route
   // to nothing forever — both are much cheaper to catch here.
   const problems = validateButtons(list);
-  if (problems.length) return NextResponse.json({ error: problems.join(" · "), problems }, { status: 400 });
+  if (problems.length) return NextResponse.json({ ...errorBody(problems.join(" · ")), problems }, { status: 400 });
 
   try {
     const channel = (await listChannels()).find(c => c.id === channelId);
@@ -126,6 +126,6 @@ export const POST = scoped(async (req: Request) => {
       note: "Approval is Meta's, not ours. Marketing templates are usually reviewed within minutes but may take up to 24 hours; a rejection arrives by email.",
     });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

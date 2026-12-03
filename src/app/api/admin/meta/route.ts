@@ -5,6 +5,7 @@ import { listPortalCampaignIds } from "@/lib/adsmeta";
 import { missingFromLive, archiveStats, presetRange } from "@/lib/adsarchive";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +44,7 @@ export const GET = scoped(async (req: Request) => {
     accountId,
     pageId,
     account: acct.account ?? null,
-    error: acct.ok ? (camps.ok ? null : camps.error) : acct.error,
+    ...errorBody(acct.ok ? (camps.ok ? null : camps.error) : acct.error),
     // `source` tells the UI which rows Meta can no longer confirm, so a
     // recovered campaign is labelled rather than passed off as live.
     campaigns: [
@@ -75,5 +76,5 @@ export const POST = scoped(async (req: Request) => {
   await setAdsAccountId(id);
   logActivity(await currentUser(), "ads.connect", id);
   const acct = await getAdAccount(id);
-  return NextResponse.json({ success: true, connected: acct.ok, account: acct.account ?? null, error: acct.error ?? null });
+  return NextResponse.json({ success: true, connected: acct.ok, account: acct.account ?? null, ...errorBody(acct.error ?? null) });
 });

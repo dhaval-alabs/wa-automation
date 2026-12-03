@@ -1,8 +1,8 @@
 import { NextResponse, after } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { moveContact, applyStageEffects } from "@/lib/pipeline";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +19,6 @@ export const POST = scoped(async (req: Request) => {
     if (stageId) after(() => applyStageEffects(body.contactId!, stageId));
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

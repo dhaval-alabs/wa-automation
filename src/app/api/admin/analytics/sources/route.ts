@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { parseRange } from "@/lib/analytics-range";
 import { getLeadSources } from "@/lib/leadsources";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -20,6 +20,6 @@ export const GET = scoped(async (req: Request) => {
     // getLeadSources already degrades to zeros; this is the belt for anything
     // thrown before it (a bad range, a dead client). A panel that errors must
     // not take the dashboard down with it.
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

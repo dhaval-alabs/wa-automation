@@ -15,6 +15,7 @@ import {
   listIntegrations, getIntegrationWithSecrets, saveIntegration, setIntegrationPaused, deleteIntegration,
   recentEvents, newInboundToken, type IntegrationSecrets,
 } from "@/lib/integrations/store";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -131,17 +132,17 @@ export const POST = scoped(async (req: Request) => {
   for (const f of fields) if (!f.secret && !config[f.key]) delete finalConfig[f.key];
   if (outbound) {
     const outcome = await outbound.connect({ config: finalConfig, secrets });
-    if (!outcome.ok) return NextResponse.json({ error: outcome.detail }, { status: 400 });
+    if (!outcome.ok) return NextResponse.json({ ...errorBody(outcome.detail) }, { status: 400 });
     detail = outcome.detail;
     finalConfig = { ...finalConfig, ...(outcome.config ?? {}) };
   } else if (linked) {
     const outcome = await linked.connect({ config: finalConfig });
-    if (!outcome.ok) return NextResponse.json({ error: outcome.detail }, { status: 400 });
+    if (!outcome.ok) return NextResponse.json({ ...errorBody(outcome.detail) }, { status: 400 });
     detail = outcome.detail;
     finalConfig = { ...finalConfig, ...(outcome.config ?? {}) };
   } else if (provider.connect) {
     const outcome = await provider.connect({ webhookUrl: webhookUrlFor(base, secrets.token), config: finalConfig, secrets });
-    if (!outcome.ok) return NextResponse.json({ error: outcome.detail }, { status: 400 });
+    if (!outcome.ok) return NextResponse.json({ ...errorBody(outcome.detail) }, { status: 400 });
     detail = outcome.detail;
     finalConfig = { ...finalConfig, ...(outcome.config ?? {}) };
     Object.assign(secrets, outcome.secrets ?? {});
@@ -153,7 +154,7 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), existing ? "integration.update" : "integration.connect", entry.name);
     return NextResponse.json({ success: true, detail, integration, webhookUrl: outbound || linked ? "" : webhookUrlFor(base, secrets.token) });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });
 
@@ -184,7 +185,7 @@ export const PATCH = scoped(async (req: Request) => {
     logActivity(await currentUser(), body.paused ? "integration.pause" : "integration.resume", entry.name);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });
 
@@ -203,6 +204,6 @@ export const DELETE = scoped(async (req: Request) => {
     logActivity(await currentUser(), "integration.disconnect", entry.name);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });

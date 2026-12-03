@@ -6,6 +6,7 @@ import {
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +37,7 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       offset, limit,
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });
 
@@ -58,7 +59,7 @@ export const PATCH = scoped(async (req: Request, { params }: { params: Promise<{
     return NextResponse.json({ success: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: /name/i.test(msg) ? 409 : 500 });
+    return NextResponse.json({ ...errorBody(msg) }, { status: /name/i.test(msg) ? 409 : 500 });
   }
 });
 
@@ -135,7 +136,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });
 
@@ -149,6 +150,6 @@ export const DELETE = scoped(async (req: Request, { params }: { params: Promise<
     logActivity(await currentUser(), "batch.delete", batch.name);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });

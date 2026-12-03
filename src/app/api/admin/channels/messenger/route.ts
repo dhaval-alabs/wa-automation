@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { saveMessengerChannel, getChannel, subscribePageToApp, derivePageToken, resolvePageId, claimForConnect } from "@/lib/channels";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -39,7 +39,7 @@ export const POST = scoped(async (req: Request) => {
     const pageId = resolvedPage.id || typedPageId;
     // Another workspace's Page is refused, never re-pointed at this one.
     const claim = await claimForConnect("messenger", [pageId]);
-    if (!claim.ok) return NextResponse.json({ error: claim.error }, { status: claim.status });
+    if (!claim.ok) return NextResponse.json({ ...errorBody(claim.error) }, { status: claim.status });
     const saved = await saveMessengerChannel({
       id: body.id, name: body.name!, pageId,
       token, agentId: body.agentId ?? null, kbTag: body.kbTag ?? null, active: body.active, isDefault: body.isDefault,
@@ -51,6 +51,6 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "channel.save", `${saved.name} (Messenger ${saved.pageId}) — webhook ${webhook.ok ? "subscribed" : `FAILED: ${webhook.detail}`}${idCorrected ? ` — page id corrected from ${typedPageId} to Meta's canonical id` : ""}`);
     return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) }, webhook, idCorrected });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0039_channels_messenger_webchat.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

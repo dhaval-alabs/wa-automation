@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { listAdSets, listAds, getAdsAccountId, getAccountTimezone, type DatePreset } from "@/lib/ads";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -16,5 +17,5 @@ export const GET = scoped(async (req: Request) => {
 
   const tz = await getAccountTimezone(await getAdsAccountId()).catch(() => undefined);
   const [sets, ads] = await Promise.all([listAdSets(campaignId, preset, tz), listAds(campaignId, preset, tz)]);
-  return NextResponse.json({ adsets: sets.adsets, ads: ads.ads, error: sets.error ?? ads.error ?? null });
+  return NextResponse.json({ adsets: sets.adsets, ads: ads.ads, ...errorBody(sets.error ?? ads.error ?? null) });
 });

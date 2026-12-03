@@ -8,6 +8,7 @@ import { saveFormLinks, getFormLinks } from "@/lib/store";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody, plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -40,7 +41,7 @@ export const POST = scoped(async (req: Request) => {
   // Rename a form (works for published too — only content is locked on publish).
   if (body.id && typeof body.rename === "string") {
     const r = await renameWaForm(body.id, body.rename, channel);
-    if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+    if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
     logActivity(await currentUser(), "form.rename", `${body.id} → ${body.rename}`);
     return NextResponse.json({ success: true });
   }
@@ -101,7 +102,7 @@ export const POST = scoped(async (req: Request) => {
         publishedTo.push({ waba, channel: ch.name, formId: created.id, status, error: pub.success ? undefined : pub.error });
         links.push({ wabaId: waba, formId: created.id, name: srcName, status });
       } catch (err) {
-        publishedTo.push({ waba, channel: ch.name, error: err instanceof Error ? err.message : String(err) });
+        publishedTo.push({ waba, channel: ch.name, error: plainError(err) });
       }
     }
     if (links.length) await saveFormLinks(body.id, links);
@@ -112,7 +113,7 @@ export const POST = scoped(async (req: Request) => {
   // Publish-only call for an existing draft.
   if (body.id && body.publish && !body.fields) {
     const r = await publishWaForm(body.id, channel);
-    if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+    if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
     logActivity(await currentUser(), "form.publish", body.id);
     return NextResponse.json({ success: true, published: true });
   }
@@ -124,7 +125,7 @@ export const POST = scoped(async (req: Request) => {
     const needOptions = fields.find(f => ["dropdown", "radio", "checkbox"].includes(f.type) && !(f.options ?? []).some(o => o.trim()));
     if (needOptions) return NextResponse.json({ error: `"${needOptions.label}" needs at least one option` }, { status: 400 });
     const up = await updateWaFormJson(body.id, buildFlowJson(body.title ?? body.name ?? "Form", fields), channel);
-    if (up.error) return NextResponse.json({ error: up.error }, { status: 502 });
+    if (up.error) return NextResponse.json({ ...errorBody(up.error) }, { status: 502 });
     if (up.validationErrors?.length) return NextResponse.json({ success: true, id: body.id, status: "DRAFT", validationErrors: up.validationErrors });
     let published = false, publishError: string | undefined;
     if (body.publish) { const p = await publishWaForm(body.id, channel); published = p.success; publishError = p.error; }
@@ -140,7 +141,7 @@ export const POST = scoped(async (req: Request) => {
 
   const flowJson = buildFlowJson(body.title ?? body.name, fields);
   const created = await createWaForm(body.name, flowJson, channel);
-  if (created.error) return NextResponse.json({ error: created.error }, { status: 502 });
+  if (created.error) return NextResponse.json({ ...errorBody(created.error) }, { status: 502 });
   if (created.validationErrors?.length) {
     return NextResponse.json({ success: true, id: created.id, status: "DRAFT", validationErrors: created.validationErrors });
   }
@@ -161,7 +162,7 @@ export const DELETE = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   const r = await deleteWaForm(body.id, await credsFor(body.channelId));
-  if (!r.success) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   logActivity(await currentUser(), r.deprecated ? "form.deprecate" : "form.delete", body.id);
   return NextResponse.json({ success: true, deprecated: r.deprecated ?? false });
 });

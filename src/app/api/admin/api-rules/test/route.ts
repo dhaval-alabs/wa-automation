@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { processEvent } from "@/lib/apirules";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +22,6 @@ export const POST = scoped(async (req: Request) => {
     });
     return NextResponse.json({ results });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

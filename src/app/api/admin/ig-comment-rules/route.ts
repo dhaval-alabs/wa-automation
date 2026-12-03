@@ -5,8 +5,8 @@ import { workspaceId } from "@/lib/workspace";
 import { listChannels } from "@/lib/channels";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,7 @@ export const GET = scoped(async () => {
   try {
     return NextResponse.json({ rules: await listCommentRules() });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -59,8 +59,8 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.save", `ig comment rule "${rule.name || rule.id}"`);
     return NextResponse.json({ rule });
   } catch (err) {
-    if (err instanceof RuleChannelError) return NextResponse.json({ error: err.message }, { status: 400 });
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    if (err instanceof RuleChannelError) return NextResponse.json({ ...errorBody(err.message) }, { status: 400 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -75,6 +75,6 @@ export const DELETE = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.delete", `ig comment rule ${body.id}`);
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

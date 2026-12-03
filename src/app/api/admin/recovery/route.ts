@@ -3,6 +3,7 @@ import { currentUser, requireRoleAdmin, mayManageAccount } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { forgetRecovery, recoveryState, startVerification } from "@/lib/recovery";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +23,7 @@ export const POST = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const r = await startVerification(user.email, body.phone ?? "");
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status ?? 400 });
+  if (!r.ok) return NextResponse.json({ ...errorBody(r.error) }, { status: r.status ?? 400 });
   return NextResponse.json({ sent: true });
 });
 

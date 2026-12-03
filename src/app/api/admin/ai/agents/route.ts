@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { listAgents, saveAgent, deleteAgent } from "@/lib/aihub";
-import { errorMessage } from "@/lib/errors";
 import { isModelAllowed, ALLOWED_CHAT_MODELS } from "@/lib/model-allowlist";
 import { scoped } from "@/lib/routescope";
 import { requireRoleAdmin } from "@/lib/auth";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,7 @@ export const GET = scoped(async () => {
     if (await requireRoleAdmin()) return NextResponse.json({ agents });
     return NextResponse.json({ agents: agents.map(a => ({ id: a.id, name: a.name, active: a.active })) });
   }
-  catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });
 
 // POST — create/update an agent (id present → update). Setting active=true
@@ -37,7 +37,7 @@ export const POST = scoped(async (req: Request) => {
   try {
     const agent = await saveAgent({ ...body, name: body.name.trim() });
     return NextResponse.json({ agent });
-  } catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  } catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });
 
 export const DELETE = scoped(async (req: Request) => {
@@ -46,5 +46,5 @@ export const DELETE = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   try { await deleteAgent(body.id); return NextResponse.json({ success: true }); }
-  catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });

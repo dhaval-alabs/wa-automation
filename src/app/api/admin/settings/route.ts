@@ -3,9 +3,9 @@ import { setSetting, getSetting } from "@/lib/store";
 import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, getFlowNudge, setFlowNudge, getFlowReminders, setFlowReminders, type WelcomeSetting, type AwaySetting, type FlowNudgeSetting, type FlowRemindersSetting } from "@/lib/messaging-settings";
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { resetLsqPauseCache } from "@/lib/leadsquared";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,7 @@ export const GET = scoped(async () => {
     const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync, crmPaused] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false), getSetting<boolean>("lsq_paused", false)]);
     return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true }, crmPaused: { enabled: crmPaused === true } });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -63,6 +63,6 @@ export const POST = scoped(async (req: Request) => {
     const [welcome, away, aiEnabled, flowNudge, flowReminders, crmOwnerSync, crmPaused] = await Promise.all([getWelcomeSetting(), getAwaySetting(), isAiEnabled(), getFlowNudge(), getFlowReminders(), getSetting<boolean>("crm_owner_sync_enabled", false), getSetting<boolean>("lsq_paused", false)]);
     return NextResponse.json({ welcome, away, ai: { enabled: aiEnabled }, flowNudge, flowReminders, crmOwnerSync: { enabled: crmOwnerSync === true }, crmPaused: { enabled: crmPaused === true } });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

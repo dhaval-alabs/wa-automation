@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { crmPushHealth, retryHeldCrmSessions, retryDeadCrmSync } from "@/lib/leadsquared";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody, plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -22,8 +22,8 @@ export const GET = scoped(async () => {
     // failure as its own state rather than a 500 the UI has to special-case.
     return NextResponse.json({
       configured: true, state: "failing", pending: 0, dead: 0, held: 0,
-      lastOkAt: null, lastError: errorMessage(err),
-      detail: `Couldn't read the sync status — ${errorMessage(err)}`,
+      lastOkAt: null, lastError: plainError(err),
+      detail: `Couldn't read the sync status. ${plainError(err)}`,
     });
   }
 });
@@ -43,6 +43,6 @@ export const POST = scoped(async (req: Request) => {
     const [{ released }, { requeued }] = await Promise.all([retryHeldCrmSessions(), retryDeadCrmSync()]);
     return NextResponse.json({ success: true, released: released + requeued, health: await crmPushHealth() });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

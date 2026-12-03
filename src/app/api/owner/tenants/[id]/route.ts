@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isPlatformOwner, currentUser } from "@/lib/auth";
 import { getTenant, updateTenant, listTenantAudit, type TenantPatch } from "@/lib/tenantadmin";
 import { tenantStats } from "@/lib/ownerstats";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const [stats, audit] = await Promise.all([tenantStats(id), listTenantAudit(id, 50)]);
     return NextResponse.json({ tenant, stats, audit });
   } catch (err) {
-    return NextResponse.json({ error: String(err instanceof Error ? err.message : err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(String(err instanceof Error ? err.message : err)) }, { status: 500 });
   }
 }
 
@@ -48,8 +49,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json({ tenant });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (/No such tenant/i.test(message)) return NextResponse.json({ error: message }, { status: 404 });
+    if (/No such tenant/i.test(message)) return NextResponse.json({ ...errorBody(message) }, { status: 404 });
     const bad = /cannot be suspended|Unknown status|required|too long/i.test(message);
-    return NextResponse.json({ error: message }, { status: bad ? 400 : 500 });
+    return NextResponse.json({ ...errorBody(message) }, { status: bad ? 400 : 500 });
   }
 }

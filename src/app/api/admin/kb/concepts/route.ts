@@ -16,9 +16,9 @@ import { listDocuments } from "@/lib/store";
 import { areaChoices, GENERAL_GUIDE } from "@/lib/kblibrary";
 import { aiTenantId, isCompanyTenant } from "@/lib/ai-tenant";
 import { libraryLive } from "@/lib/kb";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 import { requireRoleAdmin } from "@/lib/auth";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 // The scan reads every chunk of every document; the default budget is not enough.
@@ -55,7 +55,7 @@ export const GET = scoped(async (req: Request) => {
       live: libraryLive(),
     });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -132,6 +132,6 @@ export const POST = scoped(async (req: Request) => {
     // updateConcept throws for the two edits that would quietly break the
     // library (empty body, unknown area). Those are the caller's fault, and
     // the message is written to be shown to them verbatim.
-    return NextResponse.json({ error: errorMessage(err) }, { status: 400 });
+    return NextResponse.json(errorBody(err), { status: 400 });
   }
 });

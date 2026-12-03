@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { botResumeStatus, setBotResume, drainBotResume } from "@/lib/botresume";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 // GET: the setting, how many chats have the bot off, and how many would come back now.
 export const GET = scoped(async () => {
   try { return NextResponse.json(await botResumeStatus()); }
-  catch (err) { return NextResponse.json({ error: errorMessage(err) }, { status: 500 }); }
+  catch (err) { return NextResponse.json(errorBody(err), { status: 500 }); }
 });
 
 // POST { enabled?, afterHours? } saves; POST { runNow: true } runs a pass now.
@@ -30,6 +30,6 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "settings.bot_auto_resume", `${saved.enabled ? "on" : "off"} · after ${saved.afterHours}h`);
     return NextResponse.json(await botResumeStatus());
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

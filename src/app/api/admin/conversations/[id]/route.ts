@@ -21,10 +21,10 @@ import { visibleChannelIds, canSeeConversation, asTeam } from "@/lib/teams";
 import { listChannels } from "@/lib/channels";
 import { resolveTeamTarget, syncOwnerFromCrm } from "@/lib/handover";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { contactIdForPhone, batchesForContact, addBatchMembers, removeBatchMembers, getBatch } from "@/lib/audience";
 import { scoped } from "@/lib/routescope";
 import { historyWithArchive } from "@/lib/messagearchive";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +55,7 @@ async function windowBlock(
   const msg = v.openElsewhere.length
     ? v.reason
     : `Outside WhatsApp's 24-hour window — the customer must message again before you can ${what}, or send an approved template.`;
-  return NextResponse.json({ error: msg, openElsewhere: v.openElsewhere }, { status: 409 });
+  return NextResponse.json({ ...errorBody(msg), openElsewhere: v.openElsewhere }, { status: 409 });
 }
 
 // GET — one conversation + its full message thread.
@@ -85,7 +85,7 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
     if (conversation.needsReply) { await markConversationRead(id); conversation.needsReply = false; }
     return NextResponse.json({ conversation, messages, ownerHistory, contactId, batches });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -138,7 +138,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         const sent = buttons.length > 0
           ? await sendIgQuickReplies(creds, conv.phone, text, buttons.map((title, i) => ({ title, payload: `btn_${i + 1}` })), { lastInboundAt: conv.lastInboundAt })
           : await sendIgMessage(creds, conv.phone, text, { lastInboundAt: conv.lastInboundAt });
-        if (!sent.ok) return NextResponse.json({ error: sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Instagram send failed") }, { status: 502 });
+        if (!sent.ok) return NextResponse.json({ ...errorBody(sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Instagram send failed")) }, { status: 502 });
         messageId = sent.messageId;
         // Mirror to LeadSquared by a known phone (shared in chat) or @handle.
         // after(), not a bare `void` — see the note on the WhatsApp pushes below.
@@ -154,7 +154,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         const sent = buttons.length > 0
           ? await sendFbQuickReplies(creds, conv.phone, text, buttons.map((title, i) => ({ title, payload: `btn_${i + 1}` })), { lastInboundAt: conv.lastInboundAt })
           : await sendFbMessage(creds, conv.phone, text, { lastInboundAt: conv.lastInboundAt });
-        if (!sent.ok) return NextResponse.json({ error: sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Messenger send failed") }, { status: 502 });
+        if (!sent.ok) return NextResponse.json({ ...errorBody(sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Messenger send failed")) }, { status: 502 });
         messageId = sent.messageId;
       } else if (conv.platform === "webchat") {
         // No send API — the visitor's widget polls /api/widget/poll and shows the
@@ -170,7 +170,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         const sent = buttons.length > 0
           ? await sendButtons(conv.phone, text, buttons.map((title, i) => ({ id: `btn_${i + 1}`, title })), channel)
           : await sendText(conv.phone, text, channel);
-        if (sent.error) return NextResponse.json({ error: sent.error }, { status: 502 });
+        if (sent.error) return NextResponse.json({ ...errorBody(sent.error) }, { status: 502 });
         messageId = sent.id;
         // after(), NOT a bare `void`: an un-awaited promise is dropped when the
         // serverless instance freezes on response, so an agent reply reached the
@@ -199,7 +199,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       if (reactBlocked) return reactBlocked;
       const channel = await credsFor(conv.channelId);
       const sent = await sendReaction(conv.phone, targetMessageId, emoji, channel);
-      if (sent.error) return NextResponse.json({ error: sent.error }, { status: 502 });
+      if (sent.error) return NextResponse.json({ ...errorBody(sent.error) }, { status: 502 });
       await appendConvMessage({ conversationId: id, role: "assistant", body: emoji || "(removed a reaction)", metaId: sent.id, source: "agent", channelId: conv.channelId ?? null });
       await touchOutbound(id, emoji || "(removed a reaction)");
       return NextResponse.json({ success: true });
@@ -223,7 +223,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         if (kind === "document") return NextResponse.json({ error: "Instagram supports photos and videos only — paste the file link as a message instead." }, { status: 400 });
         const creds = { igUserId: ch.igUserId, token: ch.token };
         const sent = await sendIgMedia(creds, conv.phone, kind, url, { lastInboundAt: conv.lastInboundAt });
-        if (!sent.ok) return NextResponse.json({ error: sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Instagram send failed") }, { status: 502 });
+        if (!sent.ok) return NextResponse.json({ ...errorBody(sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Instagram send failed")) }, { status: 502 });
         messageId = sent.messageId;
         // IG attachments carry no caption — send any caption as a follow-up text.
         if (caption) await sendIgMessage(creds, conv.phone, caption, { lastInboundAt: conv.lastInboundAt }).catch(() => undefined);
@@ -233,7 +233,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         if (kind === "document") return NextResponse.json({ error: "Messenger supports photos and videos only — paste the file link as a message instead." }, { status: 400 });
         const creds = { pageId: ch.pageId, token: ch.token };
         const sent = await sendFbMedia(creds, conv.phone, kind, url, { lastInboundAt: conv.lastInboundAt });
-        if (!sent.ok) return NextResponse.json({ error: sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Messenger send failed") }, { status: 502 });
+        if (!sent.ok) return NextResponse.json({ ...errorBody(sent.error || (sent.blockedBy === "window" ? "Outside the 24-hour window — the user must message again first." : "Messenger send failed")) }, { status: 502 });
         messageId = sent.messageId;
         // Messenger attachments carry no caption — send any caption as a follow-up text.
         if (caption) await sendFbMessage(creds, conv.phone, caption, { lastInboundAt: conv.lastInboundAt }).catch(() => undefined);
@@ -244,7 +244,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         if (mediaBlocked) return mediaBlocked;
         const channel = await credsFor(conv.channelId);
         const sent = await sendMedia(conv.phone, kind, url, caption || undefined, channel);
-        if (sent.error) return NextResponse.json({ error: sent.error }, { status: 502 });
+        if (sent.error) return NextResponse.json({ ...errorBody(sent.error) }, { status: 502 });
         messageId = sent.id;
         after(() => pushWaActivity({ phone: conv.phone, direction: "outbound", body: logged, via: "agent" }));
       }
@@ -264,7 +264,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       const bodyParams = (body.bodyParams ?? []).map(p => String(p ?? ""));
       const channel = await credsFor(conv.channelId);
       const sent = await sendTemplateSingle(conv.phone, templateName, languageCode, bodyParams, channel);
-      if (sent.error) return NextResponse.json({ error: sent.error }, { status: 502 });
+      if (sent.error) return NextResponse.json({ ...errorBody(sent.error) }, { status: 502 });
       // Show the resolved text in the thread when the UI supplies a preview,
       // else fall back to the template name.
       const logged = (body.preview ?? "").trim() || `[template: ${templateName}]`;
@@ -298,7 +298,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       const sent = await sendTemplateSingle(conv.phone, canned.templateName, canned.language, params, channel, canned.headerImageUrl);
       if (sent.error) {
         after(() => pushWaActivity({ phone: conv.phone, direction: "outbound", body: `⚠ "${canned.label}" template not sent: ${sent.error}`, via: "agent" }));
-        return NextResponse.json({ error: sent.error }, { status: 502 });
+        return NextResponse.json({ ...errorBody(sent.error) }, { status: 502 });
       }
       // Show the message the lead received. params are resolved above; a
       // render miss falls back to the canned button's label in brackets.
@@ -401,7 +401,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       const picked = body.channelId?.trim();
       const r = resolveTeamTarget(team, channels, { channelId: conv.channelId, platform: conv.platform });
       if (!picked && r.error) {
-        return NextResponse.json({ error: r.error, choices: r.choices.map(c => ({ id: c.id, name: c.name })) }, { status: 400 });
+        return NextResponse.json({ ...errorBody(r.error), choices: r.choices.map(c => ({ id: c.id, name: c.name })) }, { status: 400 });
       }
       const channelId = picked || r.channelId;
       if (!channelId) return NextResponse.json({ success: true, alreadyThere: true });   // already on that team's number
@@ -436,6 +436,6 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

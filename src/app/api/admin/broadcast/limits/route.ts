@@ -6,6 +6,7 @@ import { dailySentCount } from "@/lib/store";
 import { TIER_TO_DAILY, safeCapFromTier, SAFETY_PCT, ENV_FALLBACK, resolveDailyCap, setDailyCapOverride } from "@/lib/quota";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -116,6 +117,6 @@ export const POST = scoped(async (req: Request) => {
     const resolved = await resolveDailyCap();
     return NextResponse.json({ success: true, ...resolved });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });

@@ -9,6 +9,7 @@ import { generateReply, applyPersonaTone } from "@/lib/llm";
 import { resolveAgent } from "@/lib/aihub";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +62,6 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       return NextResponse.json({ outputs: [], handled: false, note: `Flow did not consume this message; AI preview unavailable (${errorMessage(e)})` });
     }
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

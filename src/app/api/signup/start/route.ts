@@ -3,6 +3,7 @@ import { issueOtp, OTP_EXPIRY_MINUTES } from "@/lib/otp";
 import { signupOpen, validate, emailTaken, SignupError } from "@/lib/signup";
 import { otherBusinessesAllowed, BUSINESS_UNAVAILABLE_MESSAGE } from "@/lib/tenantcontext";
 import { loginThrottle, recordLoginFailure } from "@/lib/loginthrottle";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +48,7 @@ export async function POST(req: Request) {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const bad = validate(body);
-  if (bad) return NextResponse.json({ error: bad.message, field: bad.field }, { status: 400 });
+  if (bad) return NextResponse.json({ ...errorBody(bad.message), field: bad.field }, { status: 400 });
 
   const phone = (body.phone ?? "").replace(/\D/g, "");
   if (phone.length < 8 || phone.length > 15) {
@@ -65,7 +66,7 @@ export async function POST(req: Request) {
     }
   } catch (e) {
     const status = e instanceof SignupError ? e.status : 503;
-    return NextResponse.json({ error: e instanceof Error ? e.message : "Try again" }, { status });
+    return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "Try again") }, { status });
   }
 
   const sent = await issueOtp(phone);
@@ -73,7 +74,7 @@ export async function POST(req: Request) {
     // A failed send counts against the IP. Otherwise a bad number is a free
     // way to probe how the platform responds.
     await recordLoginFailure(key);
-    return NextResponse.json({ error: sent.error, field: "phone" }, { status: sent.status ?? 400 });
+    return NextResponse.json({ ...errorBody(sent.error), field: "phone" }, { status: sent.status ?? 400 });
   }
 
   return NextResponse.json({ sent: true, expiresInMinutes: OTP_EXPIRY_MINUTES });

@@ -6,6 +6,7 @@ import { grantConsentBulk, consentMissing, addBatchMembers } from "@/lib/audienc
 import { currentUser } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,7 @@ export const GET = scoped(async (req: Request) => {
     });
     return NextResponse.json({ contacts: data, total });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });
 
@@ -122,6 +123,6 @@ export const POST = scoped(async (req: Request) => {
         : null,
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err) }, { status: 500 });
   }
 });

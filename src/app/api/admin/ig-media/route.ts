@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { listChannels } from "@/lib/channels";
 import { fetchIgMedia } from "@/lib/instagram";
 import { requireAdmin } from "@/lib/auth";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -26,10 +26,9 @@ export const GET = scoped(async (req: Request) => {
     const ig = (channelId ? igs.find(c => c.id === channelId) : undefined) || igs.find(c => c.active) || igs[0];
     if (!ig || !ig.igUserId) return NextResponse.json({ media: [], error: "Connect an Instagram account first" });
     const { media, error } = await fetchIgMedia({ igUserId: ig.igUserId, token: ig.token });
-    // `error` is passed through verbatim so the picker can state the real
-    // reason instead of guessing at a missing permission.
-    return NextResponse.json({ media, ...(error ? { error } : {}), account: ig.name });
+    // The real reason, in plain words (the raw text stays in errorDetail).
+    return NextResponse.json({ media, ...(error ? errorBody(error) : {}), account: ig.name });
   } catch (err) {
-    return NextResponse.json({ media: [], error: errorMessage(err) });
+    return NextResponse.json({ media: [], ...errorBody(err) });
   }
 });

@@ -4,6 +4,7 @@ import { sendTemplateTest } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,7 @@ export const POST = scoped(async (req: Request) => {
     headerImageUrl: body.headerImageUrl ?? null,
     channel: await credsFor(body.channelId),
   });
-  if (r.error) return NextResponse.json({ error: r.error }, { status: 502 });
+  if (r.error) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   logActivity(await currentUser(), "broadcast.test", `${body.templateName} → ${phone}`);
   return NextResponse.json({ success: true, id: r.id });
 });

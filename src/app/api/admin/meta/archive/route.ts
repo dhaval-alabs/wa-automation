@@ -4,8 +4,8 @@ import { getAdsAccountId, getAdAccount } from "@/lib/ads";
 import { archiveStats, snapshotAds, backfillAds, META_RETENTION_MONTHS } from "@/lib/adsarchive";
 import { getSetting, setSetting } from "@/lib/store";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const maxDuration = 300;   // a full 36-month backfill is many paged Graph calls
 export const dynamic = "force-dynamic";
@@ -64,6 +64,6 @@ export const POST = scoped(async (req: Request) => {
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — is migration 0077_ads_archive.sql applied?` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

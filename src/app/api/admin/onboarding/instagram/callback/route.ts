@@ -1,10 +1,10 @@
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
-import { errorMessage } from "@/lib/errors";
 import { saveInstagramChannel, resolveIgAccountId, subscribeIgToApp, claimForConnect } from "@/lib/channels";
 import { igRedirectUri, verifyState, exchangeIgCode, igLongLivedToken, IG_COMMENT_SCOPE, igScopesKey } from "@/lib/iglogin";
 import { setSetting } from "@/lib/store";
 import { popupHtml } from "@/lib/igpopup";
 import { scoped } from "@/lib/routescope";
+import { plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -141,6 +141,6 @@ export const GET = scoped(async (req: Request) => {
     return html({ ok: true, detail: `@${live.username ?? live.id} is connected and receiving.` });
   } catch (e) {
     console.error(TAG, "channel save failed", { actor, igUserId: live.id, error: e });
-    return html({ ok: false, error: errorMessage(e) });
+    return html({ ok: false, error: plainError(e) });
   }
 });

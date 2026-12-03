@@ -11,6 +11,7 @@ import { allowanceMicros, creditPaise } from "@/lib/aipricing";
 import { OWN_KEY_MODELS, isOwnKeyModel } from "@/lib/model-allowlist";
 import { cleanChoice, modelFor, runOnProvider, PROVIDER_SECRET, type ProviderChoice } from "@/lib/aiproviders";
 import { clearProviderChoiceCache, genai } from "@/lib/genai";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -79,7 +80,7 @@ export const GET = scoped(async () => {
   try {
     return NextResponse.json(await state(await tenantOf()));
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "AI settings could not be read" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "AI settings could not be read") }, { status: 500 });
   }
 });
 
@@ -108,7 +109,7 @@ export const PUT = scoped(async (req: Request) => {
     void logActivity({ email: (await currentUser())?.email ?? "" }, "settings.ai_provider", `${choice.provider}${choice.model ? ` ${choice.model}` : ""}`);
     return NextResponse.json(await state(await tenantOf()));
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not save" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not save") }, { status: 500 });
   }
 });
 
@@ -132,6 +133,6 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ ok: !!(r.text ?? "").trim(), model: "Gemini", reply: (r.text ?? "").trim().slice(0, 40) });
   } catch (err) {
     // The provider's own words (e.g. "invalid x-api-key"), never the key.
-    return NextResponse.json({ ok: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
+    return NextResponse.json({ ok: false, ...errorBody((err instanceof Error ? err.message : String(err)).slice(0, 200)) });
   }
 });

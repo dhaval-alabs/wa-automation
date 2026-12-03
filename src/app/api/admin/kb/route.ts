@@ -6,6 +6,7 @@ import { isAiEnabled } from "@/lib/messaging-settings";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
 import { requireRoleAdmin } from "@/lib/auth";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export const GET = scoped(async () => {
     const documents = await listDocuments();
     return NextResponse.json({ documents, botEnabled: await botEnabled() });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });
 
@@ -106,7 +107,7 @@ export const POST = scoped(async (req: Request) => {
     const hint = /fetch failed|ENOTFOUND|ECONNREFUSED/i.test(m)
       ? " — database unreachable. Put your real Supabase URL + service key in .env.local and run the migrations (SETUP.md §1)."
       : "";
-    return NextResponse.json({ error: m + hint }, { status: 500 });
+    return NextResponse.json({ ...errorBody(m + hint) }, { status: 500 });
   }
 });
 
@@ -121,6 +122,6 @@ export const DELETE = scoped(async (req: Request) => {
     await knowledgeChanged();
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

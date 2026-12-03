@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isPlatformOwner, currentUser } from "@/lib/auth";
 import { listPlans, savePlan, rupeesToPaise, type PlanPatch } from "@/lib/ownerplans";
 import { recordTenantAudit } from "@/lib/tenantadmin";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,7 @@ export async function GET() {
   } catch (err) {
     // Never report a real failure as an empty catalogue: "no plans" and "the
     // read broke" look identical on screen and mean opposite things.
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Plan catalogue unavailable" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Plan catalogue unavailable") }, { status: 500 });
   }
 }
 
@@ -83,6 +84,6 @@ export async function PATCH(req: Request) {
 
     return NextResponse.json({ success: true, plan });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not save the plan" }, { status: 400 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not save the plan") }, { status: 400 });
   }
 }

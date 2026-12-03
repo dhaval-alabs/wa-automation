@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { saveWebchatChannel, type WebchatConfig } from "@/lib/channels";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +27,6 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "channel.save", `web chat: ${saved.name}`);
     return NextResponse.json({ success: true, channel: saved });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0039_channels_messenger_webchat.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

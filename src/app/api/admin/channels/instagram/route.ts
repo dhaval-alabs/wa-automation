@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { saveInstagramChannel, getChannel, subscribeIgToApp, resolveIgAccountId, claimForConnect } from "@/lib/channels";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
-import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +34,7 @@ export const POST = scoped(async (req: Request) => {
     const igUserId = resolved.id || typedIgUserId;
     // Another workspace's account is refused, never re-pointed at this one.
     const claim = await claimForConnect("instagram", [igUserId, resolved.appScopedId]);
-    if (!claim.ok) return NextResponse.json({ error: claim.error }, { status: claim.status });
+    if (!claim.ok) return NextResponse.json({ ...errorBody(claim.error) }, { status: claim.status });
     const saved = await saveInstagramChannel({
       id: body.id, name: body.name!, igUserId, pageId: body.pageId ?? null,
       token, agentId: body.agentId ?? null, kbTag: body.kbTag ?? null, active: body.active, isDefault: body.isDefault,
@@ -46,6 +46,6 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "channel.save", `${saved.name} (IG ${saved.igUserId}) — webhook ${webhook.ok ? "subscribed" : `FAILED: ${webhook.detail}`}${idCorrected ? ` — account id corrected from ${typedIgUserId} to Meta's canonical id` : ""}`);
     return NextResponse.json({ success: true, channel: { ...saved, token: mask(saved.token) }, webhook, idCorrected });
   } catch (err) {
-    return NextResponse.json({ error: `${errorMessage(err)} — make sure migrations 0019_instagram_channel.sql and 0054_channel_kb.sql are applied` }, { status: 500 });
+    return NextResponse.json(errorBody(err), { status: 500 });
   }
 });

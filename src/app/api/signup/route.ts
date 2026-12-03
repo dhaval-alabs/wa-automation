@@ -4,6 +4,7 @@ import { signup, signupOpen, SignupError, type SignupInput } from "@/lib/signup"
 import { otherBusinessesAllowed, BUSINESS_UNAVAILABLE_MESSAGE } from "@/lib/tenantcontext";
 import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { sendVerification } from "@/lib/emailverify";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -71,7 +72,7 @@ export async function POST(req: Request) {
       // A wrong code is a failure worth counting; a taken email is not, since
       // repeating it is what an honest person does after a typo.
       if (e.field === "code") await recordLoginFailure(key);
-      return NextResponse.json({ error: e.message, field: e.field }, { status: e.status });
+      return NextResponse.json({ ...errorBody(e.message), field: e.field }, { status: e.status });
     }
     console.error("[signup]", e);
     return NextResponse.json({ error: "Could not complete signup — try again" }, { status: 500 });

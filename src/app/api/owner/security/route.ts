@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isPlatformOwner } from "@/lib/auth";
 import { securityReport } from "@/lib/securityposture";
+import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,6 @@ export async function GET() {
   try {
     return NextResponse.json({ ...(await securityReport()), checkedAt: new Date().toISOString() });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Could not read sign-in security" }, { status: 500 });
+    return NextResponse.json({ ...errorBody(err instanceof Error ? err.message : "Could not read sign-in security") }, { status: 500 });
   }
 }
