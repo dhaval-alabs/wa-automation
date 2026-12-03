@@ -1224,6 +1224,8 @@ export interface ConvMessage {
   mediaType?: string | null;   // its MIME type, e.g. "audio/ogg"
   mediaRemovedAt?: string | null;  // the file was removed under the plan's retention (0125); the message stays
   metaMessageId?: string | null;   // Meta's wamid — needed to target a reaction at this message
+  /** Set on a broadcast or automatic message shown in the chat from the send log (convbroadcasts.ts). */
+  broadcast?: { name: string; template: string; status: string; automatic: boolean; error: string | null } | null;
 }
 
 function mapConversation(r: Record<string, unknown>): Conversation {

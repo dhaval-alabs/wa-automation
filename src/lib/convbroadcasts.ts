@@ -1,0 +1,97 @@
+// The broadcasts and automatic messages a lead received, shown in their chat.
+//
+// A broadcast, and every rule's message, goes out through the campaign path and
+// is kept in the send log only (wa_send_log); a drip or a portal template is also
+// written to the chat. So Live Chat showed a lead's reply with nothing above it,
+// and nobody could tell which template they were answering (3 Dec).
+//
+// Read from the send log when a chat opens rather than copied into the chat: one
+// record, past broadcasts included, nothing to keep in step. Each one shows as
+// the lead saw it: the template's text with their own values (from the queue for
+// a broadcast, from the rule send for an automatic message), its image, which
+// broadcast it was, and whether it was delivered, read or failed.
+
+import { db } from "./supabase";
+import { ownRows } from "./tenantfilter";
+import { credsFor } from "./channels";
+import { renderTemplateBody } from "./whatsapp";
+import type { ConvMessage } from "./store";
+
+const MAX_SENDS = 50;
+const RULE_PREFIX = "API rule: ";
+
+export interface SendLogRow { id: string; campaign_id: string; status: string; sent_at: string | null; meta_message_id: string | null; error_detail: string | null }
+export interface CampaignRow { id: string; name: string | null; template_name: string; header_image_url: string | null; channel_id: string | null; language_code?: string | null; variables?: string[] | null }
+
+/** "{name}" → the lead's first name, as the broadcast filled it when it was sent. */
+export function fillNamePlaceholder(vars: readonly string[], fullName: string): string[] {
+  const first = String(fullName ?? "").trim().split(/\s+/)[0] || "there";
+  return vars.map(v => String(v ?? "").replace(/\{name\}/gi, first));
+}
+
+/** Pure: one send-log row → a chat message. */
+export function toBroadcastMessage(row: SendLogRow, c: CampaignRow, rendered: string | null, automatic: boolean): ConvMessage {
+  const name = (c.name ?? c.template_name).replace(new RegExp(`^${RULE_PREFIX}`), "");
+  return {
+    id: `bc:${row.id}`, role: "assistant", source: "bot",
+    body: rendered ?? `Template "${c.template_name}"`,
+    createdAt: row.sent_at ?? "",
+    channelId: c.channel_id, mediaUrl: c.header_image_url ?? null, mediaType: c.header_image_url ? "image/jpeg" : null,
+    metaMessageId: row.meta_message_id,
+    broadcast: { name, template: c.template_name, status: row.status, automatic, error: row.error_detail ?? null },
+  };
+}
+
+/** The chat's messages and the broadcasts, in time order; a send already in the chat is not shown twice. */
+export function mergeTimeline(chat: ConvMessage[], broadcasts: ConvMessage[]): ConvMessage[] {
+  const inChat = new Set(chat.map(m => m.metaMessageId).filter(Boolean) as string[]);
+  const extra = broadcasts.filter(b => !b.metaMessageId || !inChat.has(b.metaMessageId));
+  return [...chat, ...extra].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+}
+
+/** The broadcasts this person received from this business, newest 50, as chat messages. Throws only on a read error. */
+export async function broadcastMessagesFor(phone: string, leadName: string): Promise<ConvMessage[]> {
+  const digits = String(phone ?? "").replace(/\D/g, "");
+  if (digits.length < 10) return [];
+  const variants = [...new Set([digits, digits.slice(-10), `+${digits}`])];
+  const { data: logs, error } = await ownRows(db().from("wa_send_log").select("id, campaign_id, status, sent_at, meta_message_id, error_detail, phone"))
+    .in("phone", variants).not("sent_at", "is", null).order("sent_at", { ascending: false }).limit(MAX_SENDS);
+  if (error) throw error;
+  if (!logs?.length) return [];
+  const rows = logs as (SendLogRow & { phone: string })[];
+  const ids = [...new Set(rows.map(r => r.campaign_id))];
+
+  const { data: camps } = await ownRows(db().from("wa_campaigns").select("id, name, template_name, header_image_url, channel_id, language_code, variables")).in("id", ids);
+  const byId = new Map(((camps ?? []) as CampaignRow[]).map(c => [c.id, c]));
+
+  // An automatic message's own values live on the rule send; a broadcast's in its queue.
+  const { data: rules } = await ownRows(db().from("wa_api_rules").select("id, campaign_id, channel_id")).in("campaign_id", ids);
+  const ruleByCampaign = new Map(((rules ?? []) as { id: string; campaign_id: string; channel_id: string | null }[]).map(r => [r.campaign_id, r]));
+  const phones = [...new Set(rows.map(r => r.phone))];
+  const { data: queued } = await ownRows(db().from("wa_send_queue").select("campaign_id, phone, variables")).in("campaign_id", ids).in("phone", phones);
+  const queueVars = new Map(((queued ?? []) as { campaign_id: string; phone: string; variables: string[] | null }[]).map(q => [`${q.campaign_id}|${q.phone}`, q.variables]));
+  const ruleIds = [...new Set([...ruleByCampaign.values()].map(r => r.id))];
+  const ruleSends = ruleIds.length
+    ? (((await ownRows(db().from("wa_rule_sends").select("rule_id, variables, processed_at")).in("rule_id", ruleIds).in("phone", [digits, ...phones]).eq("status", "sent").order("processed_at", { ascending: false }).limit(200)).data ?? []) as { rule_id: string; variables: string[] | null; processed_at: string | null }[])
+    : [];
+
+  const out: ConvMessage[] = [];
+  for (const r of rows) {
+    const c = byId.get(r.campaign_id);
+    if (!c) continue;
+    const rule = ruleByCampaign.get(r.campaign_id);
+    let vars: string[] | null = queueVars.get(`${r.campaign_id}|${r.phone}`) ?? null;
+    if (!vars && rule) {
+      // The rule send nearest to this message.
+      const t = Date.parse(r.sent_at ?? "");
+      const near = ruleSends.filter(s => s.rule_id === rule.id)
+        .sort((a, b) => Math.abs(Date.parse(a.processed_at ?? "") - t) - Math.abs(Date.parse(b.processed_at ?? "") - t))[0];
+      vars = near?.variables ?? null;
+    }
+    const params = fillNamePlaceholder(vars ?? c.variables ?? [], leadName);
+    const creds = await credsFor(c.channel_id ?? rule?.channel_id ?? null).catch(() => undefined);
+    const rendered = await renderTemplateBody(c.template_name, c.language_code ?? undefined, params, creds);
+    out.push(toBroadcastMessage(r, { ...c, channel_id: c.channel_id ?? rule?.channel_id ?? null }, rendered, !!rule || (c.name ?? "").startsWith(RULE_PREFIX)));
+  }
+  return out;
+}

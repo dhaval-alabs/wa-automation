@@ -2391,7 +2391,10 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
 // A message saved with no number arrived on the main number from the
 // environment (one not listed in Settings → Numbers).
 const MAIN_NUMBER = "__main__";
-type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; mediaRemovedAt?: string | null; metaMessageId?: string | null };
+type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; mediaRemovedAt?: string | null; metaMessageId?: string | null;
+  // A broadcast or automatic message, shown from the send log (convbroadcasts.ts).
+  broadcast?: { name: string; template: string; status: string; automatic: boolean; error: string | null } | null };
+const BROADCAST_STATUS: Record<string, string> = { read: "Read", delivered: "Delivered", sent: "Sent", failed: "Not delivered", skipped: "Skipped" };
 // One step in a lead's ownership trail (which number owned it, and who moved it).
 type OwnerHistoryRow = { id: string; channelId: string | null; changedBy: string; reason: string | null; createdAt: string };
 // "20 Aug, 6:21 am" — compact absolute stamp for the ownership trail, where the
@@ -3416,6 +3419,13 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                 {m.role !== "user" && reactButton}
                 <div className={`max-w-[78%] sm:max-w-[68%] min-w-[2.75rem] px-3.5 py-2 text-sm shadow-sm rounded-2xl ${m.role === "user" ? "rounded-bl-md" : "rounded-br-md"} ${submitted ? "bg-emerald-50 border border-emerald-200 text-ink-900" : isComment ? (commentIsFb ? "bg-blue-50 border border-blue-200 text-ink-900" : "bg-pink-50 border border-pink-200 text-ink-900") : m.role === "user" ? "bg-white border border-line text-ink-900" : "bg-brand-100 text-ink-900"}`}>
                   {isComment && <p className={`text-[10px] font-bold mb-0.5 flex items-center gap-1 ${commentIsFb ? "text-blue-600" : "text-pink-600"}`}>{commentIsFb ? <Facebook className="w-3 h-3" /> : <Instagram className="w-3 h-3" />} {m.role === "user" ? "comment" : "comment reply"}</p>}
+                  {/* Which broadcast or automatic message the lead got, so a
+                      reply can be read against what it answers. */}
+                  {m.broadcast && (
+                    <p className="text-[10px] font-bold mb-1 flex items-center gap-1 text-brand-800" title={`Template: ${m.broadcast.template}`}>
+                      <Megaphone className="w-3 h-3 shrink-0" /> {m.broadcast.automatic ? "Automatic message" : "Broadcast"} · {m.broadcast.name}
+                    </p>
+                  )}
                   {isMedia ? (
                     <div className="space-y-1.5">
                       {isImage && <a href={m.mediaUrl!} target="_blank" rel="noreferrer"><img src={m.mediaUrl!} alt="" className="rounded-lg max-h-72 max-w-full object-cover" /></a>}
@@ -3453,9 +3463,12 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                   ) : (
                     <p className="whitespace-pre-wrap break-words">{linkify(body)}</p>
                   )}
+                  {m.broadcast?.status === "failed" && m.broadcast.error && (
+                    <p className="mt-1 text-[11px] text-red-700">Not delivered: {m.broadcast.error}</p>
+                  )}
                   {!contNext && (
                     <p className={`text-[10px] mt-1 text-right ${m.role === "user" ? "text-ink-400" : "text-brand-900/50"}`}>
-                      {m.role === "user" ? "" : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      {m.role === "user" ? "" : m.broadcast ? `${BROADCAST_STATUS[m.broadcast.status] ?? m.broadcast.status} · ` : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                       {multiChannelThread && channelNote(m) && <span className="ml-1.5 font-semibold opacity-80" title={m.role === "user" ? "The number this message arrived on" : "The number this message was sent from"}>· {channelNote(m)}</span>}
                     </p>
                   )}
