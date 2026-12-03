@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { fetchTemplates, createTemplate, editTemplate, deleteTemplate, EDITABLE_TEMPLATE_STATUSES, type CreateTemplateInput, type TemplateButton } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
+import { numberState } from "@/lib/numberstate";
 import { adoptTemplates } from "@/lib/templateguard";
 import { setTemplateMeta, getTrackedUrls, siteUrl, trackingOrigin, type TrackedUrl } from "@/lib/links";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
@@ -10,15 +11,21 @@ import { scoped } from "@/lib/routescope";
 export const dynamic = "force-dynamic";
 
 // GET ?channelId=… — templates live on the WABA, so each channel can differ.
+// With the list comes whether the number can send at all (numberstate.ts): an
+// empty list from a number that isn't connected is not "no templates".
 export const GET = scoped(async (req: Request) => {
+  const channelId = new URL(req.url).searchParams.get("channelId");
+  const channel = await credsFor(channelId);
+  const state = {
+    number: channelId ? await numberState(channel).catch(() => null) : null,
+  };
   try {
-    const channel = await credsFor(new URL(req.url).searchParams.get("channelId"));
-    return NextResponse.json({ templates: await fetchTemplates(channel) });
+    return NextResponse.json({ templates: await fetchTemplates(channel), ...state });
   } catch (err) {
     // Degrade gracefully — missing/invalid Meta creds shouldn't 500 the UI.
     // Return an empty list plus a notice so the Broadcast tab still renders.
     const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ templates: [], notice: `Could not load templates: ${message}` });
+    return NextResponse.json({ templates: [], notice: `Could not load templates: ${message}`, ...state });
   }
 });
 

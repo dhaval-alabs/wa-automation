@@ -1,4 +1,5 @@
 import { createCampaign, getCampaign, recipientsForAudience, type Campaign } from "./store";
+import { numberState } from "./numberstate";
 import { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 import { checkTemplateSendable } from "./whatsapp";
 import { credsFor, explicitDefaultChannel } from "./channels";
@@ -165,6 +166,11 @@ export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft
   // itself falls over (token, network, Meta being Meta), broadcasting must not
   // stop. Log it and let the send proceed exactly as it did before.
   const creds = (await credsFor(input.channelId ?? null)) ?? (await explicitDefaultChannel());
+  // A number Meta no longer finds, or whose registration was never finished,
+  // can't send anything: refuse now rather than queue messages that all fail.
+  // A check that itself fails ("unknown") never blocks a send.
+  const ns = await numberState(creds);
+  if (ns.state !== "ok" && ns.state !== "unknown") throw new BroadcastError(ns.message, 400);
   try {
     const check = await checkTemplateSendable(input.templateName!.trim(), languageCode, creds ?? undefined);
     if (!check.ok) throw new BroadcastError(check.reason ?? "This template can't be sent from the selected number.", 400);

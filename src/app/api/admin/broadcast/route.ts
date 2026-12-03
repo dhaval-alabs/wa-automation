@@ -8,6 +8,7 @@ import { consentMissing } from "@/lib/audience";
 import { currentUser, requireAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
+import { getChannel } from "@/lib/channels";
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +58,13 @@ export const POST = scoped(async (req: Request) => {
     logActivity(await currentUser(), "broadcast.send", `${body.templateName ?? "campaign"} → ${result.totalRecipients ?? 0} recipients (${result.status ?? ""})`);
     return NextResponse.json(result);
   } catch (err) {
-    if (err instanceof BroadcastError) return NextResponse.json({ success: false, error: err.message }, { status: err.status });
+    if (err instanceof BroadcastError) {
+      // A refusal used to leave no trace, so nobody could tell why a colleague's
+      // broadcast never went out. Who, which number, which template, why.
+      const number = body.channelId ? (await getChannel(body.channelId).catch(() => null))?.name ?? "an unknown number" : "the default number";
+      logActivity(await currentUser(), "broadcast.refused", `${body.templateName ?? "campaign"} from ${number}: ${err.message}`.slice(0, 400));
+      return NextResponse.json({ success: false, error: err.message }, { status: err.status });
+    }
     return NextResponse.json({ success: false, error: "Internal error" }, { status: 500 });
   }
 });

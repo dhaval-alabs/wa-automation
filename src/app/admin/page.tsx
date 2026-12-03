@@ -347,7 +347,7 @@ export default function Admin() {
           ) : (<>
           {tab === "home" && <HomeTab goTo={goTo} />}
           {tab === "livechat" && <LiveChatTab goTo={goTo} intent={chatIntent} clearIntent={clearChatIntent} />}
-          {tab === "broadcast" && <BroadcastTab goTo={goTo} />}
+          {tab === "broadcast" && <BroadcastTab goTo={goTo} isAdmin={isAdmin} />}
           {tab === "ads" && <AdsTab goTo={goTo} />}
           {tab === "instagram" && <InstagramTab />}
           {tab === "facebook" && <FacebookTab />}
@@ -1288,7 +1288,151 @@ function SettingsRail({ goTo }: { goTo: (t: Tab) => void }) {
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
 // ── Broadcast section: manual sends + API broadcasting + auto-sends ───────────
-function BroadcastTab({ goTo }: { goTo: (t: Tab) => void }) {
+type CopyNumberUi = { id: string; name: string; active: boolean; state: string; message: string; approved: number | null };
+type CopyTemplateUi = { name: string; language: string; category: string; copyable: boolean; reason: string | null };
+type CopyOutcomeUi = { name: string; outcome: "submitted" | "exists" | "skipped" | "failed"; detail?: string };
+
+// Copy approved templates from one WhatsApp number to others (templatecopy.ts).
+// A broadcast can only use a template approved on the sending number's own
+// account, so each team member's number needs its own copies; Meta reviews each.
+function TemplateCopyModal({ open, onClose, toId, onDone }: { open: boolean; onClose: () => void; toId: string | null; onDone: () => void }) {
+  const [numbers, setNumbers] = useState<CopyNumberUi[]>([]);
+  const [fromId, setFromId] = useState("");
+  const [tpls, setTpls] = useState<CopyTemplateUi[]>([]);
+  const [names, setNames] = useState<Set<string>>(new Set());
+  const [targets, setTargets] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(false);
+  const [running, setRunning] = useState<string | null>(null);
+  const [results, setResults] = useState<Record<string, CopyOutcomeUi[] | string>>({});
+  const [err, setErr] = useState("");
+
+  const load = useCallback(async (from: string) => {
+    setLoading(true); setErr("");
+    try {
+      const d = await fetch(`/api/admin/templates/copy${from ? `?from=${encodeURIComponent(from)}` : ""}`).then(r => r.json());
+      if (d.error) { setErr(d.error); return; }
+      const nums: CopyNumberUi[] = d.numbers ?? [];
+      setNumbers(nums);
+      if (!from) {
+        // Copy from the number with the most approved templates.
+        const best = [...nums].filter(n => (n.approved ?? 0) > 0 && n.id !== toId).sort((a, b) => (b.approved ?? 0) - (a.approved ?? 0))[0];
+        if (best) setFromId(best.id);
+        return;
+      }
+      const list: CopyTemplateUi[] = d.templates ?? [];
+      setTpls(list);
+      setNames(new Set(list.filter(t => t.copyable).map(t => t.name)));
+    } catch { setErr("Could not load your numbers. Please try again."); }
+    finally { setLoading(false); }
+  }, [toId]);
+
+  useEffect(() => {
+    if (!open) return;
+    setResults({}); setTpls([]); setNames(new Set()); setFromId("");
+    setTargets(new Set(toId ? [toId] : []));
+    void load("");
+  }, [open, toId, load]);
+  useEffect(() => { if (open && fromId) void load(fromId); }, [open, fromId, load]);
+
+  const toggle = (set: Set<string>, v: string) => { const n = new Set(set); if (n.has(v)) n.delete(v); else n.add(v); return n; };
+  const canTarget = (n: CopyNumberUi) => n.id !== fromId && (n.state === "ok" || n.state === "unknown");
+  const emptyOnes = numbers.filter(n => canTarget(n) && n.approved === 0).map(n => n.id);
+
+  async function run() {
+    const list = [...targets].filter(id => id !== fromId);
+    for (const to of list) {
+      setRunning(numbers.find(n => n.id === to)?.name ?? "a number");
+      try {
+        const d = await fetch("/api/admin/templates/copy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: fromId, to, names: [...names] }) }).then(r => r.json());
+        setResults(r => ({ ...r, [to]: d.error ? String(d.error) : (d.results ?? []) }));
+      } catch { setResults(r => ({ ...r, [to]: "Could not reach Mindbird. Try this number again." })); }
+    }
+    setRunning(null);
+    onDone();
+  }
+
+  const done = Object.keys(results).length > 0 && !running;
+  const summary = (r: CopyOutcomeUi[] | string) => {
+    if (typeof r === "string") return r;
+    const c = (o: string) => r.filter(x => x.outcome === o).length;
+    return [c("submitted") && `${c("submitted")} sent to Meta for review`, c("exists") && `${c("exists")} already there`, c("skipped") && `${c("skipped")} skipped`, c("failed") && `${c("failed")} failed`].filter(Boolean).join(" · ") || "Nothing to copy";
+  };
+
+  return (
+    <Modal open={open} onClose={() => { if (!running) onClose(); }} size="lg" title="Copy templates to other numbers"
+      subtitle="Each number has its own WhatsApp account, and a broadcast can only use templates approved on it. Copies go to Meta for review, usually within a day."
+      footer={<>
+        {!done ? (
+          <button disabled={!!running || loading || !fromId || !names.size || ![...targets].some(id => id !== fromId)} onClick={run}
+            className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
+            {running ? `Copying to ${running}…` : `Copy ${names.size} template${names.size === 1 ? "" : "s"} to ${[...targets].filter(id => id !== fromId).length} number${[...targets].filter(id => id !== fromId).length === 1 ? "" : "s"}`}
+          </button>
+        ) : (
+          <button onClick={onClose} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Done</button>
+        )}
+        {!running && !done && <button onClick={onClose} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>}
+        {err && <span className="text-xs text-red-600 font-semibold">{err}</span>}
+      </>}>
+      <div className="space-y-5">
+        <div className="space-y-1.5">
+          <p className="text-xs font-bold text-slate-400 uppercase">Copy from</p>
+          <select className="w-full px-3 py-2 rounded-control border border-line text-sm" value={fromId} onChange={e => setFromId(e.target.value)} disabled={!!running}>
+            <option value="">Pick a number that has approved templates…</option>
+            {numbers.filter(n => (n.approved ?? 0) > 0).map(n => <option key={n.id} value={n.id}>{n.name} · {n.approved} approved</option>)}
+          </select>
+        </div>
+
+        {fromId && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-slate-400 uppercase">Templates ({names.size} picked)</p>
+              <button className="text-xs font-semibold text-brand-700" onClick={() => setNames(names.size ? new Set() : new Set(tpls.filter(t => t.copyable).map(t => t.name)))}>{names.size ? "Clear" : "Pick all"}</button>
+            </div>
+            {loading ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : (
+              <div className="max-h-56 overflow-y-auto rounded-control border border-line divide-y divide-line">
+                {tpls.map(t => (
+                  <label key={`${t.name}-${t.language}`} className={`flex items-start gap-2 px-3 py-2 text-sm ${t.copyable ? "" : "opacity-60"}`}>
+                    <input type="checkbox" className="accent-brand-700 mt-1" disabled={!t.copyable || !!running} checked={names.has(t.name)} onChange={() => setNames(x => toggle(x, t.name))} />
+                    <span className="min-w-0">
+                      <span className="font-mono text-xs text-slate-700">{t.name}</span> <span className="text-[11px] text-slate-400">· {t.language} · {t.category.toLowerCase()}</span>
+                      {t.reason && <span className="block text-[11px] text-slate-500">{t.reason}</span>}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-400 uppercase">Copy to</p>
+            {emptyOnes.length > 0 && <button className="text-xs font-semibold text-brand-700" disabled={!!running} onClick={() => setTargets(new Set(emptyOnes))}>Every number with no templates ({emptyOnes.length})</button>}
+          </div>
+          <div className="max-h-64 overflow-y-auto rounded-control border border-line divide-y divide-line">
+            {numbers.filter(n => n.id !== fromId).map(n => {
+              const r = results[n.id];
+              return (
+                <label key={n.id} className={`flex items-start gap-2 px-3 py-2 text-sm ${canTarget(n) ? "" : "opacity-60"}`}>
+                  <input type="checkbox" className="accent-brand-700 mt-1" disabled={!canTarget(n) || !!running} checked={targets.has(n.id)} onChange={() => setTargets(x => toggle(x, n.id))} />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-semibold text-slate-700">{n.name}</span>{" "}
+                    <span className="text-[11px] text-slate-400">{n.approved === null ? "" : `· ${n.approved} approved`}</span>
+                    {!canTarget(n) && n.message && <span className="block text-[11px] text-red-600">{n.message}</span>}
+                    {r && <span className={`block text-[11px] ${typeof r === "string" || r.some(x => x.outcome === "failed") ? "text-red-600" : "text-brand-700"}`}>{summary(r)}</span>}
+                    {r && typeof r !== "string" && r.filter(x => x.outcome === "failed").map(x => <span key={x.name} className="block text-[11px] text-red-600 break-words">{x.name}: {x.detail}</span>)}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function BroadcastTab({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdmin?: boolean }) {
   const [sub, setSub] = useState<"now" | "api" | "auto">("now");
   const seg = (active: boolean) => `px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5 ${active ? "bg-brand-700 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`;
   return (
@@ -1298,7 +1442,7 @@ function BroadcastTab({ goTo }: { goTo: (t: Tab) => void }) {
         <button className={seg(sub === "api")} onClick={() => setSub("api")}><Globe className="w-4 h-4" />API broadcasting</button>
         <button className={seg(sub === "auto")} onClick={() => setSub("auto")}><Zap className="w-4 h-4" />Auto-sends</button>
       </div>
-      {sub === "now" && <BroadcastNow goTo={goTo} />}
+      {sub === "now" && <BroadcastNow goTo={goTo} isAdmin={isAdmin} />}
       {sub === "api" && <ApiBroadcasting />}
       {sub === "auto" && <AutomationsTab />}
     </div>
@@ -1323,7 +1467,7 @@ type AudienceBatch = {
   kind: "static" | "dynamic"; size: number; archivedAt: string | null;
 };
 
-function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
+function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdmin?: boolean }) {
   const ask = useConfirm();
   // Needed only to name the sending number in the confirmation. Picking the
   // wrong number is the single most expensive broadcast mistake on this
@@ -1375,6 +1519,10 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
   const [flows, setFlows] = useState<{ id: string; name: string; active: boolean; triggerKeywords?: string[] }[]>([]);
   const [templates, setTemplates] = useState<{ name: string; status: string; language: string; category: string; components?: { type: string; format?: string; text?: string }[] }[]>([]);
   const [templatesLoaded, setTemplatesLoaded] = useState(false);
+  // Whether the chosen number can send at all, as Meta sees it (numberstate.ts).
+  const [numberProblem, setNumberProblem] = useState<string | null>(null);
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [templatesReload, setTemplatesReload] = useState(0);
   const [count, setCount] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -1389,11 +1537,17 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
     // still in state, so a stale selection would look valid for a moment and
     // the warning below would flicker off exactly when it matters.
     setTemplatesLoaded(false);
+    setNumberProblem(null);
     fetch(`/api/admin/templates${channelId ? `?channelId=${channelId}` : ""}`)
       .then(r => r.json())
-      .then(d => { setTemplates(d.templates ?? []); setTemplatesLoaded(true); })
+      .then(d => {
+        setTemplates(d.templates ?? []);
+        const n = d.number as { state?: string; message?: string } | null | undefined;
+        setNumberProblem(n && n.state !== "ok" && n.state !== "unknown" ? n.message ?? "This number can't send right now." : null);
+        setTemplatesLoaded(true);
+      })
       .catch(() => setTemplatesLoaded(true));
-  }, [channelId]);
+  }, [channelId, templatesReload]);
 
   // Flows available to start when a recipient replies ("bot on broadcast").
   useEffect(() => {
@@ -1783,13 +1937,37 @@ function BroadcastNow({ goTo }: { goTo: (t: Tab) => void }) {
             names: a template has to exist on the number that sends it. */}
         {(
           <select className={`${inp} w-full`} value={selected ? `${selected.name}|${selected.language}` : ""} onChange={e => pickTemplate(e.target.value)}>
-            <option value="">{approved.length ? "Choose an approved template…" : "No approved templates yet — create one in Templates"}</option>
+            <option value="">{approved.length ? "Choose an approved template…" : numberProblem ? "This number can't send right now" : "No approved templates on this number"}</option>
             {approved.map(t => (
               <option key={`${t.name}-${t.language}`} value={`${t.name}|${t.language}`}>
                 {t.name} · {t.language} · {t.category}{t.components?.some(c => c.type === "HEADER" && c.format === "IMAGE") ? " · 🖼 image" : ""}
               </option>
             ))}
           </select>
+        )}
+
+        {/* Why this number can't broadcast, said where the template is picked:
+            a number that isn't connected, or one whose own WhatsApp account has
+            no approved templates (templates belong to one account). */}
+        {templatesLoaded && numberProblem && (
+          <div className="rounded-control border border-red-200 bg-red-50 px-3 py-2.5">
+            <p className="text-[12px] font-bold text-red-700 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" /> {numberProblem}</p>
+          </div>
+        )}
+        {templatesLoaded && !numberProblem && approved.length === 0 && (
+          <div className="rounded-control border border-amber-200 bg-amber-50 px-3 py-2.5 space-y-1.5">
+            <p className="text-[12px] font-bold text-amber-800">This number has no approved templates of its own.</p>
+            <p className="text-[11px] text-amber-800">A broadcast can only use a template approved on the sending number&apos;s own WhatsApp account, so this number needs its own copies. Meta reviews each copy, usually within a day.</p>
+            {isAdmin ? (
+              <button onClick={() => setCopyOpen(true)} className="px-3 py-1.5 rounded-control bg-ink-900 text-white text-xs font-semibold">Copy templates to this number</button>
+            ) : (
+              <p className="text-[11px] text-amber-800 font-semibold">Ask an admin to copy templates to this number, or send from a number that has them.</p>
+            )}
+          </div>
+        )}
+        {isAdmin && (
+          <TemplateCopyModal open={copyOpen} onClose={() => setCopyOpen(false)} toId={channelId || null}
+            onDone={() => setTemplatesReload(k => k + 1)} />
         )}
 
         {/* The wrong-number trap, called out where it happens rather than at
