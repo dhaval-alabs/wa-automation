@@ -116,7 +116,7 @@ export default function IntegrationsTab() {
   return (
     <div className="max-w-5xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Plug className="w-5 h-5" /> Connections</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Plug className="w-5 h-5" /> Integrations</h2>
         <p className="text-sm text-slate-500">Connect the tools you already use. Their events become WhatsApp messages — order confirmations, payment receipts, booking confirmations, an instant reply to every new lead.</p>
       </div>
 

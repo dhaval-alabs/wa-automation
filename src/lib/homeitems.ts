@@ -54,9 +54,16 @@ export function setupSteps(i: SetupInput): SetupStep[] {
   ];
 }
 
-/** "Good morning, Asha". `hour` is the viewer's own local hour. */
-export function greeting(hour: number, name: string): string {
+/** "Good morning, Asha". `hour` is the viewer's own local hour. With no name
+ *  saved (an owner account often has none), the email's first word stands in:
+ *  "asha.rao@…" greets "Asha". Digits and punctuation are never a name. */
+export function greeting(hour: number, name: string, email = ""): string {
   const part = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-  const first = (name ?? "").trim().split(/\s+/)[0] ?? "";
-  return first && !first.includes("@") ? `${part}, ${first}` : part;
+  let first = (name ?? "").trim().split(/\s+/)[0] ?? "";
+  if (first.includes("@")) first = "";
+  if (!first) {
+    const word = (email ?? "").split("@")[0].split(/[^A-Za-z]+/).find(w => w.length > 1) ?? "";
+    first = word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : "";
+  }
+  return first ? `${part}, ${first}` : part;
 }

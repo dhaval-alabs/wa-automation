@@ -42,11 +42,12 @@ describe("wiring", () => {
     const r = read("src/app/api/admin/conversations/route.ts");
     expect(r).toContain("const ids = purpose ? narrowToPurpose(scope.ids, purposeChannelIds(await listChannels(), purpose)) : scope.ids;");
   });
-  it("Live Chat offers the views; the menu is by job (portal-jobs.test.ts)", () => {
+  it("Live Chat offers the views; the menu is grouped by purpose", () => {
     const page = read("src/app/admin/page.tsx");
     // 4 Dec: four quick views up front; every kind of chat stays in More filters.
-    expect(page).toContain('["counsellors", "Counsellors"]');
+    // Industry-neutral wording (Mindbird is not only for education).
+    expect(page).toContain('["counsellors", "Team numbers"]');
     expect(page).toContain("Replies to a broadcast");
-    expect(page).toContain("jobsFor(canOpen)");
+    for (const g of ['group: "Chats"', 'group: "Broadcasting"', 'group: "Sales"', 'group: "Reports"']) expect(page).toContain(g);
   });
 });

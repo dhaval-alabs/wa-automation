@@ -61,10 +61,12 @@ describe("opening a job", () => {
 
 describe("wiring", () => {
   const page = read("src/app/admin/page.tsx");
-  it("the sidebar is built from the jobs, with the screens of a job above the page", () => {
+  // 4 Dec: the job sidebar was rejected; every screen stays in the grouped
+  // sidebar. Jobs now only drive Home's "What do you want to do?" cards.
+  it("jobs drive Home's shortcut cards, not the sidebar", () => {
     expect(page).toContain("jobsFor(canOpen)");
-    expect(page).toContain("data-tour={`nav-${j.key}`}");
-    expect(page).toContain('aria-label="Screens in this section"');
-    expect(page).not.toContain("NAV_GROUPS");
+    expect(page).toContain("openJob={k => goTo(screenFor(k, canOpen, {}))}");
+    expect(page).toContain("const NAV_GROUPS");
+    expect(page).not.toContain("data-tour={`nav-${j.key}`}");
   });
 });

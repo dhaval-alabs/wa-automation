@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 import { GENERAL_GUIDE } from "@/lib/kblibrary";
 
 type GuideArea = { slug: string; title: string; description: string; examples: string[] };
-import { Loader2, CheckCircle2, Send, Users, History, Zap, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Columns3} from "lucide-react";
+import { Loader2, ChevronDown, CheckCircle2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug, Columns3} from "lucide-react";
 import { fieldKeysOf, fieldValueText, readShownFields, saveShownFields, MAX_SHOWN_FIELDS } from "@/lib/contactcolumns";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
@@ -30,8 +30,8 @@ import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, type Team, type Role } from "@/lib/teams";
-import { canOpenTab, type Tab } from "@/lib/portal-tabs";
-import { JOBS, jobOf, jobsFor, screenFor, type Job, type JobKey } from "@/lib/portal-jobs";
+import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
+import { jobsFor, screenFor, type Job, type JobKey } from "@/lib/portal-jobs";
 import { needsYou, setupSteps, greeting, type NeedsInput, type SetupInput } from "@/lib/homeitems";
 import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
@@ -65,9 +65,75 @@ type ChatIntent = {
 };
 type GoTo = (t: Tab, intent?: ChatIntent) => void;
 
-// The sidebar is a handful of jobs in plain words (portal-jobs.ts, 4 Dec);
-// each job's screens show as tabs above the page. Who may open each screen is
-// still decided by portal-tabs.ts; a job a person has no screens in is hidden.
+// Grouped by what the work is FOR (3 Dec meeting): talking to people,
+// broadcasting, sales, reports, then the set-up screens. Who may open each
+// screen is still decided by portal-tabs.ts; a group a person has no screens in
+// is not shown.
+const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React.ReactNode }[] }[] = [
+  {
+    group: "Chats",
+    items: [
+      { key: "home", label: "Home", icon: <Home className="w-[18px] h-[18px]" /> },
+      { key: "livechat", label: "Live Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
+      { key: "webchat", label: "Website Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
+      { key: "instagram", label: "Instagram", icon: <Instagram className="w-[18px] h-[18px]" /> },
+      { key: "facebook", label: "Facebook", icon: <Facebook className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Broadcasting",
+    items: [
+      { key: "broadcast", label: "Broadcast", icon: <Send className="w-[18px] h-[18px]" /> },
+      { key: "campaigns", label: "History", icon: <History className="w-[18px] h-[18px]" /> },
+      { key: "contacts", label: "Contacts", icon: <Users className="w-[18px] h-[18px]" /> },
+      { key: "templates", label: "Templates", icon: <LayoutTemplate className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Sales",
+    items: [
+      { key: "pipeline", label: "Sales Pipeline", icon: <KanbanSquare className="w-[18px] h-[18px]" /> },
+      { key: "team", label: "Team Progress", icon: <UserCheck className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Reports",
+    items: [
+      { key: "analytics", label: "Analytics", icon: <BarChart3 className="w-[18px] h-[18px]" /> },
+      { key: "ads", label: "Meta Ads", icon: <Megaphone className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Automation",
+    items: [
+      { key: "assistant", label: "AI Knowledge Base", icon: <Bot className="w-[18px] h-[18px]" /> },
+      { key: "flows", label: "Chatbot Flows", icon: <Zap className="w-[18px] h-[18px]" /> },
+      { key: "sequences", label: "Sequences", icon: <Workflow className="w-[18px] h-[18px]" /> },
+      { key: "catalog", label: "Catalog", icon: <ShoppingBag className="w-[18px] h-[18px]" /> },
+      { key: "growth", label: "Growth Tools", icon: <TrendingUp className="w-[18px] h-[18px]" /> },
+      { key: "handlehub", label: "Tracked Links", icon: <Link2 className="w-[18px] h-[18px]" /> },
+      { key: "aihub", label: "AI Hub", icon: <Sparkles className="w-[18px] h-[18px]" /> },
+      { key: "forms", label: "WhatsApp Forms", icon: <ClipboardList className="w-[18px] h-[18px]" /> },
+    ],
+  },
+  {
+    group: "Setup",
+    items: [
+      { key: "integrations", label: "Integrations", icon: <Plug className="w-[18px] h-[18px]" /> },
+      { key: "security", label: "Sign-in security", icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
+      { key: "optouts", label: "Opt-outs", icon: <Ban className="w-[18px] h-[18px]" /> },
+      { key: "settings", label: "Settings", icon: <Settings className="w-[18px] h-[18px]" /> },
+    ],
+  },
+];
+const TAB_TITLES: Record<Tab, string> = {
+  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Website Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
+  sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
+  aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
+  contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security", integrations: "Integrations",
+};
+
+// The Home page's "What do you want to do?" cards (portal-jobs.ts).
 const JOB_ICONS: Record<JobKey, React.ReactNode> = {
   home: <Home className="w-[18px] h-[18px]" />,
   chats: <MessageSquare className="w-[18px] h-[18px]" />,
@@ -77,8 +143,6 @@ const JOB_ICONS: Record<JobKey, React.ReactNode> = {
   auto: <Zap className="w-[18px] h-[18px]" />,
   settings: <Settings className="w-[18px] h-[18px]" />,
 };
-// A screen's name is the one its tab shows, so the two never disagree.
-const TAB_TITLES = Object.fromEntries(JOBS.flatMap(j => j.screens.map(sc => [sc.tab, sc.label]))) as Record<Tab, string>;
 
 // Every section the address bar may name (?tab=…).
 const ALL_TABS = Object.keys(TAB_TITLES) as Tab[];
@@ -114,9 +178,6 @@ export default function Admin() {
   // consumed by LiveChatTab on arrival). goTo switches tab and carries it along.
   const [chatIntent, setChatIntent] = useState<ChatIntent | null>(null);
   const goTo = useCallback<GoTo>((t, intent) => { setChatIntent(intent ?? null); setTab(t); }, []);
-  // Opening a job returns to the screen last used in it.
-  const [lastInJob, setLastInJob] = useState<Partial<Record<JobKey, Tab>>>({});
-  useEffect(() => { setLastInJob(m => ({ ...m, [jobOf(tab).key]: tab })); }, [tab]);
   const clearChatIntent = useCallback(() => setChatIntent(null), []);
   const [me, setMe] = useState<{
     email: string; name: string; role: Role; team?: Team | null;
@@ -172,12 +233,17 @@ export default function Admin() {
   // Four-second contextual help. Suppressed while the tour is running so the
   // two never argue over the same control.
   useHoverHelp();
-  // Built from canOpenTab, so a visible job never holds a screen that refuses
-  // to open, and an openable screen always has a way in.
+  // tabsFor, not tabsForMember: a team lead's nav has one entry a member's does
+  // not, and deriving it separately here is how the nav and canOpenTab drift.
+  const allowedTabs = tabsFor(me);
   const canOpen = useCallback((t: Tab) => canOpenTab(me, t), [me]);
+  const navGroups = allowedTabs === null
+    ? NAV_GROUPS
+    : NAV_GROUPS.map(g => ({ ...g, items: g.items.filter(n => allowedTabs.has(n.key)) }))
+                .filter(g => g.items.length > 0);
+  // Home's shortcut cards: built from canOpenTab, so a card never leads to a
+  // screen that refuses to open.
   const jobs = useMemo(() => jobsFor(canOpen), [canOpen]);
-  const curJob = jobOf(tab);
-  const curScreens = jobs.find(j => j.key === curJob.key)?.screens ?? [];
 
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
@@ -187,7 +253,7 @@ export default function Admin() {
   // The sidebar's active pill glides to the section picked; the top bar's
   // edge shows once the page scrolls under it (lib/use-nav-motion.ts).
   const navList = useRef<HTMLDivElement>(null);
-  const pill = useSlidingPill(navList, curJob.key, [jobs.length]);
+  const pill = useSlidingPill(navList, tab, [navGroups.length, navGroups.map(g => g.items.length).join(",")]);
   const scrolled = useScrolled();
   // Chats waiting for a person: the bell, the tab title, a chime and desktop
   // notifications, on every screen (lib/use-inbox-alerts.ts).
@@ -210,21 +276,26 @@ export default function Admin() {
         <nav className="flex-1 px-3 py-2 overflow-y-auto">
           <div ref={navList} className="relative">
           <span aria-hidden className="nav-pill absolute left-0 right-0 top-0 rounded-full bg-ink-950" style={pill.style} data-ready={pill.ready || undefined} />
-          <div className="space-y-1">
-            {jobs.map(j => {
-              const active = curJob.key === j.key;
-              return (
-                <button key={j.key} onClick={() => goTo(screenFor(j.key, canOpen, lastInJob))}
-                  data-tour={`nav-${j.key}`} data-nav-key={j.key} data-help={j.help} aria-current={active ? "page" : undefined}
-                  className={`nav-item relative w-full flex items-center gap-3 h-11 px-3.5 rounded-full text-[14px] font-medium text-left ${active ? "text-white" : "text-ink-600 hover:bg-canvas"}`}>
-                  {JOB_ICONS[j.key]}{j.label}
-                  {j.key === "chats" && alerts.count > 0 && (
-                    <span aria-label={`${alerts.count} waiting`} className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-5 text-center tabular-nums">{alerts.count > 99 ? "99+" : alerts.count}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {navGroups.map(g => (
+            <div key={g.group} className="mb-4">
+              <p className="px-3 mb-1.5 text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em]">{g.group}</p>
+              <div className="space-y-0.5">
+                {g.items.map(n => {
+                  const active = tab === n.key;
+                  return (
+                    <button key={n.key} onClick={() => goTo(n.key)}
+                      data-tour={`nav-${n.key}`} data-nav-key={n.key} aria-current={active ? "page" : undefined}
+                      className={`nav-item relative w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-left ${active ? "text-white" : "text-ink-600 hover:bg-canvas"}`}>
+                      {n.icon}{n.label}
+                      {n.key === "livechat" && alerts.count > 0 && (
+                        <span aria-label={`${alerts.count} waiting`} className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold leading-5 text-center tabular-nums">{alerts.count > 99 ? "99+" : alerts.count}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
           </div>
         </nav>
 
@@ -268,7 +339,7 @@ export default function Admin() {
         {/* Topbar */}
         <header className="glass-bar h-16 shrink-0 border-b flex items-center justify-between px-6 sticky top-0 z-10" data-scrolled={scrolled || undefined}>
           <p className="text-[13px] text-ink-400">
-            {curJob.label}{curJob.screens.length > 1 && <><span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span></>}
+            Mindbird <span className="mx-1">/</span> <span className="text-ink-900 font-medium">{TAB_TITLES[tab]}</span>
           </p>
           <div className="flex items-center gap-2">
             <AlertsBell alerts={alerts} onOpen={chat => goTo("livechat", { openPhone: chat.phone })} />
@@ -298,17 +369,6 @@ export default function Admin() {
         <main className="flex-1 p-6 overflow-x-hidden">
           {isAdmin && <StorageNotice />}
           {isAdmin && <AiCreditsNotice />}
-          {/* The screens of this job, one tap apart. */}
-          {curScreens.length > 1 && (
-            <div role="tablist" aria-label="Screens in this section" className="mb-5 flex flex-wrap items-center gap-1.5">
-              {curScreens.map(sc => (
-                <button key={sc.tab} role="tab" aria-selected={sc.tab === tab} onClick={() => goTo(sc.tab)} data-tour={`screen-${sc.tab}`}
-                  className={`h-9 px-4 rounded-full text-[13px] font-semibold transition-colors ${sc.tab === tab ? "bg-ink-950 text-white" : "bg-white border border-line text-ink-600 hover:text-ink-900 hover:border-ink-300"}`}>
-                  {sc.label}
-                </button>
-              ))}
-            </div>
-          )}
           {/* One guard for every route into a tab — goTo, the topbar button, and
               anything added later. Hiding the nav item is presentation; this is
               what actually stops a member rendering an admin screen. */}
@@ -323,7 +383,7 @@ export default function Admin() {
               <button onClick={() => goTo("home")} className="mt-4 px-4 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold">Back to Home</button>
             </div>
           ) : (<>
-          {tab === "home" && <HomeTab goTo={goTo} name={me?.name ?? ""} isAdmin={isAdmin} jobs={jobs.filter(j => j.key !== "home")} openJob={k => goTo(screenFor(k, canOpen, lastInJob))} />}
+          {tab === "home" && <HomeTab goTo={goTo} name={me?.name ?? ""} email={me?.email ?? ""} isAdmin={isAdmin} jobs={jobs.filter(j => j.key !== "home")} openJob={k => goTo(screenFor(k, canOpen, {}))} />}
           {tab === "livechat" && <LiveChatTab goTo={goTo} intent={chatIntent} clearIntent={clearChatIntent} />}
           {tab === "broadcast" && <BroadcastTab goTo={goTo} isAdmin={isAdmin} />}
           {tab === "ads" && <AdsTab goTo={goTo} />}
@@ -402,7 +462,7 @@ function TeamProgressTab({ me, goTo }: { me: { role: Role; team?: Team | null } 
     <div className="space-y-4">
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-lg font-semibold text-ink-900">Team progress</h2>
+          <h2 className="text-lg font-semibold text-ink-900">Team Progress</h2>
           <p className="text-xs text-ink-400 mt-0.5">
             {isSuper
               ? "Every team, or one at a time. Each row is a number — with the person who works it, when one is attached."
@@ -624,12 +684,11 @@ function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp"
 }
 
 // ── Home (4 Dec) ─────────────────────────────────────────────────────────────
-// Three questions anyone can answer here with no training: what needs me now,
-// what can I do here, and (for a business still setting up) what is left. The
-// wording lives in homeitems.ts. The old side panel of counters moved to
-// Results; the technical AI-grounding numbers are no longer on Home.
-function HomeTab({ goTo, name, isAdmin, jobs, openJob }: {
-  goTo: GoTo; name: string; isAdmin: boolean; jobs: Job[]; openJob: (k: JobKey) => void;
+// Numbers first (what people look for when they open the portal), then what
+// needs a person, then shortcuts. The side panel keeps the live usage figures.
+// The wording lives in homeitems.ts.
+function HomeTab({ goTo, name, email, isAdmin, jobs, openJob }: {
+  goTo: GoTo; name: string; email: string; isAdmin: boolean; jobs: Job[]; openJob: (k: JobKey) => void;
 }) {
   const [waiting, setWaiting] = useState<number | null>(null);
   const [crm, setCrm] = useState<NeedsInput["crm"]>(null);
@@ -640,27 +699,29 @@ function HomeTab({ goTo, name, isAdmin, jobs, openJob }: {
   useEffect(() => {
     getJson<{ count: number }>("/api/admin/inbox/waiting").then(d => setWaiting(d?.count ?? 0)).catch(() => setWaiting(null));
   }, []);
+  // Every number on Home comes from the analytics counts: exact, all-time
+  // counts, the same ones the side panel shows.
+  const contactsN = week?.contacts.active, docsN = week?.kb.documents;
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!isAdmin || contactsN === undefined || docsN === undefined) return;
     getJson<{ configured: boolean; state: string; detail: string }>("/api/admin/crm/health").then(setCrm).catch(() => setCrm(null));
     Promise.all([
       getJson<{ templates?: { status: string }[] }>("/api/admin/templates").catch(() => null),
       getJson<{ channels?: unknown[]; envPrimary?: unknown }>("/api/admin/channels").catch(() => null),
       getJson<{ campaigns?: unknown[] }>("/api/admin/campaigns").catch(() => null),
-      getJson<{ counts?: { contacts: number; kbDocuments: number } }>("/api/admin/system/status").catch(() => null),
-    ]).then(([t, ch, ca, st]) => {
+    ]).then(([t, ch, ca]) => {
       const tpl = t?.templates ?? [];
-      const counts = { approved: tpl.filter(x => x.status === "APPROVED").length, rejected: tpl.filter(x => x.status === "REJECTED").length };
-      setTplCounts(counts);
+      const tc = { approved: tpl.filter(x => x.status === "APPROVED").length, rejected: tpl.filter(x => x.status === "REJECTED").length };
+      setTplCounts(tc);
       // Only judge the setup when every answer came back; a failed call must
       // not tell a working business it has no number.
-      if (t && ch && ca && st?.counts) setSetup({
+      if (t && ch && ca) setSetup({
         hasNumber: (ch.channels?.length ?? 0) > 0 || !!ch.envPrimary,
-        approvedTemplates: counts.approved, contacts: st.counts.contacts,
-        broadcasts: ca.campaigns?.length ?? 0, knowledgeDocs: st.counts.kbDocuments,
+        approvedTemplates: tc.approved, contacts: contactsN,
+        broadcasts: ca.campaigns?.length ?? 0, knowledgeDocs: docsN,
       });
     });
-  }, [isAdmin]);
+  }, [isAdmin, contactsN, docsN]);
 
   const items = waiting === null ? null : needsYou({ waiting, isAdmin, rejectedTemplates: tplCounts?.rejected, crm });
   const steps = setup ? setupSteps(setup) : null;
@@ -668,12 +729,49 @@ function HomeTab({ goTo, name, isAdmin, jobs, openJob }: {
   const t = week?.messaging.totals;
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <div className="flex gap-6 items-start">
+    <div className="flex-1 min-w-0 max-w-4xl space-y-6">
       <FeedbackAsk />
       <div>
-        <h2 className="text-2xl font-bold text-ink-900">{greeting(new Date().getHours(), name)}</h2>
-        <p className="text-sm text-ink-500 mt-1">Here&apos;s what needs you today, and everything you can do in Mindbird.</p>
+        <h2 className="text-2xl font-bold text-ink-900">{greeting(new Date().getHours(), name, email)}</h2>
+        <p className="text-sm text-ink-500 mt-1">Your numbers, what needs you today, and everything you can do in Mindbird.</p>
       </div>
+
+      <section className="bg-white border border-line rounded-card p-5" aria-label="Your numbers">
+        <div className="flex items-baseline justify-between gap-3 mb-3">
+          <h3 className="text-sm font-bold text-ink-900">Your numbers</h3>
+          <button onClick={() => goTo("analytics")} className="text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-2 transition-all">See all results <ArrowRight className="w-3.5 h-3.5" /></button>
+        </div>
+        {!week ? railLoading : (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {([
+              { label: "Contacts", value: week.contacts.active, tab: "contacts" },
+              { label: "Chats", value: week.conversations.total, tab: "livechat", intent: { filter: "all" } },
+              // Escalated chats: open Live Chat already filtered to exactly that set.
+              { label: "Need a person", value: week.conversations.escalated, tab: "livechat", intent: { filter: "escalated" }, bad: true },
+              { label: "Documents the AI knows", value: week.kb.documents, tab: "assistant" },
+            ] as { label: string; value: number; tab: Tab; intent?: ChatIntent; bad?: boolean }[]).map(c => (
+              <button key={c.label} onClick={() => goTo(c.tab, c.intent)} className="rounded-control border border-line p-3 text-left hover:border-brand-500 transition-colors">
+                <p className={`text-2xl font-extrabold tabular-nums ${c.bad && c.value > 0 ? "text-red-600" : "text-ink-900"}`}>{c.value.toLocaleString()}</p>
+                <p className="text-xs text-ink-500">{c.label}</p>
+              </button>
+            ))}
+          </div>
+        )}
+        {t && (
+          <div className="mt-4 pt-4 border-t border-line">
+            <p className="text-xs font-semibold text-ink-500 mb-2">Messages in the last 7 days</p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {([["Sent", t.sent], ["Delivered", t.delivered], ["Read", t.read], ["Didn't go through", t.failed]] as [string, number][]).map(([label, n]) => (
+                <div key={label} className="px-3">
+                  <p className={`text-xl font-extrabold tabular-nums ${label === "Didn't go through" && n > 0 ? "text-red-600" : "text-ink-900"}`}>{n.toLocaleString()}</p>
+                  <p className="text-xs text-ink-500">{label}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
 
       <section className="bg-white border border-line rounded-card p-5">
         <h3 className="text-sm font-bold text-ink-900 mb-3">What needs you now</h3>
@@ -728,23 +826,8 @@ function HomeTab({ goTo, name, isAdmin, jobs, openJob }: {
           ))}
         </div>
       </section>
-
-      {t && t.sent + t.failed > 0 && (
-        <section className="bg-white border border-line rounded-card p-5">
-          <div className="flex items-baseline justify-between gap-3 mb-3">
-            <h3 className="text-sm font-bold text-ink-900">Your messages in the last 7 days</h3>
-            <button onClick={() => goTo("analytics")} className="text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-2 transition-all">See results <ArrowRight className="w-3.5 h-3.5" /></button>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {([["Sent", t.sent], ["Delivered", t.delivered], ["Read", t.read], ["Didn't go through", t.failed]] as [string, number][]).map(([label, n]) => (
-              <div key={label}>
-                <p className={`text-2xl font-extrabold tabular-nums ${label === "Didn't go through" && n > 0 ? "text-red-600" : "text-ink-900"}`}>{n.toLocaleString()}</p>
-                <p className="text-xs text-ink-500">{label}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+    </div>
+    <HomeRail goTo={goTo} />
     </div>
   );
 }
@@ -841,6 +924,107 @@ function RailBar({ label, pct, count, color }: { label: string; pct: number; cou
 const railLoading = <Loader2 className="w-4 h-4 animate-spin text-slate-300" />;
 
 // Home: inbox pulse, 14-day delivery funnel, audience health, quick actions.
+function HomeRail({ goTo }: { goTo: GoTo }) {
+  const [range, setRange] = useState<RangeKey>(DEFAULT_RANGE);
+  const a = useAnalytics(range);
+  const t = a?.messaging.totals;
+  // Delivered and Read are SUBSETS of sent, so they are a share of sent.
+  // Failed is not: a failed message never counted as sent (see getAnalytics —
+  // "failed" increments only `failed`). Dividing it by sent produced bars over
+  // 100% — 5 sent with 7 failed rendered as "140%". Its denominator is everything
+  // that was ATTEMPTED.
+  const pctOfSent = (n: number) => t && t.sent ? Math.round((n / t.sent) * 100) : 0;
+  const attempted = t ? t.sent + t.failed : 0;
+  const pctFailed = attempted ? Math.round((t!.failed / attempted) * 100) : 0;
+  return (
+    <aside className="hidden xl:flex flex-col gap-4 w-80 shrink-0">
+      <RailCard title="Inbox pulse" action="Live Chat" onAction={() => goTo("livechat")}>
+        {!a ? railLoading : <>
+          <StatRow label="Waiting for your reply" value={a.conversations.needsReply} tone={a.conversations.needsReply > 0 ? "warn" : undefined} onClick={() => goTo("livechat", { filter: "needs_reply" })} />
+          <StatRow label="Need a person" value={a.conversations.escalated} tone={a.conversations.escalated > 0 ? "bad" : undefined} onClick={() => goTo("livechat", { filter: "escalated" })} />
+          <StatRow label="Open chats" value={a.conversations.active} onClick={() => goTo("livechat", { filter: "all" })} />
+        </>}
+      </RailCard>
+      <GroundingRail goTo={goTo} range={range} />
+      <RailCard title="Delivery" action="Analytics" onAction={() => goTo("analytics")}>
+        {/* The range control lives on the delivery card because that is the one
+            people question first, and it drives every window-scoped figure in
+            the rail — one period for the whole dashboard, not per card. */}
+        <RangePicker value={range} onChange={setRange} className="w-full border border-line rounded-control px-2 py-1.5 text-[11px] font-semibold bg-white text-ink-900 mb-1" />
+        {!t ? railLoading : attempted === 0
+          ? <p className="text-xs text-slate-400">No sends in this period{range === "all" ? " yet — this fills in after your first broadcast" : " — try a longer range"}.</p>
+          : <div className="space-y-2">
+              <RailBar label="Sent" count={t.sent} pct={t.sent ? 100 : 0} color="bg-ink-900" />
+              <RailBar label="Delivered" count={t.delivered} pct={pctOfSent(t.delivered)} color="bg-brand-500" />
+              <RailBar label="Read" count={t.read} pct={pctOfSent(t.read)} color="bg-brand-700" />
+              <RailBar label="Didn't go through" count={t.failed} pct={pctFailed} color="bg-red-400" />
+              {t.failed > 0 && (
+                <p className="text-[10px] text-ink-400 pt-0.5">&quot;Didn&apos;t go through&quot; is out of all {attempted.toLocaleString()} tried; delivered and read are out of sent.</p>
+              )}
+            </div>}
+      </RailCard>
+      <RailCard title="Audience" action="Contacts" onAction={() => goTo("contacts")}>
+        {!a ? railLoading : <>
+          <StatRow label="Active contacts" value={a.contacts.active} onClick={() => goTo("contacts")} />
+          <StatRow label="Unsubscribed" value={a.contacts.optedOut} onClick={() => goTo("optouts")} />
+          <StatRow label={`New (${a.range.short})`} value={a.contacts.newInRange} onClick={() => goTo("contacts")} />
+          <StatRow label="Sent today" value={a.messaging.sentToday} />
+        </>}
+      </RailCard>
+      <RailCard title="Quick actions">
+        <div className="grid grid-cols-2 gap-1.5">
+          {([["New broadcast", "broadcast"], ["Templates", "templates"], ["Chatbot Flows", "flows"], ["Import contacts", "contacts"], ["WhatsApp Forms", "forms"], ["AI Hub", "aihub"]] as [string, Tab][]).map(([label, tab]) => (
+            <button key={tab + label} onClick={() => goTo(tab)} className="px-2.5 py-2 rounded-control border border-line text-[11px] font-bold text-ink-600 hover:border-brand-500 hover:text-brand-700 text-left">{label}</button>
+          ))}
+        </div>
+      </RailCard>
+    </aside>
+  );
+}
+
+// Grounding health — the anti-hallucination feedback loop. Shows how often the
+// firewall had to defer a specific (a KB-gap signal) and the AI replies the async
+// auditor flagged as likely-ungrounded, each opening the chat for review.
+type GroundingData = {
+  stats: { deferred: number; flagged: number; audited: number };
+  flagged: { id: string; conversationId: string; question: string; reply: string; coverageBand: string | null; unsupportedClaims: unknown; createdAt: string; contactName: string | null; phone: string | null }[];
+};
+function GroundingRail({ goTo, range }: { goTo: GoTo; range: RangeKey }) {
+  const [g, setG] = useState<GroundingData | null>(null);
+  useEffect(() => {
+    setG(null);
+    // Silent on failure BY CHOICE — this is a side rail, not the page. What it
+    // must not do is store an error body and then read `g.stats` off it.
+    getJson<GroundingData>(`/api/admin/grounding?range=${range}`)
+      .then(d => setG(d && typeof d === "object" && d.stats ? d : null))
+      .catch(() => setG(null));
+  }, [range]);
+  if (!g?.stats) return null;
+  const claims = (c: unknown): string[] => Array.isArray(c) ? c.filter(x => typeof x === "string") : [];
+  return (
+    <RailCard title={`AI answer checks · ${RANGES.find(r => r.key === range)?.short ?? ""}`} action="Live Chat" onAction={() => goTo("livechat", { filter: "escalated" })}>
+      <StatRow label="Questions the AI held back on" value={g.stats.deferred} tone={g.stats.deferred > 0 ? "warn" : undefined} />
+      <StatRow label="AI replies to double-check" value={g.stats.flagged} tone={g.stats.flagged > 0 ? "bad" : undefined} />
+      {g.stats.audited === 0 && g.stats.deferred === 0 && (
+        <p className="text-[11px] text-slate-400 pt-1">Nothing to double-check in this period.</p>
+      )}
+      {g.flagged.length > 0 && (
+        <div className="pt-1.5 mt-1 border-t border-line space-y-1.5">
+          <p className="text-[10px] font-bold text-slate-400 uppercase">Replies to double-check</p>
+          {g.flagged.slice(0, 4).map(f => (
+            <button key={f.id} onClick={() => goTo("livechat", { filter: "all" })} className="block w-full text-left rounded-md px-1.5 py-1 hover:bg-canvas">
+              <p className="text-[11px] font-semibold text-ink-800 truncate">{f.question || "(reply)"}</p>
+              {claims(f.unsupportedClaims).length > 0 && (
+                <p className="text-[10px] text-rose-600 truncate">⚠ {claims(f.unsupportedClaims)[0]}</p>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </RailCard>
+  );
+}
+
 // Tier values Meta returns on the phone number node → plain language.
 const TIER_LABELS: Record<string, string> = {
   TIER_50: "50 / day", TIER_250: "250 / day", TIER_1K: "1,000 / day",
@@ -2307,7 +2491,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex-1 min-w-0 max-w-4xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI answers</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Bot className="w-5 h-5" /> AI Knowledge Base</h2>
           <p className="text-sm text-slate-500">Teach and test the AI here — knowledge base + dry-run testing. Customer conversations live in <b>Live Chat</b>.</p>
         </div>
         <span className={statusBadge(enabled ? "active" : enabled === false ? "paused" : "processing")}>
@@ -2657,28 +2841,35 @@ function crmStatusFor(c: Conversation, map: CrmChatMap): ChatCrmStatus {
 }
 
 // What each state means in words, so the dot and the pill can never drift apart.
+// Only a problem earns a dot in the chat list; "saved" and "saving soon" are
+// the normal state and a dot on every row taught people to ignore them.
+const crmProblem = (s: ChatCrmStatus) => s.state === "held" || s.state === "dead";
+
+// A chat's status in words a person uses.
+const CHAT_STATUS_WORDS: Record<string, string> = { active: "Open", escalated: "Needs a person", closed: "Closed", resolved: "Closed" };
+
 function crmChatCopy(s: ChatCrmStatus, lastError: string): { tone: string; label: string; title: string } {
   switch (s.state) {
     case "held":
       return {
-        tone: "bg-red-500", label: "Not syncing",
+        tone: "bg-red-500", label: "Not reaching",
         title: `This chat is NOT reaching LeadSquared — ${s.attempts} failed attempt${s.attempts === 1 ? "" : "s"}, next try ${untilShort(s.dueAt)}.${lastError ? `\n\n${plainError(lastError)}` : ""}`,
       };
     case "dead":
       return {
-        tone: "bg-red-600", label: "Gave up",
+        tone: "bg-red-600", label: "Stopped trying",
         title: "LeadSquared pushes for this chat were abandoned after repeated failures. Nothing will retry on its own.",
       };
     case "queued":
       return {
-        tone: "bg-amber-500", label: "Queued",
+        tone: "bg-amber-500", label: "Saving soon",
         // Not a fault: messages are batched into ONE timeline note per session
         // rather than one per message, so a live chat is SUPPOSED to sit here.
         title: `Waiting to post to LeadSquared. Messages are combined into one timeline note once the chat goes quiet — posts ${untilShort(s.dueAt)}.`,
       };
     default:
       return {
-        tone: "bg-emerald-500", label: "Synced",
+        tone: "bg-emerald-500", label: "Saved",
         title: "Nothing is waiting to reach LeadSquared for this chat — every message has been posted.",
       };
   }
@@ -2706,7 +2897,7 @@ function CrmChatPill({ status, lastError }: { status: ChatCrmStatus; lastError: 
   return (
     <span title={title} className={`shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-bold ${bg}`}>
       <span className={`w-1.5 h-1.5 rounded-full ${tone}`} />
-      LSQ · {label}
+      LeadSquared: {label.toLowerCase()}
     </span>
   );
 }
@@ -2872,7 +3063,6 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
       {/* Conversation list */}
       <aside className="w-80 shrink-0 border-r border-line flex flex-col min-h-0">
         <div className="p-4 pb-3 space-y-3 border-b border-line">
-          <p className="text-[15px] font-bold text-ink-900">{view === "comments" ? "Comments" : "Live Chat"} <span className="text-xs font-normal text-ink-400">({visible.length})</span></p>
           {/* Chats vs Comments — comment threads (IG comment → AI reply) live in
               their own section so they don't clutter real DM conversations. */}
           <div className="flex gap-1 p-0.5 bg-canvas rounded-control">
@@ -2903,7 +3093,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
             };
             return (<>
               <div className="grid grid-cols-2 gap-1" role="group" aria-label="Which chats">
-                {([["all", "All chats"], ["needs_reply", "Needs reply"], ["counsellors", "Counsellors"], ["website", "Website"]] as const).map(([k, label]) => (
+                {([["all", "All chats"], ["needs_reply", "Needs reply"], ["counsellors", "Team numbers"], ["website", "Website"]] as const).map(([k, label]) => (
                   <button key={k} onClick={() => pickQuick(k)}
                     className={`px-2 py-1.5 rounded-control text-[12px] font-bold border ${quick === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-ink-600 hover:bg-canvas"}`}>{label}</button>
                 ))}
@@ -2956,7 +3146,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                     <span className="text-xs font-bold text-slate-500">Kind of chat</span>
                     <select className={`${inp} w-full`} value={purpose} onChange={e => { setPurpose(e.target.value as typeof purpose); setChannelFilter(null); setSelected(null); }}>
                       <option value="all">All chats</option>
-                      <option value="counsellors">Counsellors&apos; own numbers</option>
+                      <option value="counsellors">Team members&apos; own numbers</option>
                       <option value="broadcast">Replies to a broadcast</option>
                       <option value="website">Website chat</option>
                     </select>
@@ -3011,18 +3201,18 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                   {/* Whether THIS chat's messages are reaching LeadSquared.
                       Hidden entirely when LeadSquared isn't configured, so a
                       workspace that doesn't use it sees no unexplained dots. */}
-                  {crmOn && <CrmChatDot status={crmStatusFor(c, crmChats)} lastError={crmErr} />}
+                  {crmOn && crmProblem(crmStatusFor(c, crmChats)) && <CrmChatDot status={crmStatusFor(c, crmChats)} lastError={crmErr} />}
                   <span className="text-[10px] text-ink-400 shrink-0">{timeAgo(lastTouch(c))}</span>
                 </div>
                 <p className="text-[12px] text-ink-400 truncate">{c.lastMessage ?? "—"}</p>
                 <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                  {c.needsReply && <span className="w-2 h-2 rounded-full bg-brand-500" title="awaiting reply" />}
-                  {c.status === "escalated" && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-50 text-red-600">ESCALATED</span>}
-                  {!c.botEnabled && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-canvas text-ink-400">BOT OFF</span>}
+                  {c.needsReply && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-800">Waiting for reply</span>}
+                  {c.status === "escalated" && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-50 text-red-700">Needs a person</span>}
+                  {c.botEnabled && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-brand-50 text-brand-700">AI replying</span>}
                   {stages[c.phone] && (
                     <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full"
                       style={{ backgroundColor: `${stages[c.phone].color ?? "#64748b"}1a`, color: stages[c.phone].color ?? "#64748b" }}
-                      title={`Pipeline stage: ${stages[c.phone].name}`}>{stages[c.phone].name.toUpperCase()}</span>
+                      title={`Sales stage: ${stages[c.phone].name}`}>{stages[c.phone].name}</span>
                   )}
                   {c.assignedTo && <span className="text-[9px] font-bold text-brand-700 truncate">@{c.assignedTo}</span>}
                 </div>
@@ -3139,6 +3329,8 @@ function TemplateComposer({ channelId, busy, onSend, onClose }: {
 function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChanged: () => void; goTo: (t: Tab) => void; crm?: CrmChatMap | null; crmError?: string }) {
   const [conv, setConv] = useState<Conversation | null>(null);
   const [showProfile, setShowProfile] = useState(false);
+  // The right panel's less-used sections stay folded until asked for.
+  const [moreDetails, setMoreDetails] = useState(false);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   // Per-message channel log: when the customer has talked to MORE THAN ONE of
   // our numbers/accounts, label each message with the number it went through.
@@ -3402,19 +3594,22 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
           </div>
           {conv && (
             <div className="flex items-center gap-2 shrink-0 text-xs">
+              {/* Neutral, not a filled button: on a counsellor's own number the
+                  AI stays off, and a bright "turn on" invited the wrong click. */}
               <button disabled={busy} onClick={() => act({ action: "bot", enabled: !conv.botEnabled })}
-                className={`px-2.5 py-1.5 rounded-control border font-semibold ${conv.botEnabled ? "border-line text-ink-600 hover:bg-canvas" : "border-brand-700 bg-brand-700 text-white"}`}>
-                {conv.botEnabled ? "Turn bot off" : "Turn bot on"}
+                title={conv.botEnabled ? "The AI is answering this chat. Stop it to reply yourself." : "The AI is not answering this chat. Let it reply for you."}
+                className="px-2.5 py-1.5 rounded-control border border-line text-ink-600 font-semibold hover:bg-canvas">
+                {conv.botEnabled ? "Stop AI replies" : "Let AI reply"}
               </button>
               {conv.status !== "escalated"
-                ? <button disabled={busy} onClick={() => act({ action: "status", status: "escalated" })} className="px-2.5 py-1.5 rounded-control border border-red-200 text-red-600 font-semibold hover:bg-red-50">Escalate</button>
-                : <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} className="px-2.5 py-1.5 rounded-control border border-line text-ink-600 font-semibold hover:bg-canvas">Mark active</button>}
+                ? <button disabled={busy} onClick={() => act({ action: "status", status: "escalated" })} title="Flag this chat so a team member picks it up." className="px-2.5 py-1.5 rounded-control border border-red-200 text-red-600 font-semibold hover:bg-red-50">Needs a person</button>
+                : <button disabled={busy} onClick={() => act({ action: "status", status: "active" })} title="A team member has dealt with it." className="px-2.5 py-1.5 rounded-control border border-line text-ink-600 font-semibold hover:bg-canvas">Mark as handled</button>}
             </div>
           )}
         </div>
         {conv && (
           <div className="flex items-center gap-1.5 flex-wrap pl-12">
-            <span className={statusBadge(conv.status)}>{conv.status}</span>
+            <span className={statusBadge(conv.status)}>{CHAT_STATUS_WORDS[conv.status] ?? conv.status}</span>
             {/* Which number/account/Page this chat lives on — replies always
                 leave from it, so the agent should see it at a glance. */}
             {conv.channelId && <ChannelNameBadge channelId={conv.channelId} />}
@@ -3572,9 +3767,9 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
           )}
           {windowClosed && (
             <div className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-3 py-2 flex items-center justify-between gap-2">
-              <span>⏱ Outside {channelLabel(conv?.platform)}&apos;s 24-hour window — free-form replies won&apos;t deliver. {canReopenWithTemplate
-                ? "Send an approved template to re-open the chat (a paid, business-initiated message)."
-                : `${channelLabel(conv?.platform)} has no template path, so the chat can only re-open when this person messages again.`}</span>
+              <span>It&apos;s been over 24 hours since they last wrote, so a normal reply won&apos;t reach them. {canReopenWithTemplate
+                ? "Send an approved template to restart the chat."
+                : "You can reply as soon as they message you again."}</span>
               {canReopenWithTemplate && !showTemplate && <button onClick={() => setShowTemplate(true)} className="shrink-0 px-2 py-1 rounded-control bg-amber-600 text-white font-bold hover:bg-amber-700">Send template</button>}
             </div>
           )}
@@ -3604,7 +3799,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
             </div>
           )}
           <div className="flex items-end gap-2">
-            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type a reply… (type / for quick replies, ⌘↵ to send)" value={reply}
+            <textarea className={`${inp} flex-1 resize-none`} rows={2} placeholder="Type your reply. Type / for saved replies." value={reply}
               onChange={e => { setReply(e.target.value); if (e.target.value === "/") setShowQuick(true); }}
               onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }} />
             <input ref={fileRef} type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx" hidden onChange={onPickFile} />
@@ -3696,6 +3891,126 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                 {(() => { const m = team.find(x => x.name === conv.assignedTo); return m?.title ? <p className="text-[11px] text-ink-400 mt-1">{m.title}</p> : null; })()}
               </div>
 
+            </>
+          )}
+
+          {/* Broadcast batches. An agent on a live chat is the person who knows
+              this lead belongs in "Aug weekend batch" — making them leave, find
+              the contact and tick a row is how it never gets done. */}
+          <div>
+            <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Batches</p>
+            {leadBatches.length > 0 && (
+              <div className="flex gap-1.5 flex-wrap mb-1.5">
+                {leadBatches.map(b => (
+                  <span key={b.id} className="pl-2 pr-1 py-0.5 rounded-full bg-brand-green/15 text-brand-dark text-[11px] font-semibold inline-flex items-center gap-1">
+                    {b.name}
+                    <button disabled={batchBusy} onClick={() => leadBatchAction("removeFromBatch", b.id, b.name)}
+                      title={`Remove from ${b.name}`}
+                      className="w-3.5 h-3.5 rounded-full hover:bg-black/10 leading-none disabled:opacity-40">×</button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {(() => {
+              // Only static batches — a dynamic one's membership is its filter,
+              // so adding one person to it would do nothing at send time.
+              const addable = allBatches.filter(b => b.kind === "static" && !leadBatches.some(x => x.id === b.id));
+              if (!allBatches.length) {
+                return <p className="text-[11px] text-ink-400">No batches yet — create one under Contacts › Batches.</p>;
+              }
+              if (!addable.length) {
+                return <p className="text-[11px] text-ink-400">In every batch available.</p>;
+              }
+              return (
+                <select disabled={batchBusy} value=""
+                  onChange={e => {
+                    const b = addable.find(x => x.id === e.target.value);
+                    if (b) leadBatchAction("addToBatch", b.id, b.name);
+                  }}
+                  className="w-full px-2 py-1.5 rounded-lg border border-line text-xs text-ink-600 disabled:opacity-50">
+                  <option value="">{batchBusy ? "Saving…" : "Add this lead to a batch…"}</option>
+                  {addable.map(b => <option key={b.id} value={b.id}>{b.name} · {b.size.toLocaleString()}</option>)}
+                </select>
+              );
+            })()}
+          </div>
+
+          {contact && contact.tags.length > 0 && (
+            <div>
+              <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Contact tags</p>
+              <div className="flex gap-1.5 flex-wrap">
+                {contact.tags.map(t => <span key={t} className="px-2 py-0.5 rounded-full bg-canvas text-ink-600 text-[11px] font-semibold">{t}</span>)}
+              </div>
+            </div>
+          )}
+
+          {contact && Object.keys(contact.attributes).length > 0 && (
+            <div>
+              <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Details collected</p>
+              {/* A row is label-left / value-right only while the value is
+                  SHORT. The drip log holds up to 1,000 characters, and forcing
+                  that into a right-aligned half-row produced a ragged column
+                  about twelve characters wide running off the panel. Long
+                  values get the full width, left-aligned so they read as
+                  text, and a ceiling with its own scroll so one attribute
+                  cannot push everything else off screen. */}
+              <div className="border border-line rounded-control divide-y divide-line">
+                {Object.entries(contact.attributes).map(([k, v]) => {
+                  const s = String(v ?? "");
+                  // Two different things overflow this panel, and length alone
+                  // only catches one of them.
+                  //
+                  //   the drip log      1,000 characters of prose
+                  //   an id             sclx_01M3E7Z7SNS5TXYFMWSDNMB313 — only
+                  //                     31, but ONE token with nothing to wrap
+                  //                     at, so a half-width right-aligned cell
+                  //                     either clips it or splits it into a
+                  //                     ragged two-line column
+                  //
+                  // So a value gets its own full-width line when it is long OR
+                  // when it is a single unbroken token that will not sit
+                  // comfortably beside its label. Ids, emails, signatures and
+                  // slugs all read better that way round anyway: left-aligned,
+                  // starting at the same column, scannable down the list.
+                  const unbrokenToken = !/\s/.test(s) && s.length > 28;
+                  const ownLine = s.length > 48 || unbrokenToken;
+                  return (
+                    <div key={k} className={`px-3 py-1.5 gap-3 ${ownLine ? "" : "flex items-start justify-between"}`}>
+                      <span className="text-[11px] text-ink-400 capitalize shrink-0">{k.replaceAll("_", " ")}</span>
+                      <span
+                        className={
+                          ownLine
+                            // break-all, not break-words: an id has no spaces,
+                            // and break-words leaves it overflowing rather than
+                            // splitting a "word" it cannot find a seam in.
+                            // max-h caps the drip log so one attribute cannot
+                            // push everything below it off the screen.
+                            ? "mt-0.5 block max-h-32 overflow-y-auto whitespace-pre-wrap break-all text-[12px] text-ink-900 font-medium"
+                            // min-w-0 is what lets a flex child shrink below its
+                            // content width — without it the cell simply runs
+                            // past the edge of the panel.
+                            : "min-w-0 text-[12px] text-ink-900 font-medium text-right break-words"
+                        }
+                      >
+                        {v}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Less-used details, folded away so the panel reads at a glance (4 Dec). */}
+          {conv && (
+            <button type="button" onClick={() => setMoreDetails(v => !v)} aria-expanded={moreDetails}
+              className="w-full flex items-center justify-between gap-2 pt-3 border-t border-line text-xs font-semibold text-ink-600 hover:text-ink-900">
+              {moreDetails ? "Hide more details" : "More details: AI persona, lead journey, source"}
+              <ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${moreDetails ? "rotate-180" : ""}`} />
+            </button>
+          )}
+          {moreDetails && conv && (
+            <>
               {aiAgents.length > 0 && (
                 <div>
                   <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> AI persona</p>
@@ -3820,7 +4135,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
               })()}
             </>
           )}
-
+          {moreDetails && (<>
           {(() => {
             const source = crmSourceSnap?.lead?.source || localSourceLabel(contact?.attributes);
             const utmSource = contact?.attributes?.utm_source;
@@ -3832,120 +4147,14 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                 {source && <p className="text-xs font-semibold text-ink-900" title={crmSourceSnap?.lead?.source ? "From LeadSquared" : "From this chat's captured attribution"}>{source}</p>}
                 {(utmSource || utmMedium) && (
                   <p className="text-[11px] text-ink-400 mt-1 flex gap-3 flex-wrap">
-                    {utmSource && <span>utm_source: <span className="font-semibold text-ink-600">{utmSource}</span></span>}
-                    {utmMedium && <span>utm_medium: <span className="font-semibold text-ink-600">{utmMedium}</span></span>}
+                    {utmSource && <span>Link source: <span className="font-semibold text-ink-600">{utmSource}</span></span>}
+                    {utmMedium && <span>Link medium: <span className="font-semibold text-ink-600">{utmMedium}</span></span>}
                   </p>
                 )}
               </div>
             );
           })()}
-
-          {/* Broadcast batches. An agent on a live chat is the person who knows
-              this lead belongs in "Aug weekend batch" — making them leave, find
-              the contact and tick a row is how it never gets done. */}
-          <div>
-            <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Batches</p>
-            {leadBatches.length > 0 && (
-              <div className="flex gap-1.5 flex-wrap mb-1.5">
-                {leadBatches.map(b => (
-                  <span key={b.id} className="pl-2 pr-1 py-0.5 rounded-full bg-brand-green/15 text-brand-dark text-[11px] font-semibold inline-flex items-center gap-1">
-                    {b.name}
-                    <button disabled={batchBusy} onClick={() => leadBatchAction("removeFromBatch", b.id, b.name)}
-                      title={`Remove from ${b.name}`}
-                      className="w-3.5 h-3.5 rounded-full hover:bg-black/10 leading-none disabled:opacity-40">×</button>
-                  </span>
-                ))}
-              </div>
-            )}
-            {(() => {
-              // Only static batches — a dynamic one's membership is its filter,
-              // so adding one person to it would do nothing at send time.
-              const addable = allBatches.filter(b => b.kind === "static" && !leadBatches.some(x => x.id === b.id));
-              if (!allBatches.length) {
-                return <p className="text-[11px] text-ink-400">No batches yet — create one under Contacts › Batches.</p>;
-              }
-              if (!addable.length) {
-                return <p className="text-[11px] text-ink-400">In every batch available.</p>;
-              }
-              return (
-                <select disabled={batchBusy} value=""
-                  onChange={e => {
-                    const b = addable.find(x => x.id === e.target.value);
-                    if (b) leadBatchAction("addToBatch", b.id, b.name);
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg border border-line text-xs text-ink-600 disabled:opacity-50">
-                  <option value="">{batchBusy ? "Saving…" : "Add this lead to a batch…"}</option>
-                  {addable.map(b => <option key={b.id} value={b.id}>{b.name} · {b.size.toLocaleString()}</option>)}
-                </select>
-              );
-            })()}
-          </div>
-
-          {contact && contact.tags.length > 0 && (
-            <div>
-              <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Contact tags</p>
-              <div className="flex gap-1.5 flex-wrap">
-                {contact.tags.map(t => <span key={t} className="px-2 py-0.5 rounded-full bg-canvas text-ink-600 text-[11px] font-semibold">{t}</span>)}
-              </div>
-            </div>
-          )}
-
-          {contact && Object.keys(contact.attributes).length > 0 && (
-            <div>
-              <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5">Details collected</p>
-              {/* A row is label-left / value-right only while the value is
-                  SHORT. The drip log holds up to 1,000 characters, and forcing
-                  that into a right-aligned half-row produced a ragged column
-                  about twelve characters wide running off the panel. Long
-                  values get the full width, left-aligned so they read as
-                  text, and a ceiling with its own scroll so one attribute
-                  cannot push everything else off screen. */}
-              <div className="border border-line rounded-control divide-y divide-line">
-                {Object.entries(contact.attributes).map(([k, v]) => {
-                  const s = String(v ?? "");
-                  // Two different things overflow this panel, and length alone
-                  // only catches one of them.
-                  //
-                  //   the drip log      1,000 characters of prose
-                  //   an id             sclx_01M3E7Z7SNS5TXYFMWSDNMB313 — only
-                  //                     31, but ONE token with nothing to wrap
-                  //                     at, so a half-width right-aligned cell
-                  //                     either clips it or splits it into a
-                  //                     ragged two-line column
-                  //
-                  // So a value gets its own full-width line when it is long OR
-                  // when it is a single unbroken token that will not sit
-                  // comfortably beside its label. Ids, emails, signatures and
-                  // slugs all read better that way round anyway: left-aligned,
-                  // starting at the same column, scannable down the list.
-                  const unbrokenToken = !/\s/.test(s) && s.length > 28;
-                  const ownLine = s.length > 48 || unbrokenToken;
-                  return (
-                    <div key={k} className={`px-3 py-1.5 gap-3 ${ownLine ? "" : "flex items-start justify-between"}`}>
-                      <span className="text-[11px] text-ink-400 capitalize shrink-0">{k.replaceAll("_", " ")}</span>
-                      <span
-                        className={
-                          ownLine
-                            // break-all, not break-words: an id has no spaces,
-                            // and break-words leaves it overflowing rather than
-                            // splitting a "word" it cannot find a seam in.
-                            // max-h caps the drip log so one attribute cannot
-                            // push everything below it off the screen.
-                            ? "mt-0.5 block max-h-32 overflow-y-auto whitespace-pre-wrap break-all text-[12px] text-ink-900 font-medium"
-                            // min-w-0 is what lets a flex child shrink below its
-                            // content width — without it the cell simply runs
-                            // past the edge of the panel.
-                            : "min-w-0 text-[12px] text-ink-900 font-medium text-right break-words"
-                        }
-                      >
-                        {v}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          </>)}
         </div>
       </aside>
       {showProfile && conv?.phone && <ContactProfile phone={conv.leadPhone || conv.phone} onClose={() => setShowProfile(false)} onChanged={() => { load(); onChanged(); }} goTo={goTo} />}
@@ -8956,7 +9165,7 @@ function OptoutsTab() {
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-xl space-y-4">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Unsubscribed</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark">Opt-outs</h2>
         <p className="text-sm text-slate-500">Numbers that asked to stop hearing from you. Every broadcast, auto-send, and AI reply skips them automatically.</p>
       </div>
       <div className="flex gap-2">
@@ -9287,7 +9496,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   if (blocked) {
     return (
       <div className="max-w-2xl space-y-4">
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Ads</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
         <div className="bg-amber-50 border border-amber-200 rounded-card px-5 py-4 text-sm text-amber-900 space-y-2">
           <p className="font-bold">An ad blocker is blocking this page.</p>
           <p>Your browser extension (uBlock Origin, AdBlock, Brave Shields, Privacy Badger, etc.) is blocking the request because the address contains advertising-related words. This is a browser issue, not a problem with the platform — every other tab works.</p>
@@ -9307,7 +9516,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     return (
       <div className="max-w-2xl space-y-5">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Ads</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
           <p className="text-sm text-slate-500">Run and monitor your Facebook &amp; Instagram ads right here — and see exactly which ad brings WhatsApp leads, not just clicks.</p>
         </div>
 
@@ -9370,7 +9579,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Ads</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Megaphone className="w-5 h-5" /> Meta Ads</h2>
           {data?.account && <p className="text-sm text-slate-500">{data.account.name} · {data.account.currency} · {data.account.status === 1 ? <span className="text-brand-700 font-semibold">● active</span> : <span className="text-amber-600 font-semibold">status {data.account.status}</span>}</p>}
         </div>
         <div className="flex gap-2 items-center">
@@ -15422,7 +15631,7 @@ function SequencesTab() {
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Workflow className="w-5 h-5" /> Follow-up messages</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Workflow className="w-5 h-5" /> Sequences</h2>
           <p className="text-sm text-slate-500">Timed multi-step follow-ups. Triggered by keywords, opt-ins, story replies, abandoned carts, and more — they run automatically and respect the 24-hour window.</p>
         </div>
         <button onClick={() => { setForm({ ...EMPTY_SEQ }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New sequence</button>
@@ -15680,7 +15889,7 @@ function CatalogTab() {
     <div className="max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><ShoppingBag className="w-5 h-5" /> Product catalog</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><ShoppingBag className="w-5 h-5" /> Catalog</h2>
           <p className="text-sm text-slate-500">Products you can send in chat and sell via in-chat checkout. Abandoned carts auto-enroll into your cart-recovery sequence.</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -15902,7 +16111,7 @@ function PipelineTab({ goTo }: { goTo: GoTo }) {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><KanbanSquare className="w-5 h-5" /> Sales pipeline</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><KanbanSquare className="w-5 h-5" /> Sales Pipeline</h2>
           <p className="text-sm text-slate-500">Drag a lead between stages. Each card is a contact with their latest WhatsApp message — moving it can auto-tag, start a sequence, and sync the stage to LeadSquared. {total} lead{total === 1 ? "" : "s"} on the board.</p>
         </div>
         <button onClick={() => setManage(m => !m)} className="shrink-0 px-3 py-1.5 rounded-control bg-white border border-line hover:bg-canvas text-ink-700 text-xs font-bold flex items-center gap-1.5"><Settings className="w-3.5 h-3.5" /> {manage ? "Done" : "Manage stages"}</button>
@@ -16001,7 +16210,7 @@ function GrowthTab() {
     <div className="max-w-3xl space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><TrendingUp className="w-5 h-5" /> Chat links &amp; QR codes</h2>
+          <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><TrendingUp className="w-5 h-5" /> Growth Tools</h2>
           <p className="text-sm text-slate-500">Ref links, QR codes and opt-in widgets that send people into WhatsApp/Instagram with a prefilled message — then start a flow or sequence and tag them.</p>
         </div>
         <button onClick={() => { setForm({ ...EMPTY_GROWTH }); setMsg(null); }} className="shrink-0 px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New tool</button>
@@ -16195,7 +16404,7 @@ function HandleHubTab() {
   return (
     <div className="max-w-3xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Link2 className="w-5 h-5" /> Tracked links</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Link2 className="w-5 h-5" /> Tracked Links</h2>
         <p className="text-sm text-slate-500">One WhatsApp link per campaign. Each carries a hidden tag so every chat it starts is attributed — and its new CRM leads land under the source name you choose. Run this on as many WhatsApp numbers as you like.</p>
       </div>
 
@@ -18034,7 +18243,7 @@ function FlowsTab() {
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark">Chatbot</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark">Chatbot Flows</h2>
         <p className="text-sm text-slate-500">Drag-and-drop conversation flows triggered by keywords (e.g. &quot;hi&quot;, &quot;menu&quot;). Anything a flow can&apos;t handle falls through to the AI assistant — never a dead-end.</p>
       </div>
 
@@ -18134,7 +18343,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex gap-6 items-start">
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
-        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Sparkles className="w-5 h-5" /> AI tools</h2>
+        <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Sparkles className="w-5 h-5" /> AI Hub</h2>
         <p className="text-sm text-slate-500">Three simple things live here: <b>AI agents</b> — who the AI is when it replies, <b>Lead capture</b> — the details it saves mid-chat, and <b>Writing tools</b> — one-tap rewrites for your team in Live Chat.</p>
       </div>
 

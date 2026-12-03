@@ -50,15 +50,38 @@ describe("greeting", () => {
     expect(greeting(14, "")).toBe("Good afternoon");
     expect(greeting(20, "a@b.com")).toBe("Good evening");
   });
+  it("with no name saved, uses the first word of the email address", () => {
+    expect(greeting(14, "", "priyesh@example.com")).toBe("Good afternoon, Priyesh");
+    expect(greeting(9, "  ", "asha.rao@example.com")).toBe("Good morning, Asha");
+    expect(greeting(9, "", "sales2@example.com")).toBe("Good morning, Sales");
+    expect(greeting(9, "", "123@example.com")).toBe("Good morning");
+    expect(greeting(9, "Ravi", "x@example.com")).toBe("Good morning, Ravi");
+  });
 });
 
 describe("wiring", () => {
   const page = readFileSync(`${process.cwd()}/src/app/admin/page.tsx`, "utf8");
-  it("Home shows the three parts and drops the technical side panel", () => {
-    expect(page).toContain("What needs you now");
-    expect(page).toContain("What do you want to do?");
-    expect(page).toContain("Getting started");
-    expect(page).not.toContain("function HomeRail");
-    expect(page).not.toContain("GROUNDING_AUDIT");
+  const home = page.slice(page.indexOf("function HomeTab("), page.indexOf("\nfunction ", page.indexOf("function HomeTab(") + 20));
+  it("Home shows the numbers first, then what needs you, then what to do", () => {
+    const at = (s: string) => { const i = home.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
+    expect(at("Your numbers")).toBeLessThan(at("What needs you now"));
+    expect(at("What needs you now")).toBeLessThan(at("What do you want to do?"));
+    expect(home).toContain("Getting started");
+  });
+  it("keeps the side panel of usage numbers (4 Dec: it is important)", () => {
+    expect(home).toContain("<HomeRail goTo={goTo} />");
+    expect(page).toContain("function HomeRail");
+    expect(page).toContain("Inbox pulse");
+    expect(page).not.toContain("GROUNDING_AUDIT"); // no setup jargon on the panel
+  });
+  // /system/status counts only the latest 200 chats, so Home once said
+  // "200 chats, 18 need a person" beside "6,657 open, 201 need a person".
+  it("the top numbers are exact counts, not a count of the latest 200 chats", () => {
+    expect(home).not.toContain("/api/admin/system/status");
+    expect(home).toContain("week.conversations.total");
+    expect(home).toContain("week.conversations.escalated");
+  });
+  it("greets by name, falling back to the email", () => {
+    expect(page).toContain("name={me?.name ?? \"\"} email={me?.email ?? \"\"}");
   });
 });
