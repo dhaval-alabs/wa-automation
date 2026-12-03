@@ -9,7 +9,7 @@ import { handleLeadResponse } from "@/lib/rnrhandoff";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import {
   updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
-  getOrCreateConversation, autoHandoverToCounselorLine, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting, markNumberNotOnWhatsApp,
+  getOrCreateConversation, autoHandoverToCounselorLine, autoHandoverOnCounselorSend, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting, markNumberNotOnWhatsApp,
   setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound, getContactByPhoneLoose,
 } from "@/lib/store";
 import { parseRef, stripRef, resolveRef, recordTouch, resolveSessionRef, markSessionRefMatched, invisibleRefShape, REF_RE, type SessionRef } from "@/lib/handlehub";
@@ -151,6 +151,9 @@ async function handleEchoScoped(value: Record<string, unknown>, e: Record<string
   const media = await rehostMedia(e, channel);
   const conv = await getOrCreateConversation(to, "", channel?.id ?? null);
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body, metaId: id, source: "agent", channelId: channel?.id ?? null, mediaUrl: media?.url ?? null, mediaType: media?.mime ?? null });
+  // The counsellor wrote first from their own phone: file the chat under their
+  // number, off a shared line like Masterclass (store.ts).
+  await autoHandoverOnCounselorSend(conv, channel);
   await touchOutbound(conv.id, body);
   if (conv.botEnabled) await setBotEnabled(conv.id, false);  // human takeover from the phone app
   // after(), NOT a bare `void`: this is the LAST work in the request, so an

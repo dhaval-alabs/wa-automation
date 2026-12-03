@@ -1455,6 +1455,50 @@ export async function autoHandoverToCounselorLine(
   }
 }
 
+/**
+ * Does a counsellor's message from their OWN line take the chat over?
+ *
+ * Pure. Yes only when the sender is a counsellor's 1:1 line (mode "manual"), the
+ * chat is a WhatsApp one with an owner, and that owner is a SHARED line. A chat
+ * already on another counsellor's line stays: two counsellors writing to one
+ * student must not pull it back and forth.
+ */
+export function counselorSendTakesOver(
+  conv: { channelId: string | null; platform?: string | null },
+  owner: { id: string; mode?: string | null } | null,
+  sender: { id: string; mode?: string | null },
+): boolean {
+  if (!conv.channelId || (conv.platform ?? "whatsapp") !== "whatsapp") return false;
+  if (sender.mode !== "manual" || conv.channelId === sender.id) return false;
+  return !!owner && owner.mode !== "manual";
+}
+
+/**
+ * A counsellor messaged the student from their own WhatsApp (a coexistence
+ * echo): file the chat under their number, as when the student writes to them
+ * (autoHandoverToCounselorLine). LeadSquared hands Masterclass leads to
+ * counsellors, who answer from their phones; the chat used to stay listed under
+ * Masterclass, and portal replies left from the Masterclass number.
+ */
+export async function autoHandoverOnCounselorSend(
+  conv: Conversation,
+  sender: { id: string; mode?: string | null; name?: string | null } | null | undefined,
+): Promise<Conversation> {
+  if (!sender?.id) return conv;
+  try {
+    // Read directly, not through channels.ts: store.ts reaches client bundles
+    // and channels.ts pulls in server-only code.
+    const { data: owner } = conv.channelId
+      ? await ownRows(db().from("wa_channels").select("id, mode")).eq("id", conv.channelId).maybeSingle()
+      : { data: null };
+    if (!counselorSendTakesOver(conv, owner ? { id: owner.id as string, mode: owner.mode as string | null } : null, sender)) return conv;
+    await reassignConversationChannel(conv.id, sender.id, "system", `Auto: ${sender.name ?? "a counsellor"} messaged the customer from their own WhatsApp`);
+    return { ...conv, channelId: sender.id };
+  } catch {
+    return conv;   // never let a hand-over failure drop the message
+  }
+}
+
 // Read-only lookup by phone — used by the CRM panel, which must not create
 // empty conversations just because an agent opened the tab.
 export async function getConversationByPhone(phone: string): Promise<Conversation | null> {
