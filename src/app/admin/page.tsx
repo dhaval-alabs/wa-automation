@@ -2801,6 +2801,8 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const [purpose, setPurpose] = useState<"all" | "counsellors" | "broadcast" | "website">("all");
   // Only the chats of people one campaign went out to (campaignfilter.ts).
   const [campaignFilter, setCampaignFilter] = useState("");
+  // With a campaign picked: only the people who wrote to us after it reached them.
+  const [repliedOnly, setRepliedOnly] = useState(false);
   // Set when the signed-in member is pinned to one team (0073) — the inbox then
   // only ever contains that team's numbers, and we say so rather than letting it
   // look like chats went missing.
@@ -2827,10 +2829,11 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     if (filter !== "all") p.set("only", filter);
     if (purpose !== "all") p.set("purpose", purpose);
     if (campaignFilter) p.set("campaign", campaignFilter);
+    if (campaignFilter && repliedOnly) p.set("replied", "1");
     const qs = p.toString() ? `?${p}` : "";
     fetch(`/api/admin/conversations${qs}`).then(r => r.ok ? r.json() : { conversations: [] })
       .then(d => { setConvos(d.conversations ?? []); setStages(d.stages ?? {}); setScopedTeam(d.scopedToTeam ?? null); }).catch(() => {});
-  }, [channelFilter, filter, purpose, campaignFilter]);
+  }, [channelFilter, filter, purpose, campaignFilter, repliedOnly]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
@@ -2997,8 +3000,14 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               ))}
             </select>
           )}
-          <CampaignFilterSelect value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); }}
+          <CampaignFilterSelect value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); if (!v) setRepliedOnly(false); }}
             className={`${inp} w-full !py-1.5 text-xs ${campaignFilter ? "!border-brand-700 !text-brand-800 font-semibold" : ""}`} />
+          {campaignFilter && (
+            <label className="flex items-center gap-2 text-[12px] font-semibold text-ink-600 px-1">
+              <input type="checkbox" checked={repliedOnly} onChange={e => { setRepliedOnly(e.target.checked); setSelected(null); }} className="accent-brand-700" />
+              Only people who replied
+            </label>
+          )}
           {/* A pinned member's inbox is a subset by design. Saying so stops it
               reading as missing data — the failure mode this whole split risks. */}
           {scopedTeam && (
@@ -8147,6 +8156,67 @@ function CampaignResultsCard({ campaignId, results, clicked, clickTracking, isAd
   );
 }
 
+type CampaignReplyUi = { conversationId: string; phone: string; name: string; text: string; at: string; tapped: boolean };
+
+// What people answered (campaignreplies.ts): each person's first reply after
+// the campaign reached them, typed or a button tapped, newest first. A row
+// opens that person's chat.
+function CampaignRepliesCard({ campaignId, onOpenChat }: { campaignId: string; onOpenChat: (phone: string) => void }) {
+  const [data, setData] = useState<{ reached: number; replied: number; taps: { label: string; count: number }[]; replies: CampaignReplyUi[] } | null>(null);
+  const [err, setErr] = useState("");
+  const [shown, setShown] = useState(50);
+  useEffect(() => {
+    let live = true;
+    setData(null); setErr(""); setShown(50);
+    fetch(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/replies`).then(r => r.json())
+      .then(d => { if (!live) return; if (d.error) setErr(d.error); else setData(d); })
+      .catch(() => live && setErr("Could not load the replies."));
+    return () => { live = false; };
+  }, [campaignId]);
+  const when = (v: string) => new Date(v).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const pct = data && data.reached ? Math.round((data.replied / data.reached) * 100) : 0;
+  return (
+    <div className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div className="flex items-baseline justify-between gap-3 flex-wrap">
+        <p className="text-sm font-extrabold text-brand-dark">Replies</p>
+        {data && <p className="text-[12px] text-slate-500"><b className="text-brand-dark">{data.replied.toLocaleString()}</b> of {data.reached.toLocaleString()} replied within a week · {pct}%</p>}
+      </div>
+      {err && <p className="text-[12px] text-red-600">{err}</p>}
+      {!data && !err && <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}
+      {data && data.taps.length > 0 && (
+        <div className="flex gap-1.5 flex-wrap" aria-label="Buttons tapped">
+          {data.taps.map(t => (
+            <span key={t.label} className="px-2.5 py-1 rounded-full bg-brand-50 border border-brand-100 text-[11px] font-semibold text-brand-800">
+              {t.label} · {t.count.toLocaleString()}
+            </span>
+          ))}
+        </div>
+      )}
+      {data && data.replies.length === 0 && <p className="text-[12px] text-slate-500">Nobody has replied yet.</p>}
+      {data && data.replies.length > 0 && (
+        <div className="rounded-control border border-line divide-y divide-line max-h-[28rem] overflow-y-auto">
+          {data.replies.slice(0, shown).map(r => (
+            <button key={r.conversationId} type="button" onClick={() => onOpenChat(r.phone)}
+              className="w-full text-left px-3 py-2.5 hover:bg-canvas flex items-start gap-3" title="Open this chat">
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] font-semibold text-brand-dark truncate">{r.name || r.phone}</p>
+                <p className="text-[12px] text-ink-700 break-words">
+                  {r.tapped && <span className="mr-1.5 px-1.5 py-0.5 rounded bg-brand-50 text-[10px] font-bold text-brand-800 align-middle">Tapped</span>}
+                  {r.text || "(a photo or file)"}
+                </p>
+              </div>
+              <span className="shrink-0 text-[11px] text-slate-400">{when(r.at)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {data && data.replies.length > shown && (
+        <button type="button" onClick={() => setShown(n => n + 50)} className="text-xs font-bold text-brand-700">Show more</button>
+      )}
+    </div>
+  );
+}
+
 function CampaignRecipients({ campaignId }: { campaignId: string }) {
   const [status, setStatus] = useState("all");
   const [q, setQ] = useState("");
@@ -8225,7 +8295,7 @@ function CampaignRecipients({ campaignId }: { campaignId: string }) {
   );
 }
 
-function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: boolean }) {
+function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
   const ask = useConfirm();
   const [campaigns, setCampaigns] = useState<BatchRow[]>([]);
   const [listPage, setListPage] = useState<PageInfo>({ page: 1, pageSize: 20, total: 0 });
@@ -8437,6 +8507,8 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: (t: Tab) => void; isAdmin: bool
               <CampaignResultsCard campaignId={detailId} results={stats.results} clicked={stats.clicked} clickTracking={stats.info.clickTracking}
                 isAdmin={isAdmin} onChanged={() => loadStats(detailId)} />
             )}
+
+            <CampaignRepliesCard campaignId={detailId} onOpenChat={phone => goTo("livechat", { openPhone: phone })} />
 
             <div className="grid md:grid-cols-[1fr_200px] gap-5">
               <div className="bg-white rounded-card border border-line p-5 grid grid-cols-2 gap-x-6 gap-y-4">

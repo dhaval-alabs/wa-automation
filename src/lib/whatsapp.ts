@@ -1138,6 +1138,15 @@ export async function templateHeaderFormat(name: string, language: string | null
   }
 }
 
+/** A template's quick-reply button labels, from the 5-minute cache. [] when unknown. */
+export async function templateQuickReplies(name: string, channel?: ChannelCreds): Promise<string[]> {
+  try {
+    const t = (await cachedTemplates(channel)).find(x => x.name === name);
+    const buttons = (t?.components ?? []).find(c => c.type === "BUTTONS")?.buttons ?? [];
+    return buttons.filter(b => b.type === "QUICK_REPLY" && b.text).map(b => String(b.text));
+  } catch { return []; }
+}
+
 /** Every approved template with an IMAGE header, across the given numbers' accounts, one row per name. */
 export async function imageHeaderTemplates(channels: (ChannelCreds | undefined)[]): Promise<{ name: string; language: string; category: string }[]> {
   const seen = new Map<string, { name: string; language: string; category: string }>();

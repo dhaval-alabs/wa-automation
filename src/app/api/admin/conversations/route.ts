@@ -47,7 +47,7 @@ export const GET = scoped(async (req: Request) => {
     // still inside the person's scope and the view above.
     const campaign = url.searchParams.get("campaign");
     const conversations = campaign
-      ? await conversationsForCampaign(campaign, { channelIds: ids, status, only, limit: 150 })
+      ? await conversationsForCampaign(campaign, { channelIds: ids, status, only, limit: 150, repliedOnly: url.searchParams.get("replied") === "1" })
       : purpose === "broadcast"
         ? await broadcastReplyConversations({ channelIds: ids, status, only, limit: 150 })
         : await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only });
