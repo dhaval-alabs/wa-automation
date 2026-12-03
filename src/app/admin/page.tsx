@@ -44,6 +44,7 @@ import { campaignOptionLabel } from "@/lib/campaignlabel";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
 import { ruleLine, type StoredRule } from "@/lib/rulesimple";
 import { campaignTitle } from "@/lib/campaigntitle";
+import { templateCategoryWords, templateStatusWords, languageWords, templateMatches } from "@/lib/templatewords";
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
@@ -4994,7 +4995,7 @@ function TemplatesTab() {
     const varError = bodyVariableError(bodyText);
     if (varError) { setMsg(varError); return; }
     const bodyVarCount = paramCount(templatePlaceholders(bodyText));
-    if (bodyVarCount > 0 && exampleList.length < bodyVarCount) { setMsg(`Body has ${bodyVarCount} variable${bodyVarCount === 1 ? "" : "s"} — provide ${bodyVarCount} sample value${bodyVarCount === 1 ? "" : "s"}, one per line.`); return; }
+    if (bodyVarCount > 0 && exampleList.length < bodyVarCount) { setMsg(`The message has ${bodyVarCount} fill-in blank${bodyVarCount === 1 ? "" : "s"}. Add ${bodyVarCount} example${bodyVarCount === 1 ? "" : "s"} below, one per line.`); return; }
     const payload: Record<string, unknown> = {
       name: name.trim(), language: language.trim() || "en_US", category,
       bodyText, footerText: footerText.trim() || undefined, exampleValues: exampleList,
@@ -5011,15 +5012,15 @@ function TemplatesTab() {
     } else {
       payload.headerType = headerType;
       if (headerType === "TEXT") {
-        if (!headerText.trim()) { setMsg("Header text is required for a text header."); return; }
+        if (!headerText.trim()) { setMsg("Type the title text for the top of the message."); return; }
         payload.headerText = headerText; payload.headerExample = headerExample;
       }
       if (headerType === "IMAGE" || headerType === "VIDEO" || headerType === "DOCUMENT") {
-        if (!headerHandle) { setMsg(`Upload a sample ${headerType.toLowerCase()} for the header first.`); return; }
+        if (!headerHandle) { setMsg(`Upload an example ${headerType.toLowerCase()} for the top of the message first.`); return; }
         payload.headerHandle = headerHandle;
       }
       if (buttons.some(b => b.type !== "COPY_CODE" && !b.text.trim())) { setMsg("Every button needs text."); return; }
-      if (buttons.some(b => b.type === "URL" && !b.url.trim())) { setMsg("URL buttons need a link."); return; }
+      if (buttons.some(b => b.type === "URL" && !b.url.trim())) { setMsg("Link buttons need a web address."); return; }
       if (buttons.length) payload.buttons = serializeTplButtons(buttons);
       if (clickTracking && !editing && buttons.some(b => b.type === "URL")) payload.clickTracking = true;
     }
@@ -5029,14 +5030,14 @@ function TemplatesTab() {
       const before = paramCount(templatePlaceholders(editing.components?.find(c => c.type === "BODY")?.text));
       const facts = [
         { label: "Template", value: `${editing.name} · ${editing.language}` },
-        { label: "Status now", value: editing.status },
-        ...(editing.status === "APPROVED" ? [{ label: "Edit limit", value: "1 a day, 10 in 30 days" }] : []),
-        ...(before !== bodyVarCount ? [{ label: "Variables", value: `${before} → ${bodyVarCount} — every broadcast, flow or sheet that fills them must change too` }] : []),
+        { label: "Status now", value: templateStatusWords(editing.status) },
+        ...(editing.status === "APPROVED" ? [{ label: "How often you can change it", value: "once a day, 10 times in 30 days" }] : []),
+        ...(before !== bodyVarCount ? [{ label: "Fill-in blanks", value: `${before} → ${bodyVarCount}. Every broadcast, chatbot or sheet that fills them must change too` }] : []),
       ];
       const ok = await ask({
-        title: "Send these changes to Meta?",
-        message: "Meta replaces the whole template with this version and reviews it again, usually within minutes. Until it is approved again, sends that use it may be refused.",
-        facts, tone: "caution", confirmLabel: "Submit changes",
+        title: "Send these changes for approval?",
+        message: "WhatsApp replaces the whole template with this version and reviews it again, usually within minutes. Until it is approved again, messages that use it may not go out.",
+        facts, tone: "caution", confirmLabel: "Send changes",
       });
       if (!ok) return;
       payload.id = editing.id;
@@ -5047,13 +5048,13 @@ function TemplatesTab() {
     try {
       const res = await fetch("/api/admin/templates", { method: editing ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const d = await res.json();
-      if (!res.ok) setMsg(d.error || "Failed to submit");
+      if (!res.ok) setMsg(d.error || "It couldn't be sent for approval. Try again.");
       else {
         // The panel closes and the outcome is said on the page, where the
         // template now appears in the list.
         setFlash(editing
-          ? `Changes sent — Meta is re-reviewing "${editing.name}" (usually minutes). Hit Sync Status to check.`
-          : `Submitted "${name.trim()}" on ${channelRows0.find(c => c.id === channelId)?.name ?? "the default number"} — status ${d.status}. Meta approval usually takes minutes to a few hours; hit Sync Status to check.`);
+          ? `Changes sent. WhatsApp is reviewing "${friendlyTemplateName(editing.name)}" again, usually within minutes. Press Check for updates to see.`
+          : `Sent "${friendlyTemplateName(name.trim())}" for approval on ${channelRows0.find(c => c.id === channelId)?.name ?? "the default number"} (${templateStatusWords(d.status ?? "PENDING").toLowerCase()}). WhatsApp usually reviews it within a few hours; press Check for updates to see.`);
         closeBuilder();
         load();
       }
@@ -5063,8 +5064,8 @@ function TemplatesTab() {
   async function remove(n: string) {
     if (!(await ask({
       title: "Delete this template?", tone: "danger", confirmLabel: "Delete template",
-      message: "Every language variant goes with it, and any broadcast or flow still pointing at this name will start failing.",
-      facts: [{ label: "Template", value: n }],
+      message: "Every language of it goes too, and any broadcast or chatbot that uses it will stop sending.",
+      facts: [{ label: "Template", value: friendlyTemplateName(n) }],
     }))) return;
     await mutate("/api/admin/templates", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n, channelId }) });
     load();
@@ -5085,10 +5086,7 @@ function TemplatesTab() {
 
   const visibleTemplates = templates
     .filter(t => statusTab === "ALL" ? true : statusTab === "ACTION" ? ACTIONABLE.includes(t.status) : t.status === statusTab)
-    .filter(t => {
-      const q = query.trim().toLowerCase();
-      return !q || t.name.includes(q) || t.status.toLowerCase().includes(q) || t.category.toLowerCase().includes(q) || tplType(t).toLowerCase().includes(q);
-    })
+    .filter(t => templateMatches(t, query) || tplType(t).toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => Number(favs.includes(b.name)) - Number(favs.includes(a.name)));
 
   const segBtn = (active: boolean) =>
@@ -5098,13 +5096,13 @@ function TemplatesTab() {
     <div className="max-w-5xl space-y-5">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-xl font-extrabold text-brand-dark">Template Messages</h2>
-          <p className="text-sm text-slate-500">Build templates per Meta&apos;s guidelines — text, media headers, buttons, or carousels. Only APPROVED templates can be broadcast.</p>
+          <h2 className="text-xl font-extrabold text-brand-dark">Templates</h2>
+          <p className="text-sm text-slate-500">Messages WhatsApp approves in advance. You need an approved one to message people first, like a broadcast or a reminder. A new one is usually reviewed within a few hours.</p>
         </div>
         <div className="flex gap-2 shrink-0 items-center">
           <ChannelSelect pickPrimary value={channelId} onChange={setChannelId} allLabel="Number: default" className={`${inp} !py-2 text-xs`} />
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
-            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync Status
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Check for updates
           </button>
           <button onClick={openNewBuilder} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
             <Plus className="w-4 h-4" /> New template
@@ -5121,13 +5119,13 @@ function TemplatesTab() {
       )}
 
       <Drawer open={showBuilder} onClose={closeBuilder} width="xl"
-        title={editing ? `Edit ${editing.name}` : "New template"}
+        title={editing ? `Edit ${friendlyTemplateName(editing.name)}` : "New template"}
         subtitle={editing
-          ? `${editing.status.toLowerCase()} · name and language can't change${editing.status === "APPROVED" ? ", nor the category" : ""}. Meta reviews the edit again.`
-          : "Build it, check the preview on the right, then submit it to Meta for approval."}
+          ? `${templateStatusWords(editing.status)} · the name and language can't change${editing.status === "APPROVED" ? ", nor the type" : ""}. WhatsApp reviews the change again.`
+          : "Write it, check the preview on the right, then send it to WhatsApp for approval."}
         footer={<>
           <button onClick={create} disabled={busy} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : editing ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {editing ? "Submit changes to Meta" : "Submit to Meta for approval"}
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : editing ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {editing ? "Send changes for approval" : "Send for approval"}
           </button>
           <button onClick={closeBuilder} className="px-3 py-2 rounded-lg text-sm font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
           {msg && <span className="text-xs text-amber-700 font-semibold min-w-0">{msg}</span>}
@@ -5145,23 +5143,37 @@ function TemplatesTab() {
               <ChannelSelect pickPrimary value={channelId} disabled={!!editing} onChange={v => { setChannelId(v); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl(""); }} allLabel="Default number" className={`${inp} !py-1.5 text-xs normal-case font-medium`} />
             </label>
             <div className="flex gap-1.5">
-              <button className={segBtn(mode === "standard")} disabled={!!editing} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />Standard</button>
-              <button className={segBtn(mode === "carousel")} disabled={!!editing} onClick={() => setMode("carousel")}><GalleryHorizontalEnd className="w-3.5 h-3.5 inline mr-1" />Carousel</button>
+              <button className={segBtn(mode === "standard")} disabled={!!editing} onClick={() => setMode("standard")}><MessageSquare className="w-3.5 h-3.5 inline mr-1" />One message</button>
+              <button className={segBtn(mode === "carousel")} disabled={!!editing} onClick={() => setMode("carousel")}><GalleryHorizontalEnd className="w-3.5 h-3.5 inline mr-1" />Swipeable cards</button>
             </div>
           </div>
 
-          <div className="grid grid-cols-[1fr_7rem_8rem] gap-2">
-            <input className={`${inp} disabled:bg-slate-50 disabled:text-slate-500`} disabled={!!editing} placeholder="name (lowercase_underscores)" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
-            <input className={`${inp} disabled:bg-slate-50 disabled:text-slate-500`} disabled={!!editing} placeholder="en_US" value={language} onChange={e => setLanguage(e.target.value)} />
-            <select className={`${inp} disabled:bg-slate-50 disabled:text-slate-500`} disabled={editing?.status === "APPROVED"} value={category} onChange={e => setCategory(e.target.value as "MARKETING" | "UTILITY")}>
-              <option value="MARKETING">Marketing</option>
-              <option value="UTILITY">Utility</option>
-            </select>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-[1fr_7rem_9rem] gap-2">
+              <label className="space-y-1 min-w-0">
+                <span className="block text-[11px] font-bold text-slate-600">Name</span>
+                <input className={`${inp} w-full disabled:bg-slate-50 disabled:text-slate-500`} disabled={!!editing} placeholder="e.g. order_update" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} />
+              </label>
+              <label className="space-y-1 min-w-0">
+                <span className="block text-[11px] font-bold text-slate-600">Language</span>
+                <input className={`${inp} w-full disabled:bg-slate-50 disabled:text-slate-500`} disabled={!!editing} placeholder="en_US" title={languageWords(language || "en_US")} value={language} onChange={e => setLanguage(e.target.value)} />
+              </label>
+              <label className="space-y-1 min-w-0">
+                <span className="block text-[11px] font-bold text-slate-600">Type</span>
+                <select className={`${inp} w-full disabled:bg-slate-50 disabled:text-slate-500`} disabled={editing?.status === "APPROVED"} value={category} onChange={e => setCategory(e.target.value as "MARKETING" | "UTILITY")}>
+                  <option value="MARKETING">Promotional</option>
+                  <option value="UTILITY">Update</option>
+                </select>
+              </label>
+            </div>
+            <p className="text-[11px] text-slate-500">Only you see the name; small letters, numbers and _ only. {category === "MARKETING"
+              ? "Promotional: offers, news and invitations. It only goes to people who agreed to hear from you."
+              : "Update: about something the person already did with you, like an order, a booking or a payment. Not for offers."}</p>
           </div>
 
           {mode === "standard" && (
             <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-400 uppercase">Header</p>
+              <p className="text-xs font-bold text-slate-400 uppercase">Top of the message <span className="font-normal normal-case">(optional: a title, picture, video or document)</span></p>
               <div className="flex gap-1.5 flex-wrap">
                 {(["NONE", "TEXT", "IMAGE", "VIDEO", "DOCUMENT"] as TplHeaderType[]).map(h => (
                   <button key={h} className={segBtn(headerType === h)} onClick={() => { setHeaderType(h); setHeaderHandle(""); setHeaderFileName(""); setHeaderPreviewUrl(""); }}>
@@ -5171,7 +5183,7 @@ function TemplatesTab() {
               </div>
               {headerType === "TEXT" && (
                 <div className="grid grid-cols-2 gap-2">
-                  <input className={inp} placeholder="Header text (60 chars, may use {{1}})" maxLength={60} value={headerText} onChange={e => setHeaderText(e.target.value)} />
+                  <input className={inp} placeholder="Title (up to 60 letters, can use {{1}})" maxLength={60} value={headerText} onChange={e => setHeaderText(e.target.value)} />
                   {/\{\{1\}\}/.test(headerText) && <input className={inp} placeholder="Example for {{1}}" value={headerExample} onChange={e => setHeaderExample(e.target.value)} />}
                 </div>
               )}
@@ -5179,7 +5191,7 @@ function TemplatesTab() {
                 <SamplePicker
                   accept={headerType === "IMAGE" ? "image/jpeg,image/png" : headerType === "VIDEO" ? "video/mp4" : "application/pdf"}
                   fileName={headerFileName} uploading={headerUploading} previewUrl={headerPreviewUrl}
-                  hint={`Upload a sample ${headerType.toLowerCase()} (${headerType === "IMAGE" ? "JPEG/PNG" : headerType === "VIDEO" ? "MP4" : "PDF"}) — reviewers see this; the actual media is chosen when you broadcast`}
+                  hint={`Upload an example ${headerType.toLowerCase()} (${headerType === "IMAGE" ? "JPEG/PNG" : headerType === "VIDEO" ? "MP4" : "PDF"}). WhatsApp's reviewers see this one; you pick the real one each time you send.`}
                   onFile={pickHeaderFile}
                 />
               )}
@@ -5188,14 +5200,14 @@ function TemplatesTab() {
 
           <div className="space-y-3">
             <div className="space-y-1">
-              <p className="text-xs font-bold text-slate-400 uppercase">{mode === "carousel" ? "Message bubble (shown above the cards)" : "Message body"}</p>
+              <p className="text-xs font-bold text-slate-400 uppercase">{mode === "carousel" ? "Message (shown above the cards)" : "Message"}</p>
               <p className="text-[11px] text-slate-500">The main text your customer reads. Put <span className="font-mono text-slate-600">{"{{1}}"}</span>, <span className="font-mono text-slate-600">{"{{2}}"}</span> where you want fill-in-the-blanks (like a name or date) that you set each time you send.</p>
-              <textarea className={`${inp} w-full`} rows={4} maxLength={1024} placeholder={"e.g. Hi {{1}}, your {{2}} class starts tomorrow at 7 PM — see you there!"} value={bodyText} onChange={e => setBodyText(e.target.value)} />
+              <textarea className={`${inp} w-full`} rows={4} maxLength={1024} placeholder={"e.g. Hi {{1}}, your order {{2}} is ready. Reply here if you have any questions."} value={bodyText} onChange={e => setBodyText(e.target.value)} />
             </div>
             {templatePlaceholders(bodyText).length > 0 && (
               <div className="space-y-1">
-                <p className="text-[11px] font-bold text-slate-600">Sample values <span className="font-normal text-slate-400">— one per line, in order ({isNamedFormat(templatePlaceholders(bodyText)) ? templatePlaceholders(bodyText).join(", ") : "{{1}} first"}). Meta reviews these; your customers never see them.</span></p>
-                <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Asha\ntomorrow 7 PM"} value={examples} onChange={e => setExamples(e.target.value)} />
+                <p className="text-[11px] font-bold text-slate-600">Examples for the blanks <span className="font-normal text-slate-400">— one per line, in order ({isNamedFormat(templatePlaceholders(bodyText)) ? templatePlaceholders(bodyText).join(", ") : "{{1}} first"}). WhatsApp&apos;s reviewers see these; your customers never do.</span></p>
+                <textarea className={`${inp} w-full font-mono`} rows={2} placeholder={"Asha\n#4821"} value={examples} onChange={e => setExamples(e.target.value)} />
               </div>
             )}
             {mode === "standard" && (
@@ -5209,19 +5221,19 @@ function TemplatesTab() {
 
           {mode === "standard" && (
             <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-400 uppercase">Buttons <span className="font-normal normal-case">(up to 10 — max 2 URL, 1 phone)</span></p>
+              <p className="text-xs font-bold text-slate-400 uppercase">Buttons <span className="font-normal normal-case">(optional, up to 10: at most 2 links and 1 call button)</span></p>
               <TplButtonEditor btns={buttons} max={10} onChange={setButtons} />
               {!editing && buttons.some(b => b.type === "URL") && (
                 <div className="flex items-start gap-3 bg-brand-50 border border-brand-100 rounded-lg px-3 py-2.5">
                   <label className="flex items-center gap-2 shrink-0 cursor-pointer pt-0.5">
                     <input type="checkbox" checked={clickTracking} onChange={e => setClickTracking(e.target.checked)} className="accent-brand-700" />
-                    <span className="text-xs font-bold text-brand-700 flex items-center gap-1"><MousePointerClick className="w-3.5 h-3.5" />Enable Click Tracking</span>
+                    <span className="text-xs font-bold text-brand-700 flex items-center gap-1"><MousePointerClick className="w-3.5 h-3.5" />Count clicks</span>
                   </label>
                   <p className="text-[11px] text-brand-700">
                     {/* Show the origin that will ACTUALLY be baked in — the
                         configured value when it's real, else this host — rather
                         than echoing a placeholder NEXT_PUBLIC_SITE_URL. */}
-                    To track clicks we send users a link of the format {trackingPreviewOrigin()}/r/xxxx which redirects to your URL on click. Click stats show on the campaign dashboard.
+                    People get a short link like {trackingPreviewOrigin()}/r/xxxx that opens your page, so you can see who clicked in History.
                   </p>
                 </div>
               )}
@@ -5230,7 +5242,7 @@ function TemplatesTab() {
 
           {mode === "carousel" && (
             <div className="space-y-3">
-              <p className="text-xs font-bold text-slate-400 uppercase">Cards ({cards.length}/10) <span className="font-normal normal-case">— Meta requires every card to have the same structure</span></p>
+              <p className="text-xs font-bold text-slate-400 uppercase">Cards ({cards.length}/10) <span className="font-normal normal-case">— every card needs the same parts (the same kind of picture and buttons)</span></p>
               {cards.map((c, i) => (
                 <div key={i} className="border border-line rounded-lg p-3 space-y-2 bg-slate-50/60">
                   <div className="flex items-center justify-between">
@@ -5246,10 +5258,10 @@ function TemplatesTab() {
                   <SamplePicker
                     accept={c.headerFormat === "IMAGE" ? "image/jpeg,image/png" : "video/mp4"}
                     fileName={c.fileName} uploading={c.uploading} previewUrl={c.previewUrl}
-                    hint={`Upload card ${c.headerFormat.toLowerCase()} (${c.headerFormat === "IMAGE" ? "JPEG/PNG" : "MP4"})`}
+                    hint={`Upload the card's ${c.headerFormat.toLowerCase()} (${c.headerFormat === "IMAGE" ? "JPEG/PNG" : "MP4"})`}
                     onFile={f => pickCardFile(i, f)}
                   />
-                  <input className={`${inp} w-full`} placeholder="Card text (160 chars)" maxLength={160} value={c.bodyText} onChange={e => setCard(i, { bodyText: e.target.value })} />
+                  <input className={`${inp} w-full`} placeholder="Card text (up to 160 letters)" maxLength={160} value={c.bodyText} onChange={e => setCard(i, { bodyText: e.target.value })} />
                   <TplButtonEditor btns={c.buttons} max={2} onChange={b => setCard(i, { buttons: b })} />
                 </div>
               ))}
@@ -5273,9 +5285,9 @@ function TemplatesTab() {
 
       <div className="bg-white rounded-card border border-line overflow-hidden">
         <div className="px-4 pt-4 space-y-3">
-          <input className={`${inp} w-full max-w-sm`} placeholder="Search templates (status, name etc.)" value={query} onChange={e => setQuery(e.target.value)} />
+          <input className={`${inp} w-full max-w-sm`} placeholder="Search by name or status" value={query} onChange={e => setQuery(e.target.value)} />
           <div className="flex gap-6 text-sm font-semibold border-b border-slate-100">
-            {([["ALL", "All"], ["PENDING", "Pending"], ["APPROVED", "Approved"], ["ACTION", "Action Required"]] as const).map(([k, label]) => {
+            {([["ALL", "All"], ["PENDING", "Waiting for review"], ["APPROVED", "Approved"], ["ACTION", "Needs a fix"]] as const).map(([k, label]) => {
               const count = k === "ALL" ? templates.length
                 : k === "ACTION" ? templates.filter(t => ACTIONABLE.includes(t.status)).length
                 : templates.filter(t => t.status === k).length;
@@ -5292,38 +5304,39 @@ function TemplatesTab() {
           {visibleTemplates.map(t => (
             <div key={`${t.name}-${t.language}`} onClick={() => setViewing(t)} title="View template"
               className="px-4 py-3 flex items-center gap-4 hover:bg-slate-50 cursor-pointer">
-              <div className="w-52 min-w-0 shrink-0">
-                <p className="font-mono text-xs font-semibold text-brand-dark truncate hover:underline">{t.name}</p>
-                {t.status === "REJECTED" && t.rejected_reason && <p className="text-[11px] text-red-500 truncate">Rejected: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}</p>}
+              <div className="w-60 min-w-0 shrink-0">
+                <p className="text-sm font-semibold text-brand-dark truncate hover:underline">{friendlyTemplateName(t.name)}</p>
+                <p className="font-mono text-[10px] text-slate-400 truncate">{t.name}</p>
+                {t.status === "REJECTED" && t.rejected_reason && <p className="text-[11px] text-red-500 truncate">Why it was rejected: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}</p>}
               </div>
-              <span className="w-24 shrink-0 text-[11px] font-bold text-slate-400 uppercase">{t.category}</span>
-              <span className={`w-24 shrink-0 text-[11px] font-bold ${t.status === "APPROVED" ? "text-brand-600" : ACTIONABLE.includes(t.status) ? "text-red-500" : "text-amber-500"}`}>{t.status}</span>
-              <span className="w-20 shrink-0 text-[11px] font-bold text-slate-500 uppercase">{tplType(t)}</span>
-              <span className="w-16 shrink-0 text-[11px] text-slate-400">{t.language}</span>
+              <span className="w-24 shrink-0 text-xs text-slate-500">{templateCategoryWords(t.category)}</span>
+              <span className={`w-32 shrink-0 text-xs font-semibold ${t.status === "APPROVED" ? "text-brand-600" : ACTIONABLE.includes(t.status) ? "text-red-500" : "text-amber-600"}`}>{templateStatusWords(t.status)}</span>
+              <span className="w-20 shrink-0 text-xs text-slate-500">{tplType(t)}</span>
+              <span className="w-24 shrink-0 text-xs text-slate-400">{languageWords(t.language)}</span>
               <div className="flex-1" />
               <div className="flex items-center" onClick={e => e.stopPropagation()}>
-              <button onClick={() => toggleFav(t.name)} title="Favourite" className={`p-1.5 rounded-lg hover:bg-slate-100 ${favs.includes(t.name) ? "text-amber-400" : "text-slate-300 hover:text-slate-500"}`}>
+              <button onClick={() => toggleFav(t.name)} title={favs.includes(t.name) ? "Unpin from the top" : "Pin to the top"} aria-label={favs.includes(t.name) ? "Unpin from the top" : "Pin to the top"} className={`p-1.5 rounded-lg hover:bg-slate-100 ${favs.includes(t.name) ? "text-amber-400" : "text-slate-300 hover:text-slate-500"}`}>
                 <Star className="w-4 h-4" fill={favs.includes(t.name) ? "currentColor" : "none"} />
               </button>
               {t.id && EDITABLE_TPL_STATUSES.includes(t.status) && (
-                <button onClick={() => copyTemplate(t, true)} title="Edit this template" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Pencil className="w-4 h-4" /></button>
+                <button onClick={() => copyTemplate(t, true)} title="Edit this template" aria-label="Edit this template" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Pencil className="w-4 h-4" /></button>
               )}
-              <button onClick={() => { setMoving(t); setMoveTo(null); }} title="Copy to another number" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><ArrowRight className="w-4 h-4" /></button>
-              <button onClick={() => copyTemplate(t)} title="Duplicate into builder" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
-              <button onClick={() => remove(t.name)} title="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+              <button onClick={() => { setMoving(t); setMoveTo(null); }} title="Copy to another number" aria-label="Copy to another number" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><ArrowRight className="w-4 h-4" /></button>
+              <button onClick={() => copyTemplate(t)} title="Make a copy to change" aria-label="Make a copy to change" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
+              <button onClick={() => remove(t.name)} title="Delete" aria-label="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
               </div>
             </div>
           ))}
           {visibleTemplates.length === 0 && (
             <p className="px-4 py-8 text-center text-slate-400 text-sm">
-              {templates.length === 0 ? "No templates yet — hit + New to build your first one." : "Nothing matches this filter."}
+              {templates.length === 0 ? "No templates yet. Press New template to write your first one." : "Nothing matches. Try another tab or search."}
             </p>
           )}
         </div>
       </div>
 
       <Modal open={!!moving} onClose={() => setMoving(null)} size="sm" title="Copy to another number"
-        subtitle={moving ? `"${moving.name}" is on ${channelRows0.find(c => c.id === channelId)?.name ?? "the default number"}. A template belongs to one WhatsApp account, so this makes a new copy on the number you pick and Meta reviews it again.` : undefined}
+        subtitle={moving ? `"${friendlyTemplateName(moving.name)}" is on ${channelRows0.find(c => c.id === channelId)?.name ?? "the default number"}. A template belongs to one WhatsApp account, so this makes a new copy on the number you pick and WhatsApp reviews it again.` : undefined}
         footer={<>
           <button disabled={moveTo === channelId} onClick={() => { if (!moving) return; copyTemplate(moving, false, { id: moveTo, name: channelRows0.find(c => c.id === moveTo)?.name ?? "the default number" }); setMoving(null); }}
             className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">Continue</button>
@@ -5375,22 +5388,23 @@ function TemplateViewer({ t, type, onClose, onEdit, onCopy }: {
   const status = t.status === "APPROVED" ? "bg-brand-50 text-brand-700 border-brand-200"
     : ["REJECTED", "PAUSED", "DISABLED", "IN_APPEAL"].includes(t.status) ? "bg-red-50 text-red-600 border-red-200"
     : "bg-amber-50 text-amber-700 border-amber-200";
-  const chip = "text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border";
+  const chip = "text-[11px] font-semibold px-2 py-0.5 rounded-full border";
   const sectionTitle = "text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]";
 
   return (
     <>
       <div className="fixed inset-0 bg-ink-950/20 z-40" onClick={onClose} />
-      <aside role="dialog" aria-label={`Template ${t.name}`} className="fixed inset-y-0 right-0 w-[440px] max-w-full bg-white border-l border-line shadow-2xl z-50 overflow-y-auto">
+      <aside role="dialog" aria-label={`Template ${friendlyTemplateName(t.name)}`} className="fixed inset-y-0 right-0 w-[440px] max-w-full bg-white border-l border-line shadow-2xl z-50 overflow-y-auto">
         <div className="p-5 space-y-5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-1.5">
-              <p className="font-mono text-sm font-bold text-brand-dark break-all">{t.name}</p>
+              <p className="text-base font-bold text-brand-dark break-words">{friendlyTemplateName(t.name)}</p>
+              <p className="font-mono text-[11px] text-slate-400 break-all">{t.name}</p>
               <div className="flex flex-wrap gap-1.5">
-                <span className={`${chip} ${status}`}>{t.status.toLowerCase()}</span>
-                <span className={`${chip} border-line text-slate-500`}>{t.category.toLowerCase()}</span>
+                <span className={`${chip} ${status}`}>{templateStatusWords(t.status)}</span>
+                <span className={`${chip} border-line text-slate-500`}>{templateCategoryWords(t.category)}</span>
                 <span className={`${chip} border-line text-slate-500`}>{type}</span>
-                <span className={`${chip} border-line text-slate-500 normal-case`}>{t.language}</span>
+                <span className={`${chip} border-line text-slate-500`}>{languageWords(t.language)}</span>
               </div>
             </div>
             <button onClick={onClose} aria-label="Close" className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"><X className="w-4 h-4" /></button>
@@ -5398,7 +5412,7 @@ function TemplateViewer({ t, type, onClose, onEdit, onCopy }: {
 
           {t.status === "REJECTED" && t.rejected_reason && (
             <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-2">
-              Rejected by Meta: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}
+              WhatsApp turned it down: {t.rejected_reason.replaceAll("_", " ").toLowerCase()}
             </p>
           )}
 
@@ -5412,11 +5426,11 @@ function TemplateViewer({ t, type, onClose, onEdit, onCopy }: {
 
           {tokens.length > 0 && (
             <div className="space-y-1.5">
-              <p className={sectionTitle}>Variables</p>
+              <p className={sectionTitle}>Fill-in blanks</p>
               {tokens.map((v, i) => (
                 <div key={v} className="flex items-baseline gap-2 text-xs">
                   <span className="font-mono font-semibold text-brand-dark shrink-0">{`{{${v}}}`}</span>
-                  <span className="text-slate-400">sample:</span>
+                  <span className="text-slate-400">example:</span>
                   <span className="text-slate-600 break-words">{samples[/^\d+$/.test(v) ? Number(v) - 1 : i] || "—"}</span>
                 </div>
               ))}
@@ -5440,7 +5454,7 @@ function TemplateViewer({ t, type, onClose, onEdit, onCopy }: {
             {onEdit && (
               <button onClick={onEdit} className="px-3 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold flex items-center gap-1.5"><Pencil className="w-3.5 h-3.5" /> Edit</button>
             )}
-            <button onClick={onCopy} className="px-3 py-2 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas flex items-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Duplicate</button>
+            <button onClick={onCopy} className="px-3 py-2 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas flex items-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Make a copy</button>
             {t.id && <span className="ml-auto text-[10px] text-slate-400 font-mono">ID {t.id}</span>}
           </div>
         </div>

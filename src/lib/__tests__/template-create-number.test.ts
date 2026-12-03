@@ -5,7 +5,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 
 const page = readFileSync(`${process.cwd()}/src/app/admin/page.tsx`, "utf8");
-const builder = page.slice(page.indexOf('title={editing ? `Edit ${editing.name}` : "New template"}'));
+const builder = page.slice(page.indexOf('title={editing ? `Edit ${friendlyTemplateName(editing.name)}` : "New template"}'));
 
 describe("template builder number picker", () => {
   it("is inside the builder, locked while editing", () => {
