@@ -19,7 +19,7 @@
 // to prevent.
 
 import { planForTap, type TapPlan } from "./rnrtaps";
-import { stopAllEnrollments } from "./sequences";
+import { stopAllEnrollments, hadDripWithin } from "./sequences";
 import {
   addOptout, getContactByPhoneLoose, getConversationByPhone,
   appendConvMessage, touchOutbound, recordSequenceSend,
@@ -135,6 +135,9 @@ const NUDGE_ATTRS = ["rnr_nudge_a_at", "rnr_nudge_b_at"] as const;
  */
 async function partOfTheCampaign(phone: string, plan: TapPlan, stopped: number, now: Date): Promise<boolean> {
   if (stopped > 0 || plan.intent !== "reply") return true;
+  // A later message from someone a drip was talking to in the last 14 days:
+  // their second answer belongs after their first (decided 3 Dec).
+  if (await hadDripWithin(phone, NUDGE_REPLY_WINDOW_MS, now).catch(() => false)) return true;
   try {
     const contact = await getContactByPhoneLoose(phone);
     const attrs = (contact?.attributes ?? {}) as Record<string, string>;

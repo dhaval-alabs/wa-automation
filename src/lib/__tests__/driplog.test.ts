@@ -5,7 +5,7 @@
 // loses EVERYTHING, which is far worse than losing the oldest line.
 import { describe, it, expect } from "vitest";
 import {
-  dripLine, appendDripLine, sendLine, replyLine, stamp, humaniseTemplate, TRIM_MARK, DRIP_LOG_MAX, replyMaxText,
+  dripLine, appendDripLine, replyLine, stamp, TRIM_MARK, DRIP_LOG_MAX, replyMaxText,
 } from "@/lib/driplog";
 
 const T = (d: number, h: number, m: number) => new Date(2026, 9, d, h, m);
@@ -30,12 +30,10 @@ describe("a line", () => {
 
 describe("appending", () => {
   it("adds to the end, newest last", () => {
-    const a = appendDripLine("", sendLine(T(1, 10, 0), "R+1 about us"), 1000);
+    // Only the student's words go in (3 Dec): rnr-replies-only.test.ts.
+    const a = appendDripLine("", replyLine(T(1, 10, 0), "Yes, call me now"), 1000);
     const b = appendDripLine(a, replyLine(T(1, 11, 0), "Request a callback"), 1000);
-    expect(b.split("\n")).toEqual([
-      "01Oct 10:00 → R+1 about us",
-      "01Oct 11:00 ← Request a callback",
-    ]);
+    expect(b.split("\n")).toEqual(["Yes, call me now", "Request a callback"]);
   });
 
   it("ignores an empty line rather than adding a blank row", () => {
@@ -96,44 +94,33 @@ describe("a typed reply does not eat the whole field", () => {
     // the field, so this asserts the INTENT — a single reply leaves room for
     // the ones around it — rather than yesterday's number.
     const line = replyLine(T(1, 10, 0), long);
-    const body = line.replace("01Oct 10:00 ← ", "");
-    expect(body.length).toBeLessThanOrEqual(replyMaxText());
+    expect(line.length).toBeLessThanOrEqual(replyMaxText());
     expect(line.length).toBeLessThan(DRIP_LOG_MAX);
-    expect(line).toContain("01Oct 10:00 ←");
   });
 
   it("a tap goes in whole — they are already short", () => {
-    expect(replyLine(T(1, 10, 0), "Request a callback")).toBe("01Oct 10:00 ← Request a callback");
+    expect(replyLine(T(1, 10, 0), "Request a callback")).toBe("Request a callback");
   });
 });
 
-describe("the real four-week journey fits", () => {
-  // Seven sends and seven replies is the worst realistic case. At 256 it
-  // will be trimmed; at 1000 it should survive whole, which is the argument
-  // for raising the field.
-  const build = (max: number) => {
+describe("a long run of replies fits", () => {
+  // Only replies go in now, so a whole journey's answers fit easily; a very
+  // chatty student is trimmed from the oldest end, never the newest.
+  const build = (max: number, n: number) => {
     let log = "";
-    const steps = ["R+1 about us", "R+2 course", "R+5 masterclass", "R+10 results", "R+15 centre", "R+21 batch", "R+28 keep or close"];
-    steps.forEach((s, i) => {
-      log = appendDripLine(log, sendLine(T(i + 1, 10, 0), s), max);
-      log = appendDripLine(log, replyLine(T(i + 1, 11, 0), "Request a callback"), max);
-    });
+    for (let i = 0; i < n; i++) log = appendDripLine(log, replyLine(T(i + 1, 11, 0), `reply number ${i + 1}`), max);
     return log;
   };
-
-  it("at 256 it keeps the recent end and says it trimmed", () => {
-    const log = build(256);
-    expect(log.length).toBeLessThanOrEqual(256);
-    expect(log).toContain("R+28 keep or close");
-    expect(log.startsWith(TRIM_MARK)).toBe(true);
-  });
-
-  it("at 1000 the whole conversation survives", () => {
-    const log = build(1000);
-    expect(log.length).toBeLessThanOrEqual(1000);
-    expect(log).toContain("R+1 about us");
-    expect(log).toContain("R+28 keep or close");
+  it("seven replies fit whole in 256", () => {
+    const log = build(256, 7);
+    expect(log.split("\n")).toHaveLength(7);
     expect(log).not.toContain(TRIM_MARK);
+  });
+  it("forty replies stay inside 256, newest kept, with the trim mark", () => {
+    const log = build(256, 40);
+    expect(log.length).toBeLessThanOrEqual(256);
+    expect(log).toContain("reply number 40");
+    expect(log.startsWith(TRIM_MARK)).toBe(true);
   });
 });
 
@@ -143,29 +130,3 @@ describe("the default limit", () => {
   });
 });
 
-describe("humaniseTemplate", () => {
-  // The template name is ours. A counsellor reading the lead's log should
-  // see what was said, not our file-naming convention.
-  it("strips the rnr_NN_ prefix from the real names", () => {
-    expect(humaniseTemplate("rnr_03_about_us")).toBe("about us");
-    expect(humaniseTemplate("rnr_07_centre_visit")).toBe("centre visit");
-    expect(humaniseTemplate("rnr_09_keep_or_close")).toBe("keep or close");
-  });
-
-  it("leaves a name that does not follow the convention alone", () => {
-    expect(humaniseTemplate("welcome_offer")).toBe("welcome offer");
-  });
-
-  it("never returns an empty label", () => {
-    expect(humaniseTemplate("")).toBe("message");
-    expect(humaniseTemplate("   ")).toBe("message");
-  });
-
-  it("the real nine all fit a log line comfortably", () => {
-    for (const n of ["rnr_01_missed_call", "rnr_02_call_retry", "rnr_03_about_us",
-                     "rnr_04_course_roles", "rnr_05_masterclass", "rnr_06_results",
-                     "rnr_07_centre_visit", "rnr_08_next_batch", "rnr_09_keep_or_close"]) {
-      expect(sendLine(T(1, 10, 0), humaniseTemplate(n)).length).toBeLessThan(40);
-    }
-  });
-});

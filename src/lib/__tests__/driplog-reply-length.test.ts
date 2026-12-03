@@ -29,9 +29,9 @@ describe("the message that was being cut", () => {
     expect(replyLine(AT, REAL)).not.toMatch(/by Anal$/);
   });
 
-  it("still carries the stamp and the inbound arrow", () => {
+  it("is only the student's words now: no stamp, no arrow (3 Dec)", () => {
     const line = replyLine(AT, REAL);
-    expect(line).toMatch(/^\d{2}\w{3} \d{2}:\d{2} ←/);
+    expect(line).not.toMatch(/^\d{2}\w{3} \d{2}:\d{2}|[←→]/);
   });
 });
 

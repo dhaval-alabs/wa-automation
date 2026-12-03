@@ -13,6 +13,7 @@ let taskOk = true;
 const calls: string[] = [];
 
 vi.mock("@/lib/sequences", () => ({
+  hadDripWithin: async () => false,
   stopAllEnrollments: async (phone: string) => {
     calls.push(`stop:${phone}`);
     if (stopThrows) throw new Error("db down");
@@ -172,19 +173,18 @@ describe("the drip conversation is recorded, and NOT on the WhatsApp timeline", 
   it("writes the lead's own words to the drip log", async () => {
     await handleLeadResponse("91900", "Just exploring");
     expect(calls).toContain("driplog");
-    expect(dripLines[0]).toContain("← Just exploring");
+    expect(dripLines[0]).toBe("Just exploring");
   });
 
   it("records an opt-out too, where there is no task to raise", async () => {
     await handleLeadResponse("91900", "Close my enquiry");
     expect(calls).toContain("driplog");
-    expect(dripLines[0]).toContain("← Close my enquiry");
+    expect(dripLines[0]).toBe("Close my enquiry");
   });
 
-  it("marks it as INBOUND — the arrow is the whole grammar", async () => {
+  it("holds only the student's words: no arrow, no time, no template name (3 Dec)", async () => {
     await handleLeadResponse("91900", "Request a callback");
-    expect(dripLines[0]).toMatch(/←/);
-    expect(dripLines[0]).not.toMatch(/→/);
+    expect(dripLines[0]).not.toMatch(/[←→]|\d{2}:\d{2}/);
   });
 });
 

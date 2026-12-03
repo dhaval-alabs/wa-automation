@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   stored: [] as Record<string, string>[],
 }));
 
-vi.mock("../sequences", () => ({ stopAllEnrollments: async () => 0 }));
+vi.mock("../sequences", () => ({ hadDripWithin: async () => false, stopAllEnrollments: async () => 0 }));
 vi.mock("../leadsquared", () => ({
   ensureLead: async () => "lead-1",
   createLeadTask: async () => true,

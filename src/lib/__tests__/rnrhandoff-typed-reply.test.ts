@@ -33,7 +33,7 @@ const h = vi.hoisted(() => ({
   stopped: 0,
 }));
 
-vi.mock("../sequences", () => ({ stopAllEnrollments: async () => h.stopped }));
+vi.mock("../sequences", () => ({ hadDripWithin: async () => false, stopAllEnrollments: async () => h.stopped }));
 vi.mock("../driplog", async (orig) => {
   const real = await orig<typeof import("../driplog")>();
   return { ...real, recordDripEvent: async (phone: string, line: string) => { h.dripEvents.push({ phone, line }); } };

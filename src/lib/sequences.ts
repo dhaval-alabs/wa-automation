@@ -24,7 +24,6 @@ import {
   recordSequenceSend, dailySentCount, isOptedOut,
 } from "./store";
 import { matchesAudience, parseAudience, describeAudience, type AudienceRule } from "./seqaudience";
-import { recordDripEvent, sendLine, humaniseTemplate } from "./driplog";
 import { resolveCannedParams } from "./canned";
 import { leadTokens, missingTokens } from "./leadtokens";
 import { leadLane, laneAllows, isLane, isAidaStage, type Lane, type AidaStage } from "./lanes";
@@ -467,11 +466,27 @@ export async function stopEnrollment(sequenceId: string, phone: string): Promise
  * second delivery reports 0, which is exactly what happened.
  */
 export async function stopAllEnrollments(phone: string): Promise<number> {
-  const { data } = await db().from("wa_sequence_enrollments")
-    .update({ status: "stopped", updated_at: new Date().toISOString() })
+  // ownRows: a reply to THIS business stops this business's drips, not another
+  // business's drip to the same person (tenantfilter.ts).
+  const { data } = await ownRows(db().from("wa_sequence_enrollments")
+    .update({ status: "stopped", updated_at: new Date().toISOString() }))
     .eq("phone", phone).eq("status", "active")
     .select("id");
   return data?.length ?? 0;
+}
+
+/**
+ * Has a drip been talking to this person within `ms`? True for an enrolment
+ * running now, or one that stopped, finished or moved within the window. A
+ * student's SECOND message, days after the first one stopped the drip, is still
+ * part of that conversation (driplog.ts keeps every reply, in order).
+ */
+export async function hadDripWithin(phone: string, ms: number, now = new Date()): Promise<boolean> {
+  if (!phone) return false;
+  const since = new Date(now.getTime() - ms).toISOString();
+  const { data } = await ownRows(db().from("wa_sequence_enrollments").select("id"))
+    .eq("phone", phone).eq("platform", "whatsapp").gte("updated_at", since).limit(1);
+  return (data?.length ?? 0) > 0;
 }
 
 // Is this contact currently being driven by a drip? Used to suppress the welcome
@@ -1223,22 +1238,9 @@ export async function drainSequences(max = 100): Promise<number> {
       // Meta's allowance for this number.
       if (res.ok && !skippedFor && (enr.platform as string) !== "instagram") headroom--;
 
-      // ── Where a drip send is recorded in the CRM ────────────────────────
-      //
-      // The drip conversation goes to its OWN LeadSquared field, not to the
-      // main WhatsApp activity timeline (decided 1 October). The timeline is
-      // for conversations a human had; four weeks of automated nurture
-      // buried in it makes the real ones hard to find.
-      //
-      // A skipped step is deliberately not recorded: the lead was never sent
-      // anything, and a log entry saying otherwise is worse than silence.
-      if (res.ok && !skippedFor && (enr.platform as string) !== "instagram") {
-        const a = step.action;
-        const label = a?.type === "template" && a.templateName
-          ? humaniseTemplate(a.templateName)
-          : describeStep(a);
-        void recordDripEvent(enr.phone as string, sendLine(new Date(), label));
-      }
+      // A drip send is NOT written to the RNR log field: the field holds only
+      // what the student sends (decided 3 Dec, driplog.ts). The send itself is
+      // in the send log and on the conversation.
       if (skippedFor) {
         console.log(JSON.stringify({
           tag: "sequence_step_skipped", seq: seq.name, step: idx,

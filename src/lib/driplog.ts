@@ -1,5 +1,15 @@
 // The drip conversation, kept on the lead in LeadSquared.
 //
+// ── 3 Dec: only the student's words ─────────────────────────────────────────
+//
+// This was a two-sided log: every drip send went in as "02Oct 10:00 → about
+// us" and every answer as "← …". Sales reads the field for what the student
+// SAID, and found template names. Decided 3 Dec: the field holds only what the
+// student sends, one message per line, in order, appended and never replaced,
+// and stays blank until they reply. A drip send is no longer recorded here
+// (sequences.ts), and an old two-sided log is cleaned the first time a reply
+// is added to it (repliesOnly).
+//
 // Decided 1 October: everything the RNR drip says and everything the lead
 // says back goes into mx_RNR_DRIP_LOGS, and NOT onto the main WhatsApp
 // activity timeline. The timeline is for conversations a human had; four
@@ -96,10 +106,17 @@ export function appendDripLine(existing: string, line: string, maxChars = DRIP_L
   while (lines.length > 1 && lines.join("\n").length > maxChars) lines.shift();
   if (lines.join("\n").length > maxChars) return fresh.slice(0, maxChars);
 
-  const trimmed = lines.join("\n");
-  const withMark = `${TRIM_MARK}\n${trimmed}`;
-  const didDrop = String(existing ?? "").trim() !== "" && !trimmed.startsWith(firstLineOf(existing));
-  return didDrop && withMark.length <= maxChars ? withMark : trimmed;
+  // Whole-line comparison: a prefix test read "reply 13" as still starting
+  // with "reply 1", and the trim mark went missing.
+  // A log already marked as trimmed stays marked: its older lines are gone.
+  const wasTrimmed = String(existing ?? "").trim().startsWith(TRIM_MARK);
+  const didDrop = wasTrimmed || (String(existing ?? "").trim() !== "" && lines[0] !== firstLineOf(existing));
+  if (!didDrop) return lines.join("\n");
+  // Something was dropped, so say so: make room for the mark by dropping one
+  // more old line if the kept ones fill the field exactly.
+  while (lines.length > 1 && `${TRIM_MARK}\n${lines.join("\n")}`.length > maxChars) lines.shift();
+  const withMark = `${TRIM_MARK}\n${lines.join("\n")}`;
+  return withMark.length <= maxChars ? withMark : lines.join("\n");
 }
 
 const firstLineOf = (s: string): string => {
@@ -107,8 +124,23 @@ const firstLineOf = (s: string): string => {
   return l[0] ?? "";
 };
 
-/** How a drip SEND reads in the log. Template names, not bodies — no room. */
-export const sendLine = (at: Date, label: string): string => dripLine(at, "out", label);
+/**
+ * An old two-sided log → only the student's words.
+ *
+ * Keeps each "←" line's text, drops every "→" line (our own sends) and the
+ * trim mark; a line already in the new form is kept as it is.
+ */
+export function repliesOnly(existing: string): string {
+  const out: string[] = [];
+  for (const raw of String(existing ?? "").split("\n")) {
+    const l = raw.trim();
+    if (!l || l === TRIM_MARK) continue;
+    const m = /^\d{2}[A-Z][a-z]{2} \d{2}:\d{2} ([←→]) ?(.*)$/.exec(l);
+    if (!m) { out.push(l); continue; }
+    if (m[1] === "←" && m[2].trim()) out.push(m[2].trim());
+  }
+  return out.join("\n");
+}
 
 /**
  * The longest a single reply may be.
@@ -137,8 +169,8 @@ export const replyMaxText = (): number => Math.max(80, Math.floor(DRIP_LOG_MAX /
  * be — and then on a WORD BOUNDARY with an ellipsis, so a counsellor can see
  * both what was said and that there was more of it.
  */
-export const replyLine = (at: Date, text: string, maxText = replyMaxText()): string =>
-  dripLine(at, "in", clip(String(text ?? "").replace(/\s+/g, " ").trim(), maxText));
+export const replyLine = (_at: Date, text: string, maxText = replyMaxText()): string =>
+  clip(String(text ?? "").replace(/\s+/g, " ").trim(), maxText);
 
 /**
  * Cut to length without severing a word.
@@ -167,18 +199,7 @@ import { ensureLead, setLeadField } from "./leadsquared";
 export const DRIP_LOG_FIELD = () => (process.env.LSQ_RNR_RESPONSE_FIELD ?? "").trim();
 
 /**
- * "rnr_03_about_us" reads as "about us". The template name is ours, not
- * something a counsellor should have to decode, and the field has no room
- * for the body.
- */
-export function humaniseTemplate(name: string): string {
-  const s = String(name ?? "").trim();
-  if (!s) return "message";
-  return s.replace(/^rnr_\d+_/, "").replace(/_/g, " ");
-}
-
-/**
- * Record one drip event against the lead.
+ * Record one reply from the student against the lead.
  *
  * Appends to our own copy first, then overwrites the CRM field with the
  * whole thing. Never a read-modify-write against LeadSquared: its reads lag
@@ -192,7 +213,7 @@ export async function recordDripEvent(phone: string, line: string): Promise<bool
   if (!line.trim()) return false;
   try {
     const contact = await getContactByPhoneLoose(phone).catch(() => null);
-    const next = appendDripLine(contact?.attributes?.[DRIP_LOG_ATTR] ?? "", line);
+    const next = appendDripLine(repliesOnly(contact?.attributes?.[DRIP_LOG_ATTR] ?? ""), line);
 
     // Write back to the phone the contact is actually STORED under, not the
     // one we were handed. The read above is suffix-aware and the write is

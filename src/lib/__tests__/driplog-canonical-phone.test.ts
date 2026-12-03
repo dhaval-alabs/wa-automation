@@ -37,44 +37,44 @@ beforeEach(() => {
 
 describe("which contact the drip log lands on", () => {
   it("writes to the stored number when handed a bare ten-digit one", async () => {
-    await recordDripEvent("8368872108", "01Oct 19:11 → about us");
+    await recordDripEvent("8368872108", "Yes, call me now");
     expect(h.writes).toHaveLength(1);
     expect(h.writes[0].phone).toBe("918368872108");
   });
 
   it("writes the line itself, not an empty value", async () => {
-    await recordDripEvent("8368872108", "01Oct 19:11 → about us");
-    expect(h.writes[0].attrs[DRIP_LOG_ATTR]).toBe("01Oct 19:11 → about us");
+    await recordDripEvent("8368872108", "Yes, call me now");
+    expect(h.writes[0].attrs[DRIP_LOG_ATTR]).toBe("Yes, call me now");
   });
 
   it("appends to the history already on that contact", async () => {
-    h.contact = { phone: "918368872108", attributes: { [DRIP_LOG_ATTR]: "01Oct 19:11 → about us" } };
-    await recordDripEvent("8368872108", "01Oct 19:19 → centre visit");
+    h.contact = { phone: "918368872108", attributes: { [DRIP_LOG_ATTR]: "Yes, call me now" } };
+    await recordDripEvent("8368872108", "after 5 pm please");
     expect(h.writes[0].attrs[DRIP_LOG_ATTR].split("\n")).toEqual([
-      "01Oct 19:11 → about us",
-      "01Oct 19:19 → centre visit",
+      "Yes, call me now",
+      "after 5 pm please",
     ]);
   });
 
   it("falls back to the given number when no contact exists at all", async () => {
     // Nothing to be canonical about — still better than dropping the write.
     h.contact = null;
-    await recordDripEvent("918368872108", "01Oct 19:11 → about us");
+    await recordDripEvent("918368872108", "Yes, call me now");
     expect(h.writes[0].phone).toBe("918368872108");
   });
 
   it("mirrors the whole value to the CRM field once one is configured", async () => {
     process.env.LSQ_RNR_RESPONSE_FIELD = "mx_RNR_DRIP_LOGS";
-    h.contact = { phone: "918368872108", attributes: { [DRIP_LOG_ATTR]: "01Oct 19:11 → about us" } };
-    await recordDripEvent("8368872108", "01Oct 19:19 → centre visit");
+    h.contact = { phone: "918368872108", attributes: { [DRIP_LOG_ATTR]: "Yes, call me now" } };
+    await recordDripEvent("8368872108", "after 5 pm please");
     expect(h.leadFields).toHaveLength(1);
     expect(h.leadFields[0].field).toBe("mx_RNR_DRIP_LOGS");
-    expect(h.leadFields[0].value).toContain("01Oct 19:11 → about us");
-    expect(h.leadFields[0].value).toContain("01Oct 19:19 → centre visit");
+    expect(h.leadFields[0].value).toContain("Yes, call me now");
+    expect(h.leadFields[0].value).toContain("after 5 pm please");
   });
 
   it("still keeps our own copy when no CRM field is configured", async () => {
-    await recordDripEvent("8368872108", "01Oct 19:11 → about us");
+    await recordDripEvent("8368872108", "Yes, call me now");
     expect(h.writes).toHaveLength(1);
     expect(h.leadFields).toHaveLength(0);
   });

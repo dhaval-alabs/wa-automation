@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   logged: [] as string[],
 }));
 
-vi.mock("../sequences", () => ({ stopAllEnrollments: async () => h.stopped }));
+vi.mock("../sequences", () => ({ stopAllEnrollments: async () => h.stopped, hadDripWithin: async () => false }));
 vi.mock("../driplog", () => ({
   recordDripEvent: async (_p: string, line: string) => { h.logged.push(line); return true; },
   replyLine: (_at: Date, text: string) => `← ${text}`,

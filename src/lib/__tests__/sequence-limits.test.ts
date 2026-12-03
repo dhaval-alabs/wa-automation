@@ -250,9 +250,9 @@ describe("what we sent is visible where the counsellor looks", () => {
     // the template it came from.
     expect(h.logged[0].body).toBe("Rendered body of rnr_r0");
     expect(h.logged[0].body).not.toMatch(/^template "/);
-    // The CRM timeline (driplog) still uses the humanised name; the fixture's
-    // "rnr_r0" has no "rnr_NN_" prefix to strip. Pinned in driplog.test.ts.
-    expect(h.activity[0]).toMatch(/→ rnr r0$/);
+    // Our own send is NOT written to the RNR log field: it holds only what
+    // the student sends (3 Dec, rnr-replies-only.test.ts).
+    expect(h.activity).toEqual([]);
     // And the receipt Meta's delivery callback matches on — previously
     // never exercised here, because the mock had no such export.
     expect(h.receipts).toEqual(["wamid.1"]);
