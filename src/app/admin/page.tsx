@@ -1665,20 +1665,25 @@ const BROADCAST_PARTS: { key: "now" | "api" | "auto"; label: string; icon: React
 
 function BroadcastTab({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdmin?: boolean }) {
   const [sub, setSub] = useState<"now" | "api" | "auto">("now");
-  const seg = (active: boolean) => `px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5 ${active ? "bg-brand-700 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`;
+  // Three places to go, so they read as tabs (4 Dec): an underline marks
+  // where you are; nothing here looks like a button you press to act.
+  const tabCls = (active: boolean) => `-mb-px px-1 pb-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap ${active ? "border-brand-700 text-brand-800 font-bold" : "border-transparent text-ink-500 hover:text-ink-900 hover:border-line"}`;
   return (
     <div className="space-y-5">
       <div>
-        <div className="flex gap-2 flex-wrap" role="group" aria-label="How to send">
+        <div className="flex gap-7 border-b border-line overflow-x-auto" role="tablist" aria-label="How to send">
           {BROADCAST_PARTS.map(p => (
-            <button key={p.key} className={seg(sub === p.key)} aria-pressed={sub === p.key} onClick={() => setSub(p.key)}>{p.icon}{p.label}</button>
+            <button key={p.key} type="button" role="tab" id={`bc-tab-${p.key}`} aria-controls={`bc-panel-${p.key}`}
+              className={tabCls(sub === p.key)} aria-selected={sub === p.key} onClick={() => setSub(p.key)}>{p.icon}{p.label}</button>
           ))}
         </div>
-        <p className="text-sm text-ink-500 mt-2">{BROADCAST_PARTS.find(p => p.key === sub)?.help}</p>
+        <p className="text-sm text-ink-500 mt-3">{BROADCAST_PARTS.find(p => p.key === sub)?.help}</p>
       </div>
-      {sub === "now" && <BroadcastNow goTo={goTo} isAdmin={isAdmin} />}
-      {sub === "api" && <ApiBroadcasting />}
-      {sub === "auto" && <AutomationsTab />}
+      <div role="tabpanel" id={`bc-panel-${sub}`} aria-labelledby={`bc-tab-${sub}`}>
+        {sub === "now" && <BroadcastNow goTo={goTo} isAdmin={isAdmin} />}
+        {sub === "api" && <ApiBroadcasting />}
+        {sub === "auto" && <AutomationsTab />}
+      </div>
     </div>
   );
 }
