@@ -77,7 +77,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
     items: [
       { key: "home", label: "Home", icon: <Home className="w-[18px] h-[18px]" /> },
       { key: "livechat", label: "Live Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
-      { key: "webchat", label: "Website Chat", icon: <MessageSquare className="w-[18px] h-[18px]" /> },
+      { key: "webchat", label: "Website", icon: <Bot className="w-[18px] h-[18px]" /> },
       { key: "instagram", label: "Instagram", icon: <Instagram className="w-[18px] h-[18px]" /> },
       { key: "facebook", label: "Facebook", icon: <Facebook className="w-[18px] h-[18px]" /> },
     ],
@@ -129,7 +129,7 @@ const NAV_GROUPS: { group: string; items: { key: Tab; label: string; icon: React
   },
 ];
 const TAB_TITLES: Record<Tab, string> = {
-  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Website Chat", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
+  home: "Home", livechat: "Live Chat", broadcast: "Broadcast", ads: "Meta Ads", instagram: "Instagram", facebook: "Facebook", webchat: "Website", assistant: "AI Knowledge Base", flows: "Chatbot Flows",
   sequences: "Sequences", catalog: "Catalog", growth: "Growth Tools", handlehub: "Tracked Links",
   aihub: "AI Hub", templates: "Templates", forms: "WhatsApp Forms", analytics: "Analytics",
   contacts: "Contacts", pipeline: "Sales Pipeline", campaigns: "History", team: "Team Progress", optouts: "Opt-outs", settings: "Settings", security: "Sign-in security", integrations: "Integrations",
@@ -3094,53 +3094,69 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               everything else sits in "More filters". Nothing was removed. */}
           {view === "chats" && (() => {
             const quick = purpose === "counsellors" && filter === "all" ? "counsellors"
-              : purpose === "website" && filter === "all" ? "website"
               : purpose === "all" && filter === "needs_reply" ? "needs_reply"
               : purpose === "all" && filter === "all" ? "all" : null;
-            const moreCount = (platform !== "all" ? 1 : 0) + (channelFilter ? 1 : 0) + (purpose === "broadcast" ? 1 : 0)
-              + (filter === "escalated" || filter === "bot_off" ? 1 : 0) + (stageFilter ? 1 : 0);
-            const pickQuick = (k: "all" | "needs_reply" | "counsellors" | "website") => {
-              setPurpose(k === "counsellors" ? "counsellors" : k === "website" ? "website" : "all");
+            const moreCount = (channelFilter ? 1 : 0) + (purpose === "broadcast" || purpose === "website" ? 1 : 0)
+              + (filter === "escalated" || filter === "bot_off" ? 1 : 0) + (stageFilter ? 1 : 0) + (campaignFilter ? 1 : 0);
+            const pickQuick = (k: "all" | "needs_reply" | "counsellors") => {
+              setPurpose(k === "counsellors" ? "counsellors" : "all");
               setFilter(k === "needs_reply" ? "needs_reply" : "all");
               setChannelFilter(null); setSelected(null);
             };
+            // Channels as icons (4 Dec): the name is on hover and for screen
+            // readers, the count stays beside the icon.
+            const CHANNELS: { k: typeof platform; label: string; n: number; icon: React.ReactNode }[] = [
+              { k: "all", label: "All channels", n: inView.length, icon: <span className="text-[11px] font-bold">All</span> },
+              { k: "whatsapp", label: "WhatsApp", n: waCount, icon: <MessageCircle className="w-4 h-4 text-green-600" /> },
+              { k: "instagram", label: "Instagram", n: igCount, icon: <Instagram className="w-4 h-4 text-pink-600" /> },
+              { k: "messenger", label: "Facebook", n: fbCount, icon: <Facebook className="w-4 h-4 text-blue-600" /> },
+              { k: "webchat", label: "Website", n: wcCount, icon: <Bot className="w-4 h-4 text-brand-700" /> },
+            ];
             return (<>
-              <div className="grid grid-cols-2 gap-1" role="group" aria-label="Which chats">
-                {([["all", "All chats"], ["needs_reply", "Needs reply"], ["counsellors", "Team numbers"], ["website", "Website"]] as const).map(([k, label]) => (
+              <div className="grid grid-cols-3 gap-1" role="group" aria-label="Which chats">
+                {([["all", "All chats"], ["needs_reply", "Needs reply"], ["counsellors", "Team numbers"]] as const).map(([k, label]) => (
                   <button key={k} onClick={() => pickQuick(k)}
-                    className={`px-2 py-1.5 rounded-control text-[12px] font-bold border ${quick === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-ink-600 hover:bg-canvas"}`}>{label}</button>
+                    className={`px-1 py-1.5 rounded-control text-[11.5px] tracking-tight font-bold border whitespace-nowrap ${quick === k ? "border-brand-dark bg-brand-700 text-white" : "border-line text-ink-600 hover:bg-canvas"}`}>{label}</button>
                 ))}
               </div>
-              <CampaignPicker value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); if (!v) setRepliedOnly(false); }} />
+              <div className="flex gap-1" role="group" aria-label="Channel">
+                {CHANNELS.map(({ k, label, n, icon }) => (
+                  <button key={k} type="button" onClick={() => { setPlatform(k); setChannelFilter(null); setSelected(null); }}
+                    aria-label={label} title={label} aria-pressed={platform === k}
+                    className={`flex-1 flex items-center justify-center gap-1 py-1.5 rounded-control border text-[11px] font-semibold ${platform === k ? "border-brand-dark bg-brand-50 text-brand-800" : "border-line text-ink-500 hover:bg-canvas"}`}>
+                    {icon}<span className="opacity-70">{n}</span>
+                  </button>
+                ))}
+              </div>
               {campaignFilter && (
-                <label className="flex items-center gap-2 text-[12px] font-semibold text-ink-600 px-1">
-                  <input type="checkbox" checked={repliedOnly} onChange={e => { setRepliedOnly(e.target.checked); setSelected(null); }} className="accent-brand-700" />
-                  Only people who replied
-                </label>
+                <div className="flex items-center justify-between gap-2 text-[12px] bg-brand-50 border border-brand-100 rounded-control px-2.5 py-1.5">
+                  <span className="font-semibold text-brand-800 truncate">Showing one campaign{repliedOnly ? ", people who replied" : ""}</span>
+                  <button type="button" onClick={() => { setCampaignFilter(""); setRepliedOnly(false); setSelected(null); }} className="text-brand-700 font-bold shrink-0">Clear</button>
+                </div>
               )}
               <div className="flex items-center justify-between">
                 <button type="button" onClick={() => setMoreOpen(true)} className="text-[12px] font-bold text-brand-700 flex items-center gap-1.5">
                   <Filter className="w-3.5 h-3.5" /> More filters{moreCount ? ` (${moreCount})` : ""}
                 </button>
                 {moreCount > 0 && (
-                  <button type="button" onClick={() => { setPlatform("all"); setChannelFilter(null); setStageFilter(""); if (purpose === "broadcast") setPurpose("all"); if (filter === "escalated" || filter === "bot_off") setFilter("all"); }}
+                  <button type="button" onClick={() => { setChannelFilter(null); setStageFilter(""); setCampaignFilter(""); setRepliedOnly(false); if (purpose === "broadcast" || purpose === "website") setPurpose("all"); if (filter === "escalated" || filter === "bot_off") setFilter("all"); }}
                     className="text-[11px] font-semibold text-ink-400 hover:text-ink-700">Clear</button>
                 )}
               </div>
               <Modal open={moreOpen} onClose={() => setMoreOpen(false)} size="sm" title="More filters"
-                subtitle="Narrow the chat list. The four buttons and the campaign picker cover most days."
+                subtitle="Narrow the chat list further. The buttons and channel icons cover most days."
                 footer={<button onClick={() => setMoreOpen(false)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold">Done</button>}>
                 <div className="space-y-4">
-                  <label className="block space-y-1">
-                    <span className="text-xs font-bold text-slate-500">Channel</span>
-                    <select className={`${inp} w-full`} value={platform} onChange={e => { setPlatform(e.target.value as typeof platform); setChannelFilter(null); }}>
-                      <option value="all">All channels ({inView.length})</option>
-                      <option value="whatsapp">WhatsApp ({waCount})</option>
-                      <option value="instagram">Instagram ({igCount})</option>
-                      <option value="messenger">Facebook ({fbCount})</option>
-                      <option value="webchat">Website chat ({wcCount})</option>
-                    </select>
-                  </label>
+                  <div className="space-y-1">
+                    <span className="block text-xs font-bold text-slate-500">Campaign</span>
+                    <CampaignPicker value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); if (!v) setRepliedOnly(false); }} />
+                    {campaignFilter && (
+                      <label className="flex items-center gap-2 text-[12px] font-semibold text-ink-600 px-1 pt-1">
+                        <input type="checkbox" checked={repliedOnly} onChange={e => { setRepliedOnly(e.target.checked); setSelected(null); }} className="accent-brand-700" />
+                        Only people who replied
+                      </label>
+                    )}
+                  </div>
                   {numberOptions.length > 1 && (
                     <label className="block space-y-1">
                       <span className="text-xs font-bold text-slate-500">Number or account</span>
@@ -3204,7 +3220,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                 <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white border border-line flex items-center justify-center" title={c.platform === "instagram" ? "Instagram" : c.platform === "messenger" ? "Facebook Messenger" : c.platform === "webchat" ? "Website chat" : "WhatsApp"}>
                   {c.platform === "instagram" ? <Instagram className="w-2.5 h-2.5 text-pink-600" />
                     : c.platform === "messenger" ? <Facebook className="w-2.5 h-2.5 text-blue-600" />
-                    : c.platform === "webchat" ? <MessageSquare className="w-2.5 h-2.5 text-brand-700" />
+                    : c.platform === "webchat" ? <Bot className="w-2.5 h-2.5 text-brand-700" />
                     : <MessageCircle className="w-2.5 h-2.5 text-green-600" />}
                 </span>
               </div>
