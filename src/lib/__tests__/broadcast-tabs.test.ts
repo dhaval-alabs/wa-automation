@@ -18,4 +18,10 @@ describe("Broadcast switcher", () => {
     expect(tab).not.toMatch(/active \? "bg-brand-700 text-white"/);
     expect(tab).toContain("border-b-2");
   });
+  it("shows the chosen part in green: underline, words and icon", () => {
+    // brand-800 is not in tailwind.config.ts, so it drew nothing and the
+    // label stayed grey under a green line (4 Dec).
+    expect(tab).toMatch(/active \? "border-brand-700 text-brand-700 /);
+    expect(tab).not.toContain("text-brand-800");
+  });
 });

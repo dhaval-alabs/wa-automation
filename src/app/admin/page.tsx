@@ -1668,7 +1668,7 @@ function BroadcastTab({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   const [sub, setSub] = useState<"now" | "api" | "auto">("now");
   // Three places to go, so they read as tabs (4 Dec): an underline marks
   // where you are; nothing here looks like a button you press to act.
-  const tabCls = (active: boolean) => `-mb-px px-1 pb-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap ${active ? "border-brand-700 text-brand-800 font-bold" : "border-transparent text-ink-500 hover:text-ink-900 hover:border-line"}`;
+  const tabCls = (active: boolean) => `-mb-px px-1 pb-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap ${active ? "border-brand-700 text-brand-700 font-bold" : "border-transparent text-ink-600 hover:text-ink-900 hover:border-line"}`;
   return (
     <div className="space-y-5">
       <div>
