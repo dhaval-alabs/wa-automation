@@ -26,6 +26,12 @@ describe("Live Chat filters", () => {
     expect(outside).toContain("aria-label={label}");
     expect(outside).toContain("title={label}");
   });
+  it("uses the real WhatsApp logo, not a generic chat bubble", () => {
+    expect(page).toContain('from "@/components/brand-icons"');
+    expect(outside).toContain('icon: <WhatsAppIcon ');
+    expect(chat).not.toContain('<MessageCircle className="w-4 h-4 text-green-600" />');
+    expect(chat).not.toContain('<MessageCircle className="w-2.5 h-2.5 text-green-600" />');
+  });
   it("keeps the channel choice out of the More filters window", () => {
     expect(modal).not.toContain('<option value="whatsapp">');
   });

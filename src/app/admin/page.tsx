@@ -53,6 +53,7 @@ import { BrandMark } from "@/components/brand-mark";
 import { useTabInUrl } from "@/lib/tab-url";
 import { uploadFile } from "@/lib/clientupload";
 import { plainError } from "@/lib/plainerror";
+import { WhatsAppIcon } from "@/components/brand-icons";
 
 
 
@@ -3112,7 +3113,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
             // readers, the count stays beside the icon.
             const CHANNELS: { k: typeof platform; label: string; n: number; icon: React.ReactNode }[] = [
               { k: "all", label: "All channels", n: inView.length, icon: <span className="text-[11px] font-bold">All</span> },
-              { k: "whatsapp", label: "WhatsApp", n: waCount, icon: <MessageCircle className="w-4 h-4 text-green-600" /> },
+              { k: "whatsapp", label: "WhatsApp", n: waCount, icon: <WhatsAppIcon className="w-4 h-4" /> },
               { k: "instagram", label: "Instagram", n: igCount, icon: <Instagram className="w-4 h-4 text-pink-600" /> },
               { k: "messenger", label: "Facebook", n: fbCount, icon: <Facebook className="w-4 h-4 text-blue-600" /> },
               { k: "webchat", label: "Website", n: wcCount, icon: <Bot className="w-4 h-4 text-brand-700" /> },
@@ -3226,7 +3227,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                   {c.platform === "instagram" ? <Instagram className="w-2.5 h-2.5 text-pink-600" />
                     : c.platform === "messenger" ? <Facebook className="w-2.5 h-2.5 text-blue-600" />
                     : c.platform === "webchat" ? <Bot className="w-2.5 h-2.5 text-brand-700" />
-                    : <MessageCircle className="w-2.5 h-2.5 text-green-600" />}
+                    : <WhatsAppIcon className="w-2.5 h-2.5" />}
                 </span>
               </div>
               <div className="min-w-0 flex-1">
