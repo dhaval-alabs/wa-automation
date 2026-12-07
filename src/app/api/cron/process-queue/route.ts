@@ -30,16 +30,18 @@ import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { setPlatformSetting } from "@/lib/platformsettings";
 import { mergePasses, sendingTenants } from "@/lib/cronpasses";
 
-// Vercel Cron invokes paths with a GET and an "Authorization: Bearer <CRON_SECRET>"
-// header (set automatically from the CRON_SECRET env var) — which cronOk already
-// accepts. So GET just delegates to the same work POST does, letting Vercel Cron
-// (vercel.json, every minute) drive tight flow reminders reliably, while the
-// GitHub Actions */5 pinger stays as a backup. All work is idempotent.
+// Called with "Authorization: Bearer <CRON_SECRET>" by an outside pinger, GET or
+// POST. Mindbird runs on a Vercel Hobby project (Dec 2026), which refuses any
+// vercel.json cron that runs more than once a day (vercel-hobby-cron.test.ts),
+// so an every-minute external pinger (cron-job.org or a Cloudflare cron
+// Worker) drives it, with the GitHub Actions */5 pinger as a backup. Each run
+// sends at most WA_SEND_CHUNK per campaign, so the cadence sets broadcast speed.
+// All work is idempotent (atomic claims): overlapping pingers are safe.
 export async function GET(req: Request) {
   return POST(req);
 }
 
-// POST /api/cron/process-queue — run on a schedule (every minute via Vercel Cron).
+// POST /api/cron/process-queue — run on a schedule (every minute by the outside pinger).
 // 1) fire due scheduled campaigns, 2) drain pending queues, 3) drain auto-sends.
 // One tenant's worth of scheduled work, bounded by an absolute deadline.
 //
