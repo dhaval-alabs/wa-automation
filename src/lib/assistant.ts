@@ -27,7 +27,7 @@ export type RespondOutcome = "sent" | "escalated" | "skipped" | "failed";
 // An explicit "talk to a human" request. Kept tight (a clear request to reach a
 // person), so normal questions that merely contain "support"/"agent" don't trip
 // it. Used to route straight to a human before any FAQ/cache/AI answer.
-const HUMAN_REQUEST_RE = /\b(?:(?:talk|speak|chat|connect|transfer)\s+(?:(?:to|with|me)\s+)*(?:a\s+|an\s+|the\s+)?(?:human|agent|person|someone|representative|executive|counsell?or|advisor|team\s+member|live\s+agent)|(?:human|live|real)\s+(?:agent|person|support)|customer\s+care|call\s+me\s+back)\b/i;
+import { HUMAN_REQUEST_RE } from "./humanrequest";
 
 // ── Smart send: answers that reference a link get a tappable URL button ──────
 const URL_RE = /https?:\/\/[^\s)\]>"']+/;

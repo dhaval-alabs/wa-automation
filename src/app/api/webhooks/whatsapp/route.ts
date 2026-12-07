@@ -6,6 +6,7 @@ export const maxDuration = 180;
 import { entitlementsFor } from "@/lib/entitlements";
 import { NextResponse, after } from "next/server";
 import { handleLeadResponse } from "@/lib/rnrhandoff";
+import { alertCounsellorOnReply } from "@/lib/counsellorreply";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import {
   updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
@@ -602,6 +603,15 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // profileName seeds a brand-new lead's name so it isn't created as "No Name"
   // (existing leads keep theirs; a flow-captured name backfills later).
   after(() => pushWaActivity({ phone: from, direction: "inbound", body: text, via: "lead", source: leadSource, name: profileName || undefined, ...(paidLabel ? { typeFilter: paidLabel } : {}), ...(lsqFields.length ? { fields: lsqFields } : {}) }));
+
+  // A reply to a campaign on a number nobody watches → a LeadSquared task for
+  // the lead's counsellor, once a day, and the chat flagged for a person
+  // (counsellorreply.ts). After the RNR hand-off, so its task is never doubled.
+  after(() => alertCounsellorOnReply({
+    phone: from, text, conversationId: conv.id, conversationStatus: conv.status,
+    channel: channel ? { id: channel.id, name: channel.name, mode: channel.mode } : undefined,
+    rnrTaskCreated: handoff.taskCreated, optedIn, profileName: profileName || undefined,
+  }));
 
   // Growth opt-in: if this message matches a growth tool's prefilled keyword,
   // apply its action (tag + sequence enrollment) and count the conversion.

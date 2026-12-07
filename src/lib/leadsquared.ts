@@ -27,6 +27,7 @@ import { tenantSecret } from "./tenantsecrets";
 import { tenantCache } from "./tenantcache";
 import { extFetch } from "./extfetch";
 import { plainError } from "./plainerror";
+import { taskBody, taskAccepted } from "./lsqtask";
 
 // The tenant's own LeadSquared credentials, or none.
 //
@@ -815,18 +816,34 @@ export async function setLeadField(leadId: string, attribute: string, value: str
   }
 }
 
-// Creates a follow-up task on a lead, due tomorrow by default. Returns true on success.
-export async function createLeadTask(leadId: string, p: { name: string; notes?: string; dueDate?: string }): Promise<boolean> {
+// Creates a task on a lead, due tomorrow by default, assigned to the lead's
+// LeadSquared owner (looked up by id when the caller doesn't pass one) so it
+// lands with their counsellor rather than the API user. True only when
+// LeadSquared answers Success — see lsqtask.ts for the request and why.
+export async function createLeadTask(leadId: string, p: { name: string; notes?: string; dueDate?: string; ownerEmail?: string | null }): Promise<boolean> {
   if (!await lsqConfigured() || !leadId || !p.name?.trim()) return false;
   try {
     const { accessKey, secretKey, host } = await cfg();
-    const category = process.env.LSQ_TASK_CATEGORY || "2";
-    const due = p.dueDate || new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
-    const res = await extFetch(`${host}/v2/Task.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+    const keys = `accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`;
+    let ownerEmail = (p.ownerEmail ?? "").trim() || null;
+    if (!ownerEmail) {
+      // Best-effort: with no owner the task still gets created, on the API user.
+      const r = await extFetch(`${host}/v2/LeadManagement.svc/Leads.GetById?${keys}&id=${encodeURIComponent(leadId)}`).catch(() => null);
+      const rows = r?.ok ? await r.json().catch(() => null) : null;
+      const lead = Array.isArray(rows) ? rows[0] as Record<string, unknown> | undefined : undefined;
+      ownerEmail = String(lead?.OwnerIdEmailAddress ?? "").trim() || null;
+    }
+    const res = await extFetch(`${host}/v2/Task.svc/Create?${keys}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ Task: { Category: category, Name: p.name.trim(), StatusCode: 0, DueDate: due, RelatedEntityId: leadId, Notes: p.notes ?? "" } }),
+      body: JSON.stringify(taskBody(leadId, { ...p, ownerEmail })),
     });
-    return res.ok;
+    const json = await res.json().catch(() => null);
+    const ok = taskAccepted(res.status, json);
+    if (!ok) {
+      const why = json && typeof json === "object" ? String((json as Record<string, unknown>).ExceptionMessage ?? (json as Record<string, unknown>).Message ?? "") : "";
+      console.error(JSON.stringify({ tag: "lsq_task_failed", status: res.status, why: why.slice(0, 200), owner: !!ownerEmail }));
+    }
+    return ok;
   } catch (err) {
     console.error("[leadsquared] task create failed:", errorMessage(err));
     return false;

@@ -1,4 +1,5 @@
 import { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
+import { campaignTitle } from "./campaigntitle";
 export { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 import { db, serviceDb } from "./supabase";
 import { ownRows, contextTenantId } from "./tenantfilter";
@@ -1514,6 +1515,26 @@ export async function autoHandoverOnCounselorSend(
 export async function getConversationByPhone(phone: string): Promise<Conversation | null> {
   const { data } = await db().from("wa_conversations").select("*").eq("phone", digits(phone)).maybeSingle();
   return data ? mapConversation(data as Record<string, unknown>) : null;
+}
+
+// The newest send from us that reached this person (a campaign, drip or API
+// send), with the name of what sent it. counsellorreply.ts reads it to tell a
+// reply to a campaign from an ordinary chat. Failed sends never count: a
+// message that never arrived cannot be replied to.
+export async function latestSendTo(phone: string): Promise<{ sentAt: string; campaign: string | null } | null> {
+  const d = digits(phone);
+  if (!d) return null;
+  const forms = [...new Set([d, d.slice(-10), `91${d.slice(-10)}`])];
+  const { data } = await db().from("wa_send_log").select("campaign_id, sent_at, status")
+    .in("phone", forms).neq("status", "failed").order("sent_at", { ascending: false }).limit(1);
+  const row = (data ?? [])[0] as { campaign_id: string | null; sent_at: string | null } | undefined;
+  if (!row?.sent_at) return null;
+  let campaign: string | null = null;
+  if (row.campaign_id) {
+    const { data: c } = await db().from("wa_campaigns").select("name").eq("id", row.campaign_id).maybeSingle();
+    campaign = campaignTitle(String((c as { name?: string } | null)?.name ?? "")) || null;
+  }
+  return { sentAt: row.sent_at, campaign };
 }
 
 // Exact (un-normalized) lookup — for non-phone identifiers like a web-chat
