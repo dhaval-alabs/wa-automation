@@ -54,18 +54,14 @@ import { useTabInUrl } from "@/lib/tab-url";
 import { uploadFile } from "@/lib/clientupload";
 import { plainError } from "@/lib/plainerror";
 import { WhatsAppIcon } from "@/components/brand-icons";
+import { chatIntentState, type ChatIntent } from "@/lib/chatintent";
 
 
 
 // A deep-link "intent" carried alongside a tab switch, so Home stat cards, the
-// Sales Pipeline, and Contacts can open Live Chat already focused on a specific
-// person and/or a filter. LiveChatTab consumes it once, then it's cleared.
-type ChatIntent = {
-  openPhone?: string;                                                              // open this person's chat once it loads
-  filter?: "all" | "needs_reply" | "escalated" | "bot_off";                        // pre-apply a status filter
-  platform?: "all" | "whatsapp" | "instagram" | "messenger" | "webchat";          // pre-apply a channel filter
-  view?: "chats" | "comments";
-};
+// Sales Pipeline, Contacts and History's Replies card can open Live Chat already
+// focused on a person, a campaign and/or a filter (chatintent.ts). LiveChatTab
+// consumes it once, then it's cleared.
 type GoTo = (t: Tab, intent?: ChatIntent) => void;
 
 // Grouped by what the work is FOR (3 Dec meeting): talking to people,
@@ -1395,7 +1391,7 @@ const sentAgo = (iso: string | null): string => {
   if (m < 1440) return `${Math.round(m / 60)}h ago`;
   return `${Math.round(m / 1440)}d ago`;
 };
-function CampaignPicker({ value, onChange, pill = false }: { value: string; onChange: (id: string) => void; pill?: boolean }) {
+function CampaignPicker({ value, onChange, pill = false, valueLabel = "" }: { value: string; onChange: (id: string, name?: string) => void; pill?: boolean; valueLabel?: string }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [list, setList] = useState<PickerOptionUi[] | null>(null);
@@ -1418,10 +1414,11 @@ function CampaignPicker({ value, onChange, pill = false }: { value: string; onCh
     return () => document.removeEventListener("mousedown", close);
   }, [open]);
   useEffect(() => { if (!value) setPicked(null); }, [value]);
-  const choose = (o: { id: string; name: string } | null) => { setPicked(o); onChange(o?.id ?? ""); setOpen(false); setQ(""); };
+  const choose = (o: { id: string; name: string } | null) => { setPicked(o); onChange(o?.id ?? "", o ? plainName(o.name) : ""); setOpen(false); setQ(""); };
   const kindLabel = (n: string) => campaignOptionLabel(n).split(" · ")[0];
   const plainName = (n: string) => campaignOptionLabel(n).replace(/^(Broadcast|Drip|Automatic) · /, "");
-  const current = value && picked ? plainName(picked.name) : "";
+  // The name: the one picked here, else the one the opening screen passed in (History → Live Chat).
+  const current = !value ? "" : picked?.id === value ? plainName(picked.name) : valueLabel;
   return (
     <div ref={box} className="relative">
       <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
@@ -2935,6 +2932,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const [purpose, setPurpose] = useState<"all" | "counsellors" | "broadcast" | "website">("all");
   // Only the chats of people one campaign went out to (campaignfilter.ts).
   const [campaignFilter, setCampaignFilter] = useState("");
+  const [campaignName, setCampaignName] = useState("");   // shown on the chip and the picker
   // With a campaign picked: only the people who wrote to us after it reached them.
   const [repliedOnly, setRepliedOnly] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -3000,12 +2998,24 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     return () => clearInterval(t);
   }, []);
 
-  // Apply a deep-link intent on arrival (Home cards / Pipeline / Contacts).
-  // Opening a specific person clears any filter so their chat can't be hidden.
+  // Apply a deep-link intent on arrival (Home cards / Pipeline / Contacts /
+  // History's Replies card). Opening a person or a campaign starts from a clean
+  // list so nothing left over hides them (chatintent.ts decides). A chat handed
+  // over by id opens straight away, even when it is not on the first page.
   useEffect(() => {
     if (!intent) return;
-    if (intent.openPhone) { setPendingPhone(intent.openPhone); setView("chats"); setPlatform("all"); setChannelFilter(null); setFilter("all"); }
-    else { if (intent.view) setView(intent.view); if (intent.platform) { setPlatform(intent.platform); setChannelFilter(null); } if (intent.filter) setFilter(intent.filter); }
+    const s = chatIntentState(intent);
+    if (s.clearFilters) { setChannelFilter(null); setPurpose("all"); setStageFilter(""); setSearch(""); }
+    if (s.view) setView(s.view);
+    if (s.platform) { setPlatform(s.platform); setChannelFilter(null); }
+    if (s.filter) setFilter(s.filter);
+    if (s.campaign !== undefined) {
+      setCampaignFilter(s.campaign?.id ?? "");
+      setCampaignName(s.campaign?.name ?? "");
+      setRepliedOnly(!!s.repliedOnly);
+    }
+    if (s.selectId) setSelected(s.selectId);
+    setPendingPhone(s.pendingPhone);
     clearIntent();
   }, [intent, clearIntent]);
 
@@ -3136,7 +3146,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               </div>
               {campaignFilter && (
                 <div className="flex items-center justify-between gap-2 text-[12px] bg-brand-50 border border-brand-100 rounded-control px-2.5 py-1.5">
-                  <span className="font-semibold text-brand-800 truncate">Showing one campaign{repliedOnly ? ", people who replied" : ""}</span>
+                  <span className="font-semibold text-brand-800 truncate">Showing {campaignName || "one campaign"}{repliedOnly ? ", people who replied" : ""}</span>
                   <button type="button" onClick={() => { setCampaignFilter(""); setRepliedOnly(false); setSelected(null); }} className="text-brand-700 font-bold shrink-0">Clear</button>
                 </div>
               )}
@@ -3155,7 +3165,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                 <div className="space-y-4">
                   <div className="space-y-1">
                     <span className="block text-xs font-bold text-slate-500">Campaign</span>
-                    <CampaignPicker value={campaignFilter} onChange={v => { setCampaignFilter(v); setSelected(null); if (!v) setRepliedOnly(false); }} />
+                    <CampaignPicker value={campaignFilter} valueLabel={campaignName} onChange={(v, name) => { setCampaignFilter(v); setCampaignName(name ?? ""); setSelected(null); if (!v) setRepliedOnly(false); }} />
                     {campaignFilter && (
                       <label className="flex items-center gap-2 text-[12px] font-semibold text-ink-600 px-1 pt-1">
                         <input type="checkbox" checked={repliedOnly} onChange={e => { setRepliedOnly(e.target.checked); setSelected(null); }} className="accent-brand-700" />
@@ -8369,7 +8379,7 @@ type CampaignReplyUi = { conversationId: string; phone: string; name: string; te
 // What people answered (campaignreplies.ts): each person's first reply after
 // the campaign reached them, typed or a button tapped, newest first. A row
 // opens that person's chat.
-function CampaignRepliesCard({ campaignId, onOpenChat }: { campaignId: string; onOpenChat: (phone: string) => void }) {
+function CampaignRepliesCard({ campaignId, onOpenChat }: { campaignId: string; onOpenChat: (r: CampaignReplyUi) => void }) {
   const [data, setData] = useState<{ reached: number; replied: number; taps: { label: string; count: number }[]; replies: CampaignReplyUi[] } | null>(null);
   const [err, setErr] = useState("");
   const [shown, setShown] = useState(50);
@@ -8404,7 +8414,7 @@ function CampaignRepliesCard({ campaignId, onOpenChat }: { campaignId: string; o
       {data && data.replies.length > 0 && (
         <div className="rounded-control border border-line divide-y divide-line max-h-[28rem] overflow-y-auto">
           {data.replies.slice(0, shown).map(r => (
-            <button key={r.conversationId} type="button" onClick={() => onOpenChat(r.phone)}
+            <button key={r.conversationId} type="button" onClick={() => onOpenChat(r)}
               className="w-full text-left px-3 py-2.5 hover:bg-canvas flex items-start gap-3" title="Open this chat">
               <div className="min-w-0 flex-1">
                 <p className="text-[13px] font-semibold text-brand-dark truncate">{r.name || r.phone}</p>
@@ -8716,7 +8726,8 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
                 isAdmin={isAdmin} onChanged={() => loadStats(detailId)} />
             )}
 
-            <CampaignRepliesCard campaignId={detailId} onOpenChat={phone => goTo("livechat", { openPhone: phone })} />
+            {/* A tap opens that chat in Live Chat, with the list showing this campaign's people who replied. */}
+            <CampaignRepliesCard campaignId={detailId} onOpenChat={r => goTo("livechat", { openConversationId: r.conversationId, openPhone: r.phone, campaign: { id: detailId, name: campaignTitle(stats?.info.name ?? "") || "this campaign" }, repliedOnly: true })} />
 
             <div className="grid md:grid-cols-[1fr_200px] gap-5">
               <div className="bg-white rounded-card border border-line p-5 grid grid-cols-2 gap-x-6 gap-y-4">
