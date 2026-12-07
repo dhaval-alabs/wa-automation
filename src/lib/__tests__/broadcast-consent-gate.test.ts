@@ -66,7 +66,9 @@ function stubMetaOk() {
     return { ok: true, status: 200, json: async () => ({ messages: [{ id: "wamid.TEST" }] }) } as unknown as Response;
   }));
 }
-const logged = () => insertLog.mock.calls.at(-1)?.[0] as { phone: string; status: string; errorDetail?: string }[];
+// Rows are saved one at a time as each send returns (send-log-before-callback.test.ts),
+// so the log is every row saved since the last clearAllMocks.
+const logged = () => insertLog.mock.calls.flatMap(c => c[0] as unknown[]) as { phone: string; status: string; errorDetail?: string }[];
 
 describe("sendCampaign opt-in gate", () => {
   beforeEach(() => {

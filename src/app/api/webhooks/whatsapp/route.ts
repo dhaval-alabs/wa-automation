@@ -750,6 +750,9 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   });
 }
 
+/** How long to wait before re-applying a "failed" status that found no send row yet. */
+const FAILED_RETRY_MS = 5_000;
+
 // POST — inbound messages + delivery/read status updates. Verifies signature.
 export async function POST(req: Request) {
   const raw = await req.text();
@@ -778,7 +781,16 @@ export async function POST(req: Request) {
             const detail = (e.error_data as { details?: string } | undefined)?.details;
             const reason = [e.title, detail || e.message].filter(Boolean).join(" — ")
               || (e.code ? `Meta error ${e.code}` : "Delivery failed (no reason given)");
-            await updateLogByMessageId(id, "failed", at, String(reason));
+            const matched = await updateLogByMessageId(id, "failed", at, String(reason));
+            // Meta can report the drop before the send's row is saved (131049
+            // arrives in about a second). A failure that found no row would
+            // otherwise be lost and the row read "sent" for ever, so look once
+            // more a few seconds later. Harmless when the row had simply moved
+            // on: the update only ever applies to a row still at "sent".
+            if (!matched) after(async () => {
+              await new Promise(r => setTimeout(r, FAILED_RETRY_MS));
+              await updateLogByMessageId(id, "failed", at, String(reason)).catch(() => false);
+            });
 
             // ── "Not on WhatsApp" almost always arrives HERE ──────────────
             //

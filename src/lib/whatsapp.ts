@@ -216,6 +216,18 @@ export async function sendCampaign(params: {
   const skip = (why: string) => skips.set(why, (skips.get(why) ?? 0) + 1);
   let sentCount = 0, failedCount = 0, skippedCount = 0, consecutiveErrors = 0;
   const log: Parameters<typeof insertLog>[0] = [];
+  // ── Each row is saved the moment its send returns ─────────────────────────
+  //
+  // The batch used to be saved once, after the LAST message. A send takes
+  // about a second, and Meta's "failed" callback (131049, the marketing
+  // limit) comes back in about one: for every early recipient it found no row,
+  // updated nothing, and was lost, so the row was then saved as "sent" and
+  // stayed "sent" for ever with no reason. 49.6% of the messages Meta accepted
+  // in the 30 days to 7 Dec 2026 still read "sent" a day later.
+  const record = async (entry: Parameters<typeof insertLog>[0][number]) => {
+    log.push(entry);
+    await insertLog([entry]).catch(() => undefined);
+  };
 
   // Click tracking: templates submitted with "Enable click tracking" have their
   // URL buttons pointing at {SITE}/r/{{1}} — each recipient gets a unique code.
@@ -226,7 +238,7 @@ export async function sendCampaign(params: {
     const digitsPhone = (r.phone || "").replace(/\D/g, "");
     if (optouts.has(last10(r.phone))) {
       skippedCount++; skip("opted out");
-      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opted out" });
+      await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opted out" });
       continue;
     }
     // Skipped, never failed: nothing went wrong technically — we are choosing
@@ -234,12 +246,12 @@ export async function sendCampaign(params: {
     // shows exactly who was held back and why.
     if (consentUnknown) {
       skippedCount++; skip("opt-in check failed");
-      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opt-in check failed" });
+      await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opt-in check failed" });
       continue;
     }
     if (noConsent.has(last10(r.phone))) {
       skippedCount++; skip("no opt-in on record");
-      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });
+      await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });
       continue;
     }
 
@@ -277,18 +289,18 @@ export async function sendCampaign(params: {
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.messages?.[0]?.id) {
         sentCount++; consecutiveErrors = 0;
-        log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "sent", metaMessageId: data.messages[0].id });
+        await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "sent", metaMessageId: data.messages[0].id });
       } else {
         failedCount++; consecutiveErrors++;
         const msg = data?.error?.message || `HTTP ${res.status}`;
         if (errors.length < 5) errors.push(msg);
-        log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
+        await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
       }
     } catch (err) {
       failedCount++; consecutiveErrors++;
       const msg = err instanceof Error ? err.message : String(err);
       if (errors.length < 5) errors.push(msg);
-      log.push({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
+      await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
     }
 
     // Abort early if Meta is rejecting everything (bad token/template).
@@ -298,7 +310,6 @@ export async function sendCampaign(params: {
     if ((i + 1) % BATCH_SIZE === 0) await sleep(BATCH_PAUSE_MS);
   }
 
-  await insertLog(log).catch(() => undefined);
   // Campaign sends land on each lead's LSQ timeline via the queue ONLY (the
   // cron paces the replays) — pushing inline here would hammer LSQ's rate
   // limits during a blast.

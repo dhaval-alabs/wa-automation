@@ -1097,7 +1097,10 @@ export async function logCounts(campaignId: string): Promise<{ sent: number; fai
   return { sent, failed, delivered, read };
 }
 
-export async function updateLogByMessageId(metaMessageId: string, status: "delivered" | "read" | "failed", at: string, errorDetail?: string): Promise<void> {
+// Returns whether a row was updated. false = no row with this id in a state it
+// may move from: either it already moved on, or the row is not saved yet (the
+// webhook retries a "failed" in that case — see FAILED_RETRY_MS there).
+export async function updateLogByMessageId(metaMessageId: string, status: "delivered" | "read" | "failed", at: string, errorDetail?: string): Promise<boolean> {
   const row: Record<string, unknown> = { status };
   if (status === "delivered") row.delivered_at = at;
   if (status === "read") { row.read_at = at; row.delivered_at = at; }
@@ -1128,6 +1131,7 @@ export async function updateLogByMessageId(metaMessageId: string, status: "deliv
     const campaignId = (data ?? [])[0]?.campaign_id as string | undefined;
     if (campaignId) await rollUpCampaignOutcome(campaignId, errorDetail);
   }
+  return (data ?? []).length > 0;
 }
 
 /**
