@@ -94,6 +94,18 @@ export async function conversationLite(): Promise<ConvLite[]> {
     { cap: 100_000, label: "campaign_filter_convs" }));
 }
 
+/** Each person's latest message to us, by last ten digits (for "read it but didn't reply"). */
+export async function lastInboundByPhone(): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const c of await conversationLite()) {
+    if (!c.last_inbound_at) continue;
+    const k = (c.phone || "").replace(/\D/g, "").slice(-10);
+    const cur = out.get(k);
+    if (!cur || c.last_inbound_at > cur) out.set(k, c.last_inbound_at);
+  }
+  return out;
+}
+
 export async function conversationsForCampaign(ref: string, opts: {
   channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | null; limit?: number;
   /** Only people who wrote to us after the campaign reached them. */

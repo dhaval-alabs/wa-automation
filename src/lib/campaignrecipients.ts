@@ -134,6 +134,40 @@ export function retryPlan(recipients: Recipient[], optedOutLast10: Set<string>):
   return { send, leftOut: [...left].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count) };
 }
 
+/**
+ * "Retry in this campaign" for one group on History's "Send again to the people
+ * who…" card. Failed: the Retry failed rule (only failures a retry can fix).
+ * The other groups: everyone whose BEST result is that group, minus anyone who
+ * opted out since. Each keeps the run their best result came from.
+ */
+export function retryPlanFor(recipients: Recipient[], segment: string, optedOutLast10: Set<string>, lastInboundLast10?: Map<string, string>): RetryPlan {
+  if (segment === "failed") return retryPlan(recipients, optedOutLast10);
+  const want = SEGMENT_STATUS[segment];
+  if (!want) return { send: [], leftOut: [] };
+  const send: Recipient[] = [];
+  let optedOut = 0, replied = 0;
+  for (const r of recipients) {
+    if (r.status !== want) continue;
+    if (optedOutLast10.has(last10(r.phone))) { optedOut++; continue; }
+    if (want === "read" && repliedAfterSend(r, lastInboundLast10)) { replied++; continue; }
+    send.push(r);
+  }
+  const leftOut: { reason: string; count: number }[] = [];
+  if (replied) leftOut.push({ reason: "Already replied", count: replied });
+  if (optedOut) leftOut.push({ reason: "Opted out since", count: optedOut });
+  return { send, leftOut };
+}
+
+/**
+ * "Read it but didn't reply" must not include people who did: someone whose
+ * chat heard from them after this was sent (the Replies card's own rule).
+ * lastInboundLast10: last ten digits → the chat's last_inbound_at.
+ */
+function repliedAfterSend(r: Recipient, lastInboundLast10?: Map<string, string>): boolean {
+  const inbound = lastInboundLast10?.get(last10(r.phone));
+  return !!inbound && !!r.sentAt && time(inbound) > time(r.sentAt);
+}
+
 /** A page of the list, filtered by status and a search on name or number. */
 export function pageRecipients(all: Recipient[], opts: { status?: string | null; q?: string | null; offset?: number; limit?: number }) {
   const q = (opts.q ?? "").trim().toLowerCase();
@@ -178,8 +212,10 @@ export function failureReasonsOf(recipients: Recipient[]): { reason: string; cou
 const SEGMENT_STATUS: Record<string, RecipientStatus> = { read: "read", delivered_not_read: "delivered", sent_not_delivered: "sent", failed: "failed" };
 
 /** Who a Smart retargeting segment reaches: people whose BEST result is that segment, minus anyone opted out. */
-export function segmentRecipients(recipients: Recipient[], segment: string, optedOutLast10: Set<string>): { phone: string; fullName: string }[] {
+export function segmentRecipients(recipients: Recipient[], segment: string, optedOutLast10: Set<string>, lastInboundLast10?: Map<string, string>): { phone: string; fullName: string }[] {
   const want = SEGMENT_STATUS[segment];
   if (!want) return [];
-  return recipients.filter(r => r.status === want && !optedOutLast10.has(last10(r.phone))).map(r => ({ phone: r.phone, fullName: r.name }));
+  return recipients
+    .filter(r => r.status === want && !optedOutLast10.has(last10(r.phone)) && !(want === "read" && repliedAfterSend(r, lastInboundLast10)))
+    .map(r => ({ phone: r.phone, fullName: r.name }));
 }

@@ -55,6 +55,7 @@ import { uploadFile } from "@/lib/clientupload";
 import { plainError } from "@/lib/plainerror";
 import { WhatsAppIcon } from "@/components/brand-icons";
 import { chatIntentState, type ChatIntent } from "@/lib/chatintent";
+import { templateListQuery } from "@/lib/templatelist";
 
 
 
@@ -614,6 +615,12 @@ async function loadChannelList(force = false): Promise<ChannelRow[]> {
 }
 function useChannelList() {
   const [channels, setChannels] = useState<ChannelRow[]>([]);
+  useEffect(() => { loadChannelList().then(setChannels); }, []);
+  return channels;
+}
+/** The same list, but null while it is still loading (templatelist.ts needs to know). */
+function useChannelListOrLoading(): ChannelRow[] | null {
+  const [channels, setChannels] = useState<ChannelRow[] | null>(CHANNELS_CACHE);
   useEffect(() => { loadChannelList().then(setChannels); }, []);
   return channels;
 }
@@ -1774,22 +1781,33 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   const [testing, setTesting] = useState(false);
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Which number's templates to ask for (templatelist.ts). It used to ask
+  // straight away AND again once the picker chose the primary number; two lists
+  // were in flight and the last to answer won, so a template could be missing
+  // until a refresh (7 Dec). Now it waits for the number, and an answer for a
+  // number that is no longer chosen is dropped.
+  const broadcastChannels = useChannelListOrLoading();
   useEffect(() => {
     // Reset first: while the new number's list is in flight the OLD list is
     // still in state, so a stale selection would look valid for a moment and
     // the warning below would flicker off exactly when it matters.
     setTemplatesLoaded(false);
     setNumberProblem(null);
-    fetch(`/api/admin/templates${channelId ? `?channelId=${channelId}` : ""}`)
+    const query = templateListQuery(channelId, broadcastChannels);
+    if (query === null) return;
+    let live = true;
+    fetch(`/api/admin/templates${query}`)
       .then(r => r.json())
       .then(d => {
+        if (!live) return;
         setTemplates(d.templates ?? []);
         const n = d.number as { state?: string; message?: string } | null | undefined;
         setNumberProblem(n && n.state !== "ok" && n.state !== "unknown" ? n.message ?? "This number can't send right now." : null);
         setTemplatesLoaded(true);
       })
-      .catch(() => setTemplatesLoaded(true));
-  }, [channelId, templatesReload]);
+      .catch(() => { if (live) setTemplatesLoaded(true); });
+    return () => { live = false; };
+  }, [channelId, templatesReload, broadcastChannels]);
 
   // Flows available to start when a recipient replies ("bot on broadcast").
   useEffect(() => {
@@ -8650,6 +8668,42 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
     } finally { setRetargeting(false); }
   }
 
+  // "Send again →" on a group (7 Dec): ask how. "Retry in this campaign" sends
+  // the same message, from the same number, with each person's own values, in
+  // the SAME History entry (retry-failed?segment=), so their status updates in
+  // place and no new entry appears. "Start a new broadcast" is the old jump to
+  // Broadcast with them filled in, for a different message.
+  const [sendAgain, setSendAgain] = useState<{ campaignId: string; segment: string; label: string } | null>(null);
+  const [sendAgainPlan, setSendAgainPlan] = useState<{ willSend: number; leftOut: { reason: string; count: number }[] } | null>(null);
+  const [sendAgainErr, setSendAgainErr] = useState("");
+  const [sendAgainBusy, setSendAgainBusy] = useState(false);
+  const sendAgainAsk = useRef(0);
+  function openSendAgain(campaignId: string, segment: string, label: string) {
+    const ticket = ++sendAgainAsk.current;
+    setSendAgain({ campaignId, segment, label }); setSendAgainPlan(null); setSendAgainErr("");
+    fetch(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/retry-failed?segment=${encodeURIComponent(segment)}`).then(r => r.json())
+      .then(d => {
+        if (ticket !== sendAgainAsk.current) return;
+        if (d.error) setSendAgainErr(d.error);
+        else setSendAgainPlan({ willSend: d.willSend ?? 0, leftOut: d.leftOut ?? [] });
+      })
+      .catch(() => { if (ticket === sendAgainAsk.current) setSendAgainErr("Could not work out who would get it. Please try again."); });
+  }
+  async function retryGroup() {
+    if (!sendAgain || !sendAgainPlan?.willSend) return;
+    setSendAgainBusy(true); setSendAgainErr("");
+    try {
+      const d = await fetch(`/api/admin/campaigns/${encodeURIComponent(sendAgain.campaignId)}/retry-failed?segment=${encodeURIComponent(sendAgain.segment)}`, { method: "POST" }).then(r => r.json());
+      if (d.error && !d.totalRecipients) { setSendAgainErr(d.error); return; }
+      setSendAgain(null);
+      const n = d.totalRecipients ?? 0;
+      notify(d.errors?.length ? `Sent again to ${n}. ${d.errors[0]}` : `Sending again to ${n} ${n === 1 ? "person" : "people"}. Their status here updates in a few minutes.`, d.errors?.length ? "error" : "ok");
+      setReloadKey(k => k + 1);
+      if (d.dashboardId) openDetail(d.dashboardId);
+    } catch { setSendAgainErr("The send could not start. Please try again."); }
+    finally { setSendAgainBusy(false); }
+  }
+
   // Send the failed ones again: same template, values, image and number, in
   // the SAME History entry (the original joins a series if it wasn't in one).
   // The plan comes first so the confirmation states exact numbers.
@@ -8809,7 +8863,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
                   <span className="w-72 shrink-0 text-slate-500 font-medium">…{s.label}</span>
                   <span className="w-12 font-bold text-slate-600">{s.n}</span>
                   {s.n > 0 && (
-                    <button disabled={retargeting} onClick={() => retarget(detailId, s.segment, s.label.toLowerCase())}
+                    <button disabled={retargeting} onClick={() => openSendAgain(detailId, s.segment, s.label)}
                       className="px-2 py-0.5 rounded-full border border-brand-dark text-brand-dark font-bold hover:bg-brand-600 hover:text-white">
                       Send again →
                     </button>
@@ -8817,6 +8871,41 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
                 </div>
               ))}
             </div>
+
+            <Modal open={!!sendAgain} onClose={() => { if (!sendAgainBusy) setSendAgain(null); }} size="md"
+              title={sendAgain ? `Send again to the people who ${sendAgain.label}` : "Send again"}
+              subtitle="Choose how to send it.">
+              <div className="space-y-3">
+                <div className="rounded-card border border-line p-4 space-y-2">
+                  <p className="text-sm font-extrabold text-ink-900">Retry in this campaign</p>
+                  <p className="text-[12px] text-ink-600">The same message, from the same number, with each person&apos;s own details. It stays in this History entry and their status here updates. No new entry is made.</p>
+                  {!sendAgainPlan && !sendAgainErr && <Loader2 className="w-4 h-4 animate-spin text-ink-300" />}
+                  {sendAgainPlan && sendAgainPlan.leftOut.length > 0 && (
+                    <p className="text-[11px] text-ink-500">Left out: {sendAgainPlan.leftOut.map(l => `${l.count.toLocaleString()} (${l.reason})`).join(", ")}</p>
+                  )}
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <button type="button" onClick={retryGroup} disabled={!sendAgainPlan?.willSend || sendAgainBusy}
+                      className="px-3 py-1.5 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-50 inline-flex items-center gap-1.5">
+                      {sendAgainBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      {sendAgainPlan
+                        ? sendAgainPlan.willSend ? `Send again to ${sendAgainPlan.willSend.toLocaleString()} ${sendAgainPlan.willSend === 1 ? "person" : "people"}` : "Nobody to send to"
+                        : "Send again"}
+                    </button>
+                    <span className="text-[11px] text-ink-400">Each message is charged by Meta.</span>
+                  </div>
+                </div>
+                <div className="rounded-card border border-line p-4 space-y-2">
+                  <p className="text-sm font-extrabold text-ink-900">Start a new broadcast</p>
+                  <p className="text-[12px] text-ink-600">Opens Broadcast with these people filled in, so you can pick a different message. It becomes a new entry in History.</p>
+                  <button type="button" disabled={retargeting || sendAgainBusy}
+                    onClick={() => { if (!sendAgain) return; void retarget(sendAgain.campaignId, sendAgain.segment, sendAgain.label.toLowerCase()); setSendAgain(null); }}
+                    className="px-3 py-1.5 rounded-control border border-ink-900 text-ink-900 text-xs font-bold hover:bg-canvas disabled:opacity-50">
+                    Open in Broadcast →
+                  </button>
+                </div>
+                {sendAgainErr && <p className="text-[12px] text-red-600">{sendAgainErr}</p>}
+              </div>
+            </Modal>
           </>
         )}
       </div>

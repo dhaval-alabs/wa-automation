@@ -7,6 +7,7 @@ import { explainSendFailure } from "@/lib/sendfailure";
 import { campaignClickStats, campaignRepliedCount, campaignPerDay } from "@/lib/links";
 import { loadCampaignResults, resultChoiceFor } from "@/lib/contactevents";
 import { scoped } from "@/lib/routescope";
+import { lastInboundByPhone } from "@/lib/campaignfilter";
 import { errorBody } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
@@ -36,7 +37,7 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       // People whose BEST result is the segment: someone a retry reached is not "failed".
       const [funnel, recipients] = await Promise.all([
         campaignFunnel(ids, { acrossRuns: perPerson }),
-        perPerson ? (async () => segmentRecipients(collapseRecipients(await loadLogRows(ids)), segment, await optoutSet()))() : retargetRecipients(ids, segment),
+        perPerson ? (async () => segmentRecipients(collapseRecipients(await loadLogRows(ids)), segment, await optoutSet(), segment === "read" ? await lastInboundByPhone() : undefined))() : retargetRecipients(ids, segment),
       ]);
       return NextResponse.json({ funnel, segment, recipients });
     }

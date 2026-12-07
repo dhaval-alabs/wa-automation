@@ -6,9 +6,10 @@ import { callerTenantId } from "@/lib/tenantstore";
 import { db } from "@/lib/supabase";
 import { getCampaign, optoutSet } from "@/lib/store";
 import { scopeFor } from "@/lib/campaignscope";
-import { collapseRecipients, loadLogRows, retryPlan, type Recipient } from "@/lib/campaignrecipients";
+import { collapseRecipients, loadLogRows, retryPlanFor, type Recipient } from "@/lib/campaignrecipients";
 import { runBroadcast, BroadcastError } from "@/lib/broadcast";
 import { isSeriesKey } from "@/lib/series";
+import { lastInboundByPhone } from "@/lib/campaignfilter";
 import { ruleForCampaigns, requeueRuleSends } from "@/lib/apirules-retry";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
@@ -17,15 +18,19 @@ import { errorBody } from "@/lib/plainerror";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-// "Retry failed" on a campaign dashboard.
+// "Retry failed" on a campaign dashboard, and "Retry in this campaign" for one
+// group on History's "Send again to the people who…" card (?segment=, 7 Dec
+// 2026: failed | sent_not_delivered | delivered_not_read | read; failed when
+// none is given).
 //
 //   GET  → the plan: how many will be sent again, and who is left out and why
 //   POST → send it
 //
-// Who: people whose BEST status is still failed (someone who failed in one run
+// Who, for failed (retryPlanFor): people whose BEST status is still failed (someone who failed in one run
 // and was delivered in another is not sent again), whose failure a retry can
 // fix (sendfailure.ts: never "not on WhatsApp" or "stopped marketing"), and who
-// have not opted out since.
+// have not opted out since. For another group: everyone whose best status is
+// that group, minus anyone who opted out since.
 //
 // How: each retry is a new run of the same template, values, image and number,
 // in the SAME History entry. The original joins a series if it was not in one,
@@ -34,19 +39,20 @@ export const maxDuration = 300;
 // counts a failed send as sent, which is what stops duplicate sends, so a retry
 // inside the original campaign would be refused for exactly these people.
 
-async function plan(id: string) {
+async function plan(id: string, req: Request) {
+  const segment = new URL(req.url).searchParams.get("segment") || "failed";
   const scope = await scopeFor(decodeURIComponent(id));
   if (!scope) return null;
   const all = collapseRecipients(await loadLogRows(scope.ids));
   const optedOut = await optoutSet().catch(() => new Set<string>());
-  return { scope, plan: retryPlan(all, optedOut) };
+  return { scope, segment, plan: retryPlanFor(all, segment, optedOut, segment === "read" ? await lastInboundByPhone() : undefined) };
 }
 
-export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const GET = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   { const gate = await featureGate("broadcast_insights"); if (gate) return gate; }
   try {
-    const p = await plan((await params).id);
+    const p = await plan((await params).id, req);
     if (!p) return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
     return NextResponse.json({ willSend: p.plan.send.length, leftOut: p.plan.leftOut });
   } catch (err) {
@@ -54,14 +60,14 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
   }
 });
 
-export const POST = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const POST = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   { const gate = await featureGate("broadcast_insights"); if (gate) return gate; }
   const { id } = await params;
   try {
-    const p = await plan(id);
+    const p = await plan(id, req);
     if (!p) return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
-    if (!p.plan.send.length) return NextResponse.json({ error: "Nobody to retry: every failure left is one a retry can't fix.", leftOut: p.plan.leftOut }, { status: 400 });
+    if (!p.plan.send.length) return NextResponse.json({ error: p.segment === "failed" ? "Nobody to retry: every failure left is one a retry can't fix." : "Nobody to send to: everyone in this group has opted out since, or moved on.", leftOut: p.plan.leftOut }, { status: 400 });
 
     // A rule's messages go back through the rule (apirules-retry.ts): each
     // person's own values and image, the rule's number, logged in this entry.
@@ -120,7 +126,7 @@ export const POST = scoped(async (_req: Request, { params }: { params: Promise<{
         errors.push(e instanceof BroadcastError ? e.message : errorMessage(e));
       }
     }
-    void logActivity(await currentUser(), "broadcast.retry_failed", `${p.scope.info.name}: ${totalRecipients} retried`);
+    void logActivity(await currentUser(), "broadcast.retry_failed", `${p.scope.info.name}: ${totalRecipients} retried${p.segment === "failed" ? "" : ` (${p.segment})`}`);
     return NextResponse.json({
       success: errors.length === 0 || sent > 0 || totalRecipients > 0,
       totalRecipients, sent, failed, errors, leftOut: p.plan.leftOut,
