@@ -2625,9 +2625,11 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
 // A message saved with no number arrived on the main number from the
 // environment (one not listed in Settings → Numbers).
 const MAIN_NUMBER = "__main__";
-type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; mediaRemovedAt?: string | null; metaMessageId?: string | null;
+type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; source: "inbound" | "bot" | "agent" | "rnr"; createdAt: string; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; mediaRemovedAt?: string | null; metaMessageId?: string | null;
   // A broadcast or automatic message, shown from the send log (convbroadcasts.ts).
-  broadcast?: { name: string; template: string; status: string; kind: "broadcast" | "automatic" | "drip"; error: string | null } | null };
+  broadcast?: { name: string; template: string; status: string; kind: "broadcast" | "automatic" | "drip"; error: string | null } | null;
+  // Meta's delivery report for a message sent outside a campaign (RNR, drips, replies).
+  delivery?: { status: string; reason: string | null; fix: string | null } | null };
 const BROADCAST_STATUS: Record<string, string> = { read: "Read", delivered: "Delivered", sent: "Sent", failed: "Not delivered", skipped: "Skipped" };
 // One step in a lead's ownership trail (which number owned it, and who moved it).
 type OwnerHistoryRow = { id: string; channelId: string | null; changedBy: string; reason: string | null; createdAt: string };
@@ -3822,9 +3824,12 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                   {m.broadcast?.status === "failed" && m.broadcast.error && (
                     <p className="mt-1 text-[11px] text-red-700">Not delivered: {m.broadcast.error}</p>
                   )}
+                  {m.delivery?.status === "failed" && m.delivery.reason && (
+                    <p className="mt-1 text-[11px] text-red-700">Not delivered: {m.delivery.reason}{m.delivery.fix ? ` ${m.delivery.fix}` : ""}</p>
+                  )}
                   {!contNext && (
                     <p className={`text-[10px] mt-1 text-right ${m.role === "user" ? "text-ink-400" : "text-brand-900/50"}`}>
-                      {m.role === "user" ? "" : m.broadcast ? `${BROADCAST_STATUS[m.broadcast.status] ?? m.broadcast.status} · ` : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      {m.role === "user" ? "" : m.broadcast ? `${BROADCAST_STATUS[m.broadcast.status] ?? m.broadcast.status} · ` : m.source === "rnr" ? "RNR message · " : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                       {multiChannelThread && channelNote(m) && <span className="ml-1.5 font-semibold opacity-80" title={m.role === "user" ? "The number this message arrived on" : "The number this message was sent from"}>· {channelNote(m)}</span>}
                     </p>
                   )}
@@ -6785,7 +6790,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
                     {p.messages.map((m, i) => (
                       <div key={i} className="px-3 py-1.5">
                         <p className="text-[10px] font-bold text-slate-400">
-                          {m.role === "user" ? c.name || "Lead" : m.source === "agent" ? "Team" : "AI"} · {new Date(m.createdAt).toLocaleString()}
+                          {m.role === "user" ? c.name || "Lead" : m.source === "agent" ? "Team" : m.source === "rnr" ? "RNR message" : "AI"} · {new Date(m.createdAt).toLocaleString()}
                           {journeyChannels > 1 && m.platform ? <span className="ml-1.5 px-1.5 rounded-full bg-canvas text-slate-500 font-semibold">{chanLabel(m.platform)}</span> : null}
                         </p>
                         <p className="text-xs text-ink-900 line-clamp-2">{m.body}</p>

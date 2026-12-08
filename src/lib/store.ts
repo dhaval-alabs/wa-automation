@@ -563,7 +563,7 @@ export async function countAutomatedSends(conversationId: string, fromIso: strin
   const { count } = await db().from("wa_conv_messages")
     .select("*", { count: "exact", head: true })
     .eq("conversation_id", conversationId)
-    .eq("source", "bot")
+    .in("source", ["bot", "rnr"])          // an RNR nudge is automatic too (0136)
     .gte("created_at", fromIso)
     .lt("created_at", toIso);
   return count ?? 0;
@@ -1230,7 +1230,7 @@ export interface ConvMessage {
   id: string;
   role: "user" | "assistant";
   body: string;
-  source: "inbound" | "bot" | "agent";
+  source: "inbound" | "bot" | "agent" | "rnr";   // rnr: an RNR nudge (0136) — automatic, but not the AI
   createdAt: string;
   channelId?: string | null;   // which number/account it arrived on / went out from
   mediaUrl?: string | null;    // e.g. an inbound voice note, playable in Live Chat
@@ -1239,6 +1239,8 @@ export interface ConvMessage {
   metaMessageId?: string | null;   // Meta's wamid — needed to target a reaction at this message
   /** Set on a broadcast or automatic message shown in the chat from the send log (convbroadcasts.ts). */
   broadcast?: { name: string; template: string; status: string; kind: "broadcast" | "automatic" | "drip"; error: string | null } | null;
+  /** Meta's delivery report for a message sent outside a campaign (RNR, drips, replies) — convbroadcasts.ts attachDelivery. */
+  delivery?: { status: string; reason: string | null; fix: string | null } | null;
 }
 
 export function mapConversation(r: Record<string, unknown>): Conversation {
@@ -1762,7 +1764,7 @@ export async function listConversationsInboundSince(opts: {
 // Returns the persisted row's id + created_at so callers (e.g. the web-chat
 // widget) can seed their client-side dedup state and avoid double-rendering a
 // reply that also arrives via polling. null when the insert was swallowed (dup).
-export async function appendConvMessage(p: { conversationId: string; role: "user" | "assistant"; body: string; metaId?: string | null; source: "inbound" | "bot" | "agent"; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; coverageBand?: string | null; topSim?: number | null; groundingDeferred?: boolean; groundingStripped?: unknown[] }): Promise<{ id: string; createdAt: string } | null> {
+export async function appendConvMessage(p: { conversationId: string; role: "user" | "assistant"; body: string; metaId?: string | null; source: "inbound" | "bot" | "agent" | "rnr"; channelId?: string | null; mediaUrl?: string | null; mediaType?: string | null; coverageBand?: string | null; topSim?: number | null; groundingDeferred?: boolean; groundingStripped?: unknown[] }): Promise<{ id: string; createdAt: string } | null> {
   const row: Record<string, unknown> = {
     conversation_id: p.conversationId, role: p.role, body: p.body,
     meta_message_id: p.metaId ?? null, source: p.source,
@@ -1789,6 +1791,13 @@ export async function appendConvMessage(p: { conversationId: string; role: "user
   }
   if (error && (error.code === "42703" || error.code === "PGRST204")) {
     for (const k of ["media_url", "media_type", "coverage_band", "top_sim", "grounding_deferred", "grounding_stripped"]) delete row[k];
+    ({ data, error } = await db().from("wa_conv_messages").insert(row).select("id, created_at").single());
+  }
+  // Before 0136 the source check knows only inbound/bot/agent. An RNR nudge
+  // is still a real message the lead got: keep it as "bot" (labelled AI, as it
+  // was) rather than lose it from the thread.
+  if (error && error.code === "23514" && row.source === "rnr") {
+    row.source = "bot";
     ({ data, error } = await db().from("wa_conv_messages").insert(row).select("id, created_at").single());
   }
   // Duplicate meta_message_id (webhook retry) is expected — swallow unique violations.

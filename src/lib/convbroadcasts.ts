@@ -17,6 +17,7 @@ import { credsFor } from "./channels";
 import { renderTemplateBody } from "./whatsapp";
 import type { ConvMessage } from "./store";
 import { roundCampaignRules } from "./rulerounds";
+import { explainSendFailure } from "./sendfailure";
 
 const MAX_SENDS = 50;
 /** How late an older send's recorded time can be (a batch saved at its end). */
@@ -88,6 +89,45 @@ export function mergeTimeline(chat: ConvMessage[], broadcasts: ConvMessage[]): C
   }
   const at = (m: ConvMessage) => sortAt.get(m.id) ?? Date.parse(m.createdAt);
   return [...chat, ...extra].sort((a, b) => at(a) - at(b));
+}
+
+export interface DeliveryLogRow { meta_message_id: string | null; status: string; error_detail: string | null }
+
+/**
+ * Meta's delivery report on each message sent outside a campaign — an RNR
+ * nudge, a drip step, a reply. Broadcast bubbles already carry theirs.
+ *
+ * Meta can ACCEPT a send and then refuse to deliver it (131049, its
+ * per-person marketing cap). Without this the chat showed an ordinary sent
+ * bubble and the counsellor believed the lead had it (8 Dec 2026).
+ */
+export function attachDelivery(messages: ConvMessage[], logs: DeliveryLogRow[]): ConvMessage[] {
+  const byMeta = new Map(logs.filter(l => l.meta_message_id).map(l => [l.meta_message_id as string, l]));
+  return messages.map(m => {
+    if (m.role !== "assistant" || m.broadcast || !m.metaMessageId) return m;
+    const l = byMeta.get(m.metaMessageId);
+    if (!l) return m;
+    const why = l.status === "failed" ? explainSendFailure(l.error_detail) : null;
+    return { ...m, delivery: { status: l.status, reason: why?.reason ?? null, fix: why?.fix ?? null } };
+  });
+}
+
+/** attachDelivery with the reports read from the send log. Never throws: a chat without reports still opens. */
+export async function deliveryFor(messages: ConvMessage[]): Promise<ConvMessage[]> {
+  try {
+    const ids = [...new Set(messages
+      .filter(m => m.role === "assistant" && !m.broadcast && m.metaMessageId)
+      .map(m => m.metaMessageId as string))].slice(-300);
+    const logs: DeliveryLogRow[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data } = await ownRows(db().from("wa_send_log").select("meta_message_id, status, error_detail"))
+        .in("meta_message_id", ids.slice(i, i + 100));
+      logs.push(...((data ?? []) as DeliveryLogRow[]));
+    }
+    return logs.length ? attachDelivery(messages, logs) : messages;
+  } catch {
+    return messages;
+  }
 }
 
 /** The broadcasts this person received from this business, newest 50, as chat messages. Throws only on a read error. */

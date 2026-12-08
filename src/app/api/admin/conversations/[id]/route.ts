@@ -1,4 +1,4 @@
-import { broadcastMessagesFor, mergeTimeline, fillTemplatePlaceholders } from "@/lib/convbroadcasts";
+import { broadcastMessagesFor, mergeTimeline, fillTemplatePlaceholders, deliveryFor } from "@/lib/convbroadcasts";
 export const maxDuration = 60;   // the "suggest" action runs an LLM call — must outlast the default
 import { aiChannel } from "@/lib/entitlements";
 import { NextResponse, after } from "next/server";
@@ -108,7 +108,9 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
     // The broadcasts and automatic messages this lead received, in place, so a
     // reply can be read against the message it answers (convbroadcasts.ts).
     // Best-effort: they must never stop a chat from opening.
-    const messages = await fillTemplatePlaceholders(mergeTimeline(history, await broadcastMessagesFor(conversation.phone, conversation.name).catch(() => [])));
+    // Meta's delivery report on the messages sent outside a campaign (RNR,
+    // drips, replies), so one Meta refused reads "Not delivered", not "sent".
+    const messages = await deliveryFor(await fillTemplatePlaceholders(mergeTimeline(history, await broadcastMessagesFor(conversation.phone, conversation.name).catch(() => []))));
     // Ownership trail — where the lead came from and who has had it since.
     const ownerHistory = await getOwnerHistory(id);
     // Which broadcast batches this lead is in, so an agent can put a live chat

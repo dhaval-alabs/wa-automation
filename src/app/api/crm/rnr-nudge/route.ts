@@ -222,7 +222,7 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
       if (c?.id) {
         await appendConvMessage({
           conversationId: c.id, role: "assistant", body: threadBody,
-          metaId: r.id ?? null, source: "bot", channelId,
+          metaId: r.id ?? null, source: "rnr", channelId,   // labelled "RNR message", not AI
         });
         await touchOutbound(c.id, threadBody);
       }

@@ -153,10 +153,10 @@ function ChatPanel() {
           <div key={m.id} className={`flex ${m.role === "user" ? "justify-start" : "justify-end"}`}>
             <div className={`max-w-[78%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap ${
               m.role === "user" ? "bg-white border border-line text-slate-800"
-              : m.source === "bot" ? "bg-brand-100 text-brand-900"
+              : m.source === "bot" || m.source === "rnr" ? "bg-brand-100 text-brand-900"
               : "bg-brand-600 text-white"
             }`}>
-              {m.role !== "user" && <p className="text-[9px] font-bold uppercase tracking-wide opacity-70 mb-0.5">{m.source === "bot" ? "AI Assistant" : "Agent"}</p>}
+              {m.role !== "user" && <p className="text-[9px] font-bold uppercase tracking-wide opacity-70 mb-0.5">{m.source === "rnr" ? "RNR message" : m.source === "bot" ? "AI Assistant" : "Agent"}</p>}
               {m.body}
               <p className={`text-[9px] mt-1 ${m.role === "user" ? "text-slate-400" : "opacity-60"}`}>{new Date(m.createdAt).toLocaleString()}</p>
             </div>
