@@ -8,7 +8,7 @@ import {
   setConversationAgent, markConversationRead, getContactByPhone,
   getOwnerHistory, reassignConversationChannel, inboundWindowEvidence, type ConvStatus,
 } from "@/lib/store";
-import { windowVerdict, withinWindow, WINDOW_MS } from "@/lib/wawindow";
+import { chooseReplyNumber, withinWindow, WINDOW_MS } from "@/lib/wawindow";
 import { generateReply } from "@/lib/llm";
 import { sendText, sendButtons, sendTemplateSingle, sendMedia, sendReaction, renderTemplateBody } from "@/lib/whatsapp";
 import { sendIgMessage, sendIgQuickReplies, sendIgMedia } from "@/lib/instagram";
@@ -43,19 +43,54 @@ async function windowBlock(
   conv: { id: string; channelId?: string | null; lastInboundAt?: string | null },
   what: string,
 ): Promise<NextResponse | null> {
+  const r = await pickSendNumber(conv, null, what);
+  return "block" in r ? r.block : null;
+}
+
+/**
+ * The number a free-form WhatsApp send goes from, or the refusal to return.
+ *
+ * `requested` is the agent's "Reply from <number> instead" pick (body
+ * `fromChannelId`). chooseReplyNumber allows it only when this chat's own
+ * inbounds show the lead wrote to that number inside the window, and the
+ * number must still be one of THIS business's connected numbers — a pick that
+ * resolves to nothing is refused rather than falling back to the env number.
+ * The lead's owner (conv.channel_id) is never changed here.
+ */
+async function pickSendNumber(
+  conv: { id: string; channelId?: string | null; lastInboundAt?: string | null },
+  requested: string | null | undefined,
+  what: string,
+): Promise<{ block: NextResponse } | { sendFrom: string | null; channel: Awaited<ReturnType<typeof credsFor>> }> {
   const since = new Date(Date.now() - WINDOW_MS).toISOString();
   const ev = await inboundWindowEvidence(conv.id, since).catch(() => ({ openChannelIds: [], untaggedInWindow: 0 }));
-  const v = windowVerdict(conv.channelId ?? null, { ...ev, conversationOpen: withinWindow(conv.lastInboundAt ?? null) });
-  if (v.allowed) return null;
-
-  // The generic wording still reads best when nothing is open anywhere; when
-  // the lead HAS just written, saying so — and saying where — is the whole
-  // point, because "outside the 24-hour window" under a four-minute-old
-  // reply reads as a bug rather than as a routing problem.
-  const msg = v.openElsewhere.length
-    ? v.reason
-    : `Outside WhatsApp's 24-hour window — the customer must message again before you can ${what}, or send an approved template.`;
-  return NextResponse.json({ ...errorBody(msg), openElsewhere: v.openElsewhere }, { status: 409 });
+  const choice = chooseReplyNumber(conv.channelId ?? null, requested, { ...ev, conversationOpen: withinWindow(conv.lastInboundAt ?? null) });
+  if (!choice.ok) {
+    const v = choice.verdict;
+    // The generic wording still reads best when nothing is open anywhere; when
+    // the lead HAS just written, saying so — and saying where — is the whole
+    // point, because "outside the 24-hour window" under a four-minute-old
+    // reply reads as a bug rather than as a routing problem.
+    const msg = v.openElsewhere.length || requested
+      ? v.reason
+      : `Outside WhatsApp's 24-hour window — the customer must message again before you can ${what}, or send an approved template.`;
+    // Names for the "Reply from <number> instead" button. Only numbers this
+    // business still has connected (getChannel is business-scoped) are offered.
+    const named = await Promise.all(v.openElsewhere.map(async cid => {
+      const ch = await getChannel(cid).catch(() => null);
+      return ch ? { id: ch.id, name: ch.name || "the number they wrote to" } : null;
+    }));
+    const openElsewhereNumbers = named.filter((n): n is { id: string; name: string } => !!n);
+    return { block: NextResponse.json({ ...errorBody(msg), openElsewhere: v.openElsewhere, openElsewhereNumbers }, { status: 409 }) };
+  }
+  if (choice.channelId && choice.channelId !== (conv.channelId ?? null)) {
+    const ch = await getChannel(choice.channelId).catch(() => null);
+    if (!ch) {
+      return { block: NextResponse.json({ ...errorBody("That number is no longer connected — reply from this chat's own number, or send an approved template.") }, { status: 409 }) };
+    }
+    return { sendFrom: ch.id, channel: ch };
+  }
+  return { sendFrom: conv.channelId ?? null, channel: await credsFor(conv.channelId) };
 }
 
 // GET — one conversation + its full message thread.
@@ -95,7 +130,7 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
 //   { action: "bot", enabled }           → toggle the per-conversation bot
 export const POST = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
-  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; templateName?: string; languageCode?: string; bodyParams?: string[]; preview?: string; url?: string; kind?: "image" | "video" | "document"; mediaType?: string; caption?: string; cannedId?: string; targetMessageId?: string; emoji?: string; channelId?: string; reason?: string; batchId?: string; team?: string };
+  let body: { action?: string; body?: string; buttons?: string[]; status?: ConvStatus; enabled?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; templateName?: string; languageCode?: string; bodyParams?: string[]; preview?: string; url?: string; kind?: "image" | "video" | "document"; mediaType?: string; caption?: string; cannedId?: string; targetMessageId?: string; emoji?: string; channelId?: string; fromChannelId?: string; reason?: string; batchId?: string; team?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   const conv = await getConversation(id);
@@ -131,6 +166,9 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       // Route by platform — an Instagram chat MUST go out via the IG API, not
       // WhatsApp (otherwise the message is logged but never reaches the user).
       let messageId: string | undefined;
+      // The number it really went from — the chat's own, unless the agent chose
+      // "Reply from <number> instead" (WhatsApp only, checked in pickSendNumber).
+      let sendFrom: string | null = conv.channelId ?? null;
       if (conv.platform === "instagram") {
         const ch = conv.channelId ? await getChannel(conv.channelId) : null;
         if (!ch?.igUserId || !ch?.token) return NextResponse.json({ error: "Instagram account not connected for this chat" }, { status: 502 });
@@ -164,9 +202,10 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         // WhatsApp free-form is only allowed inside Meta's 24-hour window. The
         // AI always replies instantly (in-window); an agent replying later can
         // fall outside it, so give a clear reason instead of a cryptic Meta error.
-        const blocked409 = await windowBlock(conv, "reply");
-        if (blocked409) return blocked409;
-        const channel = await credsFor(conv.channelId);    // reply from the chat's own number
+        const pick = await pickSendNumber(conv, body.fromChannelId, "reply");
+        if ("block" in pick) return pick.block;
+        const channel = pick.channel;    // the chat's own number, or the open one the agent chose
+        sendFrom = pick.sendFrom;
         const sent = buttons.length > 0
           ? await sendButtons(conv.phone, text, buttons.map((title, i) => ({ id: `btn_${i + 1}`, title })), channel)
           : await sendText(conv.phone, text, channel);
@@ -177,7 +216,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
         // customer and Live Chat but intermittently never reached LeadSquared.
         after(() => pushWaActivity({ phone: conv.phone, direction: "outbound", body: logged, via: "agent" }));
       }
-      await appendConvMessage({ conversationId: id, role: "assistant", body: logged, metaId: messageId, source: "agent", channelId: conv.channelId ?? null });
+      await appendConvMessage({ conversationId: id, role: "assistant", body: logged, metaId: messageId, source: "agent", channelId: sendFrom });
       await touchOutbound(id, logged);
       // A human has stepped in → pause the bot for this chat so it doesn't reply
       // over the agent. (Escalated chats now keep the bot on until this happens.)
@@ -217,6 +256,7 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       const logged = caption || `[${kind}]`;
 
       let messageId: string | undefined;
+      let sendFrom: string | null = conv.channelId ?? null;
       if (conv.platform === "instagram") {
         const ch = conv.channelId ? await getChannel(conv.channelId) : null;
         if (!ch?.igUserId || !ch?.token) return NextResponse.json({ error: "Instagram account not connected for this chat" }, { status: 502 });
@@ -240,15 +280,16 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
       } else if (conv.platform === "webchat") {
         return NextResponse.json({ error: "The web-chat widget shows text only — paste a link instead of sending a file." }, { status: 400 });
       } else {
-        const mediaBlocked = await windowBlock(conv, "send media");
-        if (mediaBlocked) return mediaBlocked;
-        const channel = await credsFor(conv.channelId);
+        const pick = await pickSendNumber(conv, body.fromChannelId, "send media");
+        if ("block" in pick) return pick.block;
+        const channel = pick.channel;
+        sendFrom = pick.sendFrom;
         const sent = await sendMedia(conv.phone, kind, url, caption || undefined, channel);
         if (sent.error) return NextResponse.json({ ...errorBody(sent.error) }, { status: 502 });
         messageId = sent.id;
         after(() => pushWaActivity({ phone: conv.phone, direction: "outbound", body: logged, via: "agent" }));
       }
-      await appendConvMessage({ conversationId: id, role: "assistant", body: logged, metaId: messageId, source: "agent", channelId: conv.channelId ?? null, mediaUrl: url, mediaType });
+      await appendConvMessage({ conversationId: id, role: "assistant", body: logged, metaId: messageId, source: "agent", channelId: sendFrom, mediaUrl: url, mediaType });
       await touchOutbound(id, caption || `[${kind} sent]`);
       logActivity(await currentUser(), "inbox.media", `${kind} to ${conv.phone}`);
       return NextResponse.json({ success: true, messageId });

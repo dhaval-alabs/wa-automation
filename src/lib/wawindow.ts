@@ -115,6 +115,46 @@ export function windowVerdict(
   };
 }
 
+export type ReplyNumberChoice =
+  | { ok: true; channelId: string | null }
+  | { ok: false; verdict: WindowVerdict };
+
+/**
+ * Which number may an agent's free-form reply go from?
+ *
+ * `requested` is the agent's "Reply from <number> instead" pick. It comes from
+ * the request body, so it is never trusted on its own: it is allowed only when
+ * this chat's own inbound messages POSITIVELY show the lead wrote to that number
+ * inside the window. The generous fallbacks in windowVerdict (untagged inbounds,
+ * the conversation-wide timestamp) exist to keep the owner's reply box working;
+ * they say nothing about a different number, so they never open one.
+ *
+ * Sending from another number does not move the lead — ownership stays put.
+ */
+export function chooseReplyNumber(
+  ownerChannelId: string | null | undefined,
+  requested: string | null | undefined,
+  ev: WindowEvidence,
+): ReplyNumberChoice {
+  const owner = ownerChannelId ?? null;
+  if (!requested || requested === owner) {
+    const v = windowVerdict(owner, ev);
+    return v.allowed ? { ok: true, channelId: owner } : { ok: false, verdict: v };
+  }
+  const open = (ev.openChannelIds ?? []).filter(Boolean);
+  if (open.includes(requested)) return { ok: true, channelId: requested };
+  return {
+    ok: false,
+    verdict: {
+      allowed: false,
+      openElsewhere: open,
+      reason:
+        "That number has no open 24-hour window with this customer — they haven't written to it in the last 24 hours. " +
+        "Reply from the number they wrote to, or send an approved template.",
+    },
+  };
+}
+
 /** Whether a single timestamp is inside the window — the old, simple question. */
 export function withinWindow(lastInboundAt: string | null | undefined, now = Date.now()): boolean {
   if (!lastInboundAt) return false;

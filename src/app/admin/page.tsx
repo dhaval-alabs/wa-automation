@@ -3450,6 +3450,15 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   // the sender's inbox, and a sync that decides to move nothing still has to
   // say why, or it reads as a dead button.
   const [handNotice, setHandNotice] = useState("");
+  // "Reply from <number> instead". The lead wrote to a different number than
+  // this chat's own (say Organic, while a counsellor's line owns the lead), so
+  // WhatsApp's 24-hour window is open THERE and not here. The server names the
+  // open numbers on its refusal; the agent can resend from one of them. The lead
+  // stays with its owner — only the sending number changes, and only for this
+  // chat while it is open (the pane remounts per conversation).
+  const [openNumbers, setOpenNumbers] = useState<{ id: string; name: string }[]>([]);
+  const [replyFrom, setReplyFrom] = useState<{ id: string; name: string } | null>(null);
+  const blockedSend = useRef<Record<string, unknown> | null>(null);
   const [showTemplate, setShowTemplate] = useState(false);
   const [reactMsgId, setReactMsgId] = useState<string | null>(null);
   const [canned, setCanned] = useState<{ id: string; label: string; stage?: string }[]>([]);
@@ -3549,11 +3558,19 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   }
 
   async function act(payload: Record<string, unknown>): Promise<boolean> {
-    setBusy(true); setActError("");
+    setBusy(true); setActError(""); setOpenNumbers([]);
     try {
       const res = await fetch(`/api/admin/conversations/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) { setActError(d.error ?? "That didn't work. Please try again."); return false; }
+      if (!res.ok) {
+        setActError(d.error ?? "That didn't work. Please try again.");
+        const nums = Array.isArray(d.openElsewhereNumbers) ? d.openElsewhereNumbers as { id: string; name: string }[] : [];
+        if (res.status === 409 && nums.length && (payload.action === "reply" || payload.action === "media")) {
+          blockedSend.current = payload;
+          setOpenNumbers(nums);
+        }
+        return false;
+      }
       load(); onChanged(); return true;
     } catch { setActError("Could not reach the server"); return false; }
     finally { setBusy(false); }
@@ -3597,8 +3614,20 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
     if (!reply.trim()) return;
     const buttons = btns.map(b => b.trim()).filter(Boolean);
     // Keep the draft on failure so the agent can retry without retyping.
-    const ok = await act({ action: "reply", body: reply.trim(), ...(buttons.length ? { buttons } : {}) });
+    const ok = await act({ action: "reply", body: reply.trim(), ...(buttons.length ? { buttons } : {}), ...(replyFrom ? { fromChannelId: replyFrom.id } : {}) });
     if (ok) { setReply(""); setBtns(["", "", ""]); setShowButtons(false); }
+  }
+  // Resend the message that was just refused, from the number the lead wrote
+  // to. Later replies in this chat keep going from it until switched back.
+  async function sendFromInstead(n: { id: string; name: string }) {
+    const p = blockedSend.current;
+    if (!p) return;
+    const ok = await act({ ...p, fromChannelId: n.id });
+    if (!ok) return;
+    blockedSend.current = null;
+    setReplyFrom(n.id === conv?.channelId ? null : n);
+    setReply("");
+    if (p.action === "reply") { setBtns(["", "", ""]); setShowButtons(false); }
   }
   // Send a photo/video/file to the customer: upload to public storage, then send
   // it via WhatsApp/IG. Any text in the box rides along as the caption (WhatsApp).
@@ -3612,7 +3641,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
       // purpose "chat": a Live Chat attachment follows the plan's retention.
       const up = await uploadFile(file, "chat");
       if (!up.url) { setActError(up.error || "Upload failed"); return; }
-      const ok = await act({ action: "media", url: up.url, kind, mediaType: file.type, caption: reply.trim() || undefined });
+      const ok = await act({ action: "media", url: up.url, kind, mediaType: file.type, caption: reply.trim() || undefined, ...(replyFrom ? { fromChannelId: replyFrom.id } : {}) });
       if (ok) setReply("");
     } finally { setUploading(false); }
   }
@@ -3813,6 +3842,23 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
           {actError && (
             <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-control px-3 py-2">
               ⚠ {actError}{/Invalid OAuth|access token|credentials not configured/i.test(actError) ? ` — ${channelLabel(conv?.platform)} credentials are not set yet, so messages can't actually send.` : ""}
+            </p>
+          )}
+          {openNumbers.length > 0 && (
+            <div className="flex gap-1.5 flex-wrap">
+              {openNumbers.map(n => (
+                <button key={n.id} disabled={busy} onClick={() => sendFromInstead(n)}
+                  title="Sends this message from the number the customer wrote to. The lead stays with its current owner."
+                  className="px-3 py-1.5 rounded-control bg-brand-700 text-white text-xs font-bold hover:bg-brand-800 disabled:opacity-60">
+                  Reply from {n.name} instead
+                </button>
+              ))}
+            </div>
+          )}
+          {replyFrom && (
+            <p className="text-xs text-ink-600 bg-brand-50 border border-brand-200 rounded-control px-3 py-2">
+              Replies in this chat now go from <b>{replyFrom.name}</b>, the number the customer wrote to. The lead stays with its owner.{" "}
+              <button onClick={() => setReplyFrom(null)} className="font-bold text-brand-700 underline">Use this chat&apos;s own number</button>
             </p>
           )}
           {/* One-click canned templates (RNR, post-call follow-up…). WhatsApp only —
