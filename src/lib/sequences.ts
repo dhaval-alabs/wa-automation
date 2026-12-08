@@ -1063,7 +1063,7 @@ async function executeStep(seq: Sequence, enr: Record<string, unknown>, step: Se
 
 // Drain due enrollments — called by the cron. Advances each one step; failures
 // are recorded but still advance (so a bad step never wedges the sequence).
-export async function drainSequences(max = 100): Promise<number> {
+export async function drainSequences(max = 100, deadlineAt = Number.POSITIVE_INFINITY): Promise<number> {
   const now = new Date().toISOString();
 
   // ── The daily ceiling applies to drips too ─────────────────────────────
@@ -1096,6 +1096,9 @@ export async function drainSequences(max = 100): Promise<number> {
 
   let processed = 0;
   for (const enr of (data ?? []) as Record<string, unknown>[]) {
+    // Each step is a real send, so 100 of them can outlast the whole cron run;
+    // what's left is still due and the next tick picks it up.
+    if (Date.now() > deadlineAt) break;
     try {
       const seq = await getSequence(enr.sequence_id as string);
       if (!seq || !seq.active) { await db().from("wa_sequence_enrollments").update({ status: "stopped" }).eq("id", enr.id as string); continue; }

@@ -59,48 +59,59 @@ export async function GET(req: Request) {
 // order among themselves (inactivity enrols before the drip drain, so a 0-delay
 // first step still fires on the same tick).
 async function runCriticalLane(deadlineAt: number, can: (f: Feature) => boolean) {
-    const clock = stepClock();
-    // Inactivity re-engagement → enroll conversations that have gone quiet into
-    // the "inactivity" nudge sequence (before draining, so a 0-delay first step
-    // can fire on this same tick).
-    let inactiveNudges = 0;
-    if (Date.now() < deadlineAt) {
-    if (can("drips")) try { inactiveNudges = await drainInactiveLeads(100); } catch (e) { console.error("[cron] inactivity", e); }
-    }
+  // Drips and LeadSquared also run side by side WITHIN the lane: on the first
+  // live run 200+ drip steps were due and, one after the other, the LeadSquared
+  // step never got a turn.
+  const [drips, crm] = await Promise.all([
+    (async () => {
+      const clock = stepClock();
+      // Inactivity re-engagement → enroll conversations that have gone quiet into
+      // the "inactivity" nudge sequence (before draining, so a 0-delay first step
+      // can fire on this same tick).
+      let inactiveNudges = 0;
+      if (Date.now() < deadlineAt) {
+      if (can("drips")) try { inactiveNudges = await drainInactiveLeads(100); } catch (e) { console.error("[cron] inactivity", e); }
+      }
+      clock.lap("inactiveNudges");
 
-    clock.lap("inactiveNudges");
+      // Drip sequences — advance due enrollments one step (follow-ups, cart recovery).
+      let sequences = 0;
+      if (Date.now() < deadlineAt) {
+      if (can("drips")) try { sequences = await drainSequences(100, deadlineAt); } catch (e) { console.error("[cron] sequences", e); }
+      }
+      clock.lap("sequences");
+      return { inactiveNudges, sequences, stepMs: clock.steps };
+    })(),
+    (async () => {
+      const clock = stepClock();
+      // CRM sync queue — replay LeadSquared pushes that failed retriably (outage,
+      // rate limit, expired key) and pace campaign-blast timeline records.
+      let crmSync = { replayed: 0, deferred: 0, dead: 0, pending: 0, deadTotal: 0 };
+      if (Date.now() < deadlineAt && can("integrations")) {
+      try {
+        const r = await drainCrmSync(100, deadlineAt);
+        const stats = await crmSyncStats();   // backlog visibility — dead rows must not be invisible
+        crmSync = { ...r, pending: stats.pending, deadTotal: stats.dead };
+      } catch (e) { console.error("[cron] crmsync", e); }
+      }
+      clock.lap("crmSync");
 
-    // Drip sequences — advance due enrollments one step (follow-ups, cart recovery).
-    let sequences = 0;
-    if (Date.now() < deadlineAt) {
-    if (can("drips")) try { sequences = await drainSequences(100); } catch (e) { console.error("[cron] sequences", e); }
-    }
-
-    clock.lap("sequences");
-
-    // CRM sync queue — replay LeadSquared pushes that failed retriably (outage,
-    // rate limit, expired key) and pace campaign-blast timeline records.
-    let crmSync = { replayed: 0, deferred: 0, dead: 0, pending: 0, deadTotal: 0 };
-    if (Date.now() < deadlineAt && can("integrations")) {
-    try {
-      const r = await drainCrmSync(100, deadlineAt);
-      const stats = await crmSyncStats();   // backlog visibility — dead rows must not be invisible
-      crmSync = { ...r, pending: stats.pending, deadTotal: stats.dead };
-    } catch (e) { console.error("[cron] crmsync", e); }
-    }
-
-    clock.lap("crmSync");
-
-    // CRM session batching — combine each lead's buffered WhatsApp/chat messages
-    // into ONE LeadSquared activity once the conversation has gone quiet, instead
-    // of one timeline entry per message.
-    let crmSessions = { flushed: 0, deferred: 0 };
-    if (Date.now() < deadlineAt) {
-    if (can("integrations")) try { crmSessions = await flushCrmSessions(100, deadlineAt); } catch (e) { console.error("[cron] crmsessions", e); }
-    }
-
-    clock.lap("crmSessions");
-  return { inactiveNudges, sequences, crmSync, crmSessions, stepMs: clock.steps };
+      // CRM session batching — combine each lead's buffered WhatsApp/chat messages
+      // into ONE LeadSquared activity once the conversation has gone quiet, instead
+      // of one timeline entry per message.
+      let crmSessions = { flushed: 0, deferred: 0 };
+      if (Date.now() < deadlineAt) {
+      if (can("integrations")) try { crmSessions = await flushCrmSessions(100, deadlineAt); } catch (e) { console.error("[cron] crmsessions", e); }
+      }
+      clock.lap("crmSessions");
+      return { crmSync, crmSessions, stepMs: clock.steps };
+    })(),
+  ]);
+  return {
+    inactiveNudges: drips.inactiveNudges, sequences: drips.sequences,
+    crmSync: crm.crmSync, crmSessions: crm.crmSessions,
+    stepMs: { ...drips.stepMs, ...crm.stepMs },
+  };
 }
 
 async function runPass(deadlineAt: number, tenantId: string | null = null): Promise<Record<string, unknown>> {

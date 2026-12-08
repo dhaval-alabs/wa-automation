@@ -59,6 +59,23 @@ describe("wiring", () => {
     }
   });
 
+  // First live run, 8 Dec: 200+ drip steps were due, the drip step sent them one
+  // by one without looking at the clock, and the LeadSquared step behind it in
+  // the same lane never got a turn (336 updates, 0 attempts).
+  it("inside the lane, drips and LeadSquared run side by side, not one after the other", () => {
+    const laneBody = route.slice(route.indexOf("async function runCriticalLane("), route.indexOf("async function runPass("));
+    expect(laneBody).toMatch(/Promise\.all\(\[/);
+    expect(laneBody).toMatch(/drainSequences\(100, deadlineAt\)/);
+  });
+
+  it("the drip step stops at the deadline instead of sending until the host kills it", () => {
+    const seq = readFileSync("src/lib/sequences.ts", "utf8");
+    expect(seq).toMatch(/export async function drainSequences\(max = 100, deadlineAt = Number\.POSITIVE_INFINITY\)/);
+    const body = seq.slice(seq.indexOf("export async function drainSequences("));
+    const loop = body.slice(body.indexOf("for (const enr of"), body.indexOf("for (const enr of") + 400);
+    expect(loop).toMatch(/if \(Date\.now\(\) > deadlineAt\) break;/);
+  });
+
   it("keeps the last run's step timings where they can be read without host logs", () => {
     expect(route).toMatch(/setPlatformSetting\("cron_last_run"/);
     expect(route).toMatch(/stepMs/);
