@@ -23,7 +23,7 @@ vi.mock("../store", () => ({
   setContactAttributes: async (phone: string, attrs: Record<string, string>) => { h.written.push({ phone, attrs }); },
 }));
 
-import { syncLeadProfileOnce, PROFILE_SYNC_ATTR } from "../leadsquared";
+import { syncLeadProfile, syncLeadProfileOnce, PROFILE_SYNC_ATTR } from "../leadsquared";
 
 const calls: { url: string; body?: string }[] = [];
 const updates = () => calls.filter(c => c.url.includes("Lead.Update"));
@@ -151,30 +151,82 @@ describe("when there is nothing to say", () => {
   });
 });
 
+// This account's real lead fields (LeadSquared metadata, read 8 Dec 2026):
+//   Phone  → shown as "Phone Number"     — the lead's MAIN number, unique
+//   Mobile → shown as "Alternate Number" — the secondary number, unique
+// The old code had these the wrong way round and wrote a typed number into
+// Phone. That replaced the main number on 89 leads, removed the WhatsApp
+// number entirely from 12, and left 77 people with two or more leads.
+function leadOnFile(lead: Record<string, unknown> | null) {
+  vi.stubGlobal("fetch", vi.fn(async (url: unknown, opts?: { body?: string }) => {
+    calls.push({ url: String(url), body: opts?.body });
+    if (String(url).includes("RetrieveLeadByPhoneNumber")) {
+      return { ok: true, json: async () => (lead ? [lead] : []) } as unknown as Response;
+    }
+    return { ok: true, json: async () => ({ Status: "Success" }), text: async () => "" } as unknown as Response;
+  }));
+}
+const WA_LEAD = { ProspectID: "LEAD123", FirstName: "Ayush", LastName: "", Phone: "9308521994", Mobile: "" };
+
 describe("a number the lead typed into the form", () => {
-  it("goes to the CRM when it differs from the number they message from", async () => {
+  it("goes to Alternate Number (Mobile) when it differs from the number they message from", async () => {
+    leadOnFile(WA_LEAD);
     h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
     await syncLeadProfileOnce("919308521994", { name: "Ayush" });
-    expect(sentFields()).toContainEqual({ Attribute: "Phone", Value: "9876543210" });
+    expect(sentFields()).toContainEqual({ Attribute: "Mobile", Value: "9876543210" });
   });
 
-  it("is NOT sent when it is just their WhatsApp number again", async () => {
-    // Writing the same number into Phone adds nothing and invites a duplicate.
-    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9308521994" } };
+  it("never touches Phone Number, the lead's main number", async () => {
+    leadOnFile(WA_LEAD);
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
     await syncLeadProfileOnce("919308521994", { name: "Ayush" });
     expect(JSON.stringify(sentFields())).not.toContain('"Phone"');
   });
 
-  it("never displaces Mobile, which is the identity everything dedupes on", async () => {
+  it("recognises the main number in LeadSquared's stored +91- form", async () => {
+    leadOnFile({ ...WA_LEAD, Phone: "+91-9308521994" });
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(sentFields()).toContainEqual({ Attribute: "Mobile", Value: "9876543210" });
+  });
+
+  it("replaces an Alternate Number that only repeats the WhatsApp number", async () => {
+    // Leads we create carry the WhatsApp number in both fields.
+    leadOnFile({ ...WA_LEAD, Mobile: "9308521994" });
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(sentFields()).toContainEqual({ Attribute: "Mobile", Value: "9876543210" });
+  });
+
+  it("leaves Alternate Number alone when the WhatsApp number lives only there", async () => {
+    // Overwriting it would erase the only copy of the number they message
+    // from, and the next lookup would miss and create a duplicate.
+    leadOnFile({ ...WA_LEAD, Phone: "9999911111", Mobile: "9308521994" });
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(JSON.stringify(sentFields())).not.toContain('"Mobile"');
+    expect(JSON.stringify(sentFields())).not.toContain('"Phone"');
+  });
+
+  it("does not overwrite an alternate number someone already entered", async () => {
+    leadOnFile({ ...WA_LEAD, Mobile: "9811122233" });
     h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9876543210" } };
     await syncLeadProfileOnce("919308521994", { name: "Ayush" });
     expect(JSON.stringify(sentFields())).not.toContain('"Mobile"');
   });
 
+  it("is NOT sent when it is just their WhatsApp number again", async () => {
+    leadOnFile(WA_LEAD);
+    h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "9308521994" } };
+    await syncLeadProfileOnce("919308521994", { name: "Ayush" });
+    expect(JSON.stringify(sentFields())).not.toMatch(/"(Phone|Mobile)"/);
+  });
+
   it("ignores a half-typed number rather than writing rubbish", async () => {
+    leadOnFile(WA_LEAD);
     h.contact = { phone: "919308521994", name: "Ayush", attributes: { mobile_number: "98765" } };
     await syncLeadProfileOnce("919308521994", { name: "Ayush" });
-    expect(JSON.stringify(sentFields())).not.toContain('"Phone"');
+    expect(JSON.stringify(sentFields())).not.toMatch(/"(Phone|Mobile)"/);
   });
 
   it("a junk number on its own does not even provoke a CRM round-trip", async () => {
@@ -188,18 +240,63 @@ describe("a number the lead typed into the form", () => {
   });
 
   it("is enough on its own — a number with no name still syncs", async () => {
+    leadOnFile(WA_LEAD);
     h.contact = { phone: "919308521994", name: "", attributes: { mobile_number: "9876543210" } };
     await syncLeadProfileOnce("919308521994", {});
-    expect(sentFields()).toContainEqual({ Attribute: "Phone", Value: "9876543210" });
+    expect(sentFields()).toContainEqual({ Attribute: "Mobile", Value: "9876543210" });
   });
 
   it("re-syncs when the lead later supplies one", async () => {
+    leadOnFile(WA_LEAD);
     await syncLeadProfileOnce("919308521994", { name: "theeayushkumar" });
     const sig = h.written[0].attrs[PROFILE_SYNC_ATTR];
     h.contact = { phone: "919308521994", name: "theeayushkumar",
                   attributes: { [PROFILE_SYNC_ATTR]: sig, mobile_number: "9876543210" } };
     calls.length = 0;
     await syncLeadProfileOnce("919308521994", { name: "theeayushkumar" });
-    expect(sentFields()).toContainEqual({ Attribute: "Phone", Value: "9876543210" });
+    expect(sentFields()).toContainEqual({ Attribute: "Mobile", Value: "9876543210" });
+  });
+
+  it("a number typed in a plain chat message lands the same way", async () => {
+    // The WhatsApp webhook calls syncLeadProfile directly with phoneAlt.
+    leadOnFile(WA_LEAD);
+    await syncLeadProfile({ phone: "919308521994", phoneAlt: "9876543210" });
+    expect(sentFields()).toContainEqual({ Attribute: "Mobile", Value: "9876543210" });
+    expect(JSON.stringify(sentFields())).not.toContain('"Phone"');
+  });
+});
+
+describe("a lead who is not in LeadSquared yet", () => {
+  // A fresh number per test: the module remembers leads it created for ten
+  // minutes, so a shared number would let one test answer for the next.
+  function noLeadUntilCreated(wa10: string) {
+    let created = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, opts?: { body?: string }) => {
+      calls.push({ url: String(url), body: opts?.body });
+      const u = String(url);
+      if (u.includes("Lead.Capture")) { created = true; return { ok: true, json: async () => ({ Status: "Success", Message: { Id: "X" } }), text: async () => "" } as unknown as Response; }
+      if (u.includes("RetrieveLeadByPhoneNumber")) {
+        return { ok: true, json: async () => (created ? [{ ProspectID: "NEW1", Phone: wa10, Mobile: wa10 }] : []) } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ Status: "Success" }), text: async () => "" } as unknown as Response;
+    }));
+  }
+
+  it("is created under the WhatsApp number, never the typed one", async () => {
+    noLeadUntilCreated("9111222333");
+    await syncLeadProfile({ phone: "919111222333", phoneAlt: "9876543210" });
+    const capture = calls.find(c => c.url.includes("Lead.Capture"));
+    expect(capture).toBeTruthy();
+    const attrs = JSON.parse(capture!.body!) as { Attribute: string; Value: string }[];
+    expect(capture!.body).not.toContain("9876543210");
+    expect(attrs.filter(a => a.Attribute === "Phone")).toEqual([{ Attribute: "Phone", Value: "9111222333" }]);
+  });
+
+  it("then gets the typed number as its Alternate Number", async () => {
+    noLeadUntilCreated("9111222444");
+    await syncLeadProfile({ phone: "919111222444", phoneAlt: "9876543210" });
+    const alt = updates().find(u => u.body?.includes("9876543210"));
+    expect(alt?.url).toContain("leadId=NEW1");
+    expect(JSON.parse(alt!.body!)).toEqual([{ Attribute: "Mobile", Value: "9876543210" }]);
   });
 });

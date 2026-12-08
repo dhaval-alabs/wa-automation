@@ -504,6 +504,14 @@ async function recordCaptureMismatch(claimed: string, real: string, message: unk
   } catch { /* diagnostics never break the caller */ }
 }
 
+// Phone and Mobile are the lead's identity in LeadSquared (both unique). They
+// are set here from the number being upserted and never from caller-supplied
+// fields: a stray number in `fields` would make Capture match or create a lead
+// under someone else's number. See alternateNumberField.
+function identitySafe(fields?: { Attribute: string; Value: string }[]): { Attribute: string; Value: string }[] {
+  return (fields ?? []).filter(f => f.Attribute !== "Phone" && f.Attribute !== "Mobile");
+}
+
 async function upsertLead(p: { phone: string; name?: string; source?: string; fields?: { Attribute: string; Value: string }[] }, digits: string, key: string): Promise<string | null> {
   try {
     const { accessKey, secretKey, host } = await cfg();
@@ -512,7 +520,7 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
       ?? await findLeadId(digits).catch(() => null);
     if (existing) {
       recentLeadIds.set(key, { id: existing, at: Date.now() });
-      const fields = p.fields ?? [];
+      const fields = identitySafe(p.fields);
       if (fields.length) {
         const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(existing)}`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields),
@@ -533,7 +541,7 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
       ...(first ? [{ Attribute: "FirstName", Value: first }] : []),
       ...(last ? [{ Attribute: "LastName", Value: last }] : []),
       { Attribute: "Source", Value: cleanSource(p.source) || "WhatsApp" },
-      ...(p.fields ?? []),
+      ...identitySafe(p.fields),
     ];
     const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Capture?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(attrs),
@@ -615,6 +623,34 @@ export function lsqAttributes(pairs: [string, string | null | undefined][], maxL
   return out;
 }
 
+/**
+ * Where a number the lead TYPED may go on their LeadSquared record — or null.
+ *
+ * In this account (lead metadata, 8 Dec 2026) the fields are:
+ *   Phone  → "Phone Number"     — the MAIN number, unique
+ *   Mobile → "Alternate Number" — the secondary number, unique
+ * Code before 8 Dec had them the wrong way round and wrote the typed number
+ * into Phone: 89 leads lost their main number to it, 12 lost the WhatsApp
+ * number entirely, and 77 people ended up with two or more leads, because a
+ * lookup by the WhatsApp number then missed and a new lead was made.
+ *
+ * So the typed number only ever goes to Mobile, and only when that cannot cost
+ * the lead its WhatsApp number or a number someone already entered:
+ *   - the WhatsApp number must be the lead's MAIN number (otherwise Mobile may
+ *     be the only place it lives, and overwriting it recreates the duplicate);
+ *   - Mobile must be empty or a repeat of the WhatsApp number.
+ * Phone is never written from here.
+ */
+export function alternateNumberField(lead: Record<string, unknown> | null | undefined, waPhone: string, typed: string): { Attribute: "Mobile"; Value: string } | null {
+  const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+  const alt = digits(typed), wa10 = digits(waPhone).slice(-10), alt10 = alt.slice(-10);
+  if (!lead || wa10.length < 10 || alt.length < 10 || alt.length > 15 || alt10 === wa10) return null;
+  const main = digits(lead.Phone), second = digits(lead.Mobile);
+  if (!main.endsWith(wa10)) return null;
+  if (second && !second.endsWith(wa10)) return null;   // already holds a real alternate (or this one)
+  return { Attribute: "Mobile", Value: lsqPhone(alt) };
+}
+
 // Push a lead's flow/AI-CAPTURED profile fields (email, city) onto the matching
 // LSQ lead — the missing half of the sync: we created leads from phone only and
 // posted activity notes, but never wrote the email the qualification flow
@@ -635,15 +671,14 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
     const fields: { Attribute: string; Value: string }[] = [];
     if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fields.push({ Attribute: "EmailAddress", Value: email });
     if (city) fields.push({ Attribute: "mx_City", Value: city });
-    // An ALTERNATE number the lead shared in chat lands in the standard Phone
-    // field — Mobile stays their WhatsApp number (the identity/dedup key).
-    // National form (see lsqPhone) so LSQ's +91 prefix doesn't duplicate.
+    // An ALTERNATE number the lead shared is NOT added here: where it may go
+    // depends on the lead we find, so it is decided below (alternateNumberField).
     const alt = (p.phoneAlt || "").replace(/\D/g, "");
-    if (alt.length >= 10 && alt.length <= 15) fields.push({ Attribute: "Phone", Value: lsqPhone(alt) });
+    const hasAlt = alt.length >= 10 && alt.length <= 15;
     // Persist the WhatsApp @handle onto the lead so future handle-only inbound
     // (hidden number) still resolves to this lead — the CRM dedupes by handle.
     if (handle && waField) fields.push({ Attribute: waField, Value: handle });
-    if (!fields.length && !name) return;   // nothing CRM-relevant to write (no fields, no name to backfill)
+    if (!fields.length && !name && !hasAlt) return;   // nothing CRM-relevant to write
 
     const { accessKey, secretKey, host } = await cfg();
     // Resolve by phone first (full record — we need the current name); fall back
@@ -663,6 +698,8 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
       }
     }
     if (leadId) {
+      const altField = hasAlt ? alternateNumberField(lead, phone, alt) : null;
+      if (altField) fields.push(altField);
       if (!fields.length) return;   // lead already complete — nothing to write
       // Update ONLY the captured fields — leaves Source/Owner/stage intact (and
       // the name too, unless it was blank and we backfilled it above).
@@ -677,7 +714,22 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
       // caller passes the resolved one where it knows it (the inbound webhook
       // does); "WhatsApp" stays the fallback for the paths that genuinely have
       // nothing better to say.
-      await createOrUpdateLead({ phone, name: name || undefined, source: p.source || "WhatsApp", fields });
+      //
+      // Created under the WhatsApp number ONLY. The typed number never goes into
+      // the create: Phone and Mobile are both unique in LeadSquared, so a typed
+      // number there makes Capture match — or create — a lead under THAT number.
+      // It is added afterwards as the Alternate Number, under the same rule as
+      // an existing lead.
+      const created = await createOrUpdateLead({ phone, name: name || undefined, source: p.source || "WhatsApp", fields });
+      if (created && hasAlt) {
+        const altField = alternateNumberField(await retrieveLead(phone).catch(() => null), phone, alt);
+        if (altField) {
+          const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(created)}`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify([altField]),
+          });
+          if (!res.ok) console.error(`[leadsquared] alternate number update HTTP ${res.status} (lead ${created}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
+        }
+      }
     }
   } catch (err) {
     console.error("[leadsquared] profile sync failed:", errorMessage(err));
@@ -736,8 +788,9 @@ export async function syncLeadProfileOnce(phone: string, opts: { name?: string |
     // A number the lead TYPED is worth having even though we already have the
     // one they are messaging from — 32 of the contacts carrying one gave a
     // DIFFERENT number, which is the one a counsellor should ring. It goes to
-    // the Phone field; Mobile stays the WhatsApp number, because that is the
-    // identity key everything else dedupes on.
+    // Mobile ("Alternate Number" in this account) when that is safe — see
+    // alternateNumberField. Phone ("Phone Number") is the main number and is
+    // never overwritten with it.
     const typed = pick(/^(mobile_?number|mobile|phone|alt_?(phone|number)|contact_?(no|number))$/i).replace(/\D/g, "");
     const own = String(contact?.phone ?? phone).replace(/\D/g, "");
     const phoneAlt = typed.length >= 10 && typed.slice(-10) !== own.slice(-10) ? typed : "";

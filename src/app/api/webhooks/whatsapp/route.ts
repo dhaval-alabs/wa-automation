@@ -633,7 +633,8 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // collection, not bot behaviour). Organic WhatsApp leads land in Contacts
     // (named from the WA profile), and a DIFFERENT number typed in chat is kept
     // as the alternate: on the contact (alternate_phone) and on the LSQ lead's
-    // Phone field — Mobile stays their WhatsApp number.
+    // Mobile ("Alternate Number") field. Phone, the lead's main number, stays
+    // their WhatsApp number — see alternateNumberField.
     try {
       await landCapturedLead(from, from, "whatsapp");
       const altDigits = (extractPhone(text) ?? "").replace(/\D/g, "");
