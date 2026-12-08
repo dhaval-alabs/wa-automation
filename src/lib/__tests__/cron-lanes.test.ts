@@ -76,6 +76,26 @@ describe("wiring", () => {
     expect(loop).toMatch(/if \(Date\.now\(\) > deadlineAt\) break;/);
   });
 
+  // The timings this file added found it on the first run: flow reminders took
+  // 88s of a 92s run. It read up to 500 flow sessions and fetched each one's
+  // chat with its own query — most only to skip it (window long closed).
+  it("flow reminders fetch the chats in a few batched queries, not one per session", () => {
+    const fe = readFileSync("src/lib/flowengine.ts", "utf8");
+    const fn = fe.slice(fe.indexOf("export async function drainFlowReminders("));
+    const body = fn.slice(0, fn.indexOf("\n}\n"));
+    expect(body).toMatch(/\.from\("wa_conversations"\)\.select\("\*"\)\.in\("id", /);
+    expect(body).not.toMatch(/\.from\("wa_conversations"\)\.select\("\*"\)\.eq\("id", convKey\)\.maybeSingle\(\)/);
+  });
+
+  it("flow reminders stop at the deadline, and the cron passes it", () => {
+    const fe = readFileSync("src/lib/flowengine.ts", "utf8");
+    expect(fe).toMatch(/export async function drainFlowReminders\(max = 50, deadlineAt = Number\.POSITIVE_INFINITY\)/);
+    const fn = fe.slice(fe.indexOf("export async function drainFlowReminders("));
+    const loop = fn.slice(fn.indexOf("for (const s of data ?? [])"), fn.indexOf("for (const s of data ?? []") + 200);
+    expect(loop).toMatch(/if \(Date\.now\(\) > deadlineAt\) break;/);
+    expect(route).toMatch(/drainFlowReminders\(50, deadlineAt\)/);
+  });
+
   it("keeps the last run's step timings where they can be read without host logs", () => {
     expect(route).toMatch(/setPlatformSetting\("cron_last_run"/);
     expect(route).toMatch(/stepMs/);

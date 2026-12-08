@@ -1543,7 +1543,7 @@ async function sessionFlow(id: string): Promise<Flow | null> {
   return data ? mapFlow(data as Record<string, unknown>) : null;
 }
 
-export async function drainFlowReminders(max = 50): Promise<number> {
+export async function drainFlowReminders(max = 50, deadlineAt = Number.POSITIVE_INFINITY): Promise<number> {
   // ownRows: the cron's company pass is unconfined; without it this took every
   // business's due work as the company's (store.ts getDueScheduledCampaigns).
   const { data } = await ownRows(db().from("wa_flow_sessions").select("*")).limit(500);
@@ -1553,7 +1553,23 @@ export async function drainFlowReminders(max = 50): Promise<number> {
   // node-level custom chains still fire either way.
   const defaults = await getFlowReminders();
   const fallback = defaults.enabled ? defaults.steps : [];
+
+  // Every session's chat in a few batched reads, not one query per session.
+  // Most of the 500 sessions read here are only skipped (window long closed),
+  // and a round trip each was 88 of the cron's 92 seconds on 8 Dec 2026.
+  // Only UUID keys are asked for: the id column is a uuid, so one other key
+  // would fail the whole batch, and such a key never matched a chat anyway
+  // (the old per-session read errored and skipped it — same outcome now).
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const convIds = [...new Set((data ?? []).map(s => s.conversation_id as string).filter(id => UUID_RE.test(id ?? "")))];
+  const convs = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < convIds.length; i += 100) {
+    const { data: rows } = await db().from("wa_conversations").select("*").in("id", convIds.slice(i, i + 100));
+    for (const r of (rows ?? []) as Record<string, unknown>[]) convs.set(r.id as string, r);
+  }
+
   for (const s of data ?? []) {
+    if (Date.now() > deadlineAt) break;
     if (sent >= max) break;
     const convKey = s.conversation_id as string;
     if (convKey.startsWith("sim:")) continue;                       // simulator sessions
@@ -1575,7 +1591,7 @@ export async function drainFlowReminders(max = 50): Promise<number> {
     if (Date.now() - new Date(s.updated_at as string).getTime() < step.minutes * 60_000) continue;
 
     // Meta compliance: free-form sends only inside the 24h customer window.
-    const { data: conv } = await db().from("wa_conversations").select("*").eq("id", convKey).maybeSingle();
+    const conv = convs.get(convKey);
     if (!conv?.phone || !conv.last_inbound_at) continue;
     if (Date.now() - new Date(conv.last_inbound_at as string).getTime() > 23.5 * 3600_000) continue;
 

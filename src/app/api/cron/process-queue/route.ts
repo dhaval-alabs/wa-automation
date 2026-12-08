@@ -157,7 +157,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // Flow no-reply reminders (waiting blocks with a reminder configured).
     let flowReminders = 0;
     if (Date.now() < deadlineAt) {
-    try { flowReminders = await drainFlowReminders(); } catch (e) { console.error("[cron] flowreminders", e); }
+    try { flowReminders = await drainFlowReminders(50, deadlineAt); } catch (e) { console.error("[cron] flowreminders", e); }
     }
 
     clock.lap("flowReminders");
