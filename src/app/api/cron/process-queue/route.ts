@@ -62,7 +62,7 @@ async function runCriticalLane(deadlineAt: number, can: (f: Feature) => boolean)
   // Drips and LeadSquared also run side by side WITHIN the lane: on the first
   // live run 200+ drip steps were due and, one after the other, the LeadSquared
   // step never got a turn.
-  const [drips, crm] = await Promise.all([
+  const [drips, crm, sessions] = await Promise.all([
     (async () => {
       const clock = stepClock();
       // Inactivity re-engagement → enroll conversations that have gone quiet into
@@ -95,7 +95,12 @@ async function runCriticalLane(deadlineAt: number, can: (f: Feature) => boolean)
       } catch (e) { console.error("[cron] crmsync", e); }
       }
       clock.lap("crmSync");
-
+      return { crmSync, stepMs: clock.steps };
+    })(),
+    (async () => {
+      // Its own track: a long LeadSquared update queue used the whole budget
+      // and this flush, behind it, got 0 ms run after run (8 Dec 2026).
+      const clock = stepClock();
       // CRM session batching — combine each lead's buffered WhatsApp/chat messages
       // into ONE LeadSquared activity once the conversation has gone quiet, instead
       // of one timeline entry per message.
@@ -104,13 +109,13 @@ async function runCriticalLane(deadlineAt: number, can: (f: Feature) => boolean)
       if (can("integrations")) try { crmSessions = await flushCrmSessions(100, deadlineAt); } catch (e) { console.error("[cron] crmsessions", e); }
       }
       clock.lap("crmSessions");
-      return { crmSync, crmSessions, stepMs: clock.steps };
+      return { crmSessions, stepMs: clock.steps };
     })(),
   ]);
   return {
     inactiveNudges: drips.inactiveNudges, sequences: drips.sequences,
-    crmSync: crm.crmSync, crmSessions: crm.crmSessions,
-    stepMs: { ...drips.stepMs, ...crm.stepMs },
+    crmSync: crm.crmSync, crmSessions: sessions.crmSessions,
+    stepMs: { ...drips.stepMs, ...crm.stepMs, ...sessions.stepMs },
   };
 }
 

@@ -68,6 +68,17 @@ describe("wiring", () => {
     expect(laneBody).toMatch(/drainSequences\(100, deadlineAt\)/);
   });
 
+  // Second live run: the LeadSquared update queue (300+) used the lane's whole
+  // budget and the chat-summary flush behind it got 0 ms, run after run.
+  it("LeadSquared updates and LeadSquared chat summaries each get their own track", () => {
+    const laneBody = route.slice(route.indexOf("async function runCriticalLane("), route.indexOf("async function runPass("));
+    const tracks = laneBody.split("(async () => {").slice(1);
+    expect(tracks.length).toBe(3);
+    expect(tracks.filter(t => t.includes("drainCrmSync(")).length).toBe(1);
+    expect(tracks.filter(t => t.includes("flushCrmSessions(")).length).toBe(1);
+    expect(tracks.find(t => t.includes("drainCrmSync("))).not.toContain("flushCrmSessions(");
+  });
+
   it("the drip step stops at the deadline instead of sending until the host kills it", () => {
     const seq = readFileSync("src/lib/sequences.ts", "utf8");
     expect(seq).toMatch(/export async function drainSequences\(max = 100, deadlineAt = Number\.POSITIVE_INFINITY\)/);
