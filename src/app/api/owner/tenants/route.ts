@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isPlatformOwner, currentUser } from "@/lib/auth";
-import { listTenants } from "@/lib/tenant";
+import { listTenants, ownerTenantId } from "@/lib/tenant";
 import { createTenant, listTenantAudit, normaliseSlug, slugProblem } from "@/lib/tenantadmin";
 import { errorBody } from "@/lib/plainerror";
 
@@ -15,7 +15,9 @@ export async function GET() {
   if (!(await isPlatformOwner())) return NextResponse.json({ error: "Owner only" }, { status: 403 });
   try {
     const [tenants, audit] = await Promise.all([listTenants(), listTenantAudit(null, 30)]);
-    return NextResponse.json({ tenants, audit });
+    // Which business the owner works in (OWNER_TENANT_ID), so the screen can
+    // say so — and so a setting that did not take effect is visible.
+    return NextResponse.json({ tenants, audit, ownerTenantId: ownerTenantId() });
   } catch (err) {
     return NextResponse.json({ ...errorBody(String(err instanceof Error ? err.message : err)) }, { status: 500 });
   }

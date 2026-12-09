@@ -45,6 +45,27 @@ export interface Recipient {
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 const time = (v: string | null | undefined) => (v ? Date.parse(v) : NaN);
 
+/**
+ * Why a recipient was held back, in plain words. Skips are our choice, not a
+ * failure (whatsapp.ts writes the reason per person): History used to show a
+ * bare "skipped" and nobody could tell that 2,369 people simply had no
+ * marketing opt-in on record.
+ */
+export function explainSkip(detail: string | null | undefined): { reason: string; fix: string } {
+  const d = (detail ?? "").trim().toLowerCase();
+  if (d === "no opt-in on record") return {
+    reason: "Held back: this person hasn't agreed to promotional messages (no opt-in on record).",
+    fix: "If they did agree, add them to a list in Contacts and use Record opt-in, then Send again to the Skipped group.",
+  };
+  if (d === "opted out") return { reason: "Held back: this person opted out of your messages.", fix: "Nothing to do. They asked not to be contacted." };
+  if (d === "opt-in check failed") return {
+    reason: "Held back: their opt-in couldn't be checked at send time.",
+    fix: "Use Send again on the Skipped group in a few minutes.",
+  };
+  if (!d) return { reason: "Held back before sending; no reason was recorded.", fix: "" };
+  return { reason: `Held back: ${(detail ?? "").trim()}.`, fix: "" };
+}
+
 /** Pure: log rows → one entry per person, best status first wins. */
 export function collapseRecipients(rows: LogRow[]): Recipient[] {
   const by = new Map<string, Recipient>();
@@ -63,7 +84,9 @@ export function collapseRecipients(rows: LogRow[]): Recipient[] {
       continue;
     }
     const failed = status === "failed";
-    const ex = failed ? explainSendFailure(r.error_detail) : null;
+    const ex = failed ? explainSendFailure(r.error_detail)
+      : status === "skipped" ? { ...explainSkip(r.error_detail), retryable: false }
+      : null;
     by.set(key, {
       phone: r.phone, name: (r.recipient_name ?? "").trim(), status,
       sentAt: r.sent_at, deliveredAt: r.delivered_at ?? cur?.deliveredAt ?? null, readAt: r.read_at ?? cur?.readAt ?? null,

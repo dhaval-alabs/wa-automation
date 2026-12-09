@@ -1738,6 +1738,14 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   const [attrKey, setAttrKey] = useState("");
   const [attrValue, setAttrValue] = useState("");
   const [recipientsText, setRecipientsText] = useState("");
+  // An uploaded or pasted list: its people may have agreed to hear from us
+  // somewhere we never saw (an enquiry form, an event sign-up). An admin can
+  // say so here and the opt-in is recorded, under their name, before sending.
+  // 9 Dec 2026: a 4,942-person CSV reached 103 people because this was only
+  // possible from Contacts, and nothing here said the rest would be skipped.
+  const [uploadConsentOn, setUploadConsentOn] = useState(false);
+  const [uploadConsentReason, setUploadConsentReason] = useState("");
+  const [uploadConsentEvidence, setUploadConsentEvidence] = useState("");
   const [templateName, setTemplateName] = useState("");
   const [languageCode, setLanguageCode] = useState("en_US");
   const [variables, setVariables] = useState("{name}");
@@ -1830,13 +1838,29 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     fetch("/api/admin/batches").then(r => r.json()).then(d => setBatches(d.batches ?? [])).catch(() => setBatches([]));
   }, []);
   useEffect(() => {
-    if (audMode === "recipients") { setCount(null); setNoConsent(null); return; }
+    if (audMode === "recipients") { setCount(null); return; }
     if (audMode === "batch" && !batchIds.length) { setCount(null); setNoConsent(null); return; }
     fetch(`/api/admin/broadcast?mode=${audMode}&tag=${encodeURIComponent(tag)}&key=${encodeURIComponent(attrKey)}&value=${encodeURIComponent(attrValue)}&batchIds=${encodeURIComponent(batchIds.join(","))}`)
       .then(r => r.json())
       .then(d => { setCount(d.count ?? null); setNoConsent(d.noConsent ?? null); })
       .catch(() => { setCount(null); setNoConsent(null); });
   }, [audMode, tag, attrKey, attrValue, batchIds]);
+
+  // The same "how many will be skipped" for a typed or uploaded list, checked
+  // once typing stops. A failed check shows nothing rather than a wrong number.
+  useEffect(() => {
+    if (audMode !== "recipients") return;
+    const phones = recipientsText.split(/\r?\n/).map(l => l.split(",")[0].trim()).filter(Boolean);
+    if (!phones.length) { setNoConsent(null); return; }
+    let live = true;
+    const t = setTimeout(() => {
+      fetch("/api/admin/broadcast/optin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "check", phones }) })
+        .then(r => r.json())
+        .then(d => { if (live) setNoConsent(typeof d.noConsent === "number" ? d.noConsent : null); })
+        .catch(() => { if (live) setNoConsent(null); });
+    }, 600);
+    return () => { live = false; clearTimeout(t); };
+  }, [audMode, recipientsText]);
 
   function parseRecipients() {
     return recipientsText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
@@ -1859,6 +1883,9 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     // one: 1,739 duplicate sends and a wrong-WABA template both reached
     // production because nothing ever restated WHAT was about to be sent and
     // FROM WHERE before it went.
+    const recordConsent = uploadConsentOn && audMode === "recipients";
+    if (recordConsent && !isAdmin) { setError("Only an admin can record that these people agreed. Untick it, or ask an admin."); return; }
+    if (recordConsent && uploadConsentReason.trim().length < 10) { setError("Say how these people agreed to hear from you (at least 10 characters), or untick the box."); return; }
     if (seriesPick === "__new" && !seriesKey) { setError("Name the new History entry (letters or digits), or keep it as its own entry."); return; }
     const timing = timingProblem();
     if (timing) { setError(timing); return; }
@@ -1883,8 +1910,10 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     ];
     // A shortfall is the thing most worth seeing here: "500 selected, 320 will
     // actually receive it" is a reason to stop, and it is invisible on the form.
-    if (noConsent && noConsent > 0) {
-      facts.push({ label: "No opt-in", value: `${noConsent.toLocaleString()} will be skipped` });
+    if (recordConsent) {
+      facts.push({ label: "Opt-in", value: `recorded first for everyone in the list who hasn't opted out ("${uploadConsentReason.trim()}")` });
+    } else if (noConsent && noConsent > 0) {
+      facts.push({ label: "No opt-in", value: `${noConsent.toLocaleString()} will be skipped by a promotional message` });
     }
     const ok = await ask({
       title: startIso ? "Schedule this broadcast?" : paceOn ? "Start this broadcast?" : "Send this broadcast now?",
@@ -1902,6 +1931,17 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
 
     setSending(true);
     try {
+      // Opt-in first: a promotional broadcast checks it per person as it sends.
+      // If recording fails, nothing is sent — sending anyway would skip the
+      // very people the admin just said had agreed.
+      if (uploadConsentOn && audMode === "recipients") {
+        const cr = await fetch("/api/admin/broadcast/optin", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "record", recipients: parseRecipients(), reason: uploadConsentReason.trim(), evidence: uploadConsentEvidence.trim() }),
+        });
+        const cd = await cr.json().catch(() => ({}));
+        if (!cr.ok || !cd.success) { setError(`Nothing was sent. The opt-in couldn't be recorded: ${cd.error || "please try again"}`); return; }
+      }
       const body: Record<string, unknown> = {
         mode: audMode === "recipients" ? "recipients" : "audience",
         templateName: templateName.trim(),
@@ -2199,6 +2239,27 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
               <p className="text-[11px] text-slate-500">A spreadsheet saved as CSV, with a phone number column (with country code, e.g. 919876543210) and, if you like, a name column. Or type one per line below as <span className="font-mono">phone, name</span>.</p>
               {csvNote && <p className="text-[12px] text-brand-700 font-semibold">{csvNote}</p>}
               <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha\n919812345678, Ravi"} value={recipientsText} onChange={e => { setRecipientsText(e.target.value); setCsvNote(null); }} />
+              {!!noConsent && !uploadConsentOn && (
+                <p className="text-[12px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                  <b>{noConsent.toLocaleString()}</b> of these people haven&apos;t agreed to promotional messages, so a promotional message skips them.
+                  {" "}An update message reaches everyone.{isAdmin ? " If they did agree, tick the box below." : " An admin can record that they agreed."}
+                </p>
+              )}
+              {isAdmin && (!!noConsent || uploadConsentOn) && (
+                <div className="rounded-lg border border-line px-3 py-2.5 space-y-2">
+                  <label className="flex items-start gap-2 text-sm font-semibold text-brand-dark cursor-pointer">
+                    <input type="checkbox" className="mt-0.5" checked={uploadConsentOn} onChange={e => setUploadConsentOn(e.target.checked)} />
+                    <span>These people agreed to get promotional messages from us</span>
+                  </label>
+                  {uploadConsentOn && (
+                    <>
+                      <textarea className={`${inp} w-full`} rows={2} placeholder="How did they agree? e.g. Ticked the WhatsApp box on the enquiry form" value={uploadConsentReason} onChange={e => setUploadConsentReason(e.target.value)} />
+                      <input className={`${inp} w-full`} placeholder="Proof, if you have it (optional), e.g. form name or sheet link" value={uploadConsentEvidence} onChange={e => setUploadConsentEvidence(e.target.value)} />
+                      <p className="text-[11px] text-slate-500">Recorded under your name for each person before the broadcast goes, and kept in their contact history. Anyone who opted out stays opted out. They are saved to Contacts too.</p>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )
           : (
@@ -8556,7 +8617,7 @@ function CampaignRecipients({ campaignId }: { campaignId: string }) {
                       <td className="px-5 py-2"><p className="font-semibold text-ink-900">{r.name || "—"}</p><p className="text-slate-400 font-mono">{r.phone}</p></td>
                       <td className="px-3 py-2">
                         <span className={`inline-block px-2 py-0.5 rounded-full font-semibold ${tone[r.status]}`}>{r.status}</span>
-                        {r.status === "failed" && r.reason && <p className="text-[11px] text-slate-600 mt-1 max-w-[260px]">{r.reason}{r.fix ? ` ${r.fix}` : ""}</p>}
+                        {(r.status === "failed" || r.status === "skipped") && r.reason && <p className="text-[11px] text-slate-600 mt-1 max-w-[260px]">{r.reason}{r.fix ? ` ${r.fix}` : ""}</p>}
                       </td>
                       <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{at(r.sentAt)}</td>
                       <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{at(r.deliveredAt)}</td>

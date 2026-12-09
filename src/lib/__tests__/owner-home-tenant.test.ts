@@ -95,3 +95,27 @@ describe("the owner's business is protected like the company", () => {
     expect(src).toMatch(/id === ownerTenantId\(\) && \(patch\.status === "suspended"/);
   });
 });
+
+describe("Owner → Businesses shows where the owner works", () => {
+  const read = (p: string) => (require("node:fs") as typeof import("node:fs")).readFileSync(require("node:path").join(__dirname, "..", "..", p), "utf8");
+
+  it("the list API says which business is the owner's", () => {
+    expect(read("app/api/owner/tenants/route.ts")).toMatch(/ownerTenantId: ownerTenantId\(\)/);
+  });
+
+  it("tags the owner's business, not Analytix Labs as 'this portal'", () => {
+    const page = read("app/admin/owner/tenants/page.tsx");
+    expect(page).not.toMatch(/this portal/);
+    expect(page).toMatch(/your workspace/);
+  });
+
+  it("can view Analytix Labs read-only; only the owner's own business has no View as", () => {
+    const page = read("app/admin/owner/tenants/page.tsx");
+    expect(page).toMatch(/tenant\.id !== ownerHome && <ViewAsButton/);
+    expect(page).not.toMatch(/tenant\.id !== COMPANY && <ViewAsButton/);
+  });
+
+  it("protects the owner's business on screen as the server does", () => {
+    expect(read("app/admin/owner/tenants/page.tsx")).toMatch(/const isProtected = !!tenant && \(tenant\.id === COMPANY \|\| tenant\.id === ownerHome\)/);
+  });
+});

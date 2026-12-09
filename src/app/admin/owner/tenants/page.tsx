@@ -59,6 +59,7 @@ function Board() {
   // rather than on the list with a note to scroll.
   const params = useSearchParams();
   const [tenants, setTenants] = useState<Tenant[] | null>(null);
+  const [ownerHome, setOwnerHome] = useState<string>(COMPANY);
   const [audit, setAudit] = useState<Audit[]>([]);
   const [error, setError] = useState("");
   const [open, setOpen] = useState<string | null>(params.get("open"));
@@ -71,6 +72,7 @@ function Board() {
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       setTenants(j.tenants);
+      if (typeof j.ownerTenantId === "string") setOwnerHome(j.ownerTenantId);
       setAudit(j.audit ?? []);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -111,8 +113,8 @@ function Board() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-ink-900 text-sm truncate">{t.name}</span>
-                    {t.id === COMPANY && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-canvas text-ink-600 font-medium">this portal</span>
+                    {t.id === ownerHome && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-canvas text-ink-600 font-medium">your workspace</span>
                     )}
                   </div>
                   <div className="text-xs text-ink-400 truncate">/{t.slug} · joined {shortDate(t.createdAt)}</div>
@@ -141,7 +143,7 @@ function Board() {
             </div>
           </div>
         )}
-      {open && <Drawer id={open} onClose={() => setOpen(null)} onSaved={load} ask={ask} />}
+      {open && <Drawer id={open} ownerHome={ownerHome} onClose={() => setOpen(null)} onSaved={load} ask={ask} />}
       {creating && <CreateDrawer onClose={() => setCreating(false)} onSaved={load} />}
     </div>
   );
@@ -159,8 +161,8 @@ function describe(detail: Record<string, unknown>): string {
   return parts.join(", ");
 }
 
-function Drawer({ id, onClose, onSaved, ask }: {
-  id: string; onClose: () => void; onSaved: () => void;
+function Drawer({ id, ownerHome, onClose, onSaved, ask }: {
+  id: string; ownerHome: string; onClose: () => void; onSaved: () => void;
   ask: (o: Parameters<ReturnType<typeof useConfirm>>[0]) => Promise<boolean>;
 }) {
   const [tenant, setTenant] = useState<Tenant | null>(null);
@@ -247,6 +249,10 @@ function Drawer({ id, onClose, onSaved, ask }: {
     if (ok) await patch({ plan: next || null });
   };
 
+  // The company (server-set WhatsApp number and keys) and the business the
+  // owner works in are both refused suspension and deletion by the server.
+  const isProtected = !!tenant && (tenant.id === COMPANY || tenant.id === ownerHome);
+
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-ink-900/20" onClick={onClose}>
       <div className="w-full max-w-md bg-white h-full overflow-y-auto" onClick={e => e.stopPropagation()}>
@@ -256,7 +262,7 @@ function Drawer({ id, onClose, onSaved, ask }: {
             {tenant && <div className="text-xs text-ink-400">/{tenant.slug}</div>}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {tenant && tenant.id !== COMPANY && <ViewAsButton tenantId={tenant.id} />}
+            {tenant && tenant.id !== ownerHome && <ViewAsButton tenantId={tenant.id} />}
             <button onClick={onClose} className="text-ink-400 hover:text-ink-900"><X className="w-5 h-5" /></button>
           </div>
         </div>
@@ -267,10 +273,12 @@ function Drawer({ id, onClose, onSaved, ask }: {
           <div className="p-5 space-y-6">
             {error && <div className="rounded-control border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
 
-            {tenant.id === COMPANY && (
+            {isProtected && (
               <div className="rounded-control border border-line bg-canvas p-3 text-xs text-ink-600 flex gap-2">
                 <ShieldAlert className="w-4 h-4 shrink-0 text-ink-400" />
-                <span>This is the company&apos;s own tenant — it runs this portal. It cannot be suspended or cancelled.</span>
+                <span>{tenant.id === ownerHome
+                  ? "This is the workspace you work in as the platform owner. It cannot be suspended, cancelled or deleted."
+                  : "This business uses the WhatsApp number and keys set on the server. It cannot be suspended, cancelled or deleted."}</span>
               </div>
             )}
 
@@ -278,10 +286,10 @@ function Drawer({ id, onClose, onSaved, ask }: {
               <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide mb-2">Status</div>
               <div className="flex flex-wrap gap-1.5">
                 {STATUSES.map(s => {
-                  const blocked = tenant.id === COMPANY && (s === "suspended" || s === "cancelled");
+                  const blocked = isProtected && (s === "suspended" || s === "cancelled");
                   return (
                     <button key={s} disabled={saving || blocked} onClick={() => changeStatus(s)}
-                      title={blocked ? "The company's own tenant runs this portal" : STATUS_EFFECT[s]}
+                      title={blocked ? "This business is protected" : STATUS_EFFECT[s]}
                       className={`text-xs px-2.5 py-1.5 rounded-control border font-medium transition-colors
                         ${tenant.status === s ? "border-ink-900 bg-ink-900 text-white"
                           : blocked ? "border-line text-ink-400 cursor-not-allowed"
@@ -384,7 +392,7 @@ function Drawer({ id, onClose, onSaved, ask }: {
                     and it can be undone at any point in that time.
                   </p>
                   <button
-                    disabled={saving || tenant.id === COMPANY}
+                    disabled={saving || isProtected}
                     onClick={async () => {
                       const ok = await ask({
                         title: `Delete ${tenant.name}?`,
@@ -401,7 +409,7 @@ function Drawer({ id, onClose, onSaved, ask }: {
                     }}
                     className="text-xs px-3 py-1.5 rounded-control border border-rose-300 text-rose-700 font-medium disabled:opacity-40"
                   >
-                    {tenant.id === COMPANY ? "The company cannot be deleted" : "Delete this business"}
+                    {isProtected ? "This business cannot be deleted" : "Delete this business"}
                   </button>
                 </>
               ) : (
