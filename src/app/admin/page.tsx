@@ -8243,6 +8243,52 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
 // ── Campaign history + detail dashboard (funnel, clicks, replies) ─────────────
 type Funnel = { total: number; sent: number; delivered: number; read: number; failed: number; skipped: number };
+// While a broadcast still has messages queued (sendprogress.ts).
+type SendProgress = { waiting: number; sent: number; failed: number; heldBack: number };
+
+/**
+ * How far a broadcast has got: sent, held back, failed, and still waiting in
+ * the queue. Shown only while something is waiting; the campaign page polls,
+ * so it fills in as the queue drains.
+ */
+function SendProgressBar({ p, compact = false }: { p: SendProgress; compact?: boolean }) {
+  const done = p.sent + p.failed + p.heldBack;
+  const all = done + p.waiting;
+  const w = (n: number) => `${all ? (n / all) * 100 : 0}%`;
+  const bar = (
+    <div className={`${compact ? "h-1.5" : "h-2.5"} rounded-full bg-slate-100 overflow-hidden flex`}
+      role="progressbar" aria-label="Sending progress" aria-valuemin={0} aria-valuemax={all} aria-valuenow={done}>
+      <div className="h-full bg-brand-600 transition-[width] duration-500 ease-out" style={{ width: w(p.sent) }} />
+      <div className="h-full bg-amber-400 transition-[width] duration-500 ease-out" style={{ width: w(p.heldBack) }} />
+      <div className="h-full bg-red-500 transition-[width] duration-500 ease-out" style={{ width: w(p.failed) }} />
+    </div>
+  );
+  if (compact) return (
+    <div className="mt-1.5 max-w-xs">
+      {bar}
+      <p className="text-[10px] text-slate-500 mt-0.5">Sending · {done.toLocaleString()} done · {p.waiting.toLocaleString()} waiting</p>
+    </div>
+  );
+  const key = (cls: string, label: string, n: number) => (
+    <span className="inline-flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${cls}`} />{label} <b className="text-slate-700">{n.toLocaleString()}</b></span>
+  );
+  return (
+    <div className="bg-white rounded-card border border-line p-4 space-y-2">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <p className="text-sm font-extrabold text-brand-dark flex items-center gap-1.5"><Loader2 className="w-4 h-4 animate-spin text-brand-600" /> Sending now</p>
+        <p className="text-xs text-slate-500"><b className="text-brand-dark">{done.toLocaleString()}</b> of {all.toLocaleString()} done · <b className="text-brand-dark">{p.waiting.toLocaleString()}</b> waiting in the queue</p>
+      </div>
+      {bar}
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500">
+        {key("bg-brand-600", "Sent", p.sent)}
+        {key("bg-amber-400", "Held back", p.heldBack)}
+        {key("bg-red-500", "Failed", p.failed)}
+        {key("bg-slate-200", "Waiting", p.waiting)}
+      </div>
+      <p className="text-[11px] text-slate-400">Updates every few seconds. Held back means not sent on purpose, mostly no opt-in for a promotional message.</p>
+    </div>
+  );
+}
 type DayPoint = { date: string; sent: number; delivered: number; read: number; clicked: number };
 type CampaignStats = {
   funnel: Funnel; clicked: number; replied: number; perDay: DayPoint[];
@@ -8253,6 +8299,8 @@ type CampaignStats = {
   retryable?: number;
   /** What the people it reached did next: registered, verified, ordered (contactevents.ts). */
   results?: CampaignResultsUi;
+  /** Only while messages are still queued. */
+  progress?: SendProgress | null;
   // series: one History entry for every send of a recurring sender (fee reminders).
   info: { name: string; templateName: string; sentOn: string; status: string; totalRecipients: number; ctaUrl: string | null; clickTracking: boolean; series?: boolean };
 };
@@ -8268,6 +8316,8 @@ type BatchRow = {
   // runs; `runs` is set only on that summary row (src/lib/series.ts).
   name?: string | null; series?: string | null; runs?: number; retried?: number;
   scheduledFor?: string; note?: string;
+  /** Only while messages are still queued. */
+  progress?: SendProgress;
 };
 
 // Rate helper — always over what we actually ATTEMPTED, never over the audience
@@ -8669,6 +8719,13 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
       .catch(() => {});
     return () => { stale = true; };
   }, [listPage.page, reloadKey]);
+  // A send still going out: refresh the list so its bar moves (not while a campaign is open; that view polls itself).
+  const anySending = campaigns.some(c => c.progress);
+  useEffect(() => {
+    if (!anySending || detailId) return;
+    const t = setInterval(() => { if (!document.hidden) setReloadKey(k => k + 1); }, 15000);
+    return () => clearInterval(t);
+  }, [anySending, detailId]);
   // Stop a broadcast that is scheduled or still going out (a paced one runs for
   // days). Nobody still waiting is sent to; what went out stays in the log.
   async function stopRow(c: BatchRow) {
@@ -8864,6 +8921,8 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
       { label: "Failed", n: f.failed, pct: pct(f.failed), icon: <AlertTriangle className="w-3.5 h-3.5" /> },
     ] : [];
     const SEGMENTS: { label: string; segment: string; n: number }[] = f ? [
+      // Everyone it hasn't reached yet, in one go (9 Dec 2026). The plan says who is left out and why.
+      { label: "haven't got it (failed, not arrived or held back)", segment: "not_delivered", n: f.failed + f.sent + f.skipped },
       { label: "read it but didn't reply", segment: "read", n: f.read },
       { label: "got it but didn't read it", segment: "delivered_not_read", n: f.delivered },
       { label: "were sent it, but it never showed as arrived", segment: "sent_not_delivered", n: f.sent },
@@ -8886,6 +8945,8 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
                 </div>
               ))}
             </div>
+
+            {stats.progress && <SendProgressBar p={stats.progress} />}
 
             {stats.results && (
               <CampaignResultsCard campaignId={detailId} results={stats.results} clicked={stats.clicked} clickTracking={stats.info.clickTracking}
@@ -9129,6 +9190,9 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
                     {isSeries ? <>Last sent {new Date(c.createdAt).toLocaleString()} · <span title={c.templateName}>{campaignTitle(c.templateName)}</span></> : new Date(c.createdAt).toLocaleString()}
                     {" "}· {CAMPAIGN_STATUS_WORDS[c.status] ?? c.status} · {base.toLocaleString()} {base === 1 ? "person" : "people"}{c.skipped ? ` · ${c.skipped} skipped` : ""}
                   </p>
+                  {c.progress && (
+                    <SendProgressBar p={c.progress} compact />
+                  )}
                   {c.scheduledFor && <p className="text-[11px] text-brand-700 font-semibold">Starts {fmtIst(c.scheduledFor)} IST</p>}
                   {c.note && <p className="text-[11px] text-slate-500">{c.note}</p>}
                   {c.retried !== undefined && <p className="text-[11px] text-slate-500">{c.retried.toLocaleString()} that didn&apos;t get it were sent again · counted here</p>}

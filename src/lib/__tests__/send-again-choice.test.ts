@@ -109,7 +109,7 @@ describe("wiring", () => {
   });
   it("the route retries the asked group, failed when none is given", () => {
     expect(route).toContain('const segment = new URL(req.url).searchParams.get("segment") || "failed";');
-    expect(route).toContain("retryPlanFor(all, segment, optedOut, segment === \"read\" ? await lastInboundByPhone() : undefined)");
+    expect(route).toContain("retryPlanFor(all, segment, optedOut, segment === \"read\" ? await lastInboundByPhone() : undefined, { noConsentLast10, waitingLast10: await waitingPhones(scope.ids) })");
     expect(read("src/app/api/admin/campaigns/[id]/funnel/route.ts")).toContain("segment === \"read\" ? await lastInboundByPhone() : undefined");
   });
   it("Broadcast asks for one number's templates at a time and drops late answers", () => {

@@ -5,6 +5,7 @@ import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { errorBody } from "@/lib/plainerror";
+import { sendProgress } from "@/lib/sendprogress";
 
 export const dynamic = "force-dynamic";
 
@@ -36,8 +37,20 @@ export const GET = scoped(async (req: Request) => {
       ? historyRow(s.plain, stats.get(s.plain.id))
       : summariseSeries(shownRuns.filter(r => r.series === s.series.series).map(r => historyRow(r, stats.get(r.id))))[0]));
 
+    // Rows with messages still queued get a progress bar. Asked of every row on
+    // the page, not just "sending" ones: a run's status can read done while its
+    // queue is still draining (the Christmas offer, 9 Dec 2026). A series asks
+    // only of its runs from the last 30 days; older ones have long finished.
+    const recent = Date.now() - 30 * 24 * 3600_000;
+    const progress = await Promise.all(slots.map(s => {
+      const ids = "plain" in s
+        ? [s.plain.id]
+        : shownRuns.filter(r => r.series === s.series.series && Date.parse(r.createdAt) > recent).map(r => r.id);
+      return ids.length ? sendProgress(ids).catch(() => null) : Promise.resolve(null);
+    }));
+
     return NextResponse.json({
-      campaigns: rows,
+      campaigns: rows.map((r, i) => (progress[i] ? { ...r, progress: progress[i] } : r)),
       page,
       pageSize: HISTORY_PAGE_SIZE,
       total: total + series.length,

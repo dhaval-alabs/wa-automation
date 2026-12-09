@@ -14,6 +14,8 @@ vi.mock("../routescope", () => ({ scoped: <T,>(handler: T) => handler }));
 vi.mock("../auth", () => ({ requireAdmin: async () => true, currentUser: async () => ({ name: "Admin" }) }));
 vi.mock("../team", () => ({ logActivity: async () => {} }));
 vi.mock("../tenantstore", () => ({ callerTenantId: () => "t1" }));
+// Nobody still queued. (A failed lookup fails the retry: it could otherwise send someone it twice.)
+vi.mock("../sendprogress", () => ({ waitingPhones: async () => new Set<string>() }));
 
 const h = vi.hoisted(() => ({
   broadcastCalls: 0, requeued: [] as string[][], rule: null as null | { id: string; active: boolean }, missing: 0,

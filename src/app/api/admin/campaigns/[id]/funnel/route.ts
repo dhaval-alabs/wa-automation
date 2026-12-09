@@ -9,10 +9,12 @@ import { loadCampaignResults, resultChoiceFor } from "@/lib/contactevents";
 import { scoped } from "@/lib/routescope";
 import { lastInboundByPhone } from "@/lib/campaignfilter";
 import { errorBody } from "@/lib/plainerror";
+import { sendProgress } from "@/lib/sendprogress";
 
 export const dynamic = "force-dynamic";
 
-const SEGMENTS: RetargetSegment[] = ["sent_not_delivered", "delivered_not_read", "read", "failed"];
+// not_delivered: everyone it hasn't reached (campaignrecipients.ts), worked out per person.
+const SEGMENTS: (RetargetSegment | "not_delivered")[] = ["sent_not_delivered", "delivered_not_read", "read", "failed", "not_delivered"];
 
 // GET — full stats for one campaign, or one series: delivery funnel +
 // clicked/replied counts + per-day series + campaign info (AiSensy-style detail
@@ -23,7 +25,7 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
   // (entitlements.ts). Delivery counts stay on every plan, on the campaign itself.
   { const gate = await featureGate("broadcast_insights"); if (gate) return gate; }
   const { id } = await params;
-  const segment = new URL(req.url).searchParams.get("segment") as RetargetSegment | null;
+  const segment = new URL(req.url).searchParams.get("segment") as RetargetSegment | "not_delivered" | null;
   try {
     const scope = await scopeFor(decodeURIComponent(id));
     if (!scope) return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
@@ -37,7 +39,7 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       // People whose BEST result is the segment: someone a retry reached is not "failed".
       const [funnel, recipients] = await Promise.all([
         campaignFunnel(ids, { acrossRuns: perPerson }),
-        perPerson ? (async () => segmentRecipients(collapseRecipients(await loadLogRows(ids)), segment, await optoutSet(), segment === "read" ? await lastInboundByPhone() : undefined))() : retargetRecipients(ids, segment),
+        perPerson || segment === "not_delivered" ? (async () => segmentRecipients(collapseRecipients(await loadLogRows(ids)), segment, await optoutSet(), segment === "read" ? await lastInboundByPhone() : undefined))() : retargetRecipients(ids, segment as RetargetSegment),
       ]);
       return NextResponse.json({ funnel, segment, recipients });
     }
@@ -72,6 +74,9 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       // Failed people a retry can reach (not "not on WhatsApp" / "stopped marketing").
       retryable,
       results,
+      // While messages are still queued: sent / held back / failed / waiting, for the bar.
+      // A failed count hides the bar; it never takes the page down.
+      progress: await sendProgress(ids).catch(() => null),
       info: {
         ...scope.info,
         ctaUrl: clicks.ctaUrl,

@@ -40,6 +40,8 @@ export interface Recipient {
   retryable: boolean;
   /** The campaign (run) the best status came from: a retry sends that run's values. */
   campaignId: string;
+  /** Held back: the reason as written at send time ("no opt-in on record", "opted out"). */
+  skipDetail?: string | null;
 }
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
@@ -93,6 +95,7 @@ export function collapseRecipients(rows: LogRow[]): Recipient[] {
       error: failed ? (r.error_detail ?? null) : null,
       reason: ex?.reason ?? null, fix: ex?.fix ?? null, retryable: ex?.retryable ?? false,
       campaignId: r.campaign_id,
+      ...(status === "skipped" ? { skipDetail: (r.error_detail ?? "").trim().toLowerCase() || null } : {}),
     });
   }
   return [...by.values()];
@@ -163,8 +166,21 @@ export function retryPlan(recipients: Recipient[], optedOutLast10: Set<string>):
  * The other groups: everyone whose BEST result is that group, minus anyone who
  * opted out since. Each keeps the run their best result came from.
  */
-export function retryPlanFor(recipients: Recipient[], segment: string, optedOutLast10: Set<string>, lastInboundLast10?: Map<string, string>): RetryPlan {
+export function retryPlanFor(
+  recipients: Recipient[], segment: string, optedOutLast10: Set<string>, lastInboundLast10?: Map<string, string>,
+  opts: { noConsentLast10?: Set<string>; now?: number; waitingLast10?: Set<string> } = {},
+): RetryPlan {
+  // Anyone still in a queue of this entry is already on their way (a retry
+  // started earlier): sending again now would give them the message twice.
+  const waiting = opts.waitingLast10;
+  if (waiting?.size) {
+    const queued = recipients.filter(r => waiting.has(last10(r.phone))).length;
+    const plan = retryPlanFor(recipients.filter(r => !waiting.has(last10(r.phone))), segment, optedOutLast10, lastInboundLast10, { ...opts, waitingLast10: undefined });
+    if (queued && SEND_AGAIN_GROUPS.has(segment)) plan.leftOut.push({ reason: "Already waiting to be sent", count: queued });
+    return plan;
+  }
   if (segment === "failed") return retryPlan(recipients, optedOutLast10);
+  if (segment === "not_delivered") return notDeliveredPlan(recipients, optedOutLast10, opts.noConsentLast10 ?? new Set(), opts.now ?? Date.now());
   const want = SEGMENT_STATUS[segment];
   if (!want) return { send: [], leftOut: [] };
   const send: Recipient[] = [];
@@ -179,6 +195,39 @@ export function retryPlanFor(recipients: Recipient[], segment: string, optedOutL
   if (replied) leftOut.push({ reason: "Already replied", count: replied });
   if (optedOut) leftOut.push({ reason: "Opted out since", count: optedOut });
   return { send, leftOut };
+}
+
+// A message Meta accepted can take a while to show as arrived (a phone that is
+// off). Sending again inside this window risks the same person getting it twice.
+const STILL_ARRIVING_MS = 60 * 60_000;
+
+/**
+ * "Didn't get it at all" (9 Dec 2026): everyone the message has not reached,
+ * where sending again can change that.
+ *   failed  → only if a retry can fix it (never "not on WhatsApp", "stopped marketing")
+ *   sent    → never showed as arrived, sent over an hour ago
+ *   skipped → only if what held them back is gone: an opt-in recorded since, or
+ *             a check that failed. Still no opt-in: the send would hold them back again.
+ * Nobody who opted out, either at send time or since.
+ */
+function notDeliveredPlan(recipients: Recipient[], optedOutLast10: Set<string>, noConsentLast10: Set<string>, now: number): RetryPlan {
+  const send: Recipient[] = [];
+  const left = new Map<string, number>();
+  const leave = (k: string) => left.set(k, (left.get(k) ?? 0) + 1);
+  for (const r of recipients) {
+    if (r.status === "delivered" || r.status === "read") continue;
+    if (optedOutLast10.has(last10(r.phone)) || (r.status === "skipped" && r.skipDetail === "opted out")) { leave("Opted out"); continue; }
+    if (r.status === "failed") { if (r.retryable) send.push(r); else leave(r.reason ?? "Can't be retried"); continue; }
+    if (r.status === "sent") {
+      if (now - (time(r.sentAt) || 0) < STILL_ARRIVING_MS) leave("Sent less than an hour ago. It may still arrive");
+      else send.push(r);
+      continue;
+    }
+    // skipped
+    if (noConsentLast10.has(last10(r.phone))) leave("Still no opt-in on record");
+    else send.push(r);
+  }
+  return { send, leftOut: [...left].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count) };
 }
 
 /**
@@ -233,9 +282,18 @@ export function failureReasonsOf(recipients: Recipient[]): { reason: string; cou
 }
 
 const SEGMENT_STATUS: Record<string, RecipientStatus> = { read: "read", delivered_not_read: "delivered", sent_not_delivered: "sent", failed: "failed" };
+const SEND_AGAIN_GROUPS = new Set([...Object.keys(SEGMENT_STATUS), "not_delivered"]);
 
 /** Who a Smart retargeting segment reaches: people whose BEST result is that segment, minus anyone opted out. */
 export function segmentRecipients(recipients: Recipient[], segment: string, optedOutLast10: Set<string>, lastInboundLast10?: Map<string, string>): { phone: string; fullName: string }[] {
+  // A NEW broadcast may be an update message, which needs no opt-in, so people
+  // held back for that stay in. Never anyone who opted out or can't be reached.
+  if (segment === "not_delivered") {
+    return recipients
+      .filter(r => !optedOutLast10.has(last10(r.phone)))
+      .filter(r => r.status === "sent" || (r.status === "failed" && r.retryable) || (r.status === "skipped" && r.skipDetail !== "opted out"))
+      .map(r => ({ phone: r.phone, fullName: r.name }));
+  }
   const want = SEGMENT_STATUS[segment];
   if (!want) return [];
   return recipients

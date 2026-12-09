@@ -37,7 +37,7 @@ describe("wiring", () => {
     expect(route).toContain("const perPerson = !scope.info.series || scope.retryGroup;");
     expect(route).toContain("campaignFunnel(ids, { acrossRuns: perPerson })");
     expect(route).toContain("(runReasons ?? failureReasonsOf(recipients))");
-    expect(route).toContain("perPerson ? (async () => segmentRecipients(collapseRecipients(await loadLogRows(ids)), segment, await optoutSet(), segment === \"read\" ? await lastInboundByPhone() : undefined))() : retargetRecipients(ids, segment)");
+    expect(route).toContain("perPerson || segment === \"not_delivered\" ? (async () => segmentRecipients(collapseRecipients(await loadLogRows(ids)), segment, await optoutSet(), segment === \"read\" ? await lastInboundByPhone() : undefined))() : retargetRecipients(ids, segment as RetargetSegment)");
     expect(read("src/lib/campaignscope.ts")).toContain("retryGroup: isRetrySeriesKey(key),");
   });
 });

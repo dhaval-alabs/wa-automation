@@ -14,6 +14,8 @@ import { ruleForCampaigns, requeueRuleSends } from "@/lib/apirules-retry";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { errorBody } from "@/lib/plainerror";
+import { consentMissing } from "@/lib/audience";
+import { waitingPhones } from "@/lib/sendprogress";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -21,7 +23,7 @@ export const maxDuration = 300;
 // "Retry failed" on a campaign dashboard, and "Retry in this campaign" for one
 // group on History's "Send again to the people who…" card (?segment=, 7 Dec
 // 2026: failed | sent_not_delivered | delivered_not_read | read; failed when
-// none is given).
+// none is given; not_delivered = everyone it hasn't reached, 9 Dec 2026).
 //
 //   GET  → the plan: how many will be sent again, and who is left out and why
 //   POST → send it
@@ -45,7 +47,13 @@ async function plan(id: string, req: Request) {
   if (!scope) return null;
   const all = collapseRecipients(await loadLogRows(scope.ids));
   const optedOut = await optoutSet().catch(() => new Set<string>());
-  return { scope, segment, plan: retryPlanFor(all, segment, optedOut, segment === "read" ? await lastInboundByPhone() : undefined) };
+  // "Didn't get it at all" includes people held back for no opt-in only if one
+  // has been recorded since. A failed check leaves them all out (fail closed):
+  // sending would only hold them back again.
+  const noConsentLast10 = segment === "not_delivered"
+    ? await consentMissing(all.filter(r => r.status === "skipped").map(r => r.phone)).catch(() => new Set(all.map(r => r.phone.replace(/\D/g, "").slice(-10))))
+    : undefined;
+  return { scope, segment, plan: retryPlanFor(all, segment, optedOut, segment === "read" ? await lastInboundByPhone() : undefined, { noConsentLast10, waitingLast10: await waitingPhones(scope.ids) }) };
 }
 
 export const GET = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
