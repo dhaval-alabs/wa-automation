@@ -46,11 +46,15 @@ export const GET = scoped(async (req: Request) => {
     // A campaign: the chats of everyone it went out to (campaignfilter.ts),
     // still inside the person's scope and the view above.
     const campaign = url.searchParams.get("campaign");
+    // The search box covers every chat in scope, not just the loaded page
+    // (convsearch.ts). The campaign and broadcast views still filter in the
+    // browser; they are already narrowed to one campaign's people.
+    const search = (url.searchParams.get("search") ?? "").trim().slice(0, 80) || null;
     const conversations = campaign
       ? await conversationsForCampaign(campaign, { channelIds: ids, status, only, limit: 150, repliedOnly: url.searchParams.get("replied") === "1" })
       : purpose === "broadcast"
         ? await broadcastReplyConversations({ channelIds: ids, status, only, limit: 150 })
-        : await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only });
+        : await listConversations({ status, limit: 150, channelIds: ids, order: "activity", only, search });
     // Pipeline stage per chat, so the inbox shows WHERE each lead is, not just
     // which number it came in on. One batched query for the whole page —
     // best-effort, because a missing pipeline table must not blank the inbox.

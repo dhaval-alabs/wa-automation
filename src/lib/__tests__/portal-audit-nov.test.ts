@@ -27,7 +27,7 @@ describe("sends and counts", () => {
 describe("live chat filters", () => {
   it("are applied by the server, before the list is cut to a page", () => {
     expect(store).toMatch(/if \(opts\.only === "needs_reply"\) q = q\.eq\("needs_reply", true\);/);
-    expect(read("app/api/admin/conversations/route.ts")).toMatch(/order: "activity", only \}/);
+    expect(read("app/api/admin/conversations/route.ts")).toMatch(/order: "activity", only(, search)? \}/);
     expect(page).toMatch(/if \(filter !== "all"\) p\.set\("only", filter\);/);
   });
 });

@@ -10,6 +10,7 @@ import type { Platform } from "./channel-label";
 import { errorMessage } from "./errors";
 import { announce, conversationEvent, phoneDigits } from "./integrations/delivery";
 import { pgILikeContains } from "./pgfilter";
+import { conversationSearchOr } from "./convsearch";
 import { aiTenantId } from "./ai-tenant";
 import { DEFAULT_RANGE, bucketKey, bucketKeys, granularityFor, rangeLabel, rangeShort, rangeStart, type Granularity, type RangeKey } from "./analytics-range";
 
@@ -1724,7 +1725,7 @@ export function conversationActivityAt(c: Pick<Conversation, "lastInboundAt" | "
 }
 
 export async function listConversations(
-  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null; order?: "inbound" | "activity"; only?: "needs_reply" | "escalated" | "bot_off" | null } = {},
+  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null; order?: "inbound" | "activity"; only?: "needs_reply" | "escalated" | "bot_off" | null; search?: string | null } = {},
 ): Promise<Conversation[]> {
   // channelIds is the team/number scope (0073). Three distinct meanings, and
   // conflating them leaks or hides chats:
@@ -1752,6 +1753,11 @@ export async function listConversations(
     if (opts.only === "needs_reply") q = q.eq("needs_reply", true);
     else if (opts.only === "escalated") q = q.eq("status", "escalated");
     else if (opts.only === "bot_off") q = q.eq("bot_enabled", false);
+    // The search box, over EVERY chat in scope (convsearch.ts). It used to
+    // filter the 150 loaded rows in the browser, which on 9 Dec reached back
+    // only 7 hours, so an older chat could not be found at all.
+    const search = opts.search ? conversationSearchOr(opts.search) : null;
+    if (search) q = q.or(search);
     return q;
   };
 

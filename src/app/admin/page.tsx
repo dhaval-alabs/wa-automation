@@ -55,6 +55,7 @@ import { uploadFile } from "@/lib/clientupload";
 import { plainError } from "@/lib/plainerror";
 import { WhatsAppIcon } from "@/components/brand-icons";
 import { chatIntentState, type ChatIntent } from "@/lib/chatintent";
+import { samePhone } from "@/lib/convsearch";
 import { templateListQuery } from "@/lib/templatelist";
 
 
@@ -3029,6 +3030,16 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
   const [view, setView] = useState<"chats" | "comments">("chats");
   const [search, setSearch] = useState("");
   const [pendingPhone, setPendingPhone] = useState<string | null>(null);   // deep-link: open this person once loaded
+  // The search box goes to the server (convsearch.ts): the loaded page holds
+  // only the most recent 150 chats, which on 9 Dec reached back 7 hours, so
+  // searching in the browser could not find an older chat at all.
+  const [serverSearch, setServerSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setServerSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const [chatNotice, setChatNotice] = useState("");
 
   // The number filter goes to the SERVER, not the browser. This endpoint
   // returns at most 150 conversations ordered by recency, and two WhatsApp
@@ -3044,10 +3055,11 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     if (purpose !== "all") p.set("purpose", purpose);
     if (campaignFilter) p.set("campaign", campaignFilter);
     if (campaignFilter && repliedOnly) p.set("replied", "1");
+    if (serverSearch) p.set("search", serverSearch);
     const qs = p.toString() ? `?${p}` : "";
     fetch(`/api/admin/conversations${qs}`).then(r => r.ok ? r.json() : { conversations: [] })
-      .then(d => { setConvos(d.conversations ?? []); setStages(d.stages ?? {}); setScopedTeam(d.scopedToTeam ?? null); }).catch(() => {});
-  }, [channelFilter, filter, purpose, campaignFilter, repliedOnly]);
+      .then(d => { setConvos(d.conversations ?? []); setStages(d.stages ?? {}); setScopedTeam(d.scopedToTeam ?? null); setLoadedOnce(true); }).catch(() => {});
+  }, [channelFilter, filter, purpose, campaignFilter, repliedOnly, serverSearch]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10_000);
@@ -3100,16 +3112,28 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     clearIntent();
   }, [intent, clearIntent]);
 
-  // Once conversations are loaded, open the deep-linked person (match by number).
+  // Once conversations are loaded, open the deep-linked person (match by
+  // number). The loaded page holds only the most recent chats, so a miss there
+  // asks the server, which searches every chat in scope. A real miss is said
+  // out loud: "Open chat" doing nothing at all read as a broken button.
   useEffect(() => {
-    if (!pendingPhone || convos.length === 0) return;
-    const norm = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
-    const match = convos.find(c => norm(c.phone) === norm(pendingPhone));
-    if (match) setSelected(match.id);
-    setPendingPhone(null);   // resolved (found or not) — stop retrying on each refresh
-  }, [pendingPhone, convos]);
+    if (!pendingPhone || !loadedOnce) return;
+    const phone = pendingPhone;
+    setPendingPhone(null);   // resolved once (found or not), not on every refresh
+    const isThem = (c: Conversation) => samePhone(c.phone, phone) || samePhone(c.leadPhone, phone);
+    const match = convos.find(isThem);
+    if (match) { setSelected(match.id); return; }
+    fetch(`/api/admin/conversations?search=${encodeURIComponent(phone)}`).then(r => r.ok ? r.json() : { conversations: [] })
+      .then(d => {
+        const hit = ((d.conversations ?? []) as Conversation[]).find(isThem);
+        if (hit) { setSelected(hit.id); setChatNotice(""); }
+        else setChatNotice("No chat with this number yet. A chat starts when they message you, or when you send them a template.");
+      })
+      .catch(() => setChatNotice("Couldn't look up that chat. Try again in a moment."));
+  }, [pendingPhone, convos, loadedOnce]);
 
   const q = search.trim().toLowerCase();
+  const qDigits = /^[\d\s+()\-.]+$/.test(q) ? q.replace(/\D/g, "").slice(-10) : "";
   const onPlatform = (c: Conversation, p: "whatsapp" | "instagram" | "messenger" | "webchat") => (c.platform ?? "whatsapp") === p;
   // Split comment threads (IG comment → AI reply) from real DM chats.
   const chatsCount = convos.filter(c => !c.isComment).length;
@@ -3122,7 +3146,8 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     .filter(c => !channelFilter || c.channelId === channelFilter)
     .filter(c => !stageFilter || (stageFilter === "__none" ? !stages[c.phone] : stages[c.phone]?.name === stageFilter))
     .filter(c => filter === "all" ? true : filter === "needs_reply" ? !!c.needsReply : filter === "escalated" ? c.status === "escalated" : !c.botEnabled)
-    .filter(c => !q || (c.name ?? "").toLowerCase().includes(q) || c.phone.includes(q));
+    .filter(c => !q || (c.name ?? "").toLowerCase().includes(q) || c.phone.includes(q)
+      || (qDigits.length >= 4 && `${c.phone} ${c.leadPhone ?? ""}`.replace(/\D/g, "").includes(qDigits)));
   const platformChannels = platform === "all" ? [] : channelList.filter(c => (c.kind ?? "whatsapp") === platform);
   // The number picker's options: every channel on "All", otherwise just the
   // selected platform's. Built from channelList (what is CONNECTED) rather than
@@ -3309,8 +3334,14 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
           )}
         </div>
         <div className="flex-1 overflow-y-auto">
+          {chatNotice && (
+            <div className="m-3 flex items-start gap-2 text-[12px] text-amber-800 bg-amber-50 border border-amber-200 rounded-control px-3 py-2" role="status">
+              <span className="flex-1">{chatNotice}</span>
+              <button onClick={() => setChatNotice("")} className="shrink-0 text-amber-700 hover:text-amber-900" aria-label="Dismiss"><X className="w-3.5 h-3.5" /></button>
+            </div>
+          )}
           {visible.map(c => (
-            <button key={c.id} onClick={() => setSelected(c.id)}
+            <button key={c.id} onClick={() => { setSelected(c.id); setChatNotice(""); }}
               className={`w-full flex items-start gap-3 px-4 py-3 text-left border-b border-line/60 transition-colors ${selected === c.id ? "bg-brand-50" : "hover:bg-canvas"}`}>
               <div className="relative shrink-0 mt-0.5">
                 <ConvAvatar url={c.avatarUrl} label={contactDisplayName(c)} size={36} />
@@ -6667,7 +6698,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
 
             {/* Actions */}
             <div className="flex gap-2">
-              <button onClick={() => { onClose(); goTo("livechat", { openPhone: phone }); }} className="flex-1 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center justify-center gap-1.5"><MessageSquare className="w-3.5 h-3.5" /> Open chat</button>
+              <button onClick={() => { onClose(); goTo("livechat", { openConversationId: p?.conversation?.id, openPhone: phone }); }} className="flex-1 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold flex items-center justify-center gap-1.5"><MessageSquare className="w-3.5 h-3.5" /> Open chat</button>
               <button disabled={busy} onClick={toggleOptout} className={`flex-1 px-3 py-2 rounded-control border text-xs font-bold ${c.status === "active" ? "border-red-200 text-red-600 hover:bg-red-50" : "border-brand-200 text-brand-700 hover:bg-brand-50"}`}>
                 {c.status === "active" ? "Opt out" : "Re-subscribe"}
               </button>
@@ -6839,7 +6870,7 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <p className={sectionTitle}>Conversation</p>
-                {p?.conversation && <button onClick={() => { onClose(); goTo("livechat", { openPhone: phone }); }} className="text-[11px] font-bold text-brand-700 hover:underline">Open in Live Chat →</button>}
+                {p?.conversation && <button onClick={() => { onClose(); goTo("livechat", { openConversationId: p?.conversation?.id, openPhone: phone }); }} className="text-[11px] font-bold text-brand-700 hover:underline">Open in Live Chat →</button>}
               </div>
               {!p?.conversation ? <p className="text-xs text-slate-400">No conversation yet — they haven&apos;t messaged you, or you haven&apos;t broadcast to them.</p> : (
                 <>
