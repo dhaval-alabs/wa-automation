@@ -177,6 +177,8 @@ describe("genai() sends a business's text calls to the provider it chose", () =>
   beforeEach(async () => {
     h.choice = null; h.secrets = {}; h.rpc = []; h.settings = []; h.gemini = 0;
     process.env.GEMINI_API_KEY = "company-key";
+    // A business's Gemini calls run on the managed key, never the company's.
+    process.env.MANAGED_GEMINI_API_KEY = "managed-key";
     vi.resetModules();
     fetchSpy = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "from gpt" } }], usage: { prompt_tokens: 100, completion_tokens: 10 } }), { status: 200 }));
     vi.stubGlobal("fetch", fetchSpy);

@@ -193,9 +193,10 @@ export async function secretStates(tenantId: string): Promise<SecretState[]> {
     const platformHas = !!(process.env[def.env] ?? "").trim();
     const mayFallBack = def.fallback === "platform" || tenantId === COMPANY_TENANT_ID;
     // Gemini with no key of its own runs on Mindbird AI (0129), so it is not
-    // "off": it is ours, inside the plan's AI credits.
+    // "off": it is ours, inside the plan's AI credits — but only on the managed
+    // key. The company's own key is never lent out (aibudget.managedGeminiKey).
     const managedAi = def.key === "GEMINI_API_KEY" && tenantId !== COMPANY_TENANT_ID
-      && !!(process.env.MANAGED_GEMINI_API_KEY || process.env.GEMINI_API_KEY || "").trim();
+      && !!(process.env.MANAGED_GEMINI_API_KEY || "").trim();
     return {
       ...def,
       set,

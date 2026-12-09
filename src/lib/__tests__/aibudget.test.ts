@@ -58,7 +58,8 @@ beforeEach(() => {
   rpcResult = { data: [{ allowed: true, reason: null, used_micros: 1 }], error: null };
   rpcCalls = []; rpcThrows = false; tenant = ACME; ownKey = ""; credits = 1000; genCalls.length = 0;
   process.env.GEMINI_API_KEY = "company-key";
-  delete process.env.MANAGED_GEMINI_API_KEY;
+  // Businesses run on the managed key; tests about the missing key delete it.
+  process.env.MANAGED_GEMINI_API_KEY = "managed-key";
   delete process.env.AI_PLATFORM_MONTHLY_BUDGET_INR;
   delete process.env.AI_BURST_PER_10_MIN;
   delete process.env.USD_INR_RATE;
@@ -68,9 +69,33 @@ beforeEach(() => {
 });
 
 describe("whose key a call runs on", () => {
-  it("a business with no key of its own gets Mindbird AI, not silence", async () => {
+  it("a business with no key of its own gets Mindbird AI on the managed key", async () => {
+    process.env.MANAGED_GEMINI_API_KEY = "managed-key";
     const { resolveGeminiKey } = await import("../genai");
-    expect(await resolveGeminiKey()).toMatchObject({ keySource: "platform", apiKey: "company-key" });
+    expect(await resolveGeminiKey()).toMatchObject({ keySource: "platform", apiKey: "managed-key" });
+  });
+
+  // 9 Dec 2026: MindBird.in's bot ran on the Analytix Labs key because
+  // MANAGED_GEMINI_API_KEY was not set. Another business must never spend the
+  // company's key: no managed key → no AI for it, and nothing reaches Gemini.
+  it("never falls back to the company's key for another business", async () => {
+    delete process.env.MANAGED_GEMINI_API_KEY;
+    const { resolveGeminiKey, genai } = await import("../genai");
+    expect((await resolveGeminiKey()).apiKey).toBe("");
+    await expect(genai("reply")).rejects.toThrow(/GEMINI_API_KEY not configured/);
+    expect(genCalls).toHaveLength(0);
+  });
+
+  it("the company still runs on its own key with no managed key set", async () => {
+    delete process.env.MANAGED_GEMINI_API_KEY;
+    tenant = COMPANY;
+    const { resolveGeminiKey } = await import("../genai");
+    expect(await resolveGeminiKey()).toMatchObject({ keySource: "company", apiKey: "company-key" });
+  });
+
+  it("Settings tells such a business AI is not available, rather than 'Mindbird AI'", async () => {
+    const src = (await import("node:fs")).readFileSync(new URL("../tenantsecrets.ts", import.meta.url), "utf8");
+    expect(src).not.toMatch(/MANAGED_GEMINI_API_KEY \|\| process\.env\.GEMINI_API_KEY/);
   });
 
   it("on a separate Google project once MANAGED_GEMINI_API_KEY is set", async () => {

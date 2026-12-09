@@ -253,7 +253,9 @@ export default function AiSpend() {
               <li>Each business stops at its plan&apos;s credits plus its AI packs; the chat then waits for a person.</li>
               <li>Burst limit: <b>{d.settings.burstPer10Min === 0 ? "off" : `${num(d.settings.burstPer10Min)} AI calls per business in 10 minutes`}</b> (AI_BURST_PER_10_MIN).</li>
               <li>Platform budget: <b>{d.settings.platformBudgetInr === null ? "not set" : `₹${num(d.settings.platformBudgetInr)} a month across all businesses`}</b> (AI_PLATFORM_MONTHLY_BUDGET_INR).</li>
-              <li>Businesses run on {d.settings.separateManagedKey ? <b>their own Google project</b> : <b>the company&apos;s Google key</b>} (MANAGED_GEMINI_API_KEY{d.settings.separateManagedKey ? "" : " not set"}).</li>
+              <li>{d.settings.separateManagedKey
+                ? <>Businesses run on <b>Mindbird&apos;s own Google project</b> (MANAGED_GEMINI_API_KEY).</>
+                : <>MANAGED_GEMINI_API_KEY is <b>not set</b>, so businesses without their own key get <b>no AI</b>. The company&apos;s key is never used for them.</>}</li>
             </ul>
           </Panel>
         </>

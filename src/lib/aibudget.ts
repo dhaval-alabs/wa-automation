@@ -55,12 +55,15 @@ export function currentDay(at = new Date()): string {
 }
 
 /**
- * The key Mindbird's own AI runs on for businesses. A separate Google project
- * (MANAGED_GEMINI_API_KEY) keeps their spend, quota and any key suspension
- * apart from the company's own; until one is set, the company's key is used.
+ * The key Mindbird's own AI runs on for businesses: a separate Google project
+ * (MANAGED_GEMINI_API_KEY) so their spend, quota and any key suspension stay
+ * apart from the company's own. NEVER the company's GEMINI_API_KEY: on 9 Dec
+ * 2026 MindBird.in's bot was found running on Analytix Labs' key because the
+ * managed key was not set. No managed key → "" → no AI for that business
+ * unless it saves its own key.
  */
 export function managedGeminiKey(): string {
-  return (process.env.MANAGED_GEMINI_API_KEY || process.env.GEMINI_API_KEY || "").trim();
+  return (process.env.MANAGED_GEMINI_API_KEY || "").trim();
 }
 
 export const DEFAULT_BURST = 300;

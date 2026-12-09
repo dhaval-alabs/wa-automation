@@ -56,8 +56,16 @@ describe("where each credential comes from", () => {
   });
 
   it("another business with no Gemini key runs on Mindbird AI (0129), shown as ours rather than off", async () => {
+    process.env.MANAGED_GEMINI_API_KEY = "m";
     const { secretStates } = await import("../tenantsecrets");
     expect((await secretStates("t-other")).find(x => x.key === "GEMINI_API_KEY")!.source).toBe("platform");
+    delete process.env.MANAGED_GEMINI_API_KEY;
+  });
+
+  it("...but only on the managed key: the company's own key never makes it 'Mindbird AI'", async () => {
+    delete process.env.MANAGED_GEMINI_API_KEY;
+    const { secretStates } = await import("../tenantsecrets");
+    expect((await secretStates("t-other")).find(x => x.key === "GEMINI_API_KEY")!.source).toBe("none");
   });
 
   it("other providers' keys never fall back to anything: off until the business saves its own", async () => {
