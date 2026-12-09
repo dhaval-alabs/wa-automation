@@ -159,6 +159,12 @@ vi.mock("@/lib/signup", () => ({
 }));
 vi.mock("@/lib/emailverify", () => ({ sendVerification: async () => {} }));
 vi.mock("@/lib/otp", () => ({ issueOtp: async (p: string) => { H.otps.push(p); return {}; }, OTP_EXPIRY_MINUTES: 10 }));
+// Account codes go out from the platform's number (accountcodes.ts); here they
+// pass straight to the code stub above, which is what this file checks.
+vi.mock("@/lib/accountcodes", async () => {
+  const otp = await import("@/lib/otp");
+  return { sendAccountCode: (p: string) => otp.issueOtp(p), checkAccountCode: (p: string, c: string) => otp.verifyOtp(p, c) };
+});
 vi.mock("next/server", async (orig) => ({ ...(await orig<typeof import("next/server")>()), after: () => {} }));
 
 const { callerStore, tenantStore } = await import("../tenantstore");

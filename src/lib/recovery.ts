@@ -18,9 +18,9 @@
 
 import { db, serviceDb } from "./supabase";
 import { hashPassword } from "./team";
-import { issueOtp, verifyOtp } from "./otp";
-
-const RECOVERY_AREA = "PPC";
+// Codes come from the platform's own number (accountcodes.ts): the AnalytixLabs
+// "PPC" area this used to look up exists only in AnalytixLabs' settings.
+import { sendAccountCode, checkAccountCode } from "./accountcodes";
 export const MIN_PASSWORD_LENGTH = 10;
 
 const TABLE_MISSING = new Set(["42P01", "PGRST205", "PGRST106"]);
@@ -166,6 +166,8 @@ export async function startVerification(email: string, rawPhone: string): Promis
   // signing in cannot quietly point recovery somewhere else.
   const phone = row ? row.phone : digitsOnly(rawPhone);
   if (phone.length < 10 || phone.length > 15) return { ok: false, error: "Enter the number with its country code, e.g. 919876543210", status: 400 };
+  // Checked again on confirm; asked now so nobody types a code that can never count.
+  if (await verifiedElsewhere(email, phone)) return { ok: false, error: ALREADY_ELSEWHERE, status: 409 };
 
   if (!row) {
     // Written unverified FIRST, so the row the code will be checked against
@@ -176,7 +178,7 @@ export async function startVerification(email: string, rawPhone: string): Promis
     if (error) return { ok: false, error: error.message, status: 500 };
   }
 
-  const sent = await issueOtp(phone, { area: RECOVERY_AREA });
+  const sent = await sendAccountCode(phone);
   if (sent.error) return { ok: false, error: sent.error, status: sent.status ?? 502 };
   return { ok: true };
 }
@@ -200,10 +202,19 @@ export async function claimForAccount(email: string, rawPhone: string): Promise<
   if (error) throw new Error(error.message);
 }
 
+const ALREADY_ELSEWHERE = "That number is already the recovery number for another account. Use a different number, or ask an admin to clear it from the other account first.";
+
+/** Is this handset (compared on its last ten digits) already a verified recovery number of another account? */
+async function verifiedElsewhere(email: string, phone: string): Promise<boolean> {
+  const tail = digitsOnly(phone).slice(-10);
+  const others = await serviceDb().from("wa_user_recovery").select("email, phone").not("verified_at", "is", null);
+  return ((others.data ?? []) as Row[]).some(r => r.email !== key(email) && digitsOnly(r.phone).slice(-10) === tail);
+}
+
 export async function confirmVerification(email: string, code: string): Promise<boolean> {
   const { row } = await readRow(email);
   if (!row || row.verified_at) return false;
-  const v = await verifyOtp(row.phone, code);
+  const v = await checkAccountCode(row.phone, code);
   if (!v.valid) return false;
 
   // The unique index compares strings, so 8368872108 and 918368872108 are two
@@ -211,10 +222,7 @@ export async function confirmVerification(email: string, code: string): Promise<
   // Letting both verify would put one phone in charge of two accounts, and
   // resolveAccount would then have to guess which. Refused here, where there is
   // still a person to tell.
-  const tail = digitsOnly(row.phone).slice(-10);
-  const others = await serviceDb().from("wa_user_recovery").select("email, phone").not("verified_at", "is", null);
-  const clash = ((others.data ?? []) as Row[]).some(r => r.email !== key(email) && digitsOnly(r.phone).slice(-10) === tail);
-  if (clash) throw new Error("That number is already the recovery number for another account.");
+  if (await verifiedElsewhere(email, row.phone)) throw new Error(ALREADY_ELSEWHERE);
 
   const { error } = await serviceDb().from("wa_user_recovery")
     .update({ verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
@@ -254,7 +262,7 @@ export async function sendResetCode(identifier: string): Promise<"whatsapp" | "n
   // refusing on the address alone silently did nothing for the one person most
   // likely to be trying it.
   if (!(await hasResettableAccount(email))) return "none";
-  await issueOtp(row.phone, { area: RECOVERY_AREA }).catch(() => undefined);
+  await sendAccountCode(row.phone).catch(() => undefined);
   return "whatsapp";
 }
 
@@ -308,7 +316,7 @@ export async function resetPassword(identifier: string, code: string, newPasswor
   const { row } = await readRow(email);
   if (!usableForReset(row)) return "no-account";
 
-  const v = await verifyOtp(row.phone, code);
+  const v = await checkAccountCode(row.phone, code);
   if (!v.valid) return "bad-code";
 
   // No row — the address exists only as the env owner, whose password is not

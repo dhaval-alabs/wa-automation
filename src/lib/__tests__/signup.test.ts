@@ -29,6 +29,12 @@ vi.mock("../otp", () => ({
   issueOtp: async () => ({ success: true }),
   OTP_EXPIRY_MINUTES: 10,
 }));
+// Account codes go out from the platform's number (accountcodes.ts); here they
+// pass straight to the code stub above, which is what this file checks.
+vi.mock("../accountcodes", async () => {
+  const otp = await import("../otp");
+  return { sendAccountCode: (p: string) => otp.issueOtp(p), checkAccountCode: (p: string, c: string) => otp.verifyOtp(p, c) };
+});
 vi.mock("../team", () => ({ hashPassword: (p: string) => `hashed:${p}` }));
 vi.mock("../tenantadmin", async (orig) => {
   const actual = await orig<typeof import("../tenantadmin")>();

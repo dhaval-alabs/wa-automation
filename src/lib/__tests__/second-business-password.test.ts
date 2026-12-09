@@ -91,6 +91,12 @@ vi.mock("../otp", async (orig) => ({
   verifyOtp: async () => ({ valid: true }),                                         // signup's phone proof
   issueOtp: async (phone: string) => { H.otpSent.push(phone); return { success: true }; },
 }));
+// Account codes go out from the platform's number (accountcodes.ts); here they
+// pass straight to the code stub above, which is what this file checks.
+vi.mock("../accountcodes", async () => {
+  const otp = await import("../otp");
+  return { sendAccountCode: (p: string) => otp.issueOtp(p), checkAccountCode: (p: string, c: string) => otp.verifyOtp(p, c) };
+});
 vi.mock("../tenantadmin", async (orig) => ({
   ...(await orig<typeof import("../tenantadmin")>()),
   createTenant: async (input: { name: string; slug: string }) => ({

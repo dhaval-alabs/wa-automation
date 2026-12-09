@@ -38,7 +38,8 @@ import { serviceDb } from "./supabase";
 import { hashPassword } from "./team";
 import { isOwnerAddress } from "./owneremail";
 import { createTenant, normaliseSlug, slugProblem } from "./tenantadmin";
-import { verifyOtp } from "./otp";
+// The phone is proved with an account code, from the platform's own number (accountcodes.ts).
+import { checkAccountCode } from "./accountcodes";
 import { saveProvedPhone } from "./recovery";
 import { mailConfigured, mailProblem } from "./mail";
 import { siteUrl, siteUrlUsable } from "./links";
@@ -251,7 +252,7 @@ export async function signup(input: SignupInput): Promise<SignupResult> {
   const email = input.email.trim().toLowerCase();
   const phone = (input.phone ?? "").replace(/\D/g, "");
 
-  const check = await verifyOtp(phone, input.code ?? "");
+  const check = await checkAccountCode(phone, input.code ?? "");
   if (!check.valid) {
     throw new SignupError(
       check.reason === "expired" ? "That code has expired — send a new one"

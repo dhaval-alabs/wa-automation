@@ -8,13 +8,14 @@ const H = vi.hoisted(() => ({
   issueError: null as { error: string; status: number } | null,
 }));
 
-vi.mock("../otp", () => ({
-  issueOtp: async (phone: string, opts?: { area?: string }) => {
+// Account codes come from the platform's number (accountcodes.ts), never an area lookup.
+vi.mock("../accountcodes", () => ({
+  sendAccountCode: async (phone: string) => {
     if (H.issueError) return H.issueError;
-    H.issued.push({ phone, area: opts?.area });
+    H.issued.push({ phone });
     return { success: true };
   },
-  verifyOtp: async () => ({ valid: H.otpValid }),
+  checkAccountCode: async () => ({ valid: H.otpValid }),
 }));
 
 vi.mock("../supabase", () => {
@@ -78,7 +79,7 @@ describe("masking", () => {
 describe("claiming a number", () => {
   it("sends the code through the PPC route, i.e. the PPC SM number", async () => {
     expect((await startVerification(EMAIL, "+91 98765 43210")).ok).toBe(true);
-    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+    expect(H.issued).toEqual([{ phone: PHONE }]);
   });
 
   it("stores the claim UNVERIFIED, so it cannot reset anything yet", async () => {
@@ -123,7 +124,7 @@ describe("only a verified number can receive a reset code", () => {
   it("sends for a verified one", async () => {
     seedVerified(); seedUser();
     await sendResetCode(EMAIL);
-    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+    expect(H.issued).toEqual([{ phone: PHONE }]);
   });
 
   it("sends nothing for an account that does not exist", async () => {
@@ -146,7 +147,7 @@ describe("only a verified number can receive a reset code", () => {
     H.rows.set("owner@scaletrix.ai", { email: "owner@scaletrix.ai", phone: "919000000000", verified_at: "2026-09-16T00:00:00Z" });
     seedUser("owner@scaletrix.ai");
     await sendResetCode("owner@scaletrix.ai");
-    expect(H.issued).toEqual([{ phone: "919000000000", area: "PPC" }]);
+    expect(H.issued).toEqual([{ phone: "919000000000" }]);
   });
 
   it("sends nothing for a deactivated member", async () => {
@@ -193,7 +194,7 @@ describe("a number set at account creation", () => {
   it("ignores a different number supplied at verification time", async () => {
     await claimForAccount(EMAIL, PHONE);
     await startVerification(EMAIL, "919111122222");
-    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+    expect(H.issued).toEqual([{ phone: PHONE }]);
   });
 
   it("does not read as verified until somebody actually proves it", async () => {
@@ -275,7 +276,7 @@ describe("identifying an account by email or by number", () => {
   it("sends and resets by number exactly as it does by email", async () => {
     seedVerified(); seedUser();
     await sendResetCode(PHONE);
-    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+    expect(H.issued).toEqual([{ phone: PHONE }]);
     expect(await resetPassword(PHONE, "123456", "a-brand-new-password")).toBe("ok");
     expect(verifyPassword("a-brand-new-password", H.users.get(EMAIL)!.password_hash as string)).toBe(true);
   });
@@ -287,9 +288,19 @@ describe("identifying an account by email or by number", () => {
 describe("one handset, one account", () => {
   it("refuses to verify a number already verified elsewhere, country code or not", async () => {
     H.rows.set("first@analytixlabs.co.in", { email: "first@analytixlabs.co.in", phone: "918368872108", verified_at: "2026-09-16T00:00:00Z" });
-    await startVerification(EMAIL, "8368872108");
+    // Claimed before the other account verified it (or entered by an admin).
+    H.rows.set(EMAIL, { email: EMAIL, phone: "8368872108", verified_at: null, set_by: "admin" });
     await expect(confirmVerification(EMAIL, "123456")).rejects.toThrow(/already the recovery number/i);
     expect(H.rows.get(EMAIL)!.verified_at).toBeNull();
+  });
+
+  // 9 Dec 2026: the code went out, the person typed it, and only then heard the
+  // number could never be theirs. Say so before sending anything.
+  it("says so before sending a code, not after it is typed", async () => {
+    H.rows.set("first@analytixlabs.co.in", { email: "first@analytixlabs.co.in", phone: "918368872108", verified_at: "2026-09-16T00:00:00Z" });
+    const r = await startVerification(EMAIL, "8368872108");
+    expect(r).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/already the recovery number for another account/i) });
+    expect(H.issued).toHaveLength(0);
   });
 
   it("lets the same account re-verify its own number", async () => {
@@ -308,7 +319,7 @@ describe("an admin-set number works before it is verified", () => {
     await claimForAccount(EMAIL, PHONE);
     expect(H.rows.get(EMAIL)!.verified_at).toBeNull();
     await sendResetCode(EMAIL);
-    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+    expect(H.issued).toEqual([{ phone: PHONE }]);
   });
 
   it("identifies the account by the number too", async () => {
@@ -393,7 +404,7 @@ describe("the number proved at signup becomes the recovery number", () => {
     expect(H.rows.get(EMAIL)).toMatchObject({ phone: PHONE, set_by: "self" });
     expect(H.rows.get(EMAIL)!.verified_at).toBeTruthy();
     expect(await sendResetCode(EMAIL)).toBe("whatsapp");
-    expect(H.issued).toEqual([{ phone: PHONE, area: "PPC" }]);
+    expect(H.issued).toEqual([{ phone: PHONE }]);
   });
   it("never replaces a number that is already verified", async () => {
     H.rows.set(EMAIL, { email: EMAIL, phone: "918888888888", verified_at: "2026-09-16T00:00:00Z" });

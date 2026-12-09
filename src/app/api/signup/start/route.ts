@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { issueOtp, OTP_EXPIRY_MINUTES } from "@/lib/otp";
+import { OTP_EXPIRY_MINUTES } from "@/lib/otp";
+import { sendAccountCode } from "@/lib/accountcodes";
 import { signupOpen, validate, emailTaken, SignupError } from "@/lib/signup";
 import { otherBusinessesAllowed, BUSINESS_UNAVAILABLE_MESSAGE } from "@/lib/tenantcontext";
 import { loginThrottle, recordLoginFailure } from "@/lib/loginthrottle";
@@ -69,7 +70,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ ...errorBody(e instanceof Error ? e.message : "Try again") }, { status });
   }
 
-  const sent = await issueOtp(phone);
+  // From the platform's own number, not AnalytixLabs' (accountcodes.ts).
+  const sent = await sendAccountCode(phone);
   if (sent.error) {
     // A failed send counts against the IP. Otherwise a bad number is a free
     // way to probe how the platform responds.
