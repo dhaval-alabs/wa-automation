@@ -11,6 +11,7 @@
 import { db } from "./supabase";
 import { pageAll, idChunks } from "./pagedselect";
 import { explainSendFailure } from "./sendfailure";
+import type { PersonCounts } from "./series";
 
 export type RecipientStatus = "read" | "delivered" | "sent" | "failed" | "skipped";
 const RANK: Record<string, number> = { read: 4, delivered: 3, sent: 2, failed: 1, skipped: 0 };
@@ -99,6 +100,21 @@ export function collapseRecipients(rows: LogRow[]): Recipient[] {
     });
   }
   return [...by.values()];
+}
+
+/** The live numbers for History, per person: attempted = everyone not still held back. */
+export function personCounts(people: Recipient[]): PersonCounts {
+  const n = (...s: RecipientStatus[]) => people.filter(p => s.includes(p.status)).length;
+  const skipped = n("skipped");
+  return {
+    attempted: people.length - skipped, accepted: n("sent", "delivered", "read"), delivered: n("delivered", "read"),
+    read: n("read"), failed: n("failed"), skipped,
+  };
+}
+
+/** personCounts over every run of a History entry, read from the send log. */
+export async function personCountsFor(campaignIds: string[]): Promise<PersonCounts> {
+  return personCounts(collapseRecipients(await loadLogRows(campaignIds)));
 }
 
 export interface Timing {

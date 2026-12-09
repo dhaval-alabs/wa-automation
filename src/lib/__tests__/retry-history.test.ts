@@ -4,7 +4,7 @@
 // shows its retries. A retry is still its own run underneath (series.ts says why).
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { summariseSeries, isRetrySeriesKey, type HistoryRow } from "../series";
+import { summariseSeries, isRetrySeriesKey, type HistoryRow, type PersonCounts } from "../series";
 
 const read = (p: string) => readFileSync(`${process.cwd()}/${p}`, "utf8");
 const KEY = "retry-a8b764942364";
@@ -21,8 +21,11 @@ const retry: HistoryRow = {
   attempted: 47, accepted: 46, delivered: 40, read: 20, failed: 1, skipped: 0,
 };
 
+// Per person, by best result (9 Dec: History counts people, as the page does): the 46 the retry reached are sent, 5 still failed.
+const people: PersonCounts = { attempted: 6285, accepted: 6280, delivered: 6040, read: 3020, failed: 5, skipped: 0 };
+
 describe("a retried broadcast stays one History entry, as it was", () => {
-  const [row] = summariseSeries([retry, original]);
+  const [row] = summariseSeries([retry, original], new Map([[KEY, people]]));
   it("keeps the original's name, place (date) and recipients", () => {
     expect(isRetrySeriesKey(KEY)).toBe(true);
     expect(isRetrySeriesKey("fee-reminders")).toBe(false);

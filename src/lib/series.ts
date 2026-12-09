@@ -84,7 +84,7 @@ const LIVE = ["attempted", "accepted", "delivered", "read", "failed", "skipped"]
  * Live delivery numbers are summed only when every run has them, so a partial
  * sum is never passed off as the whole.
  */
-export function summariseSeries(runs: HistoryRow[]): SeriesRow[] {
+export function summariseSeries(runs: HistoryRow[], people?: Map<string, PersonCounts>): SeriesRow[] {
   const groups = new Map<string, HistoryRow[]>();
   for (const r of runs) {
     if (!r.series) continue;
@@ -92,7 +92,7 @@ export function summariseSeries(runs: HistoryRow[]): SeriesRow[] {
   }
   const out: SeriesRow[] = [];
   for (const [key, group] of groups) {
-    if (isRetrySeriesKey(key)) { out.push(retriedRow(key, group)); continue; }
+    if (isRetrySeriesKey(key)) { out.push(retriedRow(key, group, people?.get(key))); continue; }
     const sorted = [...group].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const latest = sorted[0];
     const live = sorted.every(r => r.attempted !== undefined);
@@ -115,20 +115,29 @@ export function summariseSeries(runs: HistoryRow[]): SeriesRow[] {
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/** A sent-again entry's live numbers per PERSON, each once, by their best result (campaignrecipients.personCounts). */
+export interface PersonCounts { attempted: number; accepted: number; delivered: number; read: number; failed: number; skipped: number }
+
 /**
- * An original and its retries, as the original. Every retry recipient had
- * failed in an earlier run (retryPlan sends only those), so each one takes a
- * failure off the count and adds their new outcome: failed = all failures −
- * people retried; attempted = all attempts − people retried; the rest add up.
+ * An original and its retries, as the original. Its numbers are per PERSON,
+ * once each, by their best result (`people`), as the broadcast's own page
+ * counts them. Without those, every run's messages are added up, so each
+ * rate's top number is still part of its bottom number.
+ *
+ * Never "attempted/failed − people sent again": that assumed everyone sent
+ * again had failed. "Send again" also reaches people held back, not delivered
+ * or not read, and on 9 Dec 2026 it turned "Christmas offer" into 1,075
+ * people with Sent 263% and Failed 0%.
  */
-function retriedRow(key: string, group: HistoryRow[]): SeriesRow {
+function retriedRow(key: string, group: HistoryRow[], people?: PersonCounts): SeriesRow {
   const sorted = [...group].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const original = sorted[0];
   const retries = sorted.slice(1);
   const live = sorted.every(r => r.attempted !== undefined);
   const sum = (rows: HistoryRow[], k: keyof HistoryRow) => rows.reduce((n, r) => n + (Number(r[k]) || 0), 0);
   const retried = sum(retries, "totalRecipients");
-  const retriedLive = live ? sum(retries, "attempted") : retried;
+  const counts: PersonCounts | null = people
+    ?? (live ? Object.fromEntries(LIVE.map(k => [k, sum(sorted, k)])) as unknown as PersonCounts : null);
   return {
     id: `series:${key}`,
     series: key,
@@ -136,18 +145,14 @@ function retriedRow(key: string, group: HistoryRow[]): SeriesRow {
     templateName: original.templateName,
     status: sorted.some(r => r.status === "sending") ? "sending" : sorted.some(r => r.status === "scheduled") ? "scheduled" : original.status,
     totalRecipients: original.totalRecipients,
-    sentCount: sum(sorted, "sentCount"),
-    failedCount: Math.max(0, sum(sorted, "failedCount") - retried),
+    sentCount: counts?.accepted ?? sum(sorted, "sentCount"),
+    failedCount: counts?.failed ?? sum(sorted, "failedCount"),
     createdAt: original.createdAt,
     runs: sorted.length,
     retried,
     ...(original.note ? { note: original.note } : {}),
     ...(original.scheduledFor ? { scheduledFor: original.scheduledFor } : {}),
-    ...(live ? {
-      attempted: Math.max(0, sum(sorted, "attempted") - retriedLive),
-      accepted: sum(sorted, "accepted"), delivered: sum(sorted, "delivered"), read: sum(sorted, "read"),
-      failed: Math.max(0, sum(sorted, "failed") - retriedLive), skipped: sum(sorted, "skipped"),
-    } : {}),
+    ...(counts ? { ...counts } : {}),
   };
 }
 

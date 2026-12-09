@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { listCampaignPage, countCampaignsNewerThan, listSeriesRuns, batchDeliveryStats, deleteCampaigns } from "@/lib/store";
-import { historyRow, summariseSeries, historyPage, pageParam, HISTORY_PAGE_SIZE } from "@/lib/series";
+import { historyRow, summariseSeries, historyPage, pageParam, HISTORY_PAGE_SIZE, isRetrySeriesKey, type PersonCounts } from "@/lib/series";
+import { personCountsFor } from "@/lib/campaignrecipients";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
@@ -32,10 +33,18 @@ export const GET = scoped(async (req: Request) => {
     // Live numbers only for what is on this page — for a series, all its runs.
     const shownSeries = new Set(slots.flatMap(s => ("series" in s ? [s.series.series] : [])));
     const shownRuns = runs.filter(r => r.series && shownSeries.has(r.series));
-    const stats = await batchDeliveryStats([...slots.flatMap(s => ("plain" in s ? [s.plain.id] : [])), ...shownRuns.map(r => r.id)]);
+    // A sent-again entry counts PEOPLE, once each, by their best result, as its
+    // own page does (series.ts retriedRow). Unreadable → its runs' messages added up.
+    const retryKeys = [...shownSeries].filter(isRetrySeriesKey);
+    const [stats, counted] = await Promise.all([
+      batchDeliveryStats([...slots.flatMap(s => ("plain" in s ? [s.plain.id] : [])), ...shownRuns.map(r => r.id)]),
+      Promise.all(retryKeys.map(k => personCountsFor(shownRuns.filter(r => r.series === k).map(r => r.id)).catch(() => null))),
+    ]);
+    const people = new Map<string, PersonCounts>();
+    retryKeys.forEach((k, i) => { if (counted[i]) people.set(k, counted[i]); });
     const rows = slots.map(s => ("plain" in s
       ? historyRow(s.plain, stats.get(s.plain.id))
-      : summariseSeries(shownRuns.filter(r => r.series === s.series.series).map(r => historyRow(r, stats.get(r.id))))[0]));
+      : summariseSeries(shownRuns.filter(r => r.series === s.series.series).map(r => historyRow(r, stats.get(r.id))), people)[0]));
 
     // Rows with messages still queued get a progress bar. Asked of every row on
     // the page, not just "sending" ones: a run's status can read done while its
