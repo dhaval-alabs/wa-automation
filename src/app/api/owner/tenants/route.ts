@@ -47,7 +47,7 @@ export async function POST(req: Request) {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // A taken slug or a rejected field is the caller's to fix, not a fault.
-    const bad = /already taken|required|too long|too short|reserved|Unknown status|lowercase/i.test(message);
+    const bad = /already taken|required|too long|too short|reserved|Unknown status|Unknown plan|lowercase/i.test(message);
     return NextResponse.json({ ...errorBody(message) }, { status: bad ? 400 : 500 });
   }
 }

@@ -10,6 +10,7 @@
 // legitimately editing the register of tenants.
 import { serviceDb } from "./supabase";
 import { COMPANY_TENANT_ID, asTenantId, type Tenant } from "./tenant";
+import { normalisePlan } from "./plantiers";
 
 const STATUSES = ["active", "trialing", "grace", "suspended", "cancelled"] as const;
 export type TenantStatus = (typeof STATUSES)[number];
@@ -159,7 +160,7 @@ export async function createTenant(input: NewTenant, actorEmail: string): Promis
     name,
     slug,
     status,
-    plan: input.plan ?? null,
+    plan: normalisePlan(input.plan),
     trial_ends_at: input.trialEndsAt ?? null,
     notes: (input.notes ?? "").trim(),
   };
@@ -217,6 +218,9 @@ export async function updateTenant(id: string, patch: TenantPatch, actorEmail: s
       throw new Error("The company's own tenant cannot be suspended — it runs this portal");
     }
   }
+
+  // A plan the feature code does not know would silently mean Inbox — refuse it.
+  if (patch.plan !== undefined) patch = { ...patch, plan: normalisePlan(patch.plan) };
 
   const row: Record<string, unknown> = {};
   const changed: Record<string, { from: unknown; to: unknown }> = {};

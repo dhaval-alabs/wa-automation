@@ -18,6 +18,7 @@ import { Eye, History, Loader2, Plus, ShieldAlert, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Badge, PageHead, STATUS_TONE, shortDate, when } from "../_ui";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
+import { PLAN_TIERS } from "@/lib/plantiers";
 
 type Tenant = {
   id: string; name: string; slug: string; status: string; createdAt: string;
@@ -228,6 +229,24 @@ function Drawer({ id, onClose, onSaved, ask }: {
     if (ok) await patch({ status: next });
   };
 
+  // The plan decides every feature and limit the business gets. Confirmed like
+  // a status change, and recorded in the history below.
+  const planLabel = (p: string | null) => PLAN_TIERS.find(t => t.tier === p)?.label ?? (p ? `${p} (unknown — gets Inbox)` : "No plan (Inbox)");
+  const changePlan = async (next: string) => {
+    if (!tenant || next === (tenant.plan ?? "")) return;
+    const ok = await ask({
+      title: `Move ${tenant.name} to ${planLabel(next || null)}?`,
+      message: "Features and limits change for everyone in this business within a few minutes.",
+      facts: [
+        { label: "Tenant", value: `${tenant.name} (/${tenant.slug})` },
+        { label: "Plan", value: `${planLabel(tenant.plan)} → ${planLabel(next || null)}` },
+      ],
+      tone: "neutral",
+      confirmLabel: "Change plan",
+    });
+    if (ok) await patch({ plan: next || null });
+  };
+
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-ink-900/20" onClick={onClose}>
       <div className="w-full max-w-md bg-white h-full overflow-y-auto" onClick={e => e.stopPropagation()}>
@@ -293,7 +312,22 @@ function Drawer({ id, onClose, onSaved, ask }: {
 
             <section className="space-y-2">
               <div className="text-xs font-semibold text-ink-400 uppercase tracking-wide">Commercial</div>
-              {([["Plan", tenant.plan ?? "—"], ["Trial ends", shortDate(tenant.trialEndsAt)],
+              <label className="flex justify-between items-center text-sm gap-3">
+                <span className="text-ink-400">Plan</span>
+                <select aria-label="Plan" value={tenant.plan ?? ""} disabled={saving}
+                  onChange={e => void changePlan(e.target.value)}
+                  className="border border-line rounded-control px-2 py-1.5 text-sm text-ink-900">
+                  <option value="">No plan (Inbox)</option>
+                  {PLAN_TIERS.map(p => <option key={p.tier} value={p.tier}>{p.label}</option>)}
+                  {tenant.plan && !PLAN_TIERS.some(p => p.tier === tenant.plan) && (
+                    <option value={tenant.plan} disabled>{planLabel(tenant.plan)}</option>
+                  )}
+                </select>
+              </label>
+              {tenant.status === "trialing" && (
+                <p className="text-xs text-ink-400">On trial: the trial&apos;s features apply until the status is changed.</p>
+              )}
+              {([["Trial ends", shortDate(tenant.trialEndsAt)],
                  ["Renews", shortDate(tenant.renewsAt)], ["Grace until", shortDate(tenant.graceUntil)],
                  ["GSTIN", tenant.gstin || "—"],
                  // Credits on MINDBIRD's Gemini key. A business on its own key

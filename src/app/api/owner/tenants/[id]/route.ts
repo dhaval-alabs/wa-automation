@@ -50,7 +50,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (/No such tenant/i.test(message)) return NextResponse.json({ ...errorBody(message) }, { status: 404 });
-    const bad = /cannot be suspended|Unknown status|required|too long/i.test(message);
+    const bad = /cannot be suspended|Unknown status|Unknown plan|required|too long/i.test(message);
     return NextResponse.json({ ...errorBody(message) }, { status: bad ? 400 : 500 });
   }
 }
