@@ -555,7 +555,9 @@ export async function drainRuleSends(max = 100): Promise<{ sent: number; failed:
   } catch { return out; }   // table missing → nothing to do
   if (!due.length) return out;
 
-  const headroom = Math.max(0, (await getDailyCap()) - (await dailySentCount().catch(() => 0)));
+  // Unreadable count → no headroom this tick (audit WABA-006), never a full day's.
+  const dayCap = await getDailyCap();
+  const headroom = Math.max(0, dayCap - (await dailySentCount().catch(() => dayCap)));
   const ruleCache = new Map<string, ApiRule | null>();
 
   for (const row of due) {

@@ -46,7 +46,9 @@ async function plan(id: string, req: Request) {
   const scope = await scopeFor(decodeURIComponent(id));
   if (!scope) return null;
   const all = collapseRecipients(await loadLogRows(scope.ids));
-  const optedOut = await optoutSet().catch(() => new Set<string>());
+  // Unreadable opt-out list → stop, never "nobody opted out" (audit WABA-005).
+  const optedOut = await optoutSet().catch(() => null);
+  if (!optedOut) throw new Error("Couldn't check who has opted out. Nothing was sent. Try again in a minute.");
   // "Didn't get it at all" includes people held back for no opt-in only if one
   // has been recorded since. A failed check leaves them all out (fail closed):
   // sending would only hold them back again.

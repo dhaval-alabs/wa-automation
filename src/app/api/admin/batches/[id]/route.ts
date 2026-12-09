@@ -142,6 +142,8 @@ export const POST = scoped(async (req: Request, { params }: { params: Promise<{ 
 
 // DELETE — permanently delete a batch and its memberships.
 export const DELETE = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  // Deleting a batch is an admin's call (audit WABA-022).
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can delete a batch." }, { status: 403 });
   const { id } = await params;
   try {
     const batch = await getBatch(id);

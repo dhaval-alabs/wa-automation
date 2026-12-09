@@ -58,7 +58,21 @@ export async function markFormAbandoned(conversationId: string): Promise<boolean
   return true;
 }
 
-export async function listFormResponses(limit = 100): Promise<FormResponse[]> {
+// `channelIds`: the numbers the viewer may see (teams.ts visibleChannelIds);
+// null = every number. Members used to see every response whatever number the
+// chat was on (audit WABA-015). The table has no channel column, so a
+// response is kept when its chat is on one of the viewer's numbers.
+export async function listFormResponses(limit = 100, channelIds: string[] | null = null): Promise<FormResponse[]> {
+  if (channelIds !== null && channelIds.length === 0) return [];
   const { data } = await db().from("wa_form_responses").select("*").order("sent_at", { ascending: false }).limit(Math.min(500, limit));
-  return (data ?? []).map(r => mapResp(r as Record<string, unknown>));
+  const rows = (data ?? []) as Record<string, unknown>[];
+  if (channelIds === null) return rows.map(mapResp);
+  const convIds = [...new Set(rows.map(r => r.conversation_id as string | null).filter((x): x is string => !!x))];
+  const allowed = new Set(channelIds);
+  const mine = new Set<string>();
+  for (let i = 0; i < convIds.length; i += 100) {
+    const { data: cs } = await db().from("wa_conversations").select("id, channel_id").in("id", convIds.slice(i, i + 100));
+    for (const c of (cs ?? []) as Record<string, unknown>[]) if (allowed.has(c.channel_id as string)) mine.add(c.id as string);
+  }
+  return rows.filter(r => mine.has(r.conversation_id as string)).map(mapResp);
 }

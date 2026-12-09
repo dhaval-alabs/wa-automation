@@ -129,7 +129,20 @@ export interface SendResult {
   // A send that reaches nobody because everyone was skipped is not an error at
   // Meta, so without this the caller has nothing to show but "Sent to 0".
   skipReasons: string[];
+  // How many recipients, from the front of the list, were dealt with (sent,
+  // failed or skipped, each with a log row). The rest were never tried and
+  // must stay queued: the drain used to mark a whole chunk "sent" after an
+  // early stop, and everyone past the stop was lost (audit WABA-003).
+  attempted?: number;
+  // Why sending stopped before the end of the list, when it did.
+  stopped?: string;
 }
+
+// Meta errors that are about the whole account or app, not the recipient: a
+// dead or revoked token (190), and the throughput / rate limits (4, 80007,
+// 130429). Trying the next person only spends them on the same refusal, so the
+// send stops at once and the person it was on stays queued (audit WABA-010).
+export const ACCOUNT_STOP_CODES = new Set([190, 4, 80007, 130429]);
 
 // Meta requires opt-in before a MARKETING template, but a UTILITY or
 // AUTHENTICATION message (an OTP, an order update) must still go out — gating
@@ -192,11 +205,15 @@ export async function sendCampaign(params: {
   // Subscription gate, in SendResult shape so the broadcast UI reports it
   // as a skip reason rather than silently sending nothing.
   const blocked = await sendBlockedReason();
-  if (blocked) return { sentCount: 0, failedCount: 0, skippedCount: params.recipients.length, errors: [blocked], skipReasons: [] };
+  if (blocked) return { sentCount: 0, failedCount: 0, skippedCount: params.recipients.length, errors: [blocked], skipReasons: [], attempted: 0, stopped: blocked };
   const { token, phoneId } = getCreds(params.channel);
-  if (!token || !phoneId) return { sentCount: 0, failedCount: params.recipients.length, skippedCount: 0, errors: ["WhatsApp credentials not configured"], skipReasons: [] };
+  if (!token || !phoneId) return { sentCount: 0, failedCount: params.recipients.length, skippedCount: 0, errors: ["WhatsApp credentials not configured"], skipReasons: [], attempted: 0, stopped: "WhatsApp credentials not configured" };
 
-  const optouts = await optoutSet();
+  // An unreadable suppression list is not an empty one. Reading it as empty
+  // messaged people who had asked us to stop (audit WABA-005); now everyone
+  // in this send is held back with the reason, like a failed opt-in check.
+  let optoutUnknown = false;
+  const optouts = await optoutSet().catch(() => { optoutUnknown = true; return new Set<string>(); });
   // Consent gate. Two independent checks must BOTH pass for a marketing send:
   // the number is not on the suppression list (optouts), and we hold a record of
   // opt-in (consentMissing). Meta exposes no API to verify opt-in, so the record
@@ -215,6 +232,8 @@ export async function sendCampaign(params: {
   const skips = new Map<string, number>();
   const skip = (why: string) => skips.set(why, (skips.get(why) ?? 0) + 1);
   let sentCount = 0, failedCount = 0, skippedCount = 0, consecutiveErrors = 0;
+  let attempted = 0;
+  let stopped: string | undefined;
   const log: Parameters<typeof insertLog>[0] = [];
   // ── Each row is saved the moment its send returns ─────────────────────────
   //
@@ -226,7 +245,18 @@ export async function sendCampaign(params: {
   // in the 30 days to 7 Dec 2026 still read "sent" a day later.
   const record = async (entry: Parameters<typeof insertLog>[0][number]) => {
     log.push(entry);
-    await insertLog([entry]).catch(() => undefined);
+    // One retry, then say so. A row that is never saved is a person the
+    // reports never show (audit WABA-007). The phone's last 4 digits only.
+    try { await insertLog([entry]); }
+    catch {
+      try { await insertLog([entry]); }
+      catch (e) {
+        console.error(JSON.stringify({
+          tag: "send_log_not_saved", campaign: entry.campaignId, status: entry.status,
+          phone: `…${(entry.phone ?? "").slice(-4)}`, error: e instanceof Error ? e.message : String(e),
+        }));
+      }
+    }
   };
 
   // Click tracking: templates submitted with "Enable click tracking" have their
@@ -236,7 +266,13 @@ export async function sendCampaign(params: {
   for (let i = 0; i < params.recipients.length; i++) {
     const r = params.recipients[i];
     const digitsPhone = (r.phone || "").replace(/\D/g, "");
+    if (optoutUnknown) {
+      skippedCount++; skip("opt-out check failed"); attempted++;
+      await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opt-out check failed" });
+      continue;
+    }
     if (optouts.has(last10(r.phone))) {
+      attempted++;
       skippedCount++; skip("opted out");
       await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opted out" });
       continue;
@@ -245,12 +281,12 @@ export async function sendCampaign(params: {
     // not to send. The reason is recorded per recipient so the delivery report
     // shows exactly who was held back and why.
     if (consentUnknown) {
-      skippedCount++; skip("opt-in check failed");
+      skippedCount++; skip("opt-in check failed"); attempted++;
       await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "opt-in check failed" });
       continue;
     }
     if (noConsent.has(last10(r.phone))) {
-      skippedCount++; skip("no opt-in on record");
+      skippedCount++; skip("no opt-in on record"); attempted++;
       await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: "no opt-in on record" });
       continue;
     }
@@ -288,23 +324,34 @@ export async function sendCampaign(params: {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.messages?.[0]?.id) {
-        sentCount++; consecutiveErrors = 0;
+        sentCount++; consecutiveErrors = 0; attempted++;
         await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "sent", metaMessageId: data.messages[0].id });
+      } else if (ACCOUNT_STOP_CODES.has(metaErrorCode(data) ?? -1)) {
+        // Not this person's failure: leave them, and everyone after, queued.
+        const msg = data?.error?.message || `HTTP ${res.status}`;
+        stopped = `Stopped: Meta refused the send for the whole number (${metaErrorCode(data)}: ${msg})`;
+        errors.push(stopped);
+        break;
       } else {
-        failedCount++; consecutiveErrors++;
+        failedCount++; consecutiveErrors++; attempted++;
         const msg = data?.error?.message || `HTTP ${res.status}`;
         if (errors.length < 5) errors.push(msg);
         await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
       }
     } catch (err) {
-      failedCount++; consecutiveErrors++;
+      failedCount++; consecutiveErrors++; attempted++;
       const msg = err instanceof Error ? err.message : String(err);
       if (errors.length < 5) errors.push(msg);
       await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "failed", errorDetail: msg });
     }
 
-    // Abort early if Meta is rejecting everything (bad token/template).
-    if (consecutiveErrors >= 5) { errors.push("Aborted after 5 consecutive failures"); break; }
+    // Abort early if Meta is rejecting everything (bad token/template). The
+    // people after this point were never tried; `attempted` tells the caller.
+    if (consecutiveErrors >= 5) {
+      stopped = "Stopped after 5 failures in a row; the rest stay queued";
+      errors.push(stopped);
+      break;
+    }
 
     await sleep(MSG_DELAY_MS);
     if ((i + 1) % BATCH_SIZE === 0) await sleep(BATCH_PAUSE_MS);
@@ -322,6 +369,7 @@ export async function sendCampaign(params: {
   return {
     sentCount, failedCount, skippedCount, errors,
     skipReasons: [...skips.entries()].map(([why, n]) => `${n} ${why}`),
+    attempted, ...(stopped ? { stopped } : {}),
   };
 }
 

@@ -22,8 +22,8 @@ const CLOSING_MSG = "Thanks! Our team will follow up with you shortly. 🙌";
 // summer_sale" — falling back to the channel's configured crmSource, same
 // precedence WhatsApp uses for its Handle Hub / ad-referral source.
 function utmSourceLabel(utm?: Record<string, string>): string | undefined {
-  if (!utm) return undefined;
-  const parts = [utm.utm_source, utm.utm_medium, utm.utm_campaign].map(s => (s || "").trim()).filter(Boolean);
+  if (!utm || typeof utm !== "object") return undefined;
+  const parts = [utm.utm_source, utm.utm_medium, utm.utm_campaign].map(s => (typeof s === "string" ? s : "").trim()).filter(Boolean);
   return parts.length ? parts.join(" / ") : undefined;
 }
 
@@ -41,9 +41,12 @@ export async function POST(req: Request) {
   let body: { siteKey?: string; visitorId?: string; text?: string; name?: string; utm?: Record<string, string> };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400, headers: cors }); }
 
-  const siteKey = (body.siteKey ?? "").trim();
-  const visitorId = (body.visitorId ?? "").trim();
-  const text = (body.text ?? "").trim();
+  // Strings only. A number or object here was a TypeError and a 500 for any
+  // anonymous caller (audit WABA-018); now it is simply missing → 400.
+  const str = (v: unknown) => (typeof v === "string" ? v : "").trim();
+  const siteKey = str(body.siteKey);
+  const visitorId = str(body.visitorId);
+  const text = str(body.text);
   if (!siteKey || !visitorId || !text) return NextResponse.json({ error: "siteKey, visitorId and text are required" }, { status: 400, headers: cors });
   // The id keys a conversation, so it must be something that can safely BE a
   // key. Ahead of the limiter because it is a regex against a string already
@@ -98,7 +101,7 @@ export async function POST(req: Request) {
     if ((await webchatConversationFor(id, channel.id)).foreign) {
       return NextResponse.json({ error: "visitorId is not valid" }, { status: 400, headers: cors });
     }
-    let conv = await getOrCreateConversation(id, (body.name ?? "").trim() || "Website visitor", channel.id, "webchat");
+    let conv = await getOrCreateConversation(id, str(body.name) || "Website visitor", channel.id, "webchat");
     const isNewChat = conv.isNew === true;
     // Where a new visitor is writing from, so Live Chat can show their flag
     // before they share a number. Vercel's own header; ignored when absent or
@@ -128,10 +131,10 @@ export async function POST(req: Request) {
         // Stamp the raw utm_ fields onto the contact (mirrors WhatsApp's ad_id/
         // ad_headline pattern) so they show up in the contact drawer even though
         // the combined label above is what actually reaches the CRM Source.
-        if (body.utm) {
+        if (body.utm && typeof body.utm === "object") {
           const attrs: Record<string, string> = {};
           for (const k of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"]) {
-            const v = (body.utm[k] || "").trim();
+            const v = str(body.utm[k]);
             if (v) attrs[k] = v.slice(0, 100);
           }
           if (Object.keys(attrs).length) await setContactAttributes(shared, attrs).catch(() => undefined);

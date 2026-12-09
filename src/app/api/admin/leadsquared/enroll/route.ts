@@ -37,7 +37,9 @@ export const POST = scoped(async (req: Request) => {
   const seq = await getSequence(body.sequenceId);
   if (!seq) return NextResponse.json({ error: "Sequence not found" }, { status: 404 });
 
-  const optout = await optoutSet().catch(() => new Set<string>());
+  // Unreadable opt-out list → stop, never "nobody opted out" (audit WABA-005).
+  const optout = await optoutSet().catch(() => null);
+  if (!optout) return NextResponse.json({ error: "Couldn't check who has opted out. Nothing was sent. Try again in a minute." }, { status: 503 });
   let enrolled = 0, skippedOptout = 0, skippedLane = 0;
   let laneReason: string | undefined;
   for (const lead of r.leads) {

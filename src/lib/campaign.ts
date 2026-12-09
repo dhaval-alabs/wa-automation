@@ -1,6 +1,6 @@
 import {
-  getCampaign, updateCampaign, enqueue, claimPending, queueVariables, markQueue, countPending, countQueueTotal,
-  logCounts, dailySentCount, recipientsForAudience, getDueScheduledSends, markScheduled, armFlow,
+  getCampaign, updateCampaign, enqueue, claimPending, queueVariables, markQueue, releaseQueue, countPending, countQueueTotal,
+  logCounts, dailySentCount, recipientsForAudience, getDueScheduledSends, claimScheduledSends, releaseScheduled, markScheduled, armFlow,
   phonesAlreadySent,
   type Campaign,
 } from "./store";
@@ -33,11 +33,14 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   // spend: a broadcast that took it made the evening's reminders miss their
   // time and get dropped (automationreserve.ts).
   const reserve = await automationReserve(cap);
-  const headroom = Math.max(0, cap - (await dailySentCount()) - reserve);
+  // Unreadable count → no headroom this tick, never a full day's (WABA-006).
+  const sentToday = await dailySentCount().catch(() => cap);
+  const headroom = Math.max(0, cap - sentToday - reserve);
   let claim = Math.min(maxToSend, headroom);
   let sentNow = 0, failedNow = 0, skippedNow = 0;
   const errs: string[] = [];
   const skipNotes: string[] = [];
+  let stopNote: string | null = null;
   // A paced broadcast: so many a day, within set hours (broadcastpacing.ts).
   const pacing = pacingOf(campaign.audience);
   let paceNote: string | null = null;
@@ -87,9 +90,17 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
         headerImageUrl: campaign.headerImageUrl,
         channel: (await credsFor(campaign.channelId)) ?? (await explicitDefaultChannel()),
       });
-      await markQueue(chunk.map(c => c.id), "sent");
+      // Only the people the send actually reached are done. A send that
+      // stopped early (dead token, rate limit, five failures in a row) leaves
+      // the rest untried: they go back to the queue for the next tick, instead
+      // of being marked "sent" and lost (audit WABA-003).
+      const done = chunk.slice(0, Math.min(chunk.length, r.attempted ?? chunk.length));
+      const untried = chunk.slice(done.length);
+      await markQueue(done.map(c => c.id), "sent");
+      if (untried.length) await releaseQueue(untried.map(c => c.id));
+      if (r.stopped) stopNote = r.stopped;
       // Bot on broadcast: arm each delivered recipient so their reply starts the flow.
-      if (campaign.replyFlowId) await armFlow(chunk.map(c => c.phone), campaign.replyFlowId, campaign.id).catch(() => undefined);
+      if (campaign.replyFlowId && done.length) await armFlow(done.map(c => c.phone), campaign.replyFlowId, campaign.id).catch(() => undefined);
       sentNow = r.sentCount;
       failedNow = r.failedCount;
       skippedNow += r.skippedCount;
@@ -113,13 +124,15 @@ export async function drainQueue(campaignId: string, maxToSend = CHUNK): Promise
   const skipNote = skipNotes.length ? `Skipped ${skipNotes.join(", ")}.` : null;
   const failNote = known.failed > 0 ? (errs.slice(0, 3).join(" | ") || `${known.failed} failed`) : null;
   const errorSummary = queuedRemaining > 0
-    ? (headroom <= 0 ? `Daily limit (${cap}, ${reserve} kept for automatic messages) reached — ${queuedRemaining} queued, resumes after reset.`
+    ? (stopNote ? `${queuedRemaining} queued. ${stopNote}`
+      : headroom <= 0 ? `Daily limit (${cap}, ${reserve} kept for automatic messages) reached — ${queuedRemaining} queued, resumes after reset.`
       : paceNote ? `${queuedRemaining} queued. ${paceNote}` : `${queuedRemaining} queued — sending in the background.`)
     : (failNote ?? skipNote);
 
   // What the caller shows a human. Prefer the hard failure, then the skips, and
   // only then the cap — a Meta rejection is more actionable than a queue note.
   const reason = failNote
+    ?? (sentNow === 0 && stopNote ? stopNote : null)
     ?? (sentNow === 0 && skipNote ? skipNote : null)
     ?? (claim <= 0 && headroom <= 0 ? `Daily send limit (${cap}, ${reserve} kept for automatic messages) already reached — nothing sent.` : null)
     ?? (claim <= 0 && paceNote ? paceNote : null);
@@ -190,7 +203,10 @@ export async function fireScheduledCampaign(campaign: Campaign): Promise<void> {
 // Processes due event-triggered auto-sends (grouped by their config campaign).
 export async function drainAutoSends(maxItems = 150): Promise<{ sent: number; failed: number }> {
   let sent = 0, failed = 0;
-  const due = await getDueScheduledSends(maxItems);
+  const candidates = await getDueScheduledSends(maxItems);
+  if (candidates.length === 0) return { sent, failed };
+  // Only what this run wins is sent (audit WABA-004).
+  const due = await claimScheduledSends(candidates.map(d => d.id));
   if (due.length === 0) return { sent, failed };
 
   const byCampaign = new Map<string, typeof due>();
@@ -209,15 +225,20 @@ export async function drainAutoSends(maxItems = 150): Promise<{ sent: number; fa
         headerImageUrl: campaign.headerImageUrl,
         channel: (await credsFor(campaign.channelId)) ?? (await explicitDefaultChannel()),
       });
-      if (campaign.replyFlowId) await armFlow(group.map(d => d.phone), campaign.replyFlowId, campaign.id).catch(() => undefined);
+      // A send that stopped early never tried the rest: they go back for the
+      // next run rather than being marked "sent" (audit WABA-003).
+      const done = group.slice(0, Math.min(group.length, r.attempted ?? group.length));
+      const untried = group.slice(done.length);
+      if (untried.length) await releaseScheduled(untried.map(d => d.id));
+      if (campaign.replyFlowId && done.length) await armFlow(done.map(d => d.phone), campaign.replyFlowId, campaign.id).catch(() => undefined);
       // Don't blanket-mark "sent": a whole-batch rejection (e.g. the template
       // isn't on this number's WABA) comes back with sentCount 0 and errors —
       // record those as failed with the Meta reason instead of a false success.
       if (r.sentCount === 0 && r.failedCount > 0) {
         const reason = r.errors[0] || "send failed (all recipients)";
-        for (const d of group) { await markScheduled(d.id, "failed", reason); failed++; }
+        for (const d of done) { await markScheduled(d.id, "failed", reason); failed++; }
       } else {
-        for (const d of group) { await markScheduled(d.id, "sent"); sent++; }
+        for (const d of done) { await markScheduled(d.id, "sent"); sent++; }
       }
     } catch (err) {
       for (const d of group) { await markScheduled(d.id, "failed", String(err)); failed++; }

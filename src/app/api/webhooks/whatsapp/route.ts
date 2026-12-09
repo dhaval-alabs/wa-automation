@@ -9,7 +9,7 @@ import { handleLeadResponse } from "@/lib/rnrhandoff";
 import { alertCounsellorOnReply } from "@/lib/counsellorreply";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
 import {
-  updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
+  updateLogByMessageId, messageLogged, sendLogged, claimWebhookEvent, releaseWebhookEvent, addOptout, removeOptout, optoutSet, upsertContacts,
   getOrCreateConversation, autoHandoverToCounselorLine, autoHandoverOnCounselorSend, appendConvMessage, touchInbound, touchOutbound, claimWelcome, setBotEnabled, setSetting, markNumberNotOnWhatsApp,
   setContactAttributes, addContactTag, landCapturedLead, hasNewerInbound, getContactByPhoneLoose,
 } from "@/lib/store";
@@ -138,7 +138,7 @@ async function handleEchoScoped(value: Record<string, unknown>, e: Record<string
   // wa_conv_messages, campaign-path sends in wa_send_log — check both.
   if (await messageLogged(id)) return;
   if (await sendLogged(id)) return;
-  if (!(await claimWebhookEvent(`waecho:${id}`))) return;    // retry/concurrent dedup
+  if (!(await claimWebhookEvent(`waecho:${id}`, { strict: true }))) return;    // retry/concurrent dedup
   const phoneNumberId = ((value.metadata as Record<string, unknown>)?.phone_number_id as string) ?? "";
   const channel = (await getChannelByPhoneNumberId(phoneNumberId)) ?? undefined;
   // Shared-WABA guard — same as inbound: never handle numbers we don't own.
@@ -176,7 +176,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   const from = (m.from as string) || "";
   if (!id || !from) return;
   if (await messageLogged(id)) return;                       // webhook retry — already handled
-  if (!(await claimWebhookEvent(`wa:${id}`))) return;        // atomic guard against concurrent redelivery
+  if (!(await claimWebhookEvent(`wa:${id}`, { strict: true }))) return;        // atomic guard against concurrent redelivery
 
   // Multi-number routing: Meta tells us which of our numbers received this.
   // Replies must go out from the same number; null = env single-number mode.
@@ -761,6 +761,22 @@ export async function POST(req: Request) {
     return new NextResponse("Invalid signature", { status: 401 });
   }
 
+  // Set when a message failed before it was saved. Answering 500 makes Meta
+  // deliver the payload again; everything already handled in it is deduped,
+  // so only the lost message is processed the second time (audit WABA-008).
+  let redeliver = false;
+  // Gives the claim back for a message that threw before it was saved. A
+  // message that WAS saved is not retried: replying twice is worse than the
+  // reply backstop picking up a missing reply.
+  const giveBack = async (prefix: string, item: Record<string, unknown>, table: "conv" | "either") => {
+    const id = String(item.id ?? "");
+    if (!id) return;
+    const saved = await messageLogged(id).catch(() => true) || (table === "either" && await sendLogged(id).catch(() => true));
+    if (saved) return;
+    await releaseWebhookEvent(`${prefix}:${id}`).catch(() => undefined);
+    redeliver = true;
+  };
+
   try {
     const body = JSON.parse(raw);
     for (const entry of body.entry ?? []) {
@@ -843,7 +859,7 @@ export async function POST(req: Request) {
         // Inbound messages.
         for (const m of (value.messages as Record<string, unknown>[]) ?? []) {
           try { await handleInbound(value, m); }
-          catch (e) { console.error("[webhook] inbound", e); }
+          catch (e) { console.error("[webhook] inbound", e); await giveBack("wa", m, "conv"); }
         }
 
         // Coexistence echoes — counselor replies sent from the WhatsApp
@@ -856,7 +872,7 @@ export async function POST(req: Request) {
         if ((change.field as string) === "smb_message_echoes") {
           for (const e of echoes) {
             try { await handleEcho(value, e); }
-            catch (err) { console.error("[webhook] echo", err); }
+            catch (err) { console.error("[webhook] echo", err); await giveBack("waecho", e, "either"); }
           }
         }
 
@@ -876,5 +892,6 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("[webhook] parse error:", err);
   }
+  if (redeliver) return NextResponse.json({ received: false, retry: true }, { status: 500 });
   return NextResponse.json({ received: true });
 }

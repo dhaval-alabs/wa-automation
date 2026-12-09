@@ -2,7 +2,7 @@ import { NextResponse, after } from "next/server";
 import { createSession, SESSION_COOKIE, SESSION_COOKIE_OPTIONS } from "@/lib/auth";
 import { signup, signupOpen, SignupError, type SignupInput } from "@/lib/signup";
 import { otherBusinessesAllowed, BUSINESS_UNAVAILABLE_MESSAGE } from "@/lib/tenantcontext";
-import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
+import { loginThrottle, recordLoginFailure } from "@/lib/loginthrottle";
 import { sendVerification } from "@/lib/emailverify";
 import { errorBody } from "@/lib/plainerror";
 
@@ -49,7 +49,9 @@ export async function POST(req: Request) {
 
   try {
     const { tenant, user } = await signup(body);
-    await clearLoginFailures(key);
+    // The address's attempts are NOT cleared on success. They are also the
+    // count of WhatsApp codes it was sent, and clearing them would let anyone
+    // with one real phone reset the code limits (audit WABA-002).
 
     // Prove the address. Deliberately AFTER the business exists and outside
     // anything that could undo it: the account is created, the phone is

@@ -35,6 +35,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { openToken } from "./lib/channeltoken.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const env = {};
@@ -68,7 +69,9 @@ async function channels() {
     if (!manualWaba || !manualToken) throw new Error("--waba and --token must be passed together");
     return [{ name: `WABA ${manualWaba} (manual)`, phone_number_id: null, waba_id: manualWaba, app_id: null, access_token: manualToken }];
   }
-  return rest("wa_channels?select=name,phone_number_id,waba_id,app_id,access_token&kind=eq.whatsapp&active=eq.true");
+  // Tokens may be sealed at rest (src/lib/channeltoken.ts).
+  const rows = await rest("wa_channels?select=name,phone_number_id,waba_id,app_id,access_token&kind=eq.whatsapp&active=eq.true");
+  return rows.map(r => ({ ...r, access_token: openToken(r.access_token, env.CHANNEL_TOKEN_KEY) }));
 }
 
 // Template names the portal itself sends. A purge pattern that matches any of

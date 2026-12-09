@@ -1083,7 +1083,8 @@ export async function drainSequences(max = 100, deadlineAt = Number.POSITIVE_INF
   // Meta's limit is per number per day and does not care which part of our
   // system sent it, so one shared ceiling is the only correct reading.
   const cap = await getDailyCap();
-  let headroom = Math.max(0, cap - (await dailySentCount().catch(() => 0)));
+  // Unreadable count → no headroom this tick (audit WABA-006), never a full day's.
+  let headroom = Math.max(0, cap - (await dailySentCount().catch(() => cap)));
   if (headroom <= 0) {
     console.warn(`[sequences] daily cap reached (${cap}) — deferring every due step`);
     return 0;

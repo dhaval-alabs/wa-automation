@@ -185,7 +185,7 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
       for (const sid of t.stop) await stopEnrollment(sid, canonical).catch(() => undefined);
       let enrolled: string | null = null;
       if (t.enroll) {
-        const optedOut = (await optoutSet().catch(() => new Set<string>())).has(last10(canonical));
+        const optedOut = (await optoutSet().catch(() => null))?.has(last10(canonical)) ?? true /* unreadable list → treat as opted out (WABA-005) */;
         // Reported only when it really started: a lead already part-way
         // through, or one who has been through it, is not an enrolment.
         if (!optedOut) { const r = await enroll(t.enroll, { phone: canonical }).catch(() => null); if (r?.enrolled) enrolled = t.enroll; }
@@ -211,7 +211,7 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
       for (const sid of t.stop) await stopEnrollment(sid, canonical).catch(() => undefined);
       let enrolled: string | null = null;
       if (t.enroll) {
-        const optedOut = (await optoutSet().catch(() => new Set<string>())).has(last10(canonical));
+        const optedOut = (await optoutSet().catch(() => null))?.has(last10(canonical)) ?? true /* unreadable list → treat as opted out (WABA-005) */;
         if (!optedOut) { const r = await enroll(t.enroll, { phone: canonical }).catch(() => null); if (r?.enrolled) enrolled = t.enroll; }
       }
       scoreDrip = { enrolled, stopped: t.stop.length };
@@ -230,7 +230,7 @@ export async function applyLsqLead(ev: LsqEvent, opts: ApplyOptions = {}): Promi
       const cfg = await getLeadWelcome();
       const stampedAt = existing?.attributes?.wa_welcome_at;
       const alreadyWelcomed = !!stampedAt && (Date.now() - Date.parse(stampedAt) < 30 * 86_400_000);
-      const optedOut = (await optoutSet().catch(() => new Set<string>())).has(last10(canonical));
+      const optedOut = (await optoutSet().catch(() => null))?.has(last10(canonical)) ?? true /* unreadable list → treat as opted out (WABA-005) */;
       if (shouldWelcome(cfg, ev, prevStage, { alreadyWelcomed, optedOut })) {
         const first = (ev.name ?? "").trim().split(/\s+/)[0] || "there";
         const channel = (await getDefaultChannel().catch(() => null)) ?? undefined;

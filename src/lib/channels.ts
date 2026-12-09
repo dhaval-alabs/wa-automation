@@ -4,6 +4,7 @@
 // setups keep working with zero configuration.
 
 import { randomBytes } from "crypto";
+import { sealToken, openToken } from "./channeltoken";
 import { db, serviceDb } from "./supabase";
 import { currentTenantId, callerTenantId } from "./tenantstore";
 import { asTeam, type Team } from "./teams";
@@ -84,7 +85,8 @@ function mapChannel(r: Record<string, unknown>): Channel {
     id: r.id as string,
     kind: ((r.kind as ChannelKind) ?? "whatsapp"),
     name: r.name as string,
-    token: r.access_token as string,
+    // Sealed at rest when CHANNEL_TOKEN_KEY is set (channeltoken.ts, audit WABA-012).
+    token: openToken(r.access_token as string),
     phoneId: (r.phone_number_id as string) ?? "",
     wabaId: (r.waba_id as string) ?? "",
     igUserId: (r.ig_user_id as string | null) ?? null,
@@ -410,7 +412,7 @@ export async function saveChannel(input: Partial<Channel> & { name: string; phon
     name: input.name.trim(),
     phone_number_id: input.phoneId.trim(),
     waba_id: input.wabaId.trim(),
-    access_token: input.token.trim(),
+    access_token: sealToken(input.token),
     app_id: input.appId?.trim() || null,
     agent_id: input.agentId || null,
     // Only written when the caller sends it (widgetConfig precedent): callers
@@ -457,7 +459,7 @@ export async function saveInstagramChannel(input: {
     name: input.name.trim(),
     ig_user_id: input.igUserId.trim(),
     page_id: input.pageId?.trim() || null,
-    access_token: input.token.trim(),
+    access_token: sealToken(input.token),
     agent_id: input.agentId || null,
     // Only written when the caller sends it (widgetConfig precedent): callers
     // that predate the kb_tag column (embedded-signup onboarding, older UIs)
@@ -482,7 +484,7 @@ export async function saveMessengerChannel(input: {
     kind: "messenger",
     name: input.name.trim(),
     page_id: input.pageId.trim(),
-    access_token: input.token.trim(),
+    access_token: sealToken(input.token),
     agent_id: input.agentId || null,
     // Only written when the caller sends it (widgetConfig precedent): callers
     // that predate the kb_tag column (embedded-signup onboarding, older UIs)
@@ -740,7 +742,7 @@ export async function subscribeIgToApp(igUserId: string, igToken: string): Promi
 // forgotten — the persona, the KB topic, the default flag. A refresh sweep must
 // touch one column.
 export async function updateChannelToken(id: string, token: string): Promise<void> {
-  const { error } = await ownedBy(db().from("wa_channels").update({ access_token: token.trim() }).eq("id", id));
+  const { error } = await ownedBy(db().from("wa_channels").update({ access_token: sealToken(token) }).eq("id", id));
   if (error) throw error;
 }
 

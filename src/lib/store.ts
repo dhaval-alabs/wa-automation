@@ -620,7 +620,10 @@ export async function optoutSet(): Promise<Set<string>> {
   const rows = await pageAll<{ phone: string }>(
     () => ownRows(db().from("wa_optouts").select("phone")).order("phone"),
     { label: "optouts" },
-  ).catch(() => [] as { phone: string }[]);
+  );
+  // No catch. An unreadable list is not an empty one: reading it as empty
+  // messaged people who had asked us to stop (audit WABA-005). Every sender
+  // treats a throw here as "hold back".
   return new Set(rows.map(r => last10(r.phone)));
 }
 
@@ -957,6 +960,17 @@ export async function markQueue(ids: string[], status: "sent" | "failed" | "skip
   await db().from("wa_send_queue").update({ status, processed_at: new Date().toISOString() }).in("id", ids);
 }
 
+// Hands claimed rows back, untouched, so the next drain picks them up. For the
+// people a drain claimed but never tried because the send stopped early (a
+// dead token, a rate limit, five failures in a row). Marking them "sent" lost
+// them for good (audit WABA-003). Only rows still pending are touched.
+export async function releaseQueue(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const { error } = await db().from("wa_send_queue").update({ processed_at: null }).in("id", ids).eq("status", "pending");
+  // Not fatal: an unreleased claim lapses on its own after CLAIM_TTL_MS.
+  if (error) console.error("[store] releaseQueue failed:", error.message);
+}
+
 // Work still SENDABLE: unclaimed, or claimed so long ago the claim has lapsed.
 // A chunk in flight is neither remaining nor lost — its rows land as 'sent' the
 // moment markQueue runs, and reappear here if that drain dies.
@@ -1033,11 +1047,14 @@ export async function clearArmedFlow(phone: string): Promise<void> {
 // broadcast it answered).
 export async function insertLog(entries: { campaignId: string; phone: string; recipientName: string; status: "sent" | "failed" | "skipped"; errorDetail?: string; metaMessageId?: string; at?: string }[]): Promise<void> {
   if (entries.length === 0) return;
-  await db().from("wa_send_log").insert(entries.map(e => ({
+  // Errors are returned, not thrown, by the client, so this used to fail in
+  // silence (audit WABA-007). Thrown now; the caller decides what to do.
+  const { error } = await db().from("wa_send_log").insert(entries.map(e => ({
     campaign_id: e.campaignId, phone: e.phone, recipient_name: e.recipientName,
     status: e.status, error_detail: e.errorDetail ?? null, meta_message_id: e.metaMessageId ?? null,
     ...(e.at ? { sent_at: e.at } : {}),
   })));
+  if (error) throw new Error(`send log not saved: ${error.message}`);
 }
 
 /**
@@ -1165,7 +1182,10 @@ export async function dailySentCount(): Promise<number> {
   const since = startOfDayIn(new Date());
   // ownRows: the daily cap is the business's own. Unfiltered, the company's
   // headroom was spent by every other business's sends.
-  const { count } = await ownRows(db().from("wa_send_log").select("*", { count: "exact", head: true })).gte("sent_at", since.toISOString()).in("status", ["sent", "delivered", "read"]);
+  const { count, error } = await ownRows(db().from("wa_send_log").select("*", { count: "exact", head: true })).gte("sent_at", since.toISOString()).in("status", ["sent", "delivered", "read"]);
+  // An unreadable count is not zero. Zero is a full day's allowance, so a
+  // failed read used to lift the daily cap entirely (audit WABA-006).
+  if (error) throw new Error(`Couldn't read today's send count: ${error.message}`);
   return count ?? 0;
 }
 
@@ -1181,6 +1201,31 @@ export async function getDueScheduledSends(limit = 150): Promise<{ id: string; c
   // ownRows: see getDueScheduledCampaigns.
   const { data } = await ownRows(db().from("wa_scheduled_sends").select("id, campaign_id, phone, recipient_name")).eq("status", "pending").lte("send_after", new Date().toISOString()).order("send_after").limit(limit);
   return (data ?? []).map(r => ({ id: r.id as string, campaignId: r.campaign_id as string, phone: r.phone as string, recipientName: (r.recipient_name as string) ?? "" }));
+}
+
+// Claims due auto-sends for this run. The cron is pinged every minute and a
+// run can last five, so runs overlap; reading "pending" and marking afterwards
+// let two runs send the same reminder (audit WABA-004). The claim IS this
+// update's where clause: under READ COMMITTED Postgres re-checks it after
+// taking the row lock, so exactly one run flips a given row and only that run
+// gets it back. Same processed_at marker and lapse as the broadcast queue, so
+// a run that dies mid-send frees its rows after SCHEDULED_CLAIM_TTL_MS.
+const SCHEDULED_CLAIM_TTL_MS = 15 * 60_000;
+export async function claimScheduledSends(ids: string[]): Promise<{ id: string; campaignId: string; phone: string; recipientName: string }[]> {
+  if (ids.length === 0) return [];
+  const unclaimed = `processed_at.is.null,processed_at.lt.${new Date(Date.now() - SCHEDULED_CLAIM_TTL_MS).toISOString()}`;
+  const { data, error } = await ownRows(db().from("wa_scheduled_sends").update({ processed_at: new Date().toISOString() }))
+    .in("id", ids).eq("status", "pending").or(unclaimed)
+    .select("id, campaign_id, phone, recipient_name");
+  if (error) throw new Error(`Couldn't claim auto-sends: ${error.message}`);
+  return (data ?? []).map(r => ({ id: r.id as string, campaignId: r.campaign_id as string, phone: r.phone as string, recipientName: (r.recipient_name as string) ?? "" }));
+}
+
+// Hands claimed auto-sends back, for the ones a run never tried.
+export async function releaseScheduled(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const { error } = await ownRows(db().from("wa_scheduled_sends").update({ processed_at: null })).in("id", ids).eq("status", "pending");
+  if (error) console.error("[store] releaseScheduled failed:", error.message);
 }
 
 export async function markScheduled(id: string, status: "sent" | "skipped" | "failed", error?: string): Promise<void> {
@@ -1951,11 +1996,22 @@ export async function sendLogged(metaId: string): Promise<boolean> {
 // must skip all side effects (AI reply, sends, orders, enrollment). Degrades to
 // true (process) if the dedup table is missing, so an unapplied migration never
 // drops live messages.
-export async function claimWebhookEvent(key: string): Promise<boolean> {
+//
+// strict: an error that is not "already claimed" THROWS instead of letting the
+// event through undeduplicated (audit WABA-009). For callers that can turn a
+// throw into a redelivery (the WhatsApp webhook answers 500 and Meta retries).
+export async function claimWebhookEvent(key: string, opts: { strict?: boolean } = {}): Promise<boolean> {
   const { error } = await serviceDb().from("wa_webhook_dedup").insert({ key });
   if (!error) return true;
   if (error.code === "23505") return false;   // already claimed (unique violation)
+  if (opts.strict) throw new Error(`webhook dedup unavailable: ${error.message}`);
   return true;                                 // table missing / other → don't drop
+}
+
+// Gives a claim back, so a redelivery of the same event is handled. For an
+// event whose handling failed before anything was saved (audit WABA-008).
+export async function releaseWebhookEvent(key: string): Promise<void> {
+  await serviceDb().from("wa_webhook_dedup").delete().eq("key", key);
 }
 
 // Housekeeping: the dedup + login-throttle tables only need rows for their short

@@ -100,7 +100,7 @@ export async function POST(req: Request) {
     });
 
     console.log(JSON.stringify({
-      tag: "lsq_webhook", event: ev.event, phone: r.phone, stage: ev.stage ?? undefined,
+      tag: "lsq_webhook", event: ev.event, phone: r.phone ? `…${String(r.phone).slice(-4)}` : undefined, stage: ev.stage ?? undefined,
       leadScore: ev.leadScore ?? undefined, assigned: r.assigned || undefined, moved: r.moved || undefined,
       drip: r.drip, scoreDrip: r.scoreDrip, marketingStopped: r.marketingStopped || undefined,
       welcomed: r.welcomed || undefined, note: r.note,

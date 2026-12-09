@@ -64,7 +64,9 @@ export async function drainAiFollowups(max = 50): Promise<number> {
 
   // One read each: the opt-out set, and the conversations a flow is mid-way through
   // (let flows + their own reminders own those threads, never double-nudge them).
-  const optouts = await optoutSet().catch(() => new Set<string>());
+  // Unreadable opt-out list → nudge nobody this tick (audit WABA-005).
+  const optouts = await optoutSet().catch(() => null);
+  if (!optouts) return 0;
   // Paged: one read stops at 1,000 sessions, and a lead past that point looked
   // "not in a flow" and was nudged on top of the flow's own messages.
   const fs = await pageAll<{ conversation_id: string }>(

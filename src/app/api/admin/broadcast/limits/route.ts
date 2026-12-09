@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAdmin, currentUser } from "@/lib/auth";
+import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getCreds } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
 import { dailySentCount } from "@/lib/store";
@@ -102,8 +102,9 @@ export const GET = scoped(async (req: Request) => {
 // POST { dailyCap: number | null } — set the portal cap, or null to fall back to
 // Meta/env. Kept next to the GET so the number is read and written in one place.
 export const POST = scoped(async (req: Request) => {
-  const who = await requireAdmin();
-  if (!who) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // Raising the send ceiling is an admin's call, not any member's (audit WABA-014).
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change the daily send limit." }, { status: 403 });
   let body: { dailyCap?: number | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const raw = body.dailyCap;

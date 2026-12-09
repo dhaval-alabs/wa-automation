@@ -344,8 +344,16 @@ export async function resolveApiKey(req: Request, scope: ApiScope): Promise<Prin
 }
 
 /** The minted-key half, with `null` meaning "any scope this key holds". */
+// Every minted key starts with this (mintKey). A value that does not cannot
+// match a row, so it is never looked up: every empty query key used to cost one
+// service-role query before any rate limit, and a few KB of URL was hundreds of
+// queries from an anonymous caller (audit WABA-013). Capped as well; the real
+// shapes are a header or two and one query value.
+const MINTED_PREFIX = "mb_live_";
+const MAX_LOOKUPS = 4;
+
 async function resolveMintedKey(req: Request, scope: ApiScope | null): Promise<Principal | null> {
-  const candidates = candidateCredentials(req);
+  const candidates = candidateCredentials(req).filter(c => c.startsWith(MINTED_PREFIX)).slice(0, MAX_LOOKUPS);
   if (!candidates.length) return null;
 
   for (const raw of candidates) {

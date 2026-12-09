@@ -105,7 +105,12 @@ export interface Board { stages: PipelineStage[]; cards: BoardCard[] }
 
 // Stages + every contact currently on the board, each card carrying its latest
 // WhatsApp message snippet (one bulk conversation lookup, no N+1).
-export async function getBoard(max = 500): Promise<Board> {
+// `channelIds`: the numbers the viewer may see (teams.ts visibleChannelIds).
+// null = every number. A member on one team used to get the latest message of
+// every chat on the board, whichever number it was on (audit WABA-015). The
+// cards stay (a contact's stage is not a conversation); the snippet comes only
+// from a chat on one of their own numbers.
+export async function getBoard(max = 500, channelIds: string[] | null = null): Promise<Board> {
   const stages = await ensureSeeded();
   const { data } = await db().from("contacts")
     .select("id,phone,name,tags,pipeline_stage_id,pipeline_updated_at")
@@ -115,8 +120,10 @@ export async function getBoard(max = 500): Promise<Board> {
   const rows = (data ?? []) as Record<string, unknown>[];
   const phones = [...new Set(rows.map(r => r.phone as string))].filter(Boolean);
   const convMap = new Map<string, { lastMessage: string | null; lastInboundAt: string | null }>();
-  if (phones.length) {
-    const { data: cs } = await db().from("wa_conversations").select("phone,last_message,last_inbound_at").in("phone", phones);
+  if (phones.length && (channelIds === null || channelIds.length)) {
+    let q = db().from("wa_conversations").select("phone,last_message,last_inbound_at").in("phone", phones);
+    if (channelIds !== null) q = q.in("channel_id", channelIds);
+    const { data: cs } = await q;
     for (const c of (cs ?? []) as Record<string, unknown>[]) {
       convMap.set(c.phone as string, { lastMessage: (c.last_message as string | null) ?? null, lastInboundAt: (c.last_inbound_at as string | null) ?? null });
     }

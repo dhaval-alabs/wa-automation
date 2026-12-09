@@ -17,7 +17,12 @@ export function loginKey(req: Request, username: string): string {
   return `${ip}:${username.toLowerCase()}`.slice(0, 200);
 }
 
-export async function loginThrottle(key: string): Promise<{ allowed: boolean; retryAfterSec?: number }> {
+// failClosed: refuse when the table cannot be read. Login keeps degrading
+// open (a missing migration must not lock everyone out of the portal); public
+// signup, which sends a paid WhatsApp message per attempt, does not (audit
+// WABA-002).
+export async function loginThrottle(key: string, opts: { failClosed?: boolean } = {}): Promise<{ allowed: boolean; retryAfterSec?: number }> {
+  const unreadable = opts.failClosed ? { allowed: false, retryAfterSec: 60 } : { allowed: true };
   try {
     const since = new Date(Date.now() - WINDOW_MIN * 60_000).toISOString();
     // serviceDb, not db(): wa_login_attempts is platform-level with RLS on and
@@ -29,7 +34,7 @@ export async function loginThrottle(key: string): Promise<{ allowed: boolean; re
       .eq("key", key)
       .gte("created_at", since)
       .order("created_at", { ascending: false });
-    if (error) return { allowed: true };          // table missing → degrade open
+    if (error) return unreadable;                 // table missing → degrade open (unless failClosed)
     const fails = data?.length ?? 0;
     if (fails >= MAX_FAILS) {
       const newest = new Date(data![0].created_at as string).getTime();
@@ -38,8 +43,23 @@ export async function loginThrottle(key: string): Promise<{ allowed: boolean; re
     }
     return { allowed: true };
   } catch {
-    return { allowed: true };
+    return unreadable;
   }
+}
+
+// How many attempts were recorded under keys starting with `prefix` in the last
+// `minutes`, across every address. For a ceiling no single address can see:
+// one IP is capped by loginThrottle, a run spread over many IPs is not.
+// Throws when unreadable, so the caller decides (signup refuses).
+export async function recentAttempts(prefix: string, minutes: number): Promise<number> {
+  const since = new Date(Date.now() - minutes * 60_000).toISOString();
+  const { count, error } = await serviceDb()
+    .from("wa_login_attempts")
+    .select("*", { count: "exact", head: true })
+    .like("key", `${prefix}%`)
+    .gte("created_at", since);
+  if (error) throw new Error(error.message);
+  return count ?? 0;
 }
 
 export async function recordLoginFailure(key: string): Promise<void> {

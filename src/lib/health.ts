@@ -466,10 +466,21 @@ export async function runHealthChecks(
   // (campaigns, sequences, follow-ups, flow reminders, CRM sync all stopped).
   // Written by the cron as a platform setting; read the same way, or it would
   // depend on which workspace's row happened to exist (platformsettings.ts).
+  //
+  // cron_last_tick is stamped when the route is CALLED, before any work, so on
+  // its own a cron whose every run fails still read healthy (audit WABA-031).
+  // cron_last_run is written only when a run finishes: runs that start but
+  // have not finished for 15 minutes fail the check.
   const tick = await getPlatformSetting<string>("cron_last_tick", "");
+  const lastRun = await getPlatformSetting<{ at?: string } | null>("cron_last_run", null).catch(() => null);
+  const finishedAgo = lastRun?.at ? ago(lastRun.at) : null;
   checks.push(!tick
     ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: "no tick recorded yet — cron never ran on this deployment", tenantId: COMPANY_TENANT_ID }
-    : { key: "cron", label: "Cron (queues & follow-ups)", ok: ago(tick) <= 10, detail: `route invoked ${ago(tick)} min ago (heartbeat — individual drains can still error; see cron logs)`, tenantId: COMPANY_TENANT_ID });
+    : ago(tick) > 10
+      ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: `route last invoked ${ago(tick)} min ago — nothing is draining`, tenantId: COMPANY_TENANT_ID }
+      : finishedAgo !== null && finishedAgo > 15
+        ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: `called ${ago(tick)} min ago, but runs are not finishing: the last one to complete started ${finishedAgo} min ago (see cron logs)`, tenantId: COMPANY_TENANT_ID }
+        : { key: "cron", label: "Cron (queues & follow-ups)", ok: true, detail: `route invoked ${ago(tick)} min ago${finishedAgo !== null ? `, last run finished (started ${finishedAgo} min ago)` : ""}`, tenantId: COMPANY_TENANT_ID });
 
   // Inbound freshness — informational (traffic-dependent): quiet ≥24h on a
   // line that normally hums is suspicious, but never alert-worthy on its own.
@@ -834,28 +845,44 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
     // carry the platform's alerts (9 Dec 2026).
     ...(await listChannels({ allBusinesses: true })).filter(c => c.kind === "whatsapp" && c.active && c.tenantId === COMPANY_TENANT_ID).map(c => ({ token: c.token, phoneId: c.phoneId, wabaId: c.wabaId })),
   ];
+  // WhatsApp first, then email. Free text fails outside the 24-hour window,
+  // and when the number itself is what broke the alert cannot leave through
+  // it; that used to be logged and dropped (audit WABA-011). The owner is the
+  // env ADMIN_USER account, an email address.
+  const ownerEmail = (process.env.ADMIN_USER ?? "").trim();
   const alertSend = async (body: string): Promise<boolean> => {
-    for (const s of senders) {
-      const r = await sendText(alertPhone, body, s);
-      if (!r.error) return true;
+    if (alertPhone) {
+      for (const s of senders) {
+        const r = await sendText(alertPhone, body, s);
+        if (!r.error) return true;
+      }
     }
-    return false;
+    if (!/@/.test(ownerEmail)) return false;
+    try {
+      const { sendMail } = await import("./mail");
+      const subject = body.split("\n").slice(0, 2).join(": ").replace(/[^\x20-\x7E]/g, "").trim() || "Mindbird health";
+      const r = await sendMail({ to: ownerEmail, subject, text: body, kind: "alert" });
+      return r.ok;
+    } catch (e) {
+      console.error("[health] alert email failed", e instanceof Error ? e.message : String(e));
+      return false;
+    }
   };
 
   for (const c of checks) {
     const prev = state[c.key] ?? { failing: false };
     if (!c.ok) {
       const lastAt = prev.lastAlertAt ? new Date(prev.lastAlertAt).getTime() : 0;
-      if (alertPhone && (!prev.failing || Date.now() - lastAt > 6 * 3600_000)) {
+      if (!prev.failing || Date.now() - lastAt > 6 * 3600_000) {
         if (await alertSend(`⚠️ Mindbird health\n${c.label}\n${c.detail}\n\nDetails: Settings → System health`)) {
           alerts++; prev.lastAlertAt = new Date().toISOString();
-        } else console.error(`[health] alert send failed on ALL numbers (${c.key})`);
+        } else console.error(`[health] alert not delivered by WhatsApp or email (${c.key})`);
       }
       state[c.key] = { failing: true, lastAlertAt: prev.lastAlertAt };
     } else {
       // Recovery note only for incidents that were actually ANNOUNCED — a
       // failure that predates alerting (or had no alert phone) heals silently.
-      if (prev.failing && prev.lastAlertAt && alertPhone) {
+      if (prev.failing && prev.lastAlertAt) {
         if (!(await alertSend(`✅ Recovered\n${c.label}\n${c.detail}`))) console.error(`[health] recovery note failed (${c.key})`);
       }
       state[c.key] = { failing: false };

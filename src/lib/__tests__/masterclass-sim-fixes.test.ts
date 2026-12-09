@@ -101,7 +101,7 @@ describe("1. broadcasts leave the day's room for automatic messages", () => {
     expect(await automationReserve(5000)).toBe(250);
   });
   it("the broadcast drain subtracts it; the rule drain does not", () => {
-    expect(read("src/lib/campaign.ts")).toContain("const headroom = Math.max(0, cap - (await dailySentCount()) - reserve);");
+    expect(read("src/lib/campaign.ts")).toContain("const headroom = Math.max(0, cap - sentToday - reserve);");
     expect(read("src/lib/apirules.ts")).not.toContain("automationReserve");
   });
 });

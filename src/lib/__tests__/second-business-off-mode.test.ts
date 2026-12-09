@@ -146,7 +146,7 @@ vi.mock("@/lib/team", async (orig) => ({
 }));
 vi.mock("@/lib/loginthrottle", () => ({
   loginKey: () => "k", loginThrottle: async () => ({ allowed: true }),
-  recordLoginFailure: async () => {}, clearLoginFailures: async () => {},
+  recordLoginFailure: async () => {}, clearLoginFailures: async () => {}, recentAttempts: async () => 0,
 }));
 vi.mock("@/lib/twofactor", () => ({ twoFactorStatus: async () => ({ available: true, enrolled: true }) }));
 vi.mock("@/lib/tenantdelete", () => ({ signInBlockedReason: async () => null }));

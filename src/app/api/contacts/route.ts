@@ -138,7 +138,7 @@ export const POST = keyScoped("contacts", async (req: Request) => {
           }
         } catch (e) {
           // One bad row must not stop the rest of the batch being welcomed.
-          console.error("[contacts] contact_added failed", phone, e);
+          console.error("[contacts] contact_added failed", `…${String(phone ?? "").slice(-4)}`, e);
         }
       }
     });

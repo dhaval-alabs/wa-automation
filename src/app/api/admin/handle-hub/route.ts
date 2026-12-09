@@ -1,6 +1,6 @@
 import { featureGate } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdmin, requireRoleAdmin } from "@/lib/auth";
 import {
   listEntryPoints, createEntryPoint, updateEntryPoint, deleteEntryPoint,
   listSources, createSource, updateSource, deleteSource,
@@ -62,6 +62,8 @@ export const GET = scoped(async (req: Request) => {
 // a source ({ source: { id?, entryPointId, label, kind, message } }).
 export const POST = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // Entry points decide where people's messages land: an admin's call (audit WABA-022).
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change entry points." }, { status: 403 });
   // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
   { const gate = await featureGate("links"); if (gate) return gate; }
   let body: { entryPoint?: Partial<HandleEntryPoint> & { id?: string }; source?: { id?: string; entryPointId?: string; label?: string; kind?: string; message?: string; shortSlug?: string } };
@@ -124,6 +126,8 @@ export const POST = scoped(async (req: Request) => {
 // DELETE ?sourceId=...     — remove a single source.
 export const DELETE = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // Entry points decide where people's messages land: an admin's call (audit WABA-022).
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change entry points." }, { status: 403 });
   const { searchParams } = new URL(req.url);
   const entryPointId = searchParams.get("entryPointId");
   const sourceId = searchParams.get("sourceId");
