@@ -16,7 +16,9 @@
 // to the portal — and a WhatsApp number is precisely what was taken from this
 // business on 14 Sep.
 
+import { SignJWT, jwtVerify } from "jose";
 import { db, serviceDb } from "./supabase";
+import { deriveKey } from "./keys";
 import { hashPassword } from "./team";
 // Codes come from the platform's own number (accountcodes.ts): the AnalytixLabs
 // "PPC" area this used to look up exists only in AnalytixLabs' settings.
@@ -163,13 +165,17 @@ export async function startVerification(email: string, rawPhone: string): Promis
 
   // A number an admin entered when creating the account is the one that gets
   // the code — the supplied value is ignored rather than trusted, so the person
-  // signing in cannot quietly point recovery somewhere else.
-  const phone = row ? row.phone : digitsOnly(rawPhone);
+  // signing in cannot quietly point recovery somewhere else. A number you
+  // entered yourself and never confirmed can be corrected: until 9 Dec the
+  // typed value was ignored for those too, so a mistyped digit was permanent.
+  const typed = digitsOnly(rawPhone);
+  const correcting = !!row && row.set_by !== "admin" && typed.length > 0 && typed !== digitsOnly(row.phone);
+  const phone = row && !correcting ? row.phone : typed;
   if (phone.length < 10 || phone.length > 15) return { ok: false, error: "Enter the number with its country code, e.g. 919876543210", status: 400 };
   // Checked again on confirm; asked now so nobody types a code that can never count.
   if (await verifiedElsewhere(email, phone)) return { ok: false, error: ALREADY_ELSEWHERE, status: 409 };
 
-  if (!row) {
+  if (!row || correcting) {
     // Written unverified FIRST, so the row the code will be checked against
     // already exists and a delivered code can never be orphaned.
     const { error } = await serviceDb().from("wa_user_recovery").upsert({
@@ -226,6 +232,60 @@ export async function confirmVerification(email: string, code: string): Promise<
 
   const { error } = await serviceDb().from("wa_user_recovery")
     .update({ verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .eq("email", key(email));
+  if (error) throw new Error(error.message);
+  return true;
+}
+
+// ── Changing a confirmed number ──────────────────────────────────────────────
+//
+// The confirmed number stays in charge until the NEW handset answers a code,
+// so a half-finished change never leaves the account with no way back in.
+// The new number travels in a short signed ticket bound to this account rather
+// than in the table, so nothing about the confirmed row changes until the end.
+// The route asks for the password before any of this (reauth.ts).
+
+const CHANGE_TTL = "15m";
+const changeKey = () => new Uint8Array(deriveKey("mindbird recovery number change v1"));
+
+export interface ChangeStart extends StartResult { ticket?: string }
+
+/** Send a code to the new number. The confirmed one is untouched. */
+export async function startNumberChange(email: string, rawPhone: string): Promise<ChangeStart> {
+  const { row, available } = await readRow(email);
+  if (!available) return { ok: false, error: "Recovery is not set up on this deployment — apply migration 0081_recovery_phone.sql", status: 503 };
+  if (!row?.verified_at) return { ok: false, error: "There is no confirmed number to change yet. Add one with Send code.", status: 409 };
+  const phone = digitsOnly(rawPhone);
+  if (phone.length < 10 || phone.length > 15) return { ok: false, error: "Enter the number with its country code, e.g. 919876543210", status: 400 };
+  if (phone.slice(-10) === digitsOnly(row.phone).slice(-10)) return { ok: false, error: "That is already your recovery number.", status: 400 };
+  if (await verifiedElsewhere(email, phone)) return { ok: false, error: ALREADY_ELSEWHERE, status: 409 };
+
+  const sent = await sendAccountCode(phone);
+  if (sent.error) return { ok: false, error: sent.error, status: sent.status ?? 502 };
+  const ticket = await new SignJWT({ sub: key(email), ph: phone })
+    .setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(CHANGE_TTL).sign(changeKey());
+  return { ok: true, ticket };
+}
+
+/** The new handset answered: it becomes the confirmed number. */
+export async function confirmNumberChange(email: string, ticket: string, code: string): Promise<boolean> {
+  let phone: string;
+  try {
+    const { payload } = await jwtVerify(ticket, changeKey());
+    if (payload.sub !== key(email) || typeof payload.ph !== "string") return false;
+    phone = payload.ph;
+  } catch {
+    return false;
+  }
+  const { row } = await readRow(email);
+  if (!row?.verified_at) return false;
+  const v = await checkAccountCode(phone, code);
+  if (!v.valid) return false;
+  if (await verifiedElsewhere(email, phone)) throw new Error(ALREADY_ELSEWHERE);
+
+  const now = new Date().toISOString();
+  const { error } = await serviceDb().from("wa_user_recovery")
+    .update({ phone, verified_at: now, set_by: "self", updated_at: now })
     .eq("email", key(email));
   if (error) throw new Error(error.message);
   return true;

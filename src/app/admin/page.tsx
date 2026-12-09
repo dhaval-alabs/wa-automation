@@ -12247,6 +12247,144 @@ function SecurityTab() {
   return <SignInSecurity isAdmin={isAdmin} />;
 }
 
+// Turn on your OWN two-factor from inside the portal (9 Dec 2026). Before,
+// it could only be set up during a password sign-in. Password first, so an
+// open session alone cannot add its own authenticator (reauth.ts).
+function TwoFactorSetup({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const [step, setStep] = useState<"password" | "scan" | "codes">("password");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [setup, setSetup] = useState<{ qr: string; secret: string } | null>(null);
+  const [codes, setCodes] = useState<string[]>([]);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setStep("password"); setPassword(""); setCode(""); setSetup(null); setCodes([]); setErr(""); } }, [open]);
+
+  async function post(body: Record<string, string>) {
+    const res = await fetch("/api/admin/2fa/me", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await res.json().catch(() => ({}));
+    return { ok: res.ok, d };
+  }
+  async function start() {
+    setBusy(true); setErr("");
+    try {
+      const { ok, d } = await post({ step: "start", password });
+      if (!ok) { setErr(d.error || "Could not start setup"); return; }
+      setSetup({ qr: d.qr, secret: d.secret }); setPassword(""); setStep("scan");
+    } finally { setBusy(false); }
+  }
+  async function finish() {
+    setBusy(true); setErr("");
+    try {
+      const { ok, d } = await post({ step: "confirm", code: code.trim() });
+      if (!ok) { setErr(d.error || "That code is not right"); return; }
+      setCodes(d.backupCodes ?? []); setStep("codes"); onDone();
+    } finally { setBusy(false); }
+  }
+
+  const btn = "px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60";
+  const field = "w-full border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400";
+  return (
+    <Modal open={open} onClose={() => { if (!busy) onClose(); }} size="sm" title="Turn on two-factor"
+      subtitle="After this, signing in with your password also asks for a 6-digit code from an authenticator app.">
+      <div className="space-y-3">
+        {step === "password" && (<>
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-slate-500">Your password</span>
+            <input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter" && password) start(); }} className={field} />
+          </label>
+          <p className="text-[11px] text-ink-400">Asked again so that an open session alone cannot add its own authenticator to your account.</p>
+          <button onClick={start} disabled={busy || !password} className={btn}>Continue</button>
+        </>)}
+        {step === "scan" && setup && (<>
+          <p className="text-xs text-ink-600">Scan this with Google Authenticator, Microsoft Authenticator or 1Password, then type the 6-digit code it shows.</p>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={setup.qr} alt="QR code for your authenticator app" className="w-44 h-44 mx-auto border border-line rounded-control" />
+          <p className="text-[11px] text-ink-400 text-center">Can&apos;t scan? Enter this key: <span className="font-mono text-ink-900 break-all">{setup.secret}</span></p>
+          <input value={code} onChange={e => setCode(e.target.value)} placeholder="6-digit code" inputMode="numeric" autoComplete="one-time-code"
+            onKeyDown={e => { if (e.key === "Enter" && code.trim()) finish(); }} className={field} />
+          <button onClick={finish} disabled={busy || !code.trim()} className={btn}>Turn on</button>
+        </>)}
+        {step === "codes" && (<>
+          <p className="text-xs text-brand-700 font-semibold">Two-factor is on.</p>
+          <p className="text-xs text-ink-600">Save these backup codes somewhere safe. Each one signs you in once if you lose your phone. They are shown only now.</p>
+          <div className="grid grid-cols-2 gap-1.5 font-mono text-sm text-ink-900 bg-canvas rounded-control p-3">
+            {codes.map(c => <span key={c}>{c}</span>)}
+          </div>
+          <div className="flex gap-2">
+            <button onClick={() => { navigator.clipboard?.writeText(codes.join("\n")).catch(() => undefined); }} className="px-3 py-2 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Copy codes</button>
+            <button onClick={onClose} className={btn}>I&apos;ve saved them</button>
+          </div>
+        </>)}
+        {err && <p className="text-xs text-red-600">{err}</p>}
+      </div>
+    </Modal>
+  );
+}
+
+// Change your own CONFIRMED recovery number (9 Dec 2026): password, then a
+// code to the NEW number. The old number keeps working until that code is in.
+function RecoveryChange({ open, onClose, onDone, current }: { open: boolean; onClose: () => void; onDone: () => void; current: string | null }) {
+  const [phone, setPhone] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [ticket, setTicket] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setPhone(""); setPassword(""); setCode(""); setTicket(""); setErr(""); } }, [open]);
+
+  async function post(body: Record<string, string>) {
+    const res = await fetch("/api/admin/recovery/change", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await res.json().catch(() => ({}));
+    return { ok: res.ok, d };
+  }
+  async function send() {
+    setBusy(true); setErr("");
+    try {
+      const { ok, d } = await post({ step: "send", phone, password });
+      if (!ok) { setErr(d.error || "Could not send the code"); return; }
+      setTicket(d.ticket); setPassword("");
+    } finally { setBusy(false); }
+  }
+  async function finish() {
+    setBusy(true); setErr("");
+    try {
+      const { ok, d } = await post({ step: "confirm", ticket, code: code.trim() });
+      if (!ok) { setErr(d.error || "That code is not right"); return; }
+      onDone(); onClose();
+    } finally { setBusy(false); }
+  }
+
+  const btn = "px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60";
+  const field = "w-full border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400";
+  return (
+    <Modal open={open} onClose={() => { if (!busy) onClose(); }} size="sm" title="Change number"
+      subtitle={current ? `Your recovery number is ${current}. It keeps working until the new one is confirmed.` : undefined}>
+      <div className="space-y-3">
+        {!ticket ? (<>
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-slate-500">New WhatsApp number, with country code</span>
+            <input value={phone} onChange={e => setPhone(e.target.value)} placeholder="919876543210" inputMode="tel" className={field} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-slate-500">Your password</span>
+            <input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter" && phone.trim() && password) send(); }} className={field} />
+          </label>
+          <button onClick={send} disabled={busy || !phone.trim() || !password} className={btn}>Send code to the new number</button>
+        </>) : (<>
+          <p className="text-xs text-ink-600">We sent a code on WhatsApp to the new number. Type it here to switch.</p>
+          <input value={code} onChange={e => setCode(e.target.value)} placeholder="Code from WhatsApp" inputMode="numeric" autoComplete="one-time-code"
+            onKeyDown={e => { if (e.key === "Enter" && code.trim()) finish(); }} className={field} />
+          <button onClick={finish} disabled={busy || !code.trim()} className={btn}>Confirm new number</button>
+        </>)}
+        {err && <p className="text-xs text-red-600">{err}</p>}
+      </div>
+    </Modal>
+  );
+}
+
 function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
   const ask = useConfirm();
   const [passkeys, setPasskeys] = useState<PasskeyRow[]>([]);
@@ -12255,16 +12393,22 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
   const [canPasskey, setCanPasskey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [recovery, setRecovery] = useState<{ available: boolean; phone: string | null; verified: boolean } | null>(null);
+  const [recovery, setRecovery] = useState<{ available: boolean; phone: string | null; verified: boolean; adminSet?: boolean } | null>(null);
   const [phoneInput, setPhoneInput] = useState("");
   const [recoveryCode, setRecoveryCode] = useState("");
   const [awaitingCode, setAwaitingCode] = useState(false);
+  // Your own 2FA, and the two self-service overlays (9 Dec 2026).
+  const [my2fa, setMy2fa] = useState<{ available: boolean; enrolled: boolean; backupRemaining: number } | null>(null);
+  const [twoFaOpen, setTwoFaOpen] = useState(false);
+  const [changeOpen, setChangeOpen] = useState(false);
+  const [editNumber, setEditNumber] = useState(false);
 
   useEffect(() => { setCanPasskey(browserSupportsWebAuthn()); }, []);
 
   const load = useCallback(() => {
     fetch("/api/admin/passkeys").then(r => r.json()).then(d => { setPasskeys(d.passkeys ?? []); setPkAvailable(d.available !== false); }).catch(() => {});
     fetch("/api/admin/recovery").then(r => r.json()).then(d => { if (!d.error) setRecovery(d); }).catch(() => {});
+    fetch("/api/admin/2fa/me").then(r => r.json()).then(d => { if (!d.error) setMy2fa(d); }).catch(() => {});
     if (isAdmin) fetch("/api/admin/2fa").then(r => r.json()).then(d => { if (!d.error) setCoverage(d); }).catch(() => {});
   }, [isAdmin]);
   useEffect(() => { load(); }, [load]);
@@ -12319,7 +12463,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
       const res = await fetch("/api/admin/recovery/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: recoveryCode }) });
       const d = await res.json();
       if (!res.ok) { setMsg(d.error || "That code is not right"); return; }
-      setAwaitingCode(false); setRecoveryCode(""); setPhoneInput(""); setMsg("Recovery number verified.");
+      setAwaitingCode(false); setRecoveryCode(""); setPhoneInput(""); setEditNumber(false); setMsg("Recovery number verified.");
       load();
     } finally { setBusy(false); }
   }
@@ -12385,6 +12529,24 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
         </div>
       ))}
 
+      {my2fa?.available && (
+        <div className="pt-2 border-t border-line space-y-2">
+          <p className="text-xs font-semibold text-ink-900">Two-factor sign-in</p>
+          {my2fa.enrolled ? (
+            <p className="text-xs text-ink-600"><span className="font-bold text-brand-700">On.</span> Signing in with your password also asks for a 6-digit code from your authenticator app.
+              {` ${my2fa.backupRemaining} backup code${my2fa.backupRemaining === 1 ? "" : "s"} left.`}</p>
+          ) : (
+            <div className="flex items-center gap-3">
+              <p className="flex-1 text-xs text-amber-700 bg-amber-50 rounded-control px-3 py-2">Off. Anyone with your password can sign in as you.</p>
+              <button onClick={() => setTwoFaOpen(true)} className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold">Turn on two-factor</button>
+            </div>
+          )}
+        </div>
+      )}
+      <TwoFactorSetup open={twoFaOpen} onClose={() => setTwoFaOpen(false)} onDone={load} />
+      <RecoveryChange open={changeOpen} onClose={() => setChangeOpen(false)} current={recovery?.phone ?? null}
+        onDone={() => { setMsg("Recovery number changed."); load(); }} />
+
       <div className="pt-2 border-t border-line space-y-2">
         <p className="text-xs font-semibold text-ink-900">Recovery number</p>
         {recovery && !recovery.available && (
@@ -12406,29 +12568,31 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
               <p className="text-sm font-semibold text-ink-900">{recovery.phone} <span className="ml-1 text-[10px] font-bold text-brand-700">· VERIFIED</span></p>
               <p className="text-[11px] text-ink-400">
                 Forgotten passwords are reset with a code sent here on WhatsApp.
-                {!isAdmin && " Set once — ask an admin if it needs to change."}
               </p>
             </div>
+            <button onClick={() => setChangeOpen(true)} className="shrink-0 text-xs font-bold text-brand-700 hover:underline">Change number</button>
             {isAdmin && <button onClick={removeRecovery} className="shrink-0 p-1.5 rounded-control text-ink-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>}
           </div>
         )}
 
         {/* An admin entered this when the account was made: it can be confirmed,
             not swapped, so nobody can quietly point recovery at another phone. */}
-        {recovery?.available && !recovery.verified && recovery.phone && !awaitingCode && (
+        {recovery?.available && !recovery.verified && recovery.phone && !awaitingCode && !editNumber && (
           <div className="flex items-center gap-2">
             <p className="flex-1 text-sm text-ink-900">{recovery.phone}</p>
+            {!recovery.adminSet && <button onClick={() => { setEditNumber(true); setPhoneInput(""); }} className="shrink-0 text-xs font-bold text-brand-700 hover:underline">Edit number</button>}
             <button onClick={sendRecoveryCode} disabled={busy}
               className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Send code</button>
           </div>
         )}
 
-        {recovery?.available && !recovery.verified && !recovery.phone && !awaitingCode && (
+        {recovery?.available && !recovery.verified && (!recovery.phone || editNumber) && !awaitingCode && (
           <div className="flex gap-2">
             <input value={phoneInput} onChange={e => setPhoneInput(e.target.value)} placeholder="919876543210"
               className="flex-1 border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400" />
             <button onClick={sendRecoveryCode} disabled={busy || !phoneInput.trim()}
               className="shrink-0 px-3 py-2 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Send code</button>
+            {editNumber && <button onClick={() => { setEditNumber(false); setPhoneInput(""); }} className="shrink-0 px-3 py-2 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Cancel</button>}
           </div>
         )}
 
@@ -12442,7 +12606,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
         )}
 
         {recovery?.available && !recovery.verified && (
-          <p className="text-[11px] text-ink-400">Include the country code. Once verified it is fixed — only an admin can change it.</p>
+          <p className="text-[11px] text-ink-400">Include the country code. Once confirmed, changing it needs your password and a code sent to the new number.</p>
         )}
       </div>
 
