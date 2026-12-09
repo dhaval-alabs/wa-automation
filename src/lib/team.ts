@@ -6,7 +6,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { db, serviceDb } from "./supabase";
 import { contextTenantId } from "./tenantfilter";
 import { currentTenantId, callerTenantId } from "./tenantstore";
-import { asTenantId, COMPANY_TENANT_ID } from "./tenant";
+import { asTenantId, COMPANY_TENANT_ID, ownerTenantId } from "./tenant";
 import { asTeam, asRole, type Team, type Role } from "./teams";
 import { isOwnerAddress } from "./owneremail";
 
@@ -261,9 +261,9 @@ export async function verifyTeamLogin(email: string, password: string): Promise<
   try {
     const { data } = await db().from("wa_users").select("*").eq("email", email.trim().toLowerCase()).maybeSingle();
     if (!data || !(data.active as boolean)) return null;
-    // The owner's own member row lives in the company workspace and keeps
-    // working. A row under the owner's address anywhere else is refused.
-    if (isOwnerAddress(email) && asTenantId(data.tenant_id) !== COMPANY_TENANT_ID) return null;
+    // The owner's own member row lives in the owner's business (ownerTenantId)
+    // and keeps working. A row under the owner's address anywhere else is refused.
+    if (isOwnerAddress(email) && asTenantId(data.tenant_id) !== ownerTenantId()) return null;
     if (!verifyPassword(password, data.password_hash as string)) return null;
     await db().from("wa_users").update({ last_login_at: new Date().toISOString() }).eq("id", data.id);
     return mapUser(data as Record<string, unknown>);

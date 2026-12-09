@@ -38,7 +38,7 @@ import { deleteTenantArchive } from "./messagearchive";
 import { serviceDb } from "./supabase";
 import { recordTenantAudit } from "./tenantadmin";
 import { revokeAllSessions } from "./team";
-import { COMPANY_TENANT_ID, type Tenant } from "./tenant";
+import { COMPANY_TENANT_ID, ownerTenantId, type Tenant } from "./tenant";
 
 /** How long a business stays recoverable after asking to be deleted. */
 export const DELETION_WINDOW_DAYS = 30;
@@ -82,6 +82,11 @@ function guardCompany(tenantId: string): void {
   // person can act on rather than a Postgres exception surfacing as a 500.
   if (tenantId === COMPANY_TENANT_ID) {
     throw new Error("The company tenant operates the platform and cannot be deleted.");
+  }
+  // The business the owner works in (OWNER_TENANT_ID): deleting it would sign
+  // the owner out of their own console's workspace.
+  if (tenantId === ownerTenantId()) {
+    throw new Error("This is the business the platform owner works in, so it cannot be deleted.");
   }
 }
 

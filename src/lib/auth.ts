@@ -5,7 +5,7 @@ import { cache } from "react";
 import { timingSafeEqual } from "crypto";
 import { verifyPassword, getMemberAuthState, memberTenantId } from "./team";
 import { deriveKey, TICKET_KEY_INFO } from "./keys";
-import { COMPANY_TENANT_ID } from "./tenant";
+import { ownerTenantId } from "./tenant";
 import { isOwnerAddress } from "./owneremail";
 // Type-only, so this does NOT create a runtime import cycle with teams.ts
 // (which imports SessionUser from here, also type-only).
@@ -108,9 +108,9 @@ export async function verifySession(token: string | undefined): Promise<SessionU
       // token for it without the claim is refused outright — it is not
       // treated as a member either, because no member may hold that address.
       if (payload.own !== 1) return null;
-      // The owner is an env account with no wa_users row, so there is nothing to
-      // read a tenant from. They are the company's own operator by definition.
-      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver, team: null, tenantId: COMPANY_TENANT_ID, owner: true };
+      // The owner is proven above, not read from a wa_users row; which business
+      // they work in is configuration (tenant.ts ownerTenantId).
+      return { email, name: typeof payload.n === "string" ? payload.n : "", role: "admin", tokenVersion: ver, team: null, tenantId: ownerTenantId(), owner: true };
     }
 
     // Team member: re-read live auth state so deactivation and role changes
@@ -281,7 +281,7 @@ export async function liveSessionUser(email: string, name: string, provenOwner =
     // Only a ticket minted after checkCredentials (or an owner passkey) may
     // become the owner. Anything else carrying the address is refused.
     if (!provenOwner) return null;
-    return { email, name: name || "Owner", role: "admin", tokenVersion: ownerEpoch(), team: null, tenantId: COMPANY_TENANT_ID, owner: true };
+    return { email, name: name || "Owner", role: "admin", tokenVersion: ownerEpoch(), team: null, tenantId: ownerTenantId(), owner: true };
   }
   const state = await getMemberAuthState(email);
   if (!state) return null;

@@ -12,6 +12,20 @@
 
 export const COMPANY_TENANT_ID = "00000000-0000-0000-0000-000000000001";
 
+/**
+ * The business the platform owner works in (OWNER_TENANT_ID).
+ *
+ * The owner is proven by credentials or a passkey (auth.ts), never by this
+ * value — it only decides which workspace the owner's session lands in. Since
+ * 9 Dec 2026 that is MindBird.in, the company that runs Mindbird; Analytix Labs
+ * is a customer. Unset or not a business id → the company, as before, so a
+ * missing or mistyped setting can never strand the owner.
+ */
+export function ownerTenantId(): string {
+  const v = (process.env.OWNER_TENANT_ID ?? "").trim().toLowerCase();
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v) ? v : COMPANY_TENANT_ID;
+}
+
 // Normalise a tenant_id read off a database row.
 //
 // Falls back to the company rather than throwing, and that is a deliberate

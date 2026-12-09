@@ -9,7 +9,7 @@
 // would see nothing, and more to the point there is no such thing as a tenant
 // legitimately editing the register of tenants.
 import { serviceDb } from "./supabase";
-import { COMPANY_TENANT_ID, asTenantId, type Tenant } from "./tenant";
+import { COMPANY_TENANT_ID, ownerTenantId, asTenantId, type Tenant } from "./tenant";
 import { normalisePlan } from "./plantiers";
 
 const STATUSES = ["active", "trialing", "grace", "suspended", "cancelled"] as const;
@@ -216,6 +216,9 @@ export async function updateTenant(id: string, patch: TenantPatch, actorEmail: s
     // that gives no hint that is what the button does.
     if (id === COMPANY_TENANT_ID && (patch.status === "suspended" || patch.status === "cancelled")) {
       throw new Error("The company's own tenant cannot be suspended — it runs this portal");
+    }
+    if (id === ownerTenantId() && (patch.status === "suspended" || patch.status === "cancelled")) {
+      throw new Error("The business the platform owner works in cannot be suspended");
     }
   }
 
