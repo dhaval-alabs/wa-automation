@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { scopeToBusiness, scopeTenant } from "./scopedclient";
 
 let cached: SupabaseClient | null = null;
 
@@ -51,7 +52,13 @@ export function serviceDb(): SupabaseClient {
  * changes nothing until entry points start opening a context.
  */
 export function db(): SupabaseClient {
-  return resolveTenantClient?.() ?? serviceDb();
+  const client = resolveTenantClient?.() ?? serviceDb();
+  // Inside any business's work — the company's included, and with the
+  // isolation switch off — every query on a business-owned table is confined
+  // to that business (scopedclient.ts). Cross-business work uses serviceDb()
+  // or runUnscoped(), by name.
+  const tenantId = scopeTenant();
+  return tenantId ? scopeToBusiness(client, tenantId) : client;
 }
 
 // File storage moved to mediastore.ts (server only): files are stored once per

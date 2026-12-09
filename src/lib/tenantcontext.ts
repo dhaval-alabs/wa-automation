@@ -32,9 +32,10 @@
 
 import { tenantDb, tenantDbAvailable } from "./tenantdb";
 import { setTenantClientResolver, serviceDb } from "./supabase";
+import { setScopeTenantResolver } from "./scopedclient";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { verifyTenantDb } from "./tenantpreflight";
-import { tenantStore as als, callerStore, callerTenantId, currentTenantClient, currentTenantId, runUnscoped } from "./tenantstore";
+import { tenantStore as als, callerStore, callerTenantId, currentTenantClient, currentTenantId, runUnscoped, scopeTenantId } from "./tenantstore";
 import { setTenantIdResolver } from "./tenantfilter";
 import { setAiBusinessResolver } from "./ai-tenant";
 
@@ -225,6 +226,8 @@ export async function withTenantIfEnabled<T>(tenantId: string | null | undefined
 // broke the production build when the dependency ran the other way. Importing
 // this module anywhere on the server is what switches the behaviour on.
 setTenantClientResolver(currentTenantClient);
+// And which business db() confines every query to (scopedclient.ts).
+setScopeTenantResolver(scopeTenantId);
 // Same reason, for the explicit tenant filter on phone/key lookups (tenantfilter.ts).
 setTenantIdResolver(currentTenantId);
 // And for ai-tenant.ts aiTenantId(): the context tenant, else the recorded

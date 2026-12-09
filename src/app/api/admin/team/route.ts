@@ -16,12 +16,15 @@ export const dynamic = "force-dynamic";
 export const GET = scoped(async () => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   try {
-    // Each workspace's admins see their own team. The platform owner still
-    // sees everyone, as before. listUsers itself stays unscoped: background
-    // jobs (health, handover, digests) read it across workspaces.
+    // Everyone sees their OWN workspace's people here, the platform owner
+    // included. The owner used to get every business's staff in this list —
+    // inside a business's own workspace (9 Dec 2026). The every-account view is
+    // Owner → Security, exactly as for the 2FA list. db() also confines
+    // listUsers to the asking business (scopedclient.ts); this filter is kept
+    // so the screen stays correct on its own.
     const me = await currentUser();
     const all = await listUsers();
-    const users = (await isPlatformOwner()) ? all : all.filter(u => u.tenantId === me?.tenantId);
+    const users = all.filter(u => u.tenantId === me?.tenantId);
     return NextResponse.json({ users, owner: (await isPlatformOwner()) || me?.tenantId === COMPANY_TENANT_ID ? process.env.ADMIN_USER ?? null : null });
   } catch (err) {
     return NextResponse.json({ users: [], notice: plainError(err) });

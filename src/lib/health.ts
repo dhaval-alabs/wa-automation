@@ -830,7 +830,9 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
   // channel's credentials until one send succeeds.
   const senders: (undefined | { token: string; phoneId: string; wabaId: string })[] = [
     undefined,   // env primary first
-    ...(await listChannels({ allBusinesses: true })).filter(c => c.kind === "whatsapp" && c.active).map(c => ({ token: c.token, phoneId: c.phoneId, wabaId: c.wabaId })),
+    // The company's own numbers only: a customer's number and token must never
+    // carry the platform's alerts (9 Dec 2026).
+    ...(await listChannels({ allBusinesses: true })).filter(c => c.kind === "whatsapp" && c.active && c.tenantId === COMPANY_TENANT_ID).map(c => ({ token: c.token, phoneId: c.phoneId, wabaId: c.wabaId })),
   ];
   const alertSend = async (body: string): Promise<boolean> => {
     for (const s of senders) {

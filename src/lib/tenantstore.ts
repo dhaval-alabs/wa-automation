@@ -61,5 +61,27 @@ export function callerTenantId(): string | null {
  * that reading it makes the intent obvious and a reviewer can ask why.
  */
 export function runUnscoped<T>(fn: () => T): T {
-  return tenantStore.exit(fn);
+  // Remembers which caller it stepped out of, so db() stops confining queries
+  // to that caller — and starts again for any business opened inside.
+  return unscopedFor.run(callerStore.getStore() ?? null, () => tenantStore.exit(fn));
+}
+
+/** The caller a runUnscoped() block stepped out of; undefined outside one. */
+const unscopedFor = new AsyncLocalStorage<string | null>();
+
+/**
+ * The business db() confines queries to (scopedclient.ts), or null.
+ *
+ * The context's business when one is open (isolation on, the company
+ * included); else the signed-in caller's (isolation off — scoped() records it
+ * for every portal request); else nobody. Inside runUnscoped() it is nobody,
+ * until a business is opened again inside it.
+ */
+export function scopeTenantId(): string | null {
+  const ctx = tenantStore.getStore();
+  if (ctx) return ctx.tenantId;
+  const caller = callerStore.getStore() ?? null;
+  const exitedFrom = unscopedFor.getStore();
+  if (exitedFrom !== undefined && exitedFrom === caller) return null;
+  return caller;
 }

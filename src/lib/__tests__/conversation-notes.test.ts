@@ -97,6 +97,9 @@ describe("a note can never reach the customer, the AI or the CRM", () => {
   it("only the store reads or writes the notes table", () => {
     const users = filesUnder(join(process.cwd(), "src"))
       .filter(p => !p.includes("__tests__"))
+      // scopedclient.ts names every business-owned table to scope it; it
+      // never reads or writes one itself.
+      .filter(p => !p.endsWith("src/lib/scopedclient.ts"))
       .filter(p => readFileSync(p, "utf8").includes("wa_conversation_notes"))
       .map(p => p.slice(p.indexOf("src/")));
     expect(users).toEqual(["src/lib/store.ts"]);
