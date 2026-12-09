@@ -1,7 +1,7 @@
 import { featureGate, countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { listRules, saveRule, setRuleActive, deleteRule, type ApiRule } from "@/lib/apirules";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { errorMessage } from "@/lib/errors";
 import { scoped } from "@/lib/routescope";
@@ -20,6 +20,7 @@ export const GET = scoped(async () => {
 
 // POST — create/update a rule, or toggle with { id, active }.
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
   { const gate = await featureGate("rules"); if (gate) return gate; }
   let body: Partial<ApiRule> & { name?: string; eventKey?: string; templateName?: string };
@@ -51,6 +52,7 @@ export const POST = scoped(async (req: Request) => {
 });
 
 export const DELETE = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });

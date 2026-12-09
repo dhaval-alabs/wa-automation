@@ -52,12 +52,18 @@ vi.mock("../platformsettings", () => ({
 beforeEach(() => { tenants = []; listThrows = false; enforcement = true; cursor = 0; });
 
 describe("sendingTenants", () => {
-  it("runs ONE unscoped pass while enforcement is off", async () => {
-    // Today's exact behaviour. Deploying this must not change what a tick does.
+  // 9 Dec 2026: the one unscoped pass ran every business's queues, drips and
+  // AI follow-ups in a single context with no business named, so nothing kept
+  // one business's work and data apart from another's. With the switch off,
+  // db() now confines each business by its recorded caller (scopedclient.ts),
+  // which needs one pass per business, exactly as with the switch on.
+  it("runs one pass PER BUSINESS while enforcement is off, never an unscoped one", async () => {
     enforcement = false;
     tenants = [tenant(A), tenant(B)];
     const { sendingTenants } = await import("../cronpasses");
-    expect(await sendingTenants()).toEqual([null]);
+    const got = await sendingTenants();
+    expect(got).not.toContain(null);
+    expect([...got].sort()).toEqual([A, B].sort());
   });
 
   it("runs one scoped pass for a single tenant", async () => {
@@ -87,11 +93,14 @@ describe("sendingTenants", () => {
     expect(await sendingTenants()).toEqual([]);
   });
 
-  it("FAILS OPEN to one unscoped pass when the register cannot be read", async () => {
-    // A tenants query that errors must not stop the platform sending.
+  // A register that cannot be read must not stop the company sending, nor turn
+  // into one pass over every business's work with no business named. So it
+  // falls back to the company alone: other businesses wait a tick, nobody's
+  // work runs in anybody else's context.
+  it("falls back to the COMPANY'S pass alone when the register cannot be read", async () => {
     listThrows = true;
     const { sendingTenants } = await import("../cronpasses");
-    expect(await sendingTenants()).toEqual([null]);
+    expect(await sendingTenants()).toEqual([A]);
   });
 
   it("rotates, so no tenant is permanently last", async () => {

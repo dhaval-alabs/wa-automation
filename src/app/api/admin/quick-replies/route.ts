@@ -1,3 +1,4 @@
+import { requireRoleAdmin } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { listQuickReplies, createQuickReply, deleteQuickReply } from "@/lib/store";
 import { scoped } from "@/lib/routescope";
@@ -16,6 +17,7 @@ export const GET = scoped(async () => {
 
 // POST — create/update by shortcut. Body: { shortcut, body }
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { shortcut?: string; body?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.shortcut?.trim() || !body.body?.trim()) return NextResponse.json({ error: "shortcut and body required" }, { status: 400 });
@@ -29,6 +31,7 @@ export const POST = scoped(async (req: Request) => {
 
 // DELETE — body: { id }
 export const DELETE = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });

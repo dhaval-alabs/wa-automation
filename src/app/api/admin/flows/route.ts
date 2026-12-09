@@ -1,3 +1,4 @@
+import { requireRoleAdmin } from "@/lib/auth";
 import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
 import { listFlows, createFlow } from "@/lib/flowengine";
@@ -17,6 +18,7 @@ export const GET = scoped(async () => {
 
 // POST — create an empty flow. Body: { name }
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { name?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const name = body.name?.trim();

@@ -192,7 +192,11 @@ export async function withTenantIfEnabled<T>(tenantId: string | null | undefined
     // no usable number of B's own left from the company's env number), to
     // booking.ts (B's chats booked into the company's calendar) and to
     // outbound events. The company itself is left exactly as before.
-    return tenantId === COMPANY_TENANT_ID ? fn() : callerStore.run(tenantId, fn);
+    // The company too (9 Dec 2026): with nobody recorded, db() could not
+    // confine the company's API-key requests and webhooks, so they read every
+    // business's rows. platformcreds treats the company and "nobody" alike, so
+    // recording it changes nothing else.
+    return callerStore.run(tenantId, fn);
   }
   // The company runs unconfined — see runAsCompany for why.
   if (tenantId === COMPANY_TENANT_ID) return runAsCompany(fn);
@@ -229,7 +233,7 @@ setTenantClientResolver(currentTenantClient);
 // And which business db() confines every query to (scopedclient.ts).
 setScopeTenantResolver(scopeTenantId);
 // Same reason, for the explicit tenant filter on phone/key lookups (tenantfilter.ts).
-setTenantIdResolver(currentTenantId);
+setTenantIdResolver(scopeTenantId);   // the business doing the work, with the switch on or off (9 Dec 2026)
 // And for ai-tenant.ts aiTenantId(): the context tenant, else the recorded
 // caller — so another business's AI work is never taken for the company's
 // with enforcement off. ai-tenant.ts is reachable from client bundles (via

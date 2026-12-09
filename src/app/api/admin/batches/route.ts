@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { listBatches, createBatch, batchSize, consentStats, type BatchFilter } from "@/lib/audience";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { errorBody } from "@/lib/plainerror";
@@ -29,6 +29,7 @@ export const GET = scoped(async (req: Request) => {
 // POST — create a batch.
 // Body: { name, description?, kind?: "static"|"dynamic", filter? }
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { name?: string; description?: string; kind?: string; filter?: BatchFilter };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const name = (body.name ?? "").trim();

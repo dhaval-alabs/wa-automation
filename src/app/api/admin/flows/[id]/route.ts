@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getFlow, updateFlow, deleteFlow, type FlowGraph } from "@/lib/flowengine";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { errorBody } from "@/lib/plainerror";
@@ -20,6 +20,7 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
 
 // PUT — save builder state. Body: { name?, active?, triggerKeywords?, platform?, channelId?, channelIds?, graph? }
 export const PUT = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   const { id } = await params;
   let body: { name?: string; active?: boolean; triggerKeywords?: string[]; platform?: string; channelId?: string | null; channelIds?: string[]; graph?: FlowGraph };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -33,6 +34,7 @@ export const PUT = scoped(async (req: Request, { params }: { params: Promise<{ i
 });
 
 export const DELETE = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   const { id } = await params;
   try {
     await deleteFlow(id);

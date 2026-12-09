@@ -24,6 +24,7 @@ import { crmChatKey, type ChatCrmStatus } from "./crmkey";
 import type { LsqEvent } from "./lsqwebhook";
 import { getSetting, setSetting, getContactByPhoneLoose, setContactAttributes } from "./store";
 import { tenantSecret } from "./tenantsecrets";
+import { scopeTenantId } from "./tenantstore";
 import { tenantCache } from "./tenantcache";
 import { extFetch } from "./extfetch";
 import { plainError } from "./plainerror";
@@ -214,6 +215,13 @@ const RECENT_LEAD_TTL = 10 * 60_000;
 // nobody could say why. Phone numbers and emails are masked before this is
 // stored, because it lands in the queue's last_error and on the status bar.
 const createFailures = new Map<string, string>();
+// Every key here is the business AND the phone (9 Dec 2026): each business has
+// its own LeadSquared account, and a phone-only key could hand business B the
+// lead id, or the failure reason, that business A's account gave for the same
+// number.
+function lsqKey(digits: string): string {
+  return `${scopeTenantId() ?? "-"}:${digits.slice(-10)}`;
+}
 const maskPii = (s: string) => s
   .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>")
   .replace(/\+?\d[\d\s-]{7,}\d/g, m => `…${m.replace(/\D/g, "").slice(-4)}`);
@@ -222,7 +230,7 @@ function noteCreateFailure(key: string, why: string): void {
 }
 /** LeadSquared's reason the last create for this phone failed (and forget it). */
 export function leadCreateFailure(phone: string): string {
-  const key = (phone || "").replace(/\D/g, "").slice(-10);
+  const key = lsqKey((phone || "").replace(/\D/g, ""));
   const why = createFailures.get(key);
   createFailures.delete(key);
   return why || "LeadSquared gave no reason";
@@ -236,7 +244,7 @@ export async function createOrUpdateLead(p: { phone: string; name?: string; sour
   if (!await lsqConfigured()) return null;
   const digits = (p.phone || "").replace(/\D/g, "");
   if (!digits) return null;
-  const key = digits.slice(-10);
+  const key = lsqKey(digits);
   const prev = leadUpsertQueue.get(key) ?? Promise.resolve(null);
   const run = prev.then(() => upsertLead(p, digits, key), () => upsertLead(p, digits, key));
   leadUpsertQueue.set(key, run);

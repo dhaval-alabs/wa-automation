@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { listOptouts, addOptout, removeOptout } from "@/lib/store";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 
@@ -20,6 +20,7 @@ export const POST = scoped(async (req: Request) => {
 });
 
 export const DELETE = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { phone?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.phone?.trim()) return NextResponse.json({ error: "phone required" }, { status: 400 });

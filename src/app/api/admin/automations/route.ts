@@ -1,3 +1,4 @@
+import { requireRoleAdmin } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { listAutomations, createCampaign, disableAutomation, type AutoTrigger } from "@/lib/store";
 import { scoped } from "@/lib/routescope";
@@ -12,6 +13,7 @@ export const GET = scoped(async () => {
 
 // POST — create an automation, or disable one ({ id, enabled:false }).
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: {
     id?: string; enabled?: boolean; name?: string; trigger?: string; triggerKey?: string | null;
     templateName?: string; languageCode?: string; variables?: string[]; headerImageUrl?: string | null;

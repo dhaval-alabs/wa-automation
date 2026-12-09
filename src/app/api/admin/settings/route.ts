@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { setSetting, getSetting } from "@/lib/store";
 import { getWelcomeSetting, getAwaySetting, isAiEnabled, setAiEnabled, getFlowNudge, setFlowNudge, getFlowReminders, setFlowReminders, type WelcomeSetting, type AwaySetting, type FlowNudgeSetting, type FlowRemindersSetting } from "@/lib/messaging-settings";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { resetLsqPauseCache } from "@/lib/leadsquared";
 import { scoped } from "@/lib/routescope";
@@ -21,6 +21,7 @@ export const GET = scoped(async () => {
 
 // POST — save settings. Body: { ai?: { enabled }, welcome?: {...}, away?: {...}, flowNudge?: {...}, flowReminders?: {...} }
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { ai?: { enabled?: boolean }; welcome?: Partial<WelcomeSetting>; away?: Partial<AwaySetting>; flowNudge?: Partial<FlowNudgeSetting>; flowReminders?: Partial<FlowRemindersSetting>; crmOwnerSync?: { enabled?: boolean }; crmPaused?: { enabled?: boolean } };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   try {

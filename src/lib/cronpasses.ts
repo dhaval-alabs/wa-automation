@@ -4,8 +4,7 @@
 // They live here rather than in the route because a Next route file may only
 // export handlers and config — and because these two are where the reasoning
 // is, so they are the parts worth testing directly.
-import { listTenants, tenantMaySend } from "./tenant";
-import { enforcementEnabled } from "./tenantcontext";
+import { listTenants, tenantMaySend, COMPANY_TENANT_ID } from "./tenant";
 import { getPlatformSetting, setPlatformSetting } from "./platformsettings";
 
 // Add up two passes' counters so the response keeps the shape it has always
@@ -27,11 +26,8 @@ export function mergePasses(a: Record<string, unknown>, b: Record<string, unknow
 /**
  * Which tenants this tick should serve, in an order that rotates.
  *
- * Returns [null] — one unscoped pass, today's exact behaviour — when
- * enforcement is off, and also when the register cannot be read. Failing that
- * way round is deliberate: a tenants query that errors must not stop the
- * platform sending, and one unscoped pass is what every tick did before any of
- * this existed.
+ * Every business that may send, with the isolation switch on or off. When the
+ * register cannot be read, the company alone (see the catch below).
  *
  * ── Why the order rotates ────────────────────────────────────────────────────
  *
@@ -46,7 +42,10 @@ export function mergePasses(a: Record<string, unknown>, b: Record<string, unknow
  * slice once.
  */
 export async function sendingTenants(): Promise<(string | null)[]> {
-  if (!enforcementEnabled()) return [null];
+  // One pass per business whether or not the isolation switch is on (9 Dec
+  // 2026). With it off, db() confines each pass by its recorded business
+  // (scopedclient.ts); the single unscoped pass it replaces ran every
+  // business's work in one context with nobody named.
   try {
     const all = (await listTenants()).filter(t => tenantMaySend(t.status));
     if (all.length === 0) return [];
@@ -58,7 +57,9 @@ export async function sendingTenants(): Promise<(string | null)[]> {
     void setPlatformSetting("cron_tenant_cursor", (start + 1) % ids.length).catch(() => undefined);
     return [...ids.slice(start), ...ids.slice(0, start)];
   } catch (e) {
-    console.error("[cron] tenant register unreadable — running one unscoped pass", e);
-    return [null];
+    // Fails CLOSED for everyone but the company: the company still sends, other
+    // businesses wait a tick, and nobody's work runs unscoped.
+    console.error("[cron] tenant register unreadable — running the company's pass only", e);
+    return [COMPANY_TENANT_ID];
   }
 }

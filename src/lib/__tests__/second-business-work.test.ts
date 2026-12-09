@@ -103,6 +103,7 @@ vi.mock("../supabase", () => {
   const client = { from, rpc: async () => ({ data: null, error: null }) };
   return { db: () => client, serviceDb: () => client, setTenantClientResolver: () => {} };
 });
+vi.mock("next/server", async (orig) => ({ ...(await orig<typeof import("next/server")>()), after: () => {} }));
 vi.mock("@/lib/ratelimit", () => ({
   clientIp: () => "1.2.3.4",
   rateLimit: async () => ({ allowed: true, retryAfterSec: 0 }),
@@ -320,18 +321,31 @@ describe("the website chat widget", () => {
     expect((await poll("sk_b2")).messages).toEqual([]);
   });
 
+  // Every business sees only its own rows now, so A's widget cannot even tell
+  // that B has a chat under this visitor id. It gets a chat of its own (the
+  // phone key is unique per business, migration 0087) — and B's chat, its
+  // messages and its owner are left exactly as they were.
+  const bUntouched = () => {
+    const conv = t("wa_conversations").find(c => c.id === "conv-web-b")!;
+    expect(conv.tenant_id).toBe(B);
+    expect(t("wa_conv_messages").filter(m => m.conversation_id === "conv-web-b").map(m => m.id)).toEqual(["m1", "m2"]);
+    expect(t("wa_conv_messages").filter(m => m.tenant_id === B).map(m => m.id)).toEqual(["m1", "m2"]);
+    return conv;
+  };
+
   it("another business's widget cannot post into it — or claim it", async () => {
-    const before = t("wa_conv_messages").length;
-    const res = await send("sk_a");
-    expect(res.status).toBe(400);
-    expect(t("wa_conv_messages")).toHaveLength(before);
-    expect(t("wa_conversations").filter(c => c.phone === `web:${VID}`)).toHaveLength(1);
+    await send("sk_a");
+    expect(bUntouched().channel_id).toBe("web-b");
+    const mine = t("wa_conversations").filter(c => c.phone === `web:${VID}` && c.id !== "conv-web-b");
+    for (const c of mine) expect(c.tenant_id).toBe(COMPANY);
+    // ...and A still cannot read B's chat.
+    expect((await poll("sk_a")).messages.map(m => m.body)).not.toContain("B's private reply");
   });
 
   it("an unowned (legacy) chat is not claimed by a widget the visitor never used", async () => {
     t("wa_conversations").find(c => c.id === "conv-web-b")!.channel_id = null;
-    expect((await send("sk_a")).status).toBe(400);
-    expect(t("wa_conversations").find(c => c.id === "conv-web-b")!.channel_id).toBeNull();
+    await send("sk_a");
+    expect(bUntouched().channel_id).toBeNull();
     // ...while the widget the visitor did write through still reads it.
     expect((await poll("sk_b")).messages.map(m => m.body)).toEqual(["B's private reply"]);
   });

@@ -150,3 +150,68 @@ describe("the platform health alert", () => {
     expect(senders).toMatch(/c\.tenantId === COMPANY_TENANT_ID/);
   });
 });
+
+// With the switch off, withTenantIfEnabled(company) used to run the work with
+// NO business recorded, so every API-key request and webhook for the company
+// read every business's rows (scoped() recorded the caller; this did not).
+describe("API-key and webhook work for the company, isolation switch off", async () => {
+  await import("../tenantcontext");
+  const { withTenantIfEnabled } = await import("../tenantcontext");
+  const { db } = await import("../supabase");
+  it("is confined to the company", async () => {
+    const r = await lastRequestOf(() => withTenantIfEnabled(COMPANY, async () => { await db().from("contacts").select("*"); }));
+    expect(r.url.searchParams.getAll("tenant_id")).toEqual([`eq.${COMPANY}`]);
+  });
+  it("and another business's to that business", async () => {
+    const r = await lastRequestOf(() => withTenantIfEnabled(B, async () => { await db().from("contacts").select("*"); }));
+    expect(r.url.searchParams.getAll("tenant_id")).toEqual([`eq.${B}`]);
+  });
+});
+
+// tenantCache keyed its entries by the CONTEXT business, which only exists
+// with the isolation switch on. With it off every business shared one entry,
+// so whichever business warmed a cached setting served it to all the others.
+describe("the per-business cache, isolation switch off", async () => {
+  const { tenantCache } = await import("../tenantcache");
+  const { callerStore } = await import("../tenantstore");
+  it("keeps each business's value apart", () => {
+    const c = tenantCache<string>(60_000);
+    callerStore.run(COMPANY, () => c.set("company's value"));
+    expect(callerStore.run(B, () => c.get())).toBeUndefined();
+    callerStore.run(B, () => c.set("B's value"));
+    expect(callerStore.run(COMPANY, () => c.get())).toBe("company's value");
+    expect(callerStore.run(B, () => c.get())).toBe("B's value");
+  });
+  it("and work with no business does not read a business's entry", () => {
+    const c = tenantCache<string>(60_000);
+    callerStore.run(COMPANY, () => c.set("company's value"));
+    expect(c.get()).toBeUndefined();
+  });
+});
+
+// contextTenantId() (consent log, activity log, contact-by-phone, seen events)
+// read the CONTEXT business only — none with the isolation switch off.
+describe("the explicit business filter, isolation switch off", async () => {
+  await import("../tenantcontext");
+  const { contextTenantId } = await import("../tenantfilter");
+  const { callerStore } = await import("../tenantstore");
+  it("names the business doing the work", () => {
+    expect(callerStore.run(B, () => contextTenantId())).toBe(B);
+    expect(callerStore.run(COMPANY, () => contextTenantId())).toBe(COMPANY);
+    expect(contextTenantId()).toBeNull();
+  });
+});
+
+// Each business has its own LeadSquared account, but the module remembered
+// lead ids and failure reasons by PHONE alone: business B could be handed
+// business A's LeadSquared lead id, or A's error text, for the same number.
+describe("LeadSquared's in-memory lookups", () => {
+  it("are keyed by business as well as phone", () => {
+    const lsq = readFileSync("src/lib/leadsquared.ts", "utf8");
+    expect(lsq).toMatch(/function lsqKey\(digits: string\): string \{\s*return `\$\{scopeTenantId\(\) \?\? "-"\}:\$\{digits\.slice\(-10\)\}`;/);
+    const create = lsq.slice(lsq.indexOf("export async function createOrUpdateLead("));
+    expect(create.slice(0, 400)).toMatch(/const key = lsqKey\(digits\);/);
+    const failure = lsq.slice(lsq.indexOf("export function leadCreateFailure("));
+    expect(failure.slice(0, 200)).toMatch(/const key = lsqKey\(/);
+  });
+});

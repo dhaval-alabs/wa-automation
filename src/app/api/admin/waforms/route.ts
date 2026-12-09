@@ -5,7 +5,7 @@ import { platformCredsAllowed } from "@/lib/platformcreds";
 import { buildFlowJson, createWaForm, publishWaForm, listWaForms, deleteWaForm, getWaFormDef, updateWaFormJson, renameWaForm, type WaFormField } from "@/lib/waforms";
 import { credsFor, listChannels } from "@/lib/channels";
 import { saveFormLinks, getFormLinks } from "@/lib/store";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { errorBody, plainError } from "@/lib/plainerror";
@@ -32,6 +32,7 @@ export const GET = scoped(async (req: Request) => {
 // Create: { name, title, fields: WaFormField[], publish? }
 // Publish: { id, publish: true }
 export const POST = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   // Plan gate (entitlements.ts): creating and changing need the plan; reading and deleting do not.
   { const gate = await featureGate("drips"); if (gate) return gate; }
   let body: { id?: string; name?: string; title?: string; fields?: WaFormField[]; publish?: boolean; publishToAll?: boolean; rename?: string; channelId?: string | null };
@@ -158,6 +159,7 @@ export const POST = scoped(async (req: Request) => {
 
 // DELETE — remove a draft (published forms are deprecated instead). Body: { id, channelId? }
 export const DELETE = scoped(async (req: Request) => {
+  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Only an admin can change this." }, { status: 403 });
   let body: { id?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
