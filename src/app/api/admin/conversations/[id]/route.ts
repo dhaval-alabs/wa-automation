@@ -94,8 +94,11 @@ async function pickSendNumber(
 }
 
 // GET — one conversation + its full message thread.
-export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const GET = scoped(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
+  // ?peek=1 — Live Chat loading a chat ahead of the click (hovering it in the
+  // list). Same data, but it must not count as the agent having read it.
+  const peek = new URL(req.url).searchParams.get("peek") === "1";
   try {
     const conversation = await getConversation(id);
     if (!conversation) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -104,22 +107,30 @@ export const GET = scoped(async (_req: Request, { params }: { params: Promise<{ 
     if (!canSeeConversation(await visibleChannelIds(await currentUser()), conversation.channelId ?? null)) {
       return NextResponse.json({ error: "That chat belongs to another team" }, { status: 403 });
     }
-    const history = await historyWithArchive(id, 200);
-    // The broadcasts and automatic messages this lead received, in place, so a
-    // reply can be read against the message it answers (convbroadcasts.ts).
-    // Best-effort: they must never stop a chat from opening.
+    // Everything below depends only on the conversation, so it all starts at
+    // once. Run one after another it took 3–5 s to open a chat (9 Dec 2026):
+    // each step is a database round trip, and there are about a dozen.
+    const [history, broadcasts, ownerHistory, contactId] = await Promise.all([
+      historyWithArchive(id, 200),
+      // The broadcasts and automatic messages this lead received, in place, so a
+      // reply can be read against the message it answers (convbroadcasts.ts).
+      // Best-effort: they must never stop a chat from opening.
+      broadcastMessagesFor(conversation.phone, conversation.name).catch(() => []),
+      // Ownership trail — where the lead came from and who has had it since.
+      getOwnerHistory(id),
+      // Which broadcast batches this lead is in, so an agent can put a live chat
+      // straight into one. Best-effort: a missing contact row or the batch tables
+      // not yet migrated must not break opening a conversation.
+      contactIdForPhone(conversation.phone).catch(() => null),
+    ]);
     // Meta's delivery report on the messages sent outside a campaign (RNR,
     // drips, replies), so one Meta refused reads "Not delivered", not "sent".
-    const messages = await deliveryFor(await fillTemplatePlaceholders(mergeTimeline(history, await broadcastMessagesFor(conversation.phone, conversation.name).catch(() => []))));
-    // Ownership trail — where the lead came from and who has had it since.
-    const ownerHistory = await getOwnerHistory(id);
-    // Which broadcast batches this lead is in, so an agent can put a live chat
-    // straight into one. Best-effort: a missing contact row or the batch tables
-    // not yet migrated must not break opening a conversation.
-    const contactId = await contactIdForPhone(conversation.phone).catch(() => null);
-    const batches = contactId ? await batchesForContact(contactId).catch(() => []) : [];
+    const [messages, batches] = await Promise.all([
+      fillTemplatePlaceholders(mergeTimeline(history, broadcasts)).then(m => deliveryFor(m)),
+      contactId ? batchesForContact(contactId).catch(() => []) : Promise.resolve([]),
+    ]);
     // Opening the chat marks it read (clears the "awaiting your reply" flag).
-    if (conversation.needsReply) { await markConversationRead(id); conversation.needsReply = false; }
+    if (conversation.needsReply && !peek) { await markConversationRead(id); conversation.needsReply = false; }
     return NextResponse.json({ conversation, messages, ownerHistory, contactId, batches });
   } catch (err) {
     return NextResponse.json(errorBody(err), { status: 500 });

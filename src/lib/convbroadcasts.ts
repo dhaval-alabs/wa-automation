@@ -142,32 +142,34 @@ export async function broadcastMessagesFor(phone: string, leadName: string): Pro
   const rows = logs as (SendLogRow & { phone: string })[];
   const ids = [...new Set(rows.map(r => r.campaign_id))];
 
-  const { data: camps } = await ownRows(db().from("wa_campaigns").select("id, name, template_name, header_image_url, channel_id, language_code, variables")).in("id", ids);
+  const phones = [...new Set(rows.map(r => r.phone))];
+  // These four depend only on the send rows, so they are asked together.
+  const [{ data: camps }, { data: rules }, roundRules, { data: queued }] = await Promise.all([
+    ownRows(db().from("wa_campaigns").select("id, name, template_name, header_image_url, channel_id, language_code, variables")).in("id", ids),
+    // An automatic message's own values live on the rule send; a broadcast's in its queue.
+    ownRows(db().from("wa_api_rules").select("id, campaign_id, channel_id")).in("campaign_id", ids),
+    // A round's campaign (rulerounds.ts) reads its values from the rule that sent it.
+    roundCampaignRules().catch(() => new Map<string, string>()),
+    ownRows(db().from("wa_send_queue").select("campaign_id, phone, variables")).in("campaign_id", ids).in("phone", phones),
+  ]);
   const byId = new Map(((camps ?? []) as CampaignRow[]).map(c => [c.id, c]));
-
-  // An automatic message's own values live on the rule send; a broadcast's in its queue.
-  const { data: rules } = await ownRows(db().from("wa_api_rules").select("id, campaign_id, channel_id")).in("campaign_id", ids);
   const ruleByCampaign = new Map(((rules ?? []) as { id: string; campaign_id: string; channel_id: string | null }[]).map(r => [r.campaign_id, r]));
-  // A round's campaign (rulerounds.ts) reads its values from the rule that sent it.
-  const roundRules = await roundCampaignRules().catch(() => new Map<string, string>());
   const roundIds = ids.filter(id => roundRules.has(id) && !ruleByCampaign.has(id));
   if (roundIds.length) {
     const { data: rr } = await ownRows(db().from("wa_api_rules").select("id, campaign_id, channel_id")).in("id", [...new Set(roundIds.map(id => roundRules.get(id)!))]);
     const byId = new Map(((rr ?? []) as { id: string; campaign_id: string; channel_id: string | null }[]).map(r => [r.id, r]));
     for (const id of roundIds) { const r = byId.get(roundRules.get(id)!); if (r) ruleByCampaign.set(id, r); }
   }
-  const phones = [...new Set(rows.map(r => r.phone))];
-  const { data: queued } = await ownRows(db().from("wa_send_queue").select("campaign_id, phone, variables")).in("campaign_id", ids).in("phone", phones);
   const queueVars = new Map(((queued ?? []) as { campaign_id: string; phone: string; variables: string[] | null }[]).map(q => [`${q.campaign_id}|${q.phone}`, q.variables]));
   const ruleIds = [...new Set([...ruleByCampaign.values()].map(r => r.id))];
   const ruleSends = ruleIds.length
     ? (((await ownRows(db().from("wa_rule_sends").select("rule_id, variables, processed_at")).in("rule_id", ruleIds).in("phone", [digits, ...phones]).eq("status", "sent").order("processed_at", { ascending: false }).limit(200)).data ?? []) as { rule_id: string; variables: string[] | null; processed_at: string | null }[])
     : [];
 
-  const out: ConvMessage[] = [];
-  for (const r of rows) {
+  const creds = credsOnce();
+  const built = await Promise.all(rows.map(async r => {
     const c = byId.get(r.campaign_id);
-    if (!c) continue;
+    if (!c) return null;
     const rule = ruleByCampaign.get(r.campaign_id);
     let vars: string[] | null = queueVars.get(`${r.campaign_id}|${r.phone}`) ?? null;
     if (!vars && rule) {
@@ -178,11 +180,10 @@ export async function broadcastMessagesFor(phone: string, leadName: string): Pro
       vars = near?.variables ?? null;
     }
     const params = fillNamePlaceholder(vars ?? c.variables ?? [], leadName);
-    const creds = await credsFor(c.channel_id ?? rule?.channel_id ?? null).catch(() => undefined);
-    const rendered = sendKind(c.name, !!rule) === "drip" ? null : await renderTemplateBody(c.template_name, c.language_code ?? undefined, params, creds);
-    out.push(toBroadcastMessage(r, { ...c, channel_id: c.channel_id ?? rule?.channel_id ?? null }, rendered, !!rule));
-  }
-  return out;
+    const rendered = sendKind(c.name, !!rule) === "drip" ? null : await renderTemplateBody(c.template_name, c.language_code ?? undefined, params, await creds(c.channel_id ?? rule?.channel_id ?? null));
+    return toBroadcastMessage(r, { ...c, channel_id: c.channel_id ?? rule?.channel_id ?? null }, rendered, !!rule);
+  }));
+  return built.filter((m): m is ConvMessage => m !== null);
 }
 
 /**
@@ -191,15 +192,26 @@ export async function broadcastMessagesFor(phone: string, leadName: string): Pro
  * the values that were not kept. Never throws; a line it can't fill stays.
  */
 export async function fillTemplatePlaceholders(messages: ConvMessage[]): Promise<ConvMessage[]> {
-  const out: ConvMessage[] = [];
-  for (const m of messages) {
+  // One lookup per sending number, not per line, and all at once. Looked up
+  // line by line, ten drip lines cost ten database round trips (~1 s).
+  const creds = credsOnce();
+  return Promise.all(messages.map(async m => {
     const name = m.role === "assistant" ? templatePlaceholderName(m.body) : null;
-    if (!name) { out.push(m); continue; }
+    if (!name) return m;
     try {
-      const creds = await credsFor(m.channelId ?? null).catch(() => undefined);
-      const text = await renderTemplateBody(name, undefined, [], creds);
-      out.push(text ? { ...m, body: tidyUnfilled(text) } : m);
-    } catch { out.push(m); }
-  }
-  return out;
+      const text = await renderTemplateBody(name, undefined, [], await creds(m.channelId ?? null));
+      return text ? { ...m, body: tidyUnfilled(text) } : m;
+    } catch { return m; }
+  }));
+}
+
+/** credsFor, asked once per number for the life of one request. Never throws. */
+function credsOnce(): (channelId: string | null) => Promise<Awaited<ReturnType<typeof credsFor>> | undefined> {
+  const seen = new Map<string, Promise<Awaited<ReturnType<typeof credsFor>> | undefined>>();
+  return channelId => {
+    const k = channelId ?? "";
+    let p = seen.get(k);
+    if (!p) { p = credsFor(channelId).catch(() => undefined); seen.set(k, p); }
+    return p;
+  };
 }

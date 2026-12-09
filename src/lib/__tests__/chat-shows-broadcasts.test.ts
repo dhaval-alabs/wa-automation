@@ -60,7 +60,10 @@ describe("wiring", () => {
   it("opening a chat merges them in, scoped to this business, never failing the chat", () => {
     const r = read("src/app/api/admin/conversations/[id]/route.ts");
     // deliveryFor (8 Dec 2026) adds Meta's delivery report on top; it never throws.
-    expect(r).toContain("const messages = await deliveryFor(await fillTemplatePlaceholders(mergeTimeline(history, await broadcastMessagesFor(conversation.phone, conversation.name).catch(() => []))));");
+    // 9 Dec 2026: the lookups run together (chat-open-speed.test.ts); the
+    // broadcasts still never fail the chat, and still merge into the thread.
+    expect(r).toContain("broadcastMessagesFor(conversation.phone, conversation.name).catch(() => []),");
+    expect(r).toContain("fillTemplatePlaceholders(mergeTimeline(history, broadcasts)).then(m => deliveryFor(m)),");
     expect(read("src/lib/convbroadcasts.ts")).toContain('ownRows(db().from("wa_send_log")');
   });
   it("the bubble says which broadcast it was and how it went", () => {

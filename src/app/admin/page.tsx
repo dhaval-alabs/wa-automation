@@ -3341,7 +3341,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
             </div>
           )}
           {visible.map(c => (
-            <button key={c.id} onClick={() => { setSelected(c.id); setChatNotice(""); }}
+            <button key={c.id} onClick={() => { setSelected(c.id); setChatNotice(""); }} onMouseEnter={() => prefetchThread(c.id)}
               className={`w-full flex items-start gap-3 px-4 py-3 text-left border-b border-line/60 transition-colors ${selected === c.id ? "bg-brand-50" : "hover:bg-canvas"}`}>
               <div className="relative shrink-0 mt-0.5">
                 <ConvAvatar url={c.avatarUrl} label={contactDisplayName(c)} size={36} />
@@ -3483,12 +3483,38 @@ function TemplateComposer({ channelId, busy, onSend, onClose }: {
 }
 
 // Middle thread + right contact-info pane for one conversation.
+// ── Chats open like an app ───────────────────────────────────────────────────
+// A chat opened (or hovered) before is kept in memory, so clicking it shows
+// the thread at once and refreshes it quietly underneath. Before this, every
+// click waited for the server — 3–5 s per chat on 9 Dec 2026.
+type ThreadPayload = { conversation: Conversation; messages: ThreadMessage[]; ownerHistory?: OwnerHistoryRow[]; batches?: { id: string; name: string }[] };
+const threadCache = new Map<string, ThreadPayload & { at: number }>();
+const THREAD_CACHE_MAX = 40;
+const PREFETCH_FRESH_MS = 15_000;
+const prefetching = new Set<string>();
+function rememberThread(id: string, d: ThreadPayload) {
+  threadCache.delete(id);
+  threadCache.set(id, { ...d, at: Date.now() });
+  while (threadCache.size > THREAD_CACHE_MAX) threadCache.delete(threadCache.keys().next().value as string);
+}
+/** Load a chat before it is clicked. `peek`: it does not count as read. */
+function prefetchThread(id: string) {
+  const hit = threadCache.get(id);
+  if ((hit && Date.now() - hit.at < PREFETCH_FRESH_MS) || prefetching.has(id)) return;
+  prefetching.add(id);
+  fetch(`/api/admin/conversations/${id}?peek=1`).then(r => r.ok ? r.json() : null)
+    .then(d => { if (d?.conversation) rememberThread(id, d); })
+    .catch(() => {}).finally(() => prefetching.delete(id));
+}
+
 function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChanged: () => void; goTo: (t: Tab) => void; crm?: CrmChatMap | null; crmError?: string }) {
-  const [conv, setConv] = useState<Conversation | null>(null);
+  // Shown at once from memory when this chat was opened or hovered before.
+  const cached = threadCache.get(id);
+  const [conv, setConv] = useState<Conversation | null>(cached?.conversation ?? null);
   const [showProfile, setShowProfile] = useState(false);
   // The right panel's less-used sections stay folded until asked for.
   const [moreDetails, setMoreDetails] = useState(false);
-  const [messages, setMessages] = useState<ThreadMessage[]>([]);
+  const [messages, setMessages] = useState<ThreadMessage[]>(cached?.messages ?? []);
   // Per-message channel log: when the customer has talked to MORE THAN ONE of
   // our numbers/accounts, label each message with the number it went through.
   const channelList = useChannelList();
@@ -3508,10 +3534,10 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   };
   const multiChannelThread = new Set(messages.map(m => m.channelId).filter(Boolean)).size > 1;
   // Ownership trail: where the lead came from and who has held it since.
-  const [ownerHistory, setOwnerHistory] = useState<OwnerHistoryRow[]>([]);
+  const [ownerHistory, setOwnerHistory] = useState<OwnerHistoryRow[]>(cached?.ownerHistory ?? []);
   // Broadcast batches this lead is in, so an agent can add them to one straight
   // from the chat instead of going hunting in Contacts.
-  const [leadBatches, setLeadBatches] = useState<{ id: string; name: string }[]>([]);
+  const [leadBatches, setLeadBatches] = useState<{ id: string; name: string }[]>(cached?.batches ?? []);
   const [allBatches, setAllBatches] = useState<AudienceBatch[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   // The customer is free to message any of our numbers, but ownership is sticky
@@ -3564,8 +3590,22 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const prevCount = useRef(0);
 
-  const load = useCallback(() => {
-    fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => { setConv(d.conversation ?? null); setMessages(d.messages ?? []); setOwnerHistory(d.ownerHistory ?? []); setLeadBatches(d.batches ?? []); }).catch(() => {});
+  // One request at a time. The thread refreshes every 4 s; when a response
+  // took longer than that, requests used to stack up behind each other. A
+  // refresh asked for mid-flight (say, right after sending) runs once the
+  // current one lands, so nothing is skipped.
+  const inFlight = useRef(false);
+  const again = useRef(false);
+  const load = useCallback(function run() {
+    if (inFlight.current) return void (again.current = true);
+    inFlight.current = true;
+    fetch(`/api/admin/conversations/${id}`).then(r => r.json()).then(d => {
+      if (d.conversation) rememberThread(id, d);
+      setConv(d.conversation ?? null); setMessages(d.messages ?? []); setOwnerHistory(d.ownerHistory ?? []); setLeadBatches(d.batches ?? []);
+    }).catch(() => {}).finally(() => {
+      inFlight.current = false;
+      if (again.current) { again.current = false; run(); }
+    });
   }, [id]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
