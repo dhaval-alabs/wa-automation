@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { fetchTemplates, createTemplate, editTemplate, deleteTemplate, EDITABLE_TEMPLATE_STATUSES, type CreateTemplateInput, type TemplateButton } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
+import { viewNumber } from "@/lib/numberview";
 import { numberState } from "@/lib/numberstate";
 import { adoptTemplates } from "@/lib/templateguard";
 import { setTemplateMeta, getTrackedUrls, siteUrl, trackingOrigin, type TrackedUrl } from "@/lib/links";
@@ -16,9 +17,11 @@ export const dynamic = "force-dynamic";
 // empty list from a number that isn't connected is not "no templates".
 export const GET = scoped(async (req: Request) => {
   const channelId = new URL(req.url).searchParams.get("channelId");
-  const channel = await credsFor(channelId);
+  // No number named → this business's own (numberview.ts); only the company
+  // falls back to the deployment's number. Another business's id → nothing.
+  const channel = await viewNumber(channelId);
   const state = {
-    number: channelId ? await numberState(channel).catch(() => null) : null,
+    number: channel ? await numberState(channel).catch(() => null) : null,
   };
   try {
     return NextResponse.json({ templates: await fetchTemplates(channel), ...state });

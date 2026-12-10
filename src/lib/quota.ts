@@ -16,6 +16,7 @@
 import { getCreds } from "./whatsapp";
 import { db } from "./supabase";
 import { tenantCache } from "./tenantcache";
+import { viewNumber } from "./numberview";
 
 const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v22.0"}`;
 
@@ -92,7 +93,10 @@ const cache = tenantCache<MetaLimits>(TTL_MS);
 
 export async function fetchMetaLimits(force = false): Promise<MetaLimits> {
   if (!force) { const hit = cache.get(); if (hit !== undefined) return hit; }
-  const { token, phoneId } = getCreds();
+  // The calling business's own number (numberview.ts). getCreds() alone is the
+  // deployment's number, which only the company may use — so every other
+  // business's cap ignored its own Meta tier and sat on the fallback.
+  const { token, phoneId } = getCreds(await viewNumber());
   const blank: MetaLimits = { tier: null, quality: null, displayPhone: null, error: null };
   if (!token || !phoneId) { const d = { ...blank, error: "WhatsApp number not configured" }; cache.set(d); return d; }
   try {

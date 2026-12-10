@@ -1057,17 +1057,20 @@ const TIER_LABELS: Record<string, string> = {
 // A broadcast's state in a word.
 const CAMPAIGN_STATUS_WORDS: Record<string, string> = { draft: "not sent", scheduled: "scheduled", sending: "sending", sent: "done", completed: "done", partial: "partly sent", failed: "failed", cancelled: "stopped" };
 
-function BroadcastRail({ goTo, preview }: { goTo: (t: Tab) => void; preview?: React.ReactNode }) {
+function BroadcastRail({ goTo, preview, channelId = null }: { goTo: (t: Tab) => void; preview?: React.ReactNode; channelId?: string | null }) {
   const a = useAnalytics();
   const [tpls, setTpls] = useState<{ name: string; status: string }[] | null>(null);
   const [camps, setCamps] = useState<{ id: string; name?: string | null; templateName: string; status: string; sentCount: number; totalRecipients: number }[] | null>(null);
   const [limits, setLimits] = useState<{ dailyCap: number; sentToday: number; quality: string | null; tier: string | null; metaTierCap: number | null; safetyPct: number; capSource: string; capReason?: string; throughput?: string | null; envFallback?: number; capClamped?: boolean; displayPhone: string | null; metaError: string | null; sendBlocked?: { blocked: boolean; reasons: { code: number; description: string; fix: string }[] } | null } | null>(null);
-  useEffect(() => { fetch("/api/admin/templates").then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, []);
+  // The number picked at the top of Broadcast. None picked → the server uses
+  // this business's own number (numberview.ts), never another business's.
+  const numberQs = channelId ? `?channelId=${encodeURIComponent(channelId)}` : "";
+  useEffect(() => { setTpls(null); fetch(`/api/admin/templates${numberQs}`).then(r => r.json()).then(d => setTpls(d.templates ?? [])).catch(() => setTpls([])); }, [numberQs]);
   useEffect(() => { fetch("/api/admin/campaigns").then(r => r.json()).then(d => setCamps((d.campaigns ?? []).slice(0, 4))).catch(() => setCamps([])); }, []);
   const loadLimits = useCallback(() => {
-    fetch("/api/admin/broadcast/limits").then(r => r.json()).then(setLimits).catch(() => {});
-  }, []);
-  useEffect(() => { loadLimits(); }, [loadLimits]);
+    fetch(`/api/admin/broadcast/limits${numberQs}`).then(r => r.json()).then(setLimits).catch(() => {});
+  }, [numberQs]);
+  useEffect(() => { setLimits(null); loadLimits(); }, [loadLimits]);
   const [capEdit, setCapEdit] = useState<string | null>(null);   // null = not editing
   const [capBusy, setCapBusy] = useState(false);
   async function saveCap(value: number | null) {
@@ -2506,7 +2509,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
         })()}
       </button>
     </div>
-    <BroadcastRail goTo={goTo} preview={previewCard} />
+    <BroadcastRail goTo={goTo} preview={previewCard} channelId={channelId} />
     </div>
   );
 }
@@ -13134,6 +13137,9 @@ function ChannelsManager() {
     setChannels(d.channels ?? []); setEnvMode(d.envMode ?? false);
     setEnvPrimary(d.envPrimary ?? null); setEnvManaged(!!d.envManaged);
     CHANNELS_CACHE = d.channels ?? [];     // keep the shared pickers in sync
+    // …including whether the company number is usable here, or pickers opened
+    // after this tab would still offer "the default number" to a business.
+    if (Array.isArray(d.channels)) DEPLOYMENT_NUMBER = !!d.envPrimary?.phoneId;
   }, []);
   useEffect(() => { load(); }, [load]);
   // The effective default number's real phone number: the explicit default

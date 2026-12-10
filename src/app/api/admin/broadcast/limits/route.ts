@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getCreds } from "@/lib/whatsapp";
-import { credsFor } from "@/lib/channels";
+import { viewNumber, NO_NUMBER } from "@/lib/numberview";
 import { dailySentCount } from "@/lib/store";
 import { TIER_TO_DAILY, safeCapFromTier, SAFETY_PCT, ENV_FALLBACK, resolveDailyCap, setDailyCapOverride } from "@/lib/quota";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
-import { errorBody } from "@/lib/plainerror";
+import { errorBody, plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +18,10 @@ export const dynamic = "force-dynamic";
 export const GET = scoped(async (req: Request) => {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const channelId = new URL(req.url).searchParams.get("channelId");
-  const { token, phoneId } = getCreds(await credsFor(channelId));
+  // This business's own number (numberview.ts): the one named, if it is theirs,
+  // else their primary / first active. Another business's id resolves to
+  // nothing, and only the company falls back to the deployment's number.
+  const { token, phoneId, wabaId } = getCreds(await viewNumber(channelId));
 
   const sentToday = await dailySentCount().catch(() => 0);
 
@@ -48,11 +51,12 @@ export const GET = scoped(async (req: Request) => {
       metaError = err instanceof Error ? err.message : String(err);
     }
   } else {
-    metaError = "WhatsApp credentials not configured";
+    metaError = NO_NUMBER;
   }
+  // Meta's own text names codes and fields; the panel shows a sentence.
+  if (metaError && metaError !== NO_NUMBER) metaError = plainError(metaError);
 
   // Send health is per-WABA, so it needs its own call against the WABA node.
-  const { wabaId } = getCreds(await credsFor(channelId));
   if (token && wabaId) {
     try {
       const r = await fetch(`https://graph.facebook.com/v22.0/${wabaId}?fields=health_status`, {

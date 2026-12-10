@@ -129,7 +129,7 @@ describe("wiring", () => {
     expect(r).toContain('if (!from || !to) return NextResponse.json({ error: "Pick numbers from this business." }, { status: 404 });');
   });
   it("the template list says what is wrong with the number; the composer offers the copy", () => {
-    expect(read("src/app/api/admin/templates/route.ts")).toContain("number: channelId ? await numberState(channel).catch(() => null) : null,");
+    expect(read("src/app/api/admin/templates/route.ts")).toContain("number: channel ? await numberState(channel).catch(() => null) : null,");
     const page = read("src/app/admin/page.tsx");
     expect(page).toContain("Copy templates to this number");
     expect(page).toContain("<TemplateCopyModal");
