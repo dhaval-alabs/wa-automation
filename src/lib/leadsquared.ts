@@ -27,6 +27,27 @@ import { tenantSecret } from "./tenantsecrets";
 import { scopeTenantId } from "./tenantstore";
 import { tenantCache } from "./tenantcache";
 import { extFetch } from "./extfetch";
+
+// ── One pacer for every LeadSquared call ─────────────────────────────────────
+// LeadSquared allows 20 calls per 5 seconds per account and answers the 21st
+// with MXAPIRateLimitExceededException. The broadcast-note drain, the chat-note
+// flush and live chats each called it as fast as they could, side by side, and
+// kept tripping the limit during a broadcast (10 Dec 2026). Each call now takes
+// a turn, 340 ms apart: at most 15 in 5 seconds from this instance, leaving
+// room for a webhook running elsewhere. Tests run unpaced unless they set it.
+let lsqNextTurn = 0;
+/** How long this call waits for its turn (ms), and books the turn after it. */
+export function lsqSlot(now: number = Date.now()): number {
+  const gap = Math.max(0, Number(process.env.LSQ_MIN_CALL_GAP_MS ?? (process.env.NODE_ENV === "test" ? 0 : 340)) || 0);
+  const at = Math.max(now, lsqNextTurn);
+  lsqNextTurn = at + gap;
+  return at - now;
+}
+async function lsqFetch(url: string | URL, init?: RequestInit, ms?: number): Promise<Response> {
+  const wait = lsqSlot();
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  return extFetch(url, init, ms);   // undefined ms → extFetch's default timeout
+}
 import { plainError } from "./plainerror";
 import { taskBody, taskAccepted } from "./lsqtask";
 
@@ -442,7 +463,7 @@ export async function setLeadTypeFilter(leadId: string, label: string, opts: { p
     }
 
     const write = async (id: string) => {
-      const r = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(id)}`, {
+      const r = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(id)}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify([{ Attribute: "mx_Type_Filter", Value: value }]),
         signal: AbortSignal.timeout(8000),
@@ -530,7 +551,7 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
       recentLeadIds.set(key, { id: existing, at: Date.now() });
       const fields = identitySafe(p.fields);
       if (fields.length) {
-        const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(existing)}`, {
+        const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(existing)}`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields),
         });
         if (!res.ok) console.error(`[leadsquared] lead field update HTTP ${res.status} (lead ${existing}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
@@ -551,7 +572,7 @@ async function upsertLead(p: { phone: string; name?: string; source?: string; fi
       { Attribute: "Source", Value: cleanSource(p.source) || "WhatsApp" },
       ...identitySafe(p.fields),
     ];
-    const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Capture?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+    const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Capture?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(attrs),
     });
     if (!res.ok) {
@@ -711,7 +732,7 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
       if (!fields.length) return;   // lead already complete — nothing to write
       // Update ONLY the captured fields — leaves Source/Owner/stage intact (and
       // the name too, unless it was blank and we backfilled it above).
-      const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
+      const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields),
       });
       if (!res.ok) console.error(`[leadsquared] profile update HTTP ${res.status} (lead ${leadId}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
@@ -732,7 +753,7 @@ export async function syncLeadProfile(p: { phone?: string | null; phoneAlt?: str
       if (created && hasAlt) {
         const altField = alternateNumberField(await retrieveLead(phone).catch(() => null), phone, alt);
         if (altField) {
-          const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(created)}`, {
+          const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(created)}`, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify([altField]),
           });
           if (!res.ok) console.error(`[leadsquared] alternate number update HTTP ${res.status} (lead ${created}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
@@ -836,7 +857,7 @@ export async function updateLeadStage(leadId: string, stage: string): Promise<bo
   if (!await lsqConfigured() || !leadId || !stage) return false;
   try {
     const { accessKey, secretKey, host } = await cfg();
-    const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
+    const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify([{ Attribute: "ProspectStage", Value: stage }]),
     });
@@ -865,7 +886,7 @@ export async function setLeadField(leadId: string, attribute: string, value: str
   if (!await lsqConfigured() || !leadId || !attr) return false;
   try {
     const { accessKey, secretKey, host } = await cfg();
-    const res = await extFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
+    const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId)}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify([{ Attribute: attr, Value: value ?? "" }]),
     });
@@ -889,12 +910,12 @@ export async function createLeadTask(leadId: string, p: { name: string; notes?: 
     let ownerEmail = (p.ownerEmail ?? "").trim() || null;
     if (!ownerEmail) {
       // Best-effort: with no owner the task still gets created, on the API user.
-      const r = await extFetch(`${host}/v2/LeadManagement.svc/Leads.GetById?${keys}&id=${encodeURIComponent(leadId)}`).catch(() => null);
+      const r = await lsqFetch(`${host}/v2/LeadManagement.svc/Leads.GetById?${keys}&id=${encodeURIComponent(leadId)}`).catch(() => null);
       const rows = r?.ok ? await r.json().catch(() => null) : null;
       const lead = Array.isArray(rows) ? rows[0] as Record<string, unknown> | undefined : undefined;
       ownerEmail = String(lead?.OwnerIdEmailAddress ?? "").trim() || null;
     }
-    const res = await extFetch(`${host}/v2/Task.svc/Create?${keys}`, {
+    const res = await lsqFetch(`${host}/v2/Task.svc/Create?${keys}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(taskBody(leadId, { ...p, ownerEmail })),
     });
@@ -932,7 +953,7 @@ async function retrieveLeads(phone: string): Promise<Record<string, unknown>[]> 
   let okResponses = 0;
   for (const candidate of [`+${digits}`, digits, ...(last10 ? [`+${last10}`, last10] : []), ...(mangled ? [mangled] : [])]) {
     const url = `${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent(candidate)}`;
-    const res = await extFetch(url, { signal: AbortSignal.timeout(8000) });   // a hung LSQ socket must not stall webhooks/cron
+    const res = await lsqFetch(url, { signal: AbortSignal.timeout(8000) });   // a hung LSQ socket must not stall webhooks/cron
     if (!res.ok) continue;
     okResponses++;
     const leads = (await res.json().catch(() => [])) as Record<string, unknown>[];
@@ -1028,7 +1049,7 @@ async function findLeadIdByHandle(handle: string, field: string = (process.env.L
   for (const value of [h, `@${h}`]) {
     try {
       const url = `${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`;
-      const res = await extFetch(url, {
+      const res = await lsqFetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ Parameter: { LookupName: field, LookupValue: value }, Paging: { PageIndex: 1, PageSize: 1 } }),
@@ -1159,7 +1180,7 @@ export async function fetchLeads(conditions: LeadCond[], max = 2000): Promise<{ 
   let scanned = 0, truncated = false;
   try {
     for (let page = 1; page <= 50; page++) {
-      const res = await extFetch(`${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+      const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ Parameter: { LookupName: anchor.field.trim(), LookupValue: anchor.value.trim() }, Columns: { Include_CSV: cols }, Paging: { PageIndex: page, PageSize: 1000 }, Sorting: { ColumnName: "CreatedOn", Direction: "1" } }),
       });
@@ -1220,7 +1241,7 @@ export async function leadsOnStageSince(
 
   try {
     for (let page = 1; page <= 20; page++) {
-      const res = await extFetch(`${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+      const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           Parameter: { LookupName: "ProspectStage", LookupValue: stage.trim() },
@@ -1299,7 +1320,7 @@ export async function fetchLeadDetails(phone: string): Promise<CrmLead | null> {
     if (!digits) return null;
     for (const candidate of [`+${digits}`, digits]) {
       const url = `${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent(candidate)}`;
-      const res = await extFetch(url);
+      const res = await lsqFetch(url);
       if (!res.ok) continue;
       const leads = (await res.json().catch(() => [])) as Record<string, unknown>[];
       const l = Array.isArray(leads) ? leads[0] : null;
@@ -1434,7 +1455,7 @@ async function lookupLeadDefinitively(phone: string): Promise<{ known: boolean; 
 async function postActivity(leadId: string, note: string): Promise<PushResult> {
   const { accessKey, secretKey, host, activityCode } = await cfg();
   try {
-    const res = await extFetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+    const res = await lsqFetch(`${host}/v2/ProspectActivity.svc/Create?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ RelatedProspectId: leadId, ActivityEvent: activityCode, ActivityNote: note }),
@@ -1949,7 +1970,10 @@ export async function crmPushHealth(): Promise<CrmPushHealth> {
   // "syncing" while nothing moved for a week.
   const STUCK_MS = 60 * 60_000;
   const stuck = !!session.heldSince && Date.now() - new Date(session.heldSince).getTime() > STUCK_MS;
-  if ((held > 0 && (lastError || stuck)) || dead > 0) {
+  // A rate limit clears itself minutes later (lsqRateLimited): amber, not red,
+  // unless a row has been stuck behind it for over an hour.
+  const realError = lastError && !lsqRateLimited(lastError) ? lastError : "";
+  if ((held > 0 && (realError || stuck)) || dead > 0) {
     // In plain words (4 Dec): the raw LeadSquared reply stays in the logs.
     const why = (lastError ? plainError(lastError) : "")
       || (dead > 0 ? `${dead} update${dead === 1 ? "" : "s"} gave up after repeated failures.${deadReason ? ` ${plainError(deadReason)}` : ""}` : "")
@@ -2170,7 +2194,7 @@ export async function lsqHealthCheck(): Promise<{ ok: boolean; detail: string }>
     const { accessKey, secretKey, host } = await cfg();
     // Harmless authenticated read: a dummy number returns 200 (+ []) when the keys
     // and host are valid, 401/403 when they're not.
-    const res = await extFetch(`${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent("+910000000000")}`, { signal: AbortSignal.timeout(6000) });
+    const res = await lsqFetch(`${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent("+910000000000")}`, { signal: AbortSignal.timeout(6000) });
     if (res.ok) {
       // Reading is not the same as writing. LeadSquared happily serves lead
       // lookups while rejecting every activity Create (e.g. the custom activity

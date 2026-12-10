@@ -252,3 +252,22 @@ describe("held rows whose error string has been wiped", () => {
   });
 });
 
+
+// 10 Dec 2026: three chats hit LeadSquared's "20 calls in 5 seconds" limit during
+// a broadcast and the bar went red ("Not reaching LeadSquared") although they
+// were due again five minutes later and everything else was landing.
+describe("a rate limit is a wait, not an outage", () => {
+  const LIMITED = 'HTTP 429 (lead x, event 210): {"Status":"Error","ExceptionType":"MXAPIRateLimitExceededException","ExceptionMessage":"API calls exceeded the limit of 20 in 5 second(s)"}';
+  it("held only by a rate limit reads as syncing, in plain words", async () => {
+    h.heldSessions = 3; h.syncPending = 250;
+    h.oldestHeld = { last_error: LIMITED, created_at: new Date().toISOString() };
+    const r = await health();
+    expect(r.state).toBe("syncing");
+    expect(r.detail).toMatch(/253 updates waiting/);
+  });
+  it("still red once a rate-limited chat has been stuck over an hour", async () => {
+    h.heldSessions = 1;
+    h.oldestHeld = { last_error: LIMITED, created_at: new Date(Date.now() - 2 * 3600_000).toISOString() };
+    expect((await health()).state).toBe("failing");
+  });
+});
