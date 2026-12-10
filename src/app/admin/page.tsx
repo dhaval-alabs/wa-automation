@@ -48,6 +48,7 @@ import { templateCategoryWords, templateStatusWords, languageWords, templateMatc
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
+import { startingNumber } from "@/lib/numberpick";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, launchAdsSignup, adsSignupReady, adsSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 import { BrandMark } from "@/components/brand-mark";
 import { useTabInUrl } from "@/lib/tab-url";
@@ -608,9 +609,15 @@ const btnPrimary = "px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 te
 // ── Multi-number channels (shared) ──
 type ChannelRow = { id: string; kind?: "whatsapp" | "instagram" | "messenger" | "webchat"; name: string; phoneId: string; wabaId: string; igUserId?: string | null; pageId?: string | null; token: string; appId: string | null; agentId: string | null; kbTag?: string | null; crmSource?: string | null; team?: Team | null; mode?: "full" | "manual" | "broadcast"; coex?: boolean; active: boolean; isDefault: boolean; siteKey?: string | null; allowedOrigins?: string[]; displayPhone?: string | null };
 let CHANNELS_CACHE: ChannelRow[] | null = null;
+// Whether THIS business may use the deployment's own number (the company's env
+// line): the channels route returns envPrimary only to the company. null = not known.
+let DEPLOYMENT_NUMBER: boolean | null = null;
 async function loadChannelList(force = false): Promise<ChannelRow[]> {
   if (!CHANNELS_CACHE || force) {
-    CHANNELS_CACHE = await fetch("/api/admin/channels").then(r => r.json()).then(d => d.channels ?? []).catch(() => []);
+    CHANNELS_CACHE = await fetch("/api/admin/channels").then(r => r.json()).then(d => {
+      if (Array.isArray(d.channels)) DEPLOYMENT_NUMBER = !!d.envPrimary?.phoneId;
+      return d.channels ?? [];
+    }).catch(() => []);
   }
   return CHANNELS_CACHE ?? [];
 }
@@ -660,21 +667,29 @@ function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp"
   // templates. Someone leaving the picker alone had no way to know that, so a
   // template chosen from one list went out from an account that never had it.
   const primary = channels.find(c => c.isDefault && c.active);
+  // Where the picker starts (numberpick.ts): the primary number; or, for a
+  // business that can't use the deployment's own (company) number, its own
+  // first active number — "default" there meant a number it may not use, and
+  // MindBird.in's Templates screen failed on it (10 Dec).
+  const start = startingNumber(channels, DEPLOYMENT_NUMBER);
+  const startPick = kind === "whatsapp" ? start.pick : null;
   // pickPrimary: where "default" can only ever mean the primary number (sending,
   // templates, forms), pick it by its id. Left blank, the template list was read
   // from the environment's WhatsApp account while the send went out from the
   // primary's, so the broadcast was refused; and the primary showed up twice,
   // once as "Default: X (primary)" and once as "X · primary".
-  const autoPick = !!pickPrimary && kind === "whatsapp" && !!primary;
+  const autoPick = !!pickPrimary && kind === "whatsapp" && !!startPick;
   useEffect(() => {
-    if (autoPick && !value && primary) onChange(primary.id);
-  }, [autoPick, value, primary, onChange]);
+    if (autoPick && !value && startPick) onChange(startPick);
+  }, [autoPick, value, startPick, onChange]);
   if (!channels.length) return null;
   const defaultLabel = kind !== "whatsapp"
     ? (allLabel ?? "Default")
     : primary
       ? `Default: ${primary.name} (primary)`
-      : `${allLabel ?? "Default number"} — set up in System setup`;
+      : start.offerDeployment
+        ? `${allLabel ?? "Default number"} — set up in System setup`
+        : "Pick a number";
   return (
     <select
       className={className ?? inp}
@@ -682,7 +697,7 @@ function ChannelSelect({ value, onChange, allLabel, className, kind = "whatsapp"
       disabled={disabled}
       onChange={e => onChange(e.target.value || null)}
       title={kind === "instagram" ? "Instagram account" : kind === "messenger" ? "Facebook Page" : kind === "webchat" ? "Web-chat site"
-        : primary ? `Default sends go out from ${primary.name}` : "No primary number is set, so sends use the number in the environment config — a different WhatsApp Business Account with its own templates. Pick a number explicitly to be sure."}
+        : primary ? `Default sends go out from ${primary.name}` : !start.offerDeployment ? "Pick the number to use." : "No primary number is set, so sends use the number in the environment config — a different WhatsApp Business Account with its own templates. Pick a number explicitly to be sure."}
     >
       {!autoPick && <option value="">{defaultLabel}</option>}
       {channels.map(c => <option key={c.id} value={c.id}>{c.name}{c.isDefault ? " · primary" : ""}</option>)}

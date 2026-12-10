@@ -67,6 +67,9 @@ const FAMILIES: Family[] = [
   { test: /exceeded your current quota|RESOURCE_EXHAUSTED|(GoogleGenerativeAI|gemini|openai|anthropic|generativelanguage)[\s\S]*(\b429\b|quota)/i, message: "The AI service has reached its limit for now.", fix: "Try again later. If it keeps happening, check the AI plan or key in Settings." },
   { test: /API key not valid|Incorrect API key|invalid x-api-key|API_KEY_INVALID/i, message: "The AI key was refused.", fix: "Check the AI key in Settings." },
   { test: /blocked due to SAFETY|finishReason\W+SAFETY|content_filter|PROHIBITED_CONTENT/, message: "The AI declined to answer this one.", fix: "Rephrase it and try again." },
+  // No WhatsApp number behind the request: the deployment's own number is the
+  // company's, so for anyone else this means "pick your number" (10 Dec).
+  { test: /Missing META_WA_(ACCESS_TOKEN|WABA_ID|PHONE_NUMBER_ID)/, message: "No WhatsApp number is chosen for this.", fix: "Pick your number at the top of the screen. If none is listed, connect one under Numbers." },
   // Meta
   { test: /\(#190\)|OAuthException|Error validating access token|Session has expired|access token (has )?expired|Invalid OAuth access token/i, message: "The connection to Meta has expired.", fix: "Reconnect the number or page in Settings." },
   { test: /\(#(3|10|200|294)\)|Application does not have permission|missing permissions/i, message: "Meta didn't give Mindbird permission to do this.", fix: "Reconnect in Settings and allow every permission Meta asks for." },

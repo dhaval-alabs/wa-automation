@@ -7,7 +7,7 @@ import { setTemplateMeta, getTrackedUrls, siteUrl, trackingOrigin, type TrackedU
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
-import { errorBody } from "@/lib/plainerror";
+import { errorBody, plainError } from "@/lib/plainerror";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +26,8 @@ export const GET = scoped(async (req: Request) => {
     // Degrade gracefully — missing/invalid Meta creds shouldn't 500 the UI.
     // Return an empty list plus a notice so the Broadcast tab still renders.
     const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ templates: [], notice: `Could not load templates: ${message}`, ...state });
+    // Plain words: the raw text can name the portal's own settings (META_WA_*).
+    return NextResponse.json({ templates: [], notice: plainError(`Could not load templates: ${message}`), ...state });
   }
 });
 
@@ -132,7 +133,7 @@ export const PATCH = scoped(async (req: Request) => {
   try {
     current = (await fetchTemplates(channel)).find(t => t.id === body.id);
   } catch (err) {
-    return NextResponse.json({ error: `Could not load templates: ${err instanceof Error ? err.message : err}` }, { status: 502 });
+    return NextResponse.json({ ...errorBody(`Could not load templates: ${err instanceof Error ? err.message : err}`) }, { status: 502 });
   }
   if (!current) return NextResponse.json({ error: "That template isn't on this number's WhatsApp account any more — refresh the list." }, { status: 404 });
   if (!EDITABLE_TEMPLATE_STATUSES.includes(current.status)) {

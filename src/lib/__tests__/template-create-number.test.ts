@@ -34,7 +34,8 @@ describe("the primary number is picked by its id, and listed once", () => {
   const sel = page.slice(page.indexOf("function ChannelSelect("), page.indexOf("function ChannelSelect(") + 3000);
   it("drops the blank 'Default' option and selects the primary where sending is concerned", () => {
     expect(sel).toContain("{!autoPick && <option value=\"\">{defaultLabel}</option>}");
-    expect(sel).toMatch(/if \(autoPick && !value && primary\) onChange\(primary\.id\)/);
+    expect(sel).toMatch(/if \(autoPick && !value && startPick\) onChange\(startPick\)/);
+    expect(sel).toContain("startingNumber(channels, DEPLOYMENT_NUMBER)");
     // the hook runs before any early return (rules of hooks)
     expect(sel.indexOf("useEffect(")).toBeLessThan(sel.indexOf("if (!channels.length) return null;"));
   });

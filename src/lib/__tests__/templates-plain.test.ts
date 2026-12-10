@@ -94,3 +94,27 @@ describe("an opened template", () => {
     expect(viewer).not.toContain("Rejected by Meta");
   });
 });
+
+// 10 Dec: MindBird.in's Templates screen said "Could not load templates:
+// Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID" — the portal's own setting
+// names, shown to a business. Every "no number" refusal reads as a next step.
+describe("no number chosen, in plain words", () => {
+  it("the missing-credentials refusals become one sentence with what to do", async () => {
+    const { plainError } = await import("../plainerror");
+    for (const raw of [
+      "Could not load templates: Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID",
+      "Missing META_WA_ACCESS_TOKEN",
+      "Missing META_WA_ACCESS_TOKEN / META_WA_PHONE_NUMBER_ID",
+    ]) {
+      const s = plainError(raw);
+      expect(s).not.toMatch(/META_|TOKEN|WABA/);
+      expect(s).toMatch(/Pick your number/);
+    }
+    expect(plainError("Could not load templates: Missing META_WA_ACCESS_TOKEN / META_WA_WABA_ID")).toMatch(/^Could not load templates\./);
+  });
+  it("the templates route sends the notice through plainError", () => {
+    const route = readFileSync(`${process.cwd()}/src/app/api/admin/templates/route.ts`, "utf8");
+    expect(route).toMatch(/notice: plainError\(`Could not load templates: \$\{message\}`\)/);
+    expect(route).not.toMatch(/error: `Could not load templates:/);
+  });
+});

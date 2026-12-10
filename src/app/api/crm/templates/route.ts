@@ -1,3 +1,4 @@
+import { plainError } from "@/lib/plainerror";
 import { NextResponse } from "next/server";
 import { fetchTemplates } from "@/lib/whatsapp";
 import { credsFor } from "@/lib/channels";
@@ -13,6 +14,6 @@ export const GET = keyScoped("crm", async (req: Request) => {
     const templates = all.filter(t => t.status === "APPROVED");
     return NextResponse.json({ templates });
   } catch (err) {
-    return NextResponse.json({ templates: [], notice: `Could not load templates: ${err instanceof Error ? err.message : String(err)}` });
+    return NextResponse.json({ templates: [], notice: plainError(`Could not load templates: ${err instanceof Error ? err.message : String(err)}`) });
   }
 });
