@@ -18,11 +18,12 @@ type Pending = { token: string; accounts: Account[]; by: string; at: number };
 
 const fail = (error: string, status: number) => NextResponse.json({ ...errorBody(error) }, { status });
 
-// Meta answers a General-type login setup's code with a redirect_uri error that
-// reads like a domain problem. Say what it actually is.
+// A configuration issuing a USER access token answers the code exchange with a
+// redirect_uri error that reads like a domain problem. Only the System-user
+// access token option issues a code we can redeem with the app secret alone.
 function exchangeError(raw: string): string {
   return /redirect_uri/i.test(raw)
-    ? "Meta's sign-in setup for ads can't be used this way: it has to be a Facebook Login for Business configuration of the Business type. Ask whoever manages the Meta app to check NEXT_PUBLIC_META_ADS_CONFIG_ID."
+    ? "Meta's sign-in setup for ads gives a login the portal can't use. On the Meta app, create the ads configuration with the \"System-user access token\" option (Facebook Login for Business → Configurations), then put its ID in NEXT_PUBLIC_META_ADS_CONFIG_ID and redeploy."
     : raw;
 }
 

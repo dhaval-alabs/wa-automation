@@ -178,7 +178,7 @@ export async function launchFacebookSignup(): Promise<{ token: string }> {
   });
 }
 
-// Meta Ads → the popup's code (a Business-type configuration) or, failing that,
+// Meta Ads → the popup's code (a System-user access token configuration) or, failing that,
 // the login it returned. Whichever arrives goes to /api/admin/meta/connect, which
 // lists the ad accounts server-side and ALWAYS asks which one — a closed popup
 // can still return a login, so nothing is connected from this alone.
