@@ -69,6 +69,26 @@ export function otpSecret(): string {
   return process.env.OTP_API_SECRET ?? "";
 }
 
+/**
+ * What peppers every code's hash. A platform setting, never a business's:
+ * every business sends and verifies with its own OTP key (Settings → OTP),
+ * so nothing here may depend on a value a business has to put on our server.
+ *
+ * The website secret when it is set, so codes already sent keep verifying;
+ * otherwise a value derived from the server's own sign-in secret (never that
+ * secret itself). Stable, or a code sent would never verify. "" only when the
+ * server has neither, and then the OTP routes refuse.
+ */
+export function otpPepper(): string {
+  const site = otpSecret();
+  if (site) return site;
+  const jwt = process.env.ADMIN_JWT_SECRET ?? "";
+  return jwt ? createHash("sha256").update(`mindbird-otp-pepper:v1:${jwt}`).digest("hex") : "";
+}
+
+/** Plain words for a server that can't hash codes at all. Never an env name. */
+export const OTP_NOT_READY = "One-time codes aren't set up on this server yet. Contact support.";
+
 // Shared-secret check for the public endpoints. Fails closed when the env
 // secret is unset.
 export function otpAuthed(req: Request): boolean {
@@ -184,7 +204,7 @@ export async function issueOtp(rawPhone: string, opts?: { area?: string; channel
   try {
     const { data, error } = await otpRpc(db(), "otp_reserve_send", {
       p_phone: phone,
-      p_hash: hashOtp(phone, code, otpSecret()),
+      p_hash: hashOtp(phone, code, otpPepper()),
       p_expires: new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60_000).toISOString(),
       p_cooldown_s: OTP_COOLDOWN_SECONDS,
       p_daily_cap: OTP_DAILY_CAP,
@@ -239,7 +259,7 @@ export async function verifyOtp(rawPhone: string, code: string): Promise<VerifyR
 
   if (!claim?.ok) return { valid: false, reason: claim?.reason ?? "no_active_code" };
 
-  const match = safeEqual(hashOtp(phone, submitted, otpSecret()), claim.out_hash ?? "");
+  const match = safeEqual(hashOtp(phone, submitted, otpPepper()), claim.out_hash ?? "");
   if (!match) return { valid: false, reason: "incorrect" };
   // Consume the code (single-use). The attempt slot was already claimed. This
   // business's row only — by phone alone it blanked every business's code for
@@ -265,7 +285,7 @@ export async function otpStatus(): Promise<{
     sendsToday = (data ?? []).reduce((n, r) => n + ((r.sends_today as number) ?? 0), 0);
   } catch { tableReady = false; }
   return {
-    secretSet: !!otpSecret(),
+    secretSet: !!otpPepper(),
     tableReady,
     channelId: await getSetting<string>(OTP_CHANNEL_KEY, ""),
     template: await getSetting<string>(OTP_TEMPLATE_KEY, OTP_TEMPLATE_DEFAULT),

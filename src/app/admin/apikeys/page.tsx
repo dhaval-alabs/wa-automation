@@ -244,10 +244,10 @@ function Keys() {
             Authorization: Bearer mb_live_…
           </code>
           <p className="text-xs text-slate-500">
-            The OTP endpoints read <code className="font-mono text-[11px]">x-otp-secret</code> instead,
-            and the chat panel accepts <code className="font-mono text-[11px]">x-crm-token</code> — the
-            same headers those integrations already use. Keep keys on your server, never in a
-            browser or a mobile app, and never in a repository.
+            This works for every endpoint, one-time codes included. Older integrations may send it as
+            <code className="font-mono text-[11px]"> x-otp-secret</code> or <code className="font-mono text-[11px]">x-crm-token</code> instead,
+            and those still work. Keep keys on your server, never in a browser or a mobile app, and
+            never in a repository.
           </p>
         </section>
 

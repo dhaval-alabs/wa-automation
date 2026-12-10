@@ -12,7 +12,7 @@ type GuideArea = { slug: string; title: string; description: string; examples: s
 import { Loader2, ChevronDown, CheckCircle2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug, Columns3} from "lucide-react";
 import { fieldKeysOf, fieldValueText, readShownFields, saveShownFields, MAX_SHOWN_FIELDS } from "@/lib/contactcolumns";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
-import { getJson, postJson, apiErrorText, newGeneration } from "@/lib/apicall";
+import { getJson, postJson, apiErrorText, ApiError, newGeneration } from "@/lib/apicall";
 import { UNDELETABLE_STATUSES } from "@/lib/series";
 import { SEQ_TRIGGERS, SEQ_TRIGGERS_DEAD, triggerSpec, triggerLabel } from "@/lib/seqtriggers";
 import { KNOWN_SCORES } from "@/lib/scoredrips";
@@ -13985,9 +13985,12 @@ type OtpState = {
   routes: OtpRouteRow[]; templateStatus: Record<string, string | null>; templateErrors: Record<string, string>; createError?: string;
 };
 
-// Ready-to-paste website integration for the portal OTP API. The shared secret
-// is always read from the site's own env (never emitted here); the portal URL is
-// baked in and a configured area is used as the example.
+// Ready-to-paste website integration for the portal OTP API. Every business
+// calls it with its OWN OTP key (created on this card, kept in its server's
+// settings as MINDBIRD_OTP_KEY), never a setting on our server. The key is read
+// from the site's env, never emitted here; the portal URL is baked in and a
+// configured area is used as the example.
+const OTP_KEY_ENV = "MINDBIRD_OTP_KEY";
 function buildOtpSnippet(kind: "nextjs" | "node" | "curl", origin: string, areas: string[]): string {
   const sampleArea = areas[0] ?? "";
   const areaLine = areas.length
@@ -13995,25 +13998,25 @@ function buildOtpSnippet(kind: "nextjs" | "node" | "curl", origin: string, areas
     : `// No areas configured — omit "area" to use the default number.`;
   if (kind === "curl") {
     return [
-      `# Server-side only. Put the shared secret in $OTP_API_SECRET.`,
+      `# Server-side only. Put your OTP key in $${OTP_KEY_ENV}.`,
       areaLine,
       `curl -sS -X POST "${origin}/api/otp/send" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -H "x-otp-secret: $OTP_API_SECRET" \\`,
+      `  -H "Authorization: Bearer $${OTP_KEY_ENV}" \\`,
       `  -d '{"phone":"91XXXXXXXXXX"${sampleArea ? `,"area":"${sampleArea}"` : ""}}'`,
       ``,
       `curl -sS -X POST "${origin}/api/otp/verify" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -H "x-otp-secret: $OTP_API_SECRET" \\`,
+      `  -H "Authorization: Bearer $${OTP_KEY_ENV}" \\`,
       `  -d '{"phone":"91XXXXXXXXXX","code":"1234"}'`,
     ].join("\n");
   }
   if (kind === "node") {
     return [
-      `// Server-side helpers. Requires env OTP_API_SECRET (same value as the portal).`,
+      `// Server-side helpers. Needs ${OTP_KEY_ENV} in your server's settings (your OTP key).`,
       areaLine,
       `const OTP = "${origin}";`,
-      `const H = { "Content-Type": "application/json", "x-otp-secret": process.env.OTP_API_SECRET };`,
+      `const H = { "Content-Type": "application/json", "Authorization": "Bearer " + process.env.${OTP_KEY_ENV} };`,
       ``,
       `export async function sendOtp(phone, area) {`,
       `  const r = await fetch(OTP + "/api/otp/send", { method: "POST", headers: H,`,
@@ -14038,7 +14041,7 @@ function buildOtpSnippet(kind: "nextjs" | "node" | "curl", origin: string, areas
 // number (call omits area); a set area routes to that area's number.
 function buildNumberCall(kind: "nextjs" | "node" | "curl", origin: string, area: string): string {
   if (kind === "curl") {
-    return `curl -sS -X POST "${origin}/api/otp/send" -H "Content-Type: application/json" -H "x-otp-secret: $OTP_API_SECRET" -d '{"phone":"91XXXXXXXXXX"${area ? `,"area":"${area}"` : ""}}'`;
+    return `curl -sS -X POST "${origin}/api/otp/send" -H "Content-Type: application/json" -H "Authorization: Bearer $${OTP_KEY_ENV}" -d '{"phone":"91XXXXXXXXXX"${area ? `,"area":"${area}"` : ""}}'`;
   }
   if (kind === "node") {
     return `await sendOtp(phone${area ? `, "${area}"` : ""});`;
@@ -14047,9 +14050,10 @@ function buildNumberCall(kind: "nextjs" | "node" | "curl", origin: string, area:
 }
 
 function buildNextjsSnippet(origin: string, areaLine: string, sampleArea: string): string {
+  const auth = `"Authorization": "Bearer " + process.env.${OTP_KEY_ENV}`;
   return [
-    `// 1) On your website, set env:  OTP_API_SECRET=<same value as the portal>`,
-    `// 2) Add these two server routes (the secret stays server-side).`,
+    `// 1) In your server's settings (.env or your host's environment): ${OTP_KEY_ENV}=<your OTP key>`,
+    `// 2) Add these two server routes (the key stays server-side).`,
     areaLine,
     ``,
     `// ── app/api/otp/send/route.ts ──`,
@@ -14058,7 +14062,7 @@ function buildNextjsSnippet(origin: string, areaLine: string, sampleArea: string
     `  const { phone, area } = await req.json();`,
     `  const r = await fetch("${origin}/api/otp/send", {`,
     `    method: "POST",`,
-    `    headers: { "Content-Type": "application/json", "x-otp-secret": process.env.OTP_API_SECRET as string },`,
+    `    headers: { "Content-Type": "application/json", ${auth} },`,
     `    body: JSON.stringify(area ? { phone, area } : { phone }),`,
     `  });`,
     `  return NextResponse.json(await r.json(), { status: r.status });`,
@@ -14070,13 +14074,13 @@ function buildNextjsSnippet(origin: string, areaLine: string, sampleArea: string
     `  const { phone, code } = await req.json();`,
     `  const r = await fetch("${origin}/api/otp/verify", {`,
     `    method: "POST",`,
-    `    headers: { "Content-Type": "application/json", "x-otp-secret": process.env.OTP_API_SECRET as string },`,
+    `    headers: { "Content-Type": "application/json", ${auth} },`,
     `    body: JSON.stringify({ phone, code }),`,
     `  });`,
     `  return NextResponse.json(await r.json(), { status: r.status });`,
     `}`,
     ``,
-    `// ── in your form (browser) — calls YOUR routes, never the secret ──`,
+    `// ── in your form (browser) — calls YOUR routes, never the key ──`,
     `// await fetch("/api/otp/send",   { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ phone${sampleArea ? `, area: "${sampleArea}"` : ""} }) });`,
     `// const { valid } = await (await fetch("/api/otp/verify", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ phone, code }) })).json();`,
   ].join("\n");
@@ -14088,7 +14092,21 @@ function OtpServiceCard() {
   const [busy, setBusy] = useState<string | null>(null);
   const [snippetKind, setSnippetKind] = useState<"nextjs" | "node" | "curl">("nextjs");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  // This business's own OTP key, shown once right after it is made (never stored here).
+  const [otpKey, setOtpKey] = useState<string | null>(null);
+  const [keyErr, setKeyErr] = useState("");
   const channels = useChannelList().filter(c => (c.kind ?? "whatsapp") === "whatsapp");
+
+  async function createOtpKey() {
+    setBusy("key"); setKeyErr("");
+    try {
+      const r = await fetch("/api/admin/apikeys", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `OTP key · ${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`, scopes: ["otp"] }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.key) { setKeyErr(apiErrorText(new ApiError(r.status, d.error ?? ""))); return; }
+      setOtpKey(d.key as string);
+    } finally { setBusy(null); }
+  }
 
   const apply = (d: OtpState | null) => { if (d) { setSt(d); setRoutes(d.routes ?? []); } };
   const load = useCallback(async () => {
@@ -14118,7 +14136,7 @@ function OtpServiceCard() {
     return <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${tone}`}>template: {s ?? "not created"}</span>;
   };
   const templateBtn = (cid: string) => st.templateStatus?.[cid] === "APPROVED" ? null : (
-    <button onClick={() => post({ createTemplate: true, channelId: cid || "" }, "tpl:" + cid)} disabled={!!busy || !st.secretSet}
+    <button onClick={() => post({ createTemplate: true, channelId: cid || "" }, "tpl:" + cid)} disabled={!!busy}
       title={`Creates the "${st.template}" authentication template on ${chanName(cid)}'s WABA`}
       className="px-2.5 py-1 rounded-control border border-brand-700 text-brand-700 text-xs font-bold hover:bg-brand-50 shrink-0 disabled:opacity-60">
       {busy === "tpl:" + cid ? "…" : st.templateStatus?.[cid] ? "Re-check" : "Create template"}
@@ -14133,7 +14151,7 @@ function OtpServiceCard() {
           <p className="text-xs text-slate-500 mt-0.5">Your website calls this portal to send login codes on WhatsApp and verify them. Route different areas to different numbers. Codes are stored only as hashes.</p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
-          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.secretSet ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>{st.secretSet ? "secret set" : "OTP_API_SECRET missing"}</span>
+          {!st.secretSet && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-700" title="Contact support">not set up on this server yet</span>}
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.tableReady ? "bg-brand-100 text-brand-700" : "bg-amber-100 text-amber-700"}`}>{st.tableReady ? "store ready" : "apply migration 0059"}</span>
           <span className="text-[11px] text-ink-400 self-center">{st.sendsToday} sent today</span>
         </div>
@@ -14178,7 +14196,32 @@ function OtpServiceCard() {
 
       {st.createError && <p className="text-xs text-red-500">{st.createError}</p>}
 
-      {/* Website snippet — set OTP_API_SECRET on the site, then copy this in. */}
+      {/* Your OTP key: made here, pasted into the website's own server settings. Works on any host. */}
+      <div className="bg-canvas rounded-control px-3 py-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold text-ink-400 uppercase">Your OTP key</p>
+            <p className="text-[11px] text-ink-500">Your website uses this key to send and check codes. Create one, then paste the line into your website&apos;s server settings (the .env file, or your host&apos;s environment settings).</p>
+          </div>
+          <button onClick={createOtpKey} disabled={!!busy}
+            className="px-3 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold shrink-0 disabled:opacity-60">
+            {busy === "key" ? "…" : otpKey ? "Create another" : "Create OTP key"}
+          </button>
+        </div>
+        {otpKey && (
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <code className="text-[11px] font-mono text-ink-700 bg-white border border-line rounded px-2 py-1 flex-1 min-w-0 break-all">{`${OTP_KEY_ENV}=${otpKey}`}</code>
+              <button onClick={async () => { try { await navigator.clipboard.writeText(`${OTP_KEY_ENV}=${otpKey}`); setCopiedKey("otpkey"); } catch { /* clipboard blocked */ } }}
+                className="px-2.5 py-1 rounded text-[10px] font-bold bg-white border border-brand-700 text-brand-700 hover:bg-brand-50 shrink-0">{copiedKey === "otpkey" ? "Copied ✓" : "Copy"}</button>
+            </div>
+            <p className="text-[11px] text-amber-700">Shown only once. Copy it now. If you lose it, create a new one and delete the old one in Settings → API keys.</p>
+          </div>
+        )}
+        {keyErr && <p className="text-[11px] text-red-500">{keyErr}</p>}
+      </div>
+
+      {/* Website snippet — uses the business's own OTP key. */}
       {(() => {
         const areas = (st.routes ?? []).map(r => r.area);
         const snippet = buildOtpSnippet(snippetKind, origin, areas);
@@ -14191,7 +14234,7 @@ function OtpServiceCard() {
         return (
           <div className="bg-canvas rounded-control px-3 py-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <p className="text-[10px] font-bold text-ink-400 uppercase">Website snippet — set <code className="font-mono">OTP_API_SECRET</code> on the site (same value as here), then paste this</p>
+              <p className="text-[10px] font-bold text-ink-400 uppercase">Website code — uses your OTP key from <code className="font-mono">{OTP_KEY_ENV}</code></p>
               <div className="flex items-center gap-1 shrink-0">
                 {(["nextjs", "node", "curl"] as const).map(k => (
                   <button key={k} onClick={() => setSnippetKind(k)}
@@ -14217,7 +14260,7 @@ function OtpServiceCard() {
               );
             })}
 
-            <p className="text-[11px] text-ink-400">Server-side only — never put the secret in browser code. Limits: 45s cooldown · 10/phone/day · 5 guesses · 10-min expiry (per phone, across all numbers).</p>
+            <p className="text-[11px] text-ink-400">Server-side only — never put the key in browser code. Limits: 45s cooldown · 10/phone/day · 5 guesses · 10-min expiry (per phone, across all numbers).</p>
           </div>
         );
       })()}

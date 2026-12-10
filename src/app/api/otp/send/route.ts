@@ -1,6 +1,6 @@
 export const maxDuration = 15;
 import { NextResponse } from "next/server";
-import { issueOtp, otpSecret, OTP_EXPIRY_MINUTES } from "@/lib/otp";
+import { issueOtp, otpPepper, OTP_NOT_READY, OTP_EXPIRY_MINUTES } from "@/lib/otp";
 import { keyScoped } from "@/lib/routescope";
 
 export const dynamic = "force-dynamic";
@@ -10,9 +10,10 @@ export const dynamic = "force-dynamic";
 // (Settings → OTP service); omit it to use the default number. `channelId` pins
 // a specific number directly. The code is never echoed back; your backend
 // verifies it later via /api/otp/verify.
-// Auth: header `x-otp-secret: <OTP_API_SECRET>`.
+// Auth: the business's own OTP key, `Authorization: Bearer mb_live_…` (Settings → OTP).
+// The platform's website may still send `x-otp-secret` (apikeys.ts envAllows).
 export const POST = keyScoped("otp", async (req: Request) => {
-  if (!otpSecret()) return NextResponse.json({ error: "OTP service not configured (OTP_API_SECRET unset)" }, { status: 503 });
+  if (!otpPepper()) return NextResponse.json({ error: OTP_NOT_READY }, { status: 503 });
 
   let body: { phone?: string; area?: string; channelId?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
