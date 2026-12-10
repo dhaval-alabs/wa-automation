@@ -1391,6 +1391,14 @@ function lsqRejectedInput(body: string): boolean {
   return /IsMXException|MXInvalidActivityException|Invalid event code|invalid or empty|"Status"\s*:\s*"(Failed|Error)"/i.test(body);
 }
 
+// LeadSquared saying "slow down". Its 429 body carries "Status":"Error" too,
+// which lsqRejectedInput reads as a refused request, so this is checked FIRST:
+// on 9 Dec 2026 a burst of 56 chat notes hit the limit and every one was parked
+// for 24 hours as if LeadSquared had refused it. A rate limit is only a wait.
+export function lsqRateLimited(text: string): boolean {
+  return /MXAPIRateLimit|^HTTP 429\b/i.test(text);
+}
+
 // Narrower than lsqRejectedInput: LeadSquared is rejecting the LEAD we pointed
 // at, not the request. Deleting a lead in the CRM leaves every buffered session
 // for it failing with this for ever, and unlike a bad event code there is
@@ -1434,8 +1442,9 @@ async function postActivity(leadId: string, note: string): Promise<PushResult> {
     });
     const detail = (await res.text().catch(() => "")).slice(0, 300);
     // A 2xx is only a real success if LSQ didn't put a failure in the body.
-    if (res.ok && !lsqRejectedInput(detail)) return { ok: true };
-    const retriable = res.ok ? false : RETRIABLE_HTTP.has(res.status) && !lsqRejectedInput(detail);
+    const limited = res.status === 429 || lsqRateLimited(detail);
+    if (res.ok && !limited && !lsqRejectedInput(detail)) return { ok: true };
+    const retriable = limited || (!res.ok && RETRIABLE_HTTP.has(res.status) && !lsqRejectedInput(detail));
     return { ok: false, retriable, error: `HTTP ${res.status} (lead ${leadId}, event ${activityCode}): ${detail}` };
   } catch (err) {
     return { ok: false, retriable: true, error: errorMessage(err) };   // network — always retriable
@@ -1688,6 +1697,7 @@ export async function drainCrmSync(limit = 100, deadlineAt?: number): Promise<{ 
           next_attempt_at: new Date(Date.now() + mins * 60_000).toISOString(),
         }).eq("id", row.id);
         deferred++;
+        if (lsqRateLimited(r.error)) break;   // the rest stay due for the next run
       }
     }
 
@@ -1857,6 +1867,9 @@ export async function flushCrmSessions(limit = 100, deadlineAt?: number): Promis
       if (heldUpd.error) console.error(`[leadsquared] could not record the hold for row ${row.id}: ${heldUpd.error.message}`);
       lastError = r.error ?? "unknown error";
       deferred++;
+      // Every further note this minute would hit the same limit (and keep it
+      // going). The rest stay due and go on the next run.
+      if (lsqRateLimited(r.error ?? "")) break;
     }
 
     // Housekeeping, as wa_crm_sync does for its dead rows: a discarded session

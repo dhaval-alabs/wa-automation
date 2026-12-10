@@ -193,3 +193,57 @@ describe("flushCrmSessions never discards buffered customer messages", () => {
     expect(fakeDb.__rows.length).toBe(0);
   });
 });
+
+// 9 Dec 2026, 00:25 IST: LeadSquared rate-limited a burst of 56 chat notes.
+// Its 429 body carries "Status":"Error", which read as "LeadSquared rejected the
+// request itself", so every one was parked for 24 hours (the red bar all the
+// next morning) and each also cost a lead lookup while still throttled.
+const RATE_LIMITED = '{"Status":"Error","ExceptionType":"MXAPIRateLimitExceededException","ExceptionMessage":"API calls exceeded the limit of 25 in 5 second(s)"}';
+
+describe("a LeadSquared rate limit is a wait, not a rejection", () => {
+  beforeEach(() => {
+    fakeDb.__rows.length = 0;
+    deletedSessionRows.length = 0;
+    process.env.LSQ_ACCESS_KEY = "ak";
+    process.env.LSQ_SECRET_KEY = "sk";
+    process.env.LSQ_API_HOST = "https://api-test.leadsquared.com";
+    process.env.LSQ_ACTIVITY_CODE = "210";
+    process.env.LSQ_SESSION_GAP_MINUTES = "10";
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("holds a rate-limited chat for minutes, not a day, with no extra lead lookup", async () => {
+    stubCreate({ ok: false, status: 429, text: RATE_LIMITED });
+    await bufferOneDueSession("+919000000201");
+    const calls = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const before = calls.length;
+
+    const r = await flushCrmSessions();
+    expect(r.deferred).toBe(1);
+    const waitMs = new Date(fakeDb.__rows[0].last_message_at as string).getTime() - Date.now();
+    expect(waitMs).toBeLessThan(10 * 60_000);
+    expect(waitMs).toBeGreaterThan(0);
+    expect(calls.slice(before).filter(c => String(c[0]).includes("RetrieveLeadByPhoneNumber"))).toHaveLength(0);
+  });
+
+  it("stops for this run at the first rate limit, leaving the rest due", async () => {
+    stubCreate({ ok: false, status: 429, text: RATE_LIMITED });
+    await pushWaActivity({ phone: "+919000000202", direction: "outbound", body: "one", via: "agent" });
+    await pushWaActivity({ phone: "+919000000203", direction: "outbound", body: "two", via: "agent" });
+    for (const row of fakeDb.__rows) row.last_message_at = new Date(Date.now() - 11 * 60_000).toISOString();
+    const calls = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const before = calls.length;
+
+    await flushCrmSessions();
+    expect(calls.slice(before).filter(c => String(c[0]).includes("ProspectActivity.svc/Create"))).toHaveLength(1);
+    expect(fakeDb.__rows.map(r => r.attempts).sort()).toEqual([0, 1]);
+  });
+
+  it("a real rejection is still permanent", async () => {
+    stubCreate({ ok: false, status: 500, text: '{"Status":"Error","ExceptionType":"MXInvalidActivityException","ExceptionMessage":"Event Code is invalid or empty","IsMXException":true}' });
+    await bufferOneDueSession("+919000000204");
+    await flushCrmSessions();
+    const waitMs = new Date(fakeDb.__rows[0].last_message_at as string).getTime() - Date.now();
+    expect(waitMs).toBeGreaterThan(23 * 60 * 60_000);
+  });
+});
