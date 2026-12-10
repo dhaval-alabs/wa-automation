@@ -49,6 +49,7 @@ import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
 import { startingNumber } from "@/lib/numberpick";
+import { tierLabel } from "@/lib/tierlabel";
 import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, launchAdsSignup, adsSignupReady, adsSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 import { BrandMark } from "@/components/brand-mark";
 import { useTabInUrl } from "@/lib/tab-url";
@@ -1048,10 +1049,6 @@ function GroundingRail({ goTo, range }: { goTo: GoTo; range: RangeKey }) {
 }
 
 // Tier values Meta returns on the phone number node → plain language.
-const TIER_LABELS: Record<string, string> = {
-  TIER_50: "50 / day", TIER_250: "250 / day", TIER_1K: "1,000 / day",
-  TIER_10K: "10,000 / day", TIER_100K: "100,000 / day", TIER_UNLIMITED: "Unlimited",
-};
 
 // Broadcast: daily limit & number status, sending health, templates, campaigns.
 // A broadcast's state in a word.
@@ -1135,7 +1132,7 @@ function BroadcastRail({ goTo, preview, channelId = null }: { goTo: (t: Tab) => 
             </div>
           )}
           <StatRow label="WhatsApp's limit for this number" value={
-            limits.tier ? (TIER_LABELS[limits.tier] ?? limits.tier)
+            limits.tier ? tierLabel(limits.tier, limits.metaTierCap)
             : limits.metaError ? "couldn't check"
             : "not shared"
           } />
@@ -1155,7 +1152,7 @@ function BroadcastRail({ goTo, preview, channelId = null }: { goTo: (t: Tab) => 
             limits.capSource === "portal"
               ? <>Mindbird stops at <b>{limits.dailyCap.toLocaleString()} a day</b>, the limit set here{limits.capClamped ? <> (lowered to WhatsApp&apos;s limit)</> : null}. Anything over it waits and goes out after midnight.</>
             : limits.capSource === "meta" && limits.metaTierCap
-              ? <>Your limit is <b>{limits.safetyPct}%</b> of WhatsApp&apos;s ({limits.metaTierCap.toLocaleString()} a day), kept lower to be safe. It rises on its own when WhatsApp raises yours.</>
+              ? <>WhatsApp lets this number message up to {limits.metaTierCap.toLocaleString("en-US")} people a day. Mindbird stops at <b>{limits.safetyPct}%</b> of that ({limits.dailyCap.toLocaleString("en-US")}) to keep the number safe. Both rise on their own when WhatsApp raises your limit.</>
             : limits.capReason === "no_tier_published"
               /* The steady state for a verified, approved account, not a failure. */
               ? <>WhatsApp no longer shares a daily limit for this number, so <b>{limits.dailyCap.toLocaleString()} a day</b> is <b>your own</b> limit, not WhatsApp&apos;s. Anything over it waits and goes out after midnight.</>
