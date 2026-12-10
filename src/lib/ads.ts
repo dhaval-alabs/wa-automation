@@ -10,6 +10,7 @@ import { getSetting, setSetting } from "./store";
 import { db } from "./supabase";
 import { extFetch } from "./extfetch";
 import { platformCredsAllowed, isGraphId } from "./platformcreds";
+import { signInSecret } from "./tenantsecrets";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 
@@ -23,16 +24,48 @@ export async function setAdsAccountId(accountId: string): Promise<void> {
   await setSetting("ads_account", { accountId: accountId.replace(/^act_/, "").trim() });
 }
 
-// The company's token. Another workspace gets none, so its Ads tab reads "not
-// configured" instead of driving the company's ad account (platformcreds.ts).
-function adsToken(): string | undefined {
+// Each business's OWN Facebook login comes first: "Connect with Facebook" on
+// the Ads screen stores it sealed under that business (tenantsecrets.ts). With
+// none, only the company may fall back to the deployment's env login — another
+// business gets nothing, so its Ads tab asks it to connect instead of driving
+// the company's ad account (platformcreds.ts).
+export const ADS_LOGIN = "meta_ads_login";
+export const ADS_LOGIN_PENDING = "meta_ads_login_pending";
+export const NO_ADS_LOGIN = "This business hasn't connected its Facebook ad account yet. Open Meta Ads and click Connect with Facebook.";
+
+async function adsToken(): Promise<string | undefined> {
+  const own = await signInSecret(ADS_LOGIN).catch(() => "");
+  if (own) return own;
   if (!platformCredsAllowed()) return undefined;
   return process.env.META_ADS_ACCESS_TOKEN || process.env.META_WA_ACCESS_TOKEN;
 }
 
+/** Whose login this business's ads run on: its own, the deployment's (company only), or none. Never the token. */
+export async function adsLoginSource(): Promise<"own" | "server" | "none"> {
+  if (await signInSecret(ADS_LOGIN).catch(() => "")) return "own";
+  return (await adsToken()) ? "server" : "none";
+}
+
+/**
+ * Can THIS login read this ad account? Asked with the candidate login before it
+ * is saved, so a connect never reports "saved" while Meta says "denied".
+ */
+export async function checkAdAccountWith(token: string, accountId: string): Promise<{ ok: boolean; account?: AdAccountInfo; error?: string }> {
+  const id = accountId.replace(/^act_/, "").trim();
+  if (!isGraphId(id) || !token) return { ok: false, error: "Enter the numeric ad account ID" };
+  try {
+    const r = await extFetch(`${GRAPH}/act_${id}?fields=name,currency,account_status,timezone_name`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    const d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) return { ok: false, error: ((d?.error as Record<string, unknown>)?.message as string) || `HTTP ${r.status}` };
+    return { ok: true, account: { name: String(d.name ?? ""), currency: String(d.currency ?? ""), status: Number(d.account_status ?? 0), timezoneName: d.timezone_name as string | undefined } };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function graphGet(path: string, params: Record<string, string> = {}): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
-  const token = adsToken();
-  if (!token) return { ok: false, error: "No Meta access token configured" };
+  const token = await adsToken();
+  if (!token) return { ok: false, error: NO_ADS_LOGIN };
   const qs = new URLSearchParams(params).toString();
   try {
     const r = await extFetch(`${GRAPH}/${path}${qs ? `?${qs}` : ""}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
@@ -58,7 +91,7 @@ async function graphGetAll(path: string, params: Record<string, string> = {}, ca
     rows.push(...((r.data.data as Record<string, unknown>[]) ?? []));
     const next = (r.data.paging as { next?: string } | undefined)?.next;
     if (!next) return { ok: true, rows };
-    const token = adsToken();
+    const token = await adsToken();
     try {
       const res = await extFetch(next, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
       const d = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -73,8 +106,8 @@ async function graphGetAll(path: string, params: Record<string, string> = {}, ca
 }
 
 async function graphPost(path: string, params: Record<string, string>): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
-  const token = adsToken();
-  if (!token) return { ok: false, error: "No Meta access token configured" };
+  const token = await adsToken();
+  if (!token) return { ok: false, error: NO_ADS_LOGIN };
   try {
     const r = await extFetch(`${GRAPH}/${path}`, {
       method: "POST",
@@ -638,8 +671,8 @@ export async function listCustomAudiences(accountId: string): Promise<{ id: stri
 
 // ── Image upload → image_hash for creatives ───────────────────────────────────
 export async function uploadAdImage(accountId: string, bytes: ArrayBuffer, filename: string): Promise<{ ok: boolean; hash?: string; error?: string }> {
-  const token = adsToken();
-  if (!token) return { ok: false, error: "No Meta access token configured" };
+  const token = await adsToken();
+  if (!token) return { ok: false, error: NO_ADS_LOGIN };
   try {
     const fd = new FormData();
     fd.append("source", new Blob([bytes]), filename || "ad.jpg");
@@ -675,8 +708,8 @@ export async function getAdVideoThumb(videoId: string): Promise<string | null> {
 
 // ── Video upload → video_id for video creatives ──────────────────────────────
 export async function uploadAdVideo(accountId: string, bytes: ArrayBuffer, filename: string): Promise<{ ok: boolean; videoId?: string; error?: string }> {
-  const token = adsToken();
-  if (!token) return { ok: false, error: "No Meta access token configured" };
+  const token = await adsToken();
+  if (!token) return { ok: false, error: NO_ADS_LOGIN };
   try {
     const fd = new FormData();
     fd.append("source", new Blob([bytes]), filename || "ad.mp4");

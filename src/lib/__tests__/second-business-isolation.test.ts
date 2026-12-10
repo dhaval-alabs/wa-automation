@@ -151,7 +151,7 @@ describe("B's senders get no company credentials", () => {
     const pause = await asB(() => setCampaignStatus("120000000000", "PAUSED"));
     expect(acct.ok).toBe(false);
     expect(pause.ok).toBe(false);
-    expect(acct.error).toMatch(/No Meta access token configured/);
+    expect(acct.error).toMatch(/hasn.t connected its Facebook ad account/);
     expect(H.graph).toEqual([]);
     // Positive control: the company still reads its own.
     expect(await asCompany(() => getAdsAccountId())).toBe("987654321");

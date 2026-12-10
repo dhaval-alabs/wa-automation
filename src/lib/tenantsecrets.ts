@@ -217,7 +217,10 @@ export async function setTenantSecret(key: string, value: string, actor: string)
   if (!SECRET_BY_KEY.has(key)) throw new Error(`Unknown tenant secret "${key}"`);
   const trimmed = value.trim();
   if (!trimmed) return clearTenantSecret(key);
+  return writeSecret(key, trimmed, actor);
+}
 
+async function writeSecret(key: string, trimmed: string, actor: string): Promise<void> {
   // The business is named on the row. Left to the column default it was
   // coalesce(current_tenant(), COMPANY) — so with isolation off another
   // business's key was saved AS THE COMPANY'S, replacing the company's own.
@@ -233,6 +236,10 @@ export async function setTenantSecret(key: string, value: string, actor: string)
 }
 
 export async function clearTenantSecret(key: string): Promise<void> {
+  return deleteSecret(key);
+}
+
+async function deleteSecret(key: string): Promise<void> {
   // By business AND key. By key alone, on the unconfined client, "remove my
   // LeadSquared key" removed every business's.
   const tenantId = secretBusiness();
@@ -240,4 +247,48 @@ export async function clearTenantSecret(key: string): Promise<void> {
   const { error } = await db().from("tenant_secrets").delete().eq("tenant_id", tenantId).eq("key", key);
   if (error) throw new Error(error.message);
   clearSecretCache();
+}
+
+// ── Sign-in credentials ──────────────────────────────────────────────────────
+// Logins a business gets by signing in (Meta Ads "Connect with Facebook"), not
+// by typing a key into Settings. Same sealed table, same per-business rows, but:
+//   • never listed in Settings, and the Settings route cannot write them
+//     (it accepts SECRET_BY_KEY keys only);
+//   • NO env fallback here at all — a business without its own gets "". The
+//     owning module decides any fallback for the company (ads.ts keeps it
+//     behind platformCredsAllowed()).
+export const SIGN_IN_SECRETS = new Set(["meta_ads_login", "meta_ads_login_pending"]);
+
+function signInKey(key: string): string {
+  if (!SIGN_IN_SECRETS.has(key)) throw new Error(`Unknown sign-in credential "${key}"`);
+  return key;
+}
+
+/** The business a credential is read for or written to, or null when unknown (callers fail closed). */
+export function secretBusinessId(): string | null { return secretBusiness(); }
+
+/**
+ * This business's own value for a sign-in credential, or "" if it has none or
+ * the business is unknown. `fresh` skips the one-minute cache — for a value
+ * written moments ago, possibly by another server instance.
+ */
+export async function signInSecret(key: string, opts: { fresh?: boolean } = {}): Promise<string> {
+  signInKey(key);
+  const tenantId = secretBusiness();
+  if (!tenantId) return "";
+  const hit = opts.fresh ? undefined : cache.get(`${tenantId}:${key}`);
+  const value = hit && Date.now() - hit.at < TTL_MS ? hit.value : await readStored(tenantId, key);
+  return value ?? "";
+}
+
+export async function setSignInSecret(key: string, value: string, actor: string): Promise<void> {
+  signInKey(key);
+  const trimmed = value.trim();
+  if (!trimmed) return deleteSecret(key);
+  return writeSecret(key, trimmed, actor);
+}
+
+export async function clearSignInSecret(key: string): Promise<void> {
+  signInKey(key);
+  return deleteSecret(key);
 }

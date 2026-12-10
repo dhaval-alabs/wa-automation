@@ -244,3 +244,42 @@ export async function resolveFacebookPages(
     return { ok: false, error: e instanceof Error ? e.message : "Page lookup error" };
   }
 }
+
+/**
+ * The ad accounts a Facebook login can act on (Meta Ads "Connect with
+ * Facebook"). ads_read / ads_management are Facebook Login for Business
+ * permissions, so a business grants its own ad account in the popup.
+ *
+ * An empty list has two causes that need opposite fixes — no ads permission
+ * granted at all, or permission granted with no account ticked — so the
+ * message says which one it is.
+ */
+export async function resolveAdAccounts(
+  token: string,
+): Promise<{ ok: boolean; accounts?: { id: string; name: string; currency?: string }[]; error?: string }> {
+  if (!token) return { ok: false, error: "Missing Facebook login" };
+  try {
+    const url = new URL(`${GRAPH}/me/adaccounts`);
+    url.searchParams.set("fields", "account_id,name,currency,account_status");
+    url.searchParams.set("limit", "200");
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { ok: false, error: j.error?.message || `Ad account lookup failed (${r.status})` };
+    const accounts = ((j.data ?? []) as { account_id?: string; name?: string; currency?: string }[])
+      .filter(a => a.account_id && /^\d{1,30}$/.test(a.account_id))
+      .map(a => ({ id: a.account_id as string, name: a.name || `act_${a.account_id}`, currency: a.currency }));
+    if (!accounts.length) {
+      const scopes = await grantedScopes(token);
+      const granted = scopes?.some(s => s.startsWith("ads_"));
+      return {
+        ok: false,
+        error: scopes && !granted
+          ? "Facebook finished the sign-in but granted no ads permission, so there is no ad account to connect. Click Connect with Facebook again and leave the ads permissions switched on."
+          : "Facebook shared no ad account with us. Click Connect with Facebook again and tick the ad account on the \"Choose ad accounts\" step. If it still isn't listed, the account belongs to a business portfolio your Facebook login has no role in.",
+      };
+    }
+    return { ok: true, accounts };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Ad account lookup error" };
+  }
+}

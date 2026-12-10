@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin, requireRoleAdmin, currentUser } from "@/lib/auth";
-import { getAdsAccountId, setAdsAccountId, getAdsPageId, setAdsPageId, getAdAccount, listAdCampaigns, adAttribution, type DatePreset } from "@/lib/ads";
+import { getAdsAccountId, setAdsAccountId, getAdsPageId, setAdsPageId, getAdAccount, listAdCampaigns, adAttribution, adsLoginSource, type DatePreset } from "@/lib/ads";
 import { listPortalCampaignIds } from "@/lib/adsmeta";
 import { missingFromLive, archiveStats, presetRange } from "@/lib/adsarchive";
 import { logActivity } from "@/lib/team";
@@ -16,8 +16,11 @@ export const GET = scoped(async (req: Request) => {
   const presetRaw = new URL(req.url).searchParams.get("preset") ?? "last_7d";
   const preset: DatePreset = presetRaw === "today" || presetRaw === "last_30d" ? presetRaw : "last_7d";
 
-  const [accountId, pageId] = await Promise.all([getAdsAccountId(), getAdsPageId()]);
-  if (!accountId) return NextResponse.json({ connected: false, accountId: "", pageId });
+  // `login` says whose Facebook login the ads run on — this business's own
+  // ("own"), the deployment's (company only, "server") or none — so the screen
+  // can offer Connect with Facebook instead of steps nobody else can follow.
+  const [accountId, pageId, login] = await Promise.all([getAdsAccountId(), getAdsPageId(), adsLoginSource()]);
+  if (!accountId) return NextResponse.json({ connected: false, accountId: "", pageId, login });
 
   // Fetch the account first so we know its reporting timezone, then anchor the
   // campaign insight windows to it (so "today" is included and matches the account).
@@ -43,6 +46,7 @@ export const GET = scoped(async (req: Request) => {
     connected: acct.ok,
     accountId,
     pageId,
+    login,
     account: acct.account ?? null,
     ...errorBody(acct.ok ? (camps.ok ? null : camps.error) : acct.error),
     // `source` tells the UI which rows Meta can no longer confirm, so a

@@ -8,12 +8,14 @@
 //   NEXT_PUBLIC_META_APP_ID                      (same app as META_WA_APP_ID)
 //   NEXT_PUBLIC_META_EMBEDDED_SIGNUP_CONFIG_ID   (WhatsApp ES configuration)
 //   NEXT_PUBLIC_META_MESSENGER_CONFIG_ID         (Facebook Page configuration)
+//   NEXT_PUBLIC_META_ADS_CONFIG_ID               (Meta Ads configuration: ads_read + ads_management)
 //   NEXT_PUBLIC_META_GRAPH_VERSION               (optional, defaults v22.0)
 
 const GRAPH_VERSION = process.env.NEXT_PUBLIC_META_GRAPH_VERSION || "v22.0";
 const APP_ID = process.env.NEXT_PUBLIC_META_APP_ID;
 const WA_CONFIG_ID = process.env.NEXT_PUBLIC_META_EMBEDDED_SIGNUP_CONFIG_ID;
 const FB_CONFIG_ID = process.env.NEXT_PUBLIC_META_MESSENGER_CONFIG_ID;
+const ADS_CONFIG_ID = process.env.NEXT_PUBLIC_META_ADS_CONFIG_ID;
 
 interface FbLoginResponse { authResponse?: { code?: string; accessToken?: string } | null; status?: string }
 interface FbLoginOptions {
@@ -35,6 +37,10 @@ declare global {
 
 export const whatsappSignupReady = () => !!APP_ID && !!WA_CONFIG_ID;
 export const facebookSignupReady = () => !!APP_ID && !!FB_CONFIG_ID;
+
+export const adsSignupReady = () => !!APP_ID && !!ADS_CONFIG_ID;
+export const adsSignupMissing = (): string[] =>
+  [!APP_ID && "NEXT_PUBLIC_META_APP_ID", !ADS_CONFIG_ID && "NEXT_PUBLIC_META_ADS_CONFIG_ID"].filter(Boolean) as string[];
 
 export const facebookSignupMissing = (): string[] =>
   [!APP_ID && "NEXT_PUBLIC_META_APP_ID", !FB_CONFIG_ID && "NEXT_PUBLIC_META_MESSENGER_CONFIG_ID"].filter(Boolean) as string[];
@@ -169,5 +175,23 @@ export async function launchFacebookSignup(): Promise<{ token: string }> {
       if (!token) return reject(new Error("Sign-in was cancelled, or no Page access was granted"));
       resolve({ token });
     }, { config_id: FB_CONFIG_ID });
+  });
+}
+
+// Meta Ads → the popup's code (a Business-type configuration) or, failing that,
+// the login it returned. Whichever arrives goes to /api/admin/meta/connect, which
+// lists the ad accounts server-side and ALWAYS asks which one — a closed popup
+// can still return a login, so nothing is connected from this alone.
+export async function launchAdsSignup(): Promise<{ code?: string; token?: string }> {
+  await loadSdk();
+  if (!ADS_CONFIG_ID) throw new Error("Meta Ads sign-in is not configured yet");
+  return new Promise((resolve, reject) => {
+    window.FB!.login((response) => {
+      const code = response?.authResponse?.code;
+      const token = response?.authResponse?.accessToken;
+      if (code) return resolve({ code });
+      if (token) return resolve({ token });
+      reject(new Error("Sign-in was cancelled, or no ad account access was granted"));
+    }, { config_id: ADS_CONFIG_ID, response_type: "code", override_default_response_type: true });
   });
 }

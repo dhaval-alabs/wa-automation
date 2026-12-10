@@ -48,7 +48,7 @@ import { templateCategoryWords, templateStatusWords, languageWords, templateMatc
 import { RuleEditor, type RuleChoices } from "@/components/rule-editor";
 import FeedbackAsk from "./_feedback-ask";
 import { mapCsvRows, readTable, type ImportRow } from "@/lib/csv-import";
-import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
+import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launchFacebookSignup, facebookSignupReady, facebookSignupMissing, launchAdsSignup, adsSignupReady, adsSignupMissing, metaPreview } from "@/lib/embedded-signup-client";
 import { BrandMark } from "@/components/brand-mark";
 import { useTabInUrl } from "@/lib/tab-url";
 import { uploadFile } from "@/lib/clientupload";
@@ -9743,6 +9743,9 @@ type AdsData = {
   connected: boolean;
   accountId: string;
   pageId: string;
+  // Whose Facebook login the ads run on: this business's own, the deployment's
+  // (the company only), or none yet.
+  login?: "own" | "server" | "none";
   account: { name: string; currency: string; status: number } | null;
   error: string | null;
   campaigns: { id: string; name: string; effectiveStatus: string; delivery?: Delivery; objective: string; dailyBudget: number | null; spend: number; impressions: number; clicks: number; ctr: number; cpc: number; conversations: number; results: number; resultLabel: string; source?: "live" | "stored" }[];
@@ -9784,6 +9787,11 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [detail, setDetail] = useState<{ level: "campaign" | "adset" | "ad"; id: string; name: string } | null>(null);
   const [pageInput, setPageInput] = useState("");
   const [blocked, setBlocked] = useState(false);
+  // Connect with Facebook: the ad accounts the login can reach (always asked,
+  // even for one), the paste-a-token fallback, and "Change account" from the dashboard.
+  const [acctPick, setAcctPick] = useState<{ id: string; name: string; currency?: string }[] | null>(null);
+  const [manual, setManual] = useState<{ accountId: string; token: string } | null>(null);
+  const [switching, setSwitching] = useState(false);
   useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setIsAdmin(d.user?.role === "admin")).catch(() => {}); }, []);
 
   const loadDrafts = useCallback(() => { fetch("/api/admin/meta/drafts").then(r => r.json()).then(d => setDrafts(d.drafts ?? [])).catch(() => {}); }, []);
@@ -9809,12 +9817,60 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     setBusy("connect"); setMsg(null);
     try {
       const d = await fetch("/api/admin/meta", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: accountInput.trim() }) }).then(r => r.json());
+      // Saved-but-refused is shown by the banner above the steps; repeating it here doubled it.
       if (d.error && !d.success) setMsg(d.error);
-      else if (!d.connected) setMsg(`Account saved — but Meta says: "${d.error}". Finish steps 2 and 3 below, then hit Retry.`);
       setAccountInput("");
       load();
     } catch { setBlocked(true); }
     finally { setBusy(""); }
+  }
+
+  const postConnect = (body: Record<string, string>) =>
+    fetch("/api/admin/meta/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
+
+  // This business's OWN ad account, through Facebook's popup. The server lists
+  // the accounts the login reaches and we always ask which one: a popup that is
+  // just closed can still hand back a login, so nothing is connected until a tap.
+  async function connectFacebook() {
+    setMsg(null); setAcctPick(null);
+    if (!adsSignupReady()) { setMsg(`Facebook sign-in for ads isn't switched on for this deployment yet — missing ${adsSignupMissing().join(" + ")}.`); return; }
+    setBusy("fb");
+    try {
+      const d = await postConnect(await launchAdsSignup());
+      if (d.needsAccountChoice) setAcctPick(d.accounts ?? []);
+      else setMsg(d.error || "Couldn't connect the ad account.");
+    } catch (e) { setMsg(e instanceof Error ? e.message : "Couldn't connect the ad account."); }
+    finally { setBusy(""); }
+  }
+  async function pickAccount(id: string) {
+    setBusy(`pick:${id}`); setMsg(null);
+    try {
+      const d = await postConnect({ accountId: id });
+      if (!d.success) { setMsg(d.error || "Couldn't connect the ad account."); if (/expired/i.test(d.error ?? "")) setAcctPick(null); return; }
+      setAcctPick(null); setSwitching(false); setData(null); load();
+    } catch { setMsg("Couldn't connect the ad account."); }
+    finally { setBusy(""); }
+  }
+  async function saveManual() {
+    if (!manual) return;
+    setBusy("manual"); setMsg(null);
+    try {
+      const d = await postConnect({ accountId: manual.accountId.trim(), manualToken: manual.token.trim() });
+      if (!d.success) { setMsg(d.error || "Couldn't connect the ad account."); return; }
+      setManual(null); setSwitching(false); setData(null); load();
+    } catch { setMsg("Couldn't connect the ad account."); }
+    finally { setBusy(""); }
+  }
+  async function disconnectAds() {
+    if (!(await ask({ title: "Disconnect this ad account?", tone: "danger", confirmLabel: "Disconnect",
+      message: "The Ads screen stops showing its campaigns until you connect again. Nothing changes in your Meta account.",
+      facts: data?.accountId ? [{ label: "Ad account", value: `act_${data.accountId}` }] : undefined }))) return;
+    setBusy("disconnect"); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/meta/connect", { method: "DELETE" }).then(r => r.json());
+      if (!d.success) { setMsg(d.error || "Couldn't disconnect."); return; }
+      setSwitching(false); setAcctPick(null); setData(null); load();
+    } finally { setBusy(""); }
   }
 
   async function act(campaignId: string, action: "pause" | "resume" | "budget" | "duplicate", dailyBudget?: number) {
@@ -9917,8 +9973,12 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
     );
   }
 
-  // ── Not connected: friendly 3-step wizard ──
-  if (data && (!data.accountId || !data.connected)) {
+  // ── Not connected (or changing account): Connect with Facebook ──
+  // Each business connects ITS OWN ad account. The deployment's login belongs to
+  // the company alone, so the old "give the system user access / update the
+  // token in Vercel" steps meant nothing to anyone else (10 Dec).
+  if (data && (!data.accountId || !data.connected || switching)) {
+    const fbReady = adsSignupReady();
     return (
       <div className="max-w-2xl space-y-5">
         <div>
@@ -9926,45 +9986,100 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
           <p className="text-sm text-slate-500">Run and monitor your Facebook &amp; Instagram ads right here — and see exactly which ad brings WhatsApp leads, not just clicks.</p>
         </div>
 
-        {data.accountId && !data.connected && (
+        {data.accountId && !data.connected && !switching && (
           <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">
-            Account <b>act_{data.accountId}</b> is saved, but Meta replied: <i>{data.error ?? "unknown error"}</i>.
-            {" "}Usually this means step 2 or 3 below isn&apos;t done yet — or Meta is having an outage.
+            Account <b>act_{data.accountId}</b> is saved, but Meta replied: <i>{data.error ?? "unknown error"}</i>
+            {" "}{isAdmin ? "Click Connect with Facebook below and sign in with the Facebook account that manages it." : "Ask an admin to connect it again."}
             <button onClick={load} className="ml-2 font-bold underline">Retry</button>
           </div>
         )}
         {msg && <div className="bg-amber-50 border border-amber-200 rounded-card px-4 py-3 text-sm text-amber-800">{msg}</div>}
 
         <section className="bg-white rounded-card border border-line p-5 space-y-4">
-          <p className="text-xs font-bold text-slate-400 uppercase">Connect your ad account — 3 steps, one time</p>
-          <div className="flex gap-3">
-            <div className="w-7 h-7 rounded-full bg-brand-700 text-white text-xs font-bold flex items-center justify-center shrink-0">1</div>
-            <div className="flex-1 space-y-2">
-              <p className="text-sm font-semibold text-ink-900">Paste your ad account ID</p>
-              <p className="text-xs text-slate-500">Open <b>adsmanager.facebook.com</b> — the ID is the number after <code className="bg-canvas px-1 rounded">act=</code> in the address bar.</p>
-              <div className="flex gap-2">
-                <input className={`${inp} flex-1`} placeholder="e.g. 1234567890" value={accountInput} onChange={e => setAccountInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") connect(); }} />
-                <button onClick={connect} disabled={busy === "connect" || !accountInput.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
-                  {busy === "connect" ? <Loader2 className="w-4 h-4 animate-spin" /> : "Connect"}
-                </button>
+          <div>
+            <p className="text-xs font-bold text-slate-400 uppercase">{switching ? "Change ad account" : "Connect your ad account"}</p>
+            <p className="text-sm text-ink-700 mt-1">Sign in with the Facebook account that manages your ads and tick the ad account. Nothing to copy.</p>
+          </div>
+
+          {isAdmin ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={connectFacebook} disabled={busy === "fb"} className="px-4 py-2 rounded-control bg-brand-700 hover:bg-brand-600 disabled:opacity-50 text-white text-sm font-bold flex items-center gap-1.5">
+                {busy === "fb" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Facebook className="w-4 h-4" />} Connect with Facebook
+              </button>
+              {switching && <button onClick={() => { setSwitching(false); setAcctPick(null); setMsg(null); }} className="px-3 py-2 rounded-control border border-line text-sm font-semibold text-ink-600 hover:bg-canvas">Cancel</button>}
+              {data.accountId && <button onClick={disconnectAds} disabled={busy === "disconnect"} className="px-3 py-2 rounded-control text-sm font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50">Disconnect</button>}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">Ask an admin of this business to connect the ad account.</p>
+          )}
+          {isAdmin && !fbReady && (
+            <p className="text-xs text-slate-500">Facebook sign-in for ads isn&apos;t switched on for this deployment yet ({adsSignupMissing().join(" + ")} missing). Pasting a token below works meanwhile.</p>
+          )}
+
+          {/* Asked even for ONE account: a closed Facebook popup can still return
+              a login, so nothing is connected until the admin taps an account. */}
+          {acctPick && (
+            <div className="border border-brand-200 bg-brand-50/40 rounded-control p-3 space-y-2">
+              <p className="text-xs font-bold text-ink-900">{acctPick.length === 1 ? "Connect this ad account?" : "Which ad account should we connect?"}</p>
+              <p className="text-[11px] text-ink-500">{acctPick.length === 1
+                ? "Nothing is connected until you tap it. Tap Cancel if you didn't mean to connect."
+                : `Facebook gave us access to ${acctPick.length} ad accounts. Picking one needs no second sign-in.`}</p>
+              <div className="space-y-1.5">
+                {acctPick.map(a => (
+                  <button key={a.id} onClick={() => pickAccount(a.id)} disabled={busy.startsWith("pick:")}
+                    className="w-full text-left px-3 py-2 rounded-control bg-white border border-line hover:border-brand-500 disabled:opacity-50 flex items-center gap-2.5">
+                    {busy === `pick:${a.id}` ? <Loader2 className="w-4 h-4 animate-spin text-brand-700 shrink-0" /> : <Megaphone className="w-4 h-4 text-blue-600 shrink-0" />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-semibold text-ink-900 truncate">{a.name}</span>
+                      <span className="block text-[11px] text-ink-400 font-mono truncate">act_{a.id}{a.currency ? ` · ${a.currency}` : ""}</span>
+                    </span>
+                  </button>
+                ))}
               </div>
+              <button onClick={() => setAcctPick(null)} className="text-[11px] font-semibold text-ink-400 hover:text-ink-600">Cancel</button>
             </div>
-          </div>
-          <div className="flex gap-3">
-            <div className="w-7 h-7 rounded-full bg-canvas text-ink-600 text-xs font-bold flex items-center justify-center shrink-0">2</div>
-            <div className="flex-1">
-              <p className="text-sm font-semibold text-ink-900">Give the system user access to the ad account</p>
-              <p className="text-xs text-slate-500">Business settings → Users → System users → <b>whatsapp-api</b> → Assign assets → <b>Ad accounts</b> → pick your account → Full control.</p>
+          )}
+
+          {isAdmin && (
+            <div className="pt-3 border-t border-line space-y-2">
+              <button onClick={() => { setManual({ accountId: "", token: "" }); setMsg(null); }} className="text-xs font-semibold text-brand-700 hover:underline">
+                Ad account not in your Facebook login? Paste an ad account ID and access token instead
+              </button>
+              {/* The company's ads can also run on the deployment's own login —
+                  only the company ever sees this (login === "server"). */}
+              {data.login === "server" && (
+                <div className="space-y-1.5">
+                  <p className="text-xs text-slate-500">Or use this deployment&apos;s own Meta login — enter the ad account ID (the number after <code className="bg-canvas px-1 rounded">act=</code> in Ads Manager&apos;s address bar).</p>
+                  <div className="flex gap-2">
+                    <input className={`${inp} flex-1`} placeholder="e.g. 1234567890" value={accountInput} onChange={e => setAccountInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") connect(); }} />
+                    <button onClick={connect} disabled={busy === "connect" || !accountInput.trim()} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
+                      {busy === "connect" ? <Loader2 className="w-4 h-4 animate-spin" /> : "Save"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-          <div className="flex gap-3">
-            <div className="w-7 h-7 rounded-full bg-canvas text-ink-600 text-xs font-bold flex items-center justify-center shrink-0">3</div>
-            <div className="flex-1">
-              <p className="text-sm font-semibold text-ink-900">Add ads permissions to the token</p>
-              <p className="text-xs text-slate-500">Generate a new token for <b>whatsapp-api</b> with <code className="bg-canvas px-1 rounded">ads_read</code> + <code className="bg-canvas px-1 rounded">ads_management</code> added to the existing WhatsApp scopes, then update <code className="bg-canvas px-1 rounded">META_WA_ACCESS_TOKEN</code> in Vercel and redeploy.</p>
-            </div>
-          </div>
+          )}
         </section>
+
+        <Modal open={!!manual} onClose={() => setManual(null)} size="sm" title="Paste an ad account and token"
+          subtitle="For an ad account your Facebook login can't reach. We check it with Meta before saving.">
+          {manual && (<div className="space-y-3">
+            <label className="block text-xs font-semibold text-ink-700">Ad account ID
+              <input className={`${inp} w-full mt-1`} placeholder="e.g. 1234567890" value={manual.accountId} onChange={e => setManual({ ...manual, accountId: e.target.value })} />
+            </label>
+            <label className="block text-xs font-semibold text-ink-700">Access token
+              <input type="password" autoComplete="off" className={`${inp} w-full mt-1`} placeholder="Starts with EAA" value={manual.token} onChange={e => setManual({ ...manual, token: e.target.value })} />
+              <span className="block text-[11px] font-normal text-slate-500 mt-1">A system-user token from your Meta Business settings with ads_read and ads_management. Stored encrypted for this business only.</span>
+            </label>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setManual(null)} className="px-3 py-2 rounded-control border border-line text-sm font-semibold text-ink-600 hover:bg-canvas">Cancel</button>
+              <button onClick={saveManual} disabled={busy === "manual" || !manual.accountId.trim() || !manual.token.trim()} className="px-4 py-2 rounded-control bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
+                {busy === "manual" ? <Loader2 className="w-4 h-4 animate-spin" /> : "Check and save"}
+              </button>
+            </div>
+          </div>)}
+        </Modal>
 
         <p className="text-xs text-slate-400">Reading insights can&apos;t break anything — your WhatsApp setup keeps working exactly as is. Campaign controls (pause/budget) are admin-only.</p>
       </div>
@@ -9993,6 +10108,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
             <button key={k} onClick={() => { setPreset(k); setData(null); }} className={`px-3 py-1.5 rounded-full text-xs font-bold ${preset === k ? "bg-ink-950 text-white" : "bg-white border border-line text-slate-500 hover:bg-slate-50"}`}>{label}</button>
           ))}
           <button onClick={() => { setData(null); load(); }} className="p-2 rounded-control border border-line text-ink-600 hover:bg-canvas"><RefreshCw className="w-3.5 h-3.5" /></button>
+          {isAdmin && <button onClick={() => { setSwitching(true); setMsg(null); }} className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Change account</button>}
           {isAdmin && <button onClick={newAd} className={btnPrimary}><Plus className="w-4 h-4" /> Create ad</button>}
         </div>
       </div>
@@ -17599,7 +17715,7 @@ function MessengerCard() {
         body: JSON.stringify({ token, ...(pageId ? { pageId } : {}) }),
       }).then(r => r.json());
 
-      // Several Pages on this login — ask which one rather than guessing.
+      // Always asked, even for one Page — a closed popup can still return a login.
       if (d.needsPageChoice) { setPagePick(d.pages ?? []); return; }
       setPagePick(null);
       setFbToken(null);
@@ -17645,8 +17761,13 @@ function MessengerCard() {
           Page means DMs arriving for an audience nobody is watching. */}
       {pagePick && (
         <div className="border border-brand-200 bg-brand-50/40 rounded-control p-3 space-y-2">
-          <p className="text-xs font-bold text-ink-900">Which Page should we connect?</p>
-          <p className="text-[11px] text-ink-500">Facebook gave us access to {pagePick.length} Pages. Picking one needs no second sign-in.</p>
+          {/* Asked even for ONE Page: while an earlier approval stands, Facebook
+              returns a login when the popup is merely closed, so nothing is
+              connected until the admin taps the Page here. */}
+          <p className="text-xs font-bold text-ink-900">{pagePick.length === 1 ? "Connect this Page?" : "Which Page should we connect?"}</p>
+          <p className="text-[11px] text-ink-500">{pagePick.length === 1
+            ? "Nothing is connected until you tap it. Tap Cancel if you didn't mean to connect."
+            : `Facebook gave us access to ${pagePick.length} Pages. Picking one needs no second sign-in.`}</p>
           <div className="space-y-1.5">
             {pagePick.map(pg => (
               <button key={pg.id} onClick={() => connectWithFacebook(pg.id)} disabled={connecting}
