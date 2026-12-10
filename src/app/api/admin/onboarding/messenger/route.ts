@@ -20,11 +20,11 @@ const mask = (t: string) => (t.length > 8 ? `${t.slice(0, 4)}…${t.slice(-4)}` 
 // `token` is the short-lived USER token the FB.login popup returns (see
 // launchFacebookSignup for why this is a token and not an authorization code).
 // We upgrade it to a long-lived one, list the Pages this login can act on, and —
-// once a Page is chosen, automatically when there is only one — save a channel
-// with that Page's OWN token and subscribe the Page to our webhook.
+// once the admin picks a Page — save a channel with that Page's OWN token and
+// subscribe the Page to our webhook.
 //
-// When several Pages come back the response is { needsPageChoice, pages } and the
-// client posts again with the SAME token plus a pageId. The user token is already
+// Without a pageId the response is always { needsPageChoice, pages }, even for
+// a single Page, and the client posts again with the SAME token plus a pageId. The user token is already
 // in the browser (that is how it arrived), so re-sending it costs nothing —
 // whereas parking it server-side would put a live credential in the database for
 // the length of a click. PAGE tokens never reach the client either way.
@@ -70,8 +70,12 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ ...errorBody(error), diagnostic: { scopes: scopes ?? undefined } }, { status: 502 });
   }
 
+  // A login alone NEVER connects a Page — even when it reaches only one. While
+  // an earlier approval stands, Facebook hands the SDK a login even when the
+  // admin just closes the popup, so "a token arrived" does not mean "they chose
+  // to connect". Only an explicit pageId saves anything.
   const pageId = body.pageId?.trim();
-  const chosen = pageId ? res.pages.find(p => p.id === pageId) : (res.pages.length === 1 ? res.pages[0] : null);
+  const chosen = pageId ? res.pages.find(p => p.id === pageId) : null;
   if (!chosen) {
     return NextResponse.json({ needsPageChoice: true, pages: res.pages.map(p => ({ id: p.id, name: p.name })) });
   }

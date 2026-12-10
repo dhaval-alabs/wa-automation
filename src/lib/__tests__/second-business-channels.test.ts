@@ -225,11 +225,32 @@ describe("routes that take a channel id from the client", () => {
 
 // ── 2. Connecting a Page / account another business already holds ───────────
 describe("connect flows refuse another workspace's Page or account", () => {
+  // Facebook keeps an earlier approval, so a popup the admin simply CLOSES
+  // still hands back a login (seen 10 Dec: Page reconnected three times on X).
+  // A login alone must never save anything — only an explicit Page pick does.
+  it("Messenger onboarding: a login with ONE Page still asks first and saves nothing", async () => {
+    H.user = admin(B);
+    H.pages = [{ id: "page-b", name: "B Page", token: "PAGE-B" }];
+    const before = JSON.stringify(t("wa_channels"));
+    const { POST } = await import("../../app/api/admin/onboarding/messenger/route");
+    const res = await POST(new Request("https://x/api/admin/onboarding/messenger", { method: "POST", body: JSON.stringify({ token: "user-token" }) }));
+    expect(res.status).toBe(200);
+    const d = await res.json();
+    expect(d.needsPageChoice).toBe(true);
+    expect(d.pages).toEqual([{ id: "page-b", name: "B Page" }]);
+    expect(d.success).toBeUndefined();
+    expect(JSON.stringify(t("wa_channels"))).toBe(before);
+    // control: picking the Page connects it
+    const ok = await POST(new Request("https://x/api/admin/onboarding/messenger", { method: "POST", body: JSON.stringify({ token: "user-token", pageId: "page-b" }) }));
+    expect((await ok.json()).success).toBe(true);
+    expect(t("wa_channels").filter(r => r.page_id === "page-b")).toHaveLength(1);
+  });
+
   it("Messenger onboarding: B connecting the company's Page is refused and the company's row is untouched", async () => {
     H.user = admin(B);
     H.pages = [{ id: "page-a", name: "Company Page", token: "PAGE-B-LOGIN" }];
     const { POST } = await import("../../app/api/admin/onboarding/messenger/route");
-    const res = await POST(new Request("https://x/api/admin/onboarding/messenger", { method: "POST", body: JSON.stringify({ token: "user-token" }) }));
+    const res = await POST(new Request("https://x/api/admin/onboarding/messenger", { method: "POST", body: JSON.stringify({ token: "user-token", pageId: "page-a" }) }));
     expect(res.status).toBe(409);
     expect((await res.json()).error).toMatch(/connected to another workspace/);
     const a = t("wa_channels").find(r => r.id === "fb-a")!;
@@ -242,7 +263,7 @@ describe("connect flows refuse another workspace's Page or account", () => {
     H.user = admin(COMPANY);
     H.pages = [{ id: "page-a", name: "Company Page", token: "PAGE-COMPANY-2" }];
     const { POST } = await import("../../app/api/admin/onboarding/messenger/route");
-    const res = await POST(new Request("https://x/api/admin/onboarding/messenger", { method: "POST", body: JSON.stringify({ token: "user-token" }) }));
+    const res = await POST(new Request("https://x/api/admin/onboarding/messenger", { method: "POST", body: JSON.stringify({ token: "user-token", pageId: "page-a" }) }));
     expect(res.status).toBe(200);
     expect((await res.json()).channel.id).toBe("fb-a");
     expect(t("wa_channels").find(r => r.id === "fb-a")!.access_token).toBe("PAGE-COMPANY-2");
