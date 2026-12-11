@@ -13762,7 +13762,10 @@ function AiSettingsCard() {
             </div>
           )}
           <p className="text-xs text-slate-500">
-            One AI credit is about one AI reply. {onCredits ? "Replies, follow-ups, briefs, knowledge-base search and voice notes all use credits." : "On your own key, only knowledge-base search and voice notes use credits (a small amount); your replies are billed by your provider."}
+            {/* With a Gemini key of its own, every call runs on that key and none is counted (genai.ts, 0129). */}
+            One AI credit is about one AI reply. {onCredits ? "Replies, follow-ups, briefs, knowledge-base search and voice notes all use credits."
+              : info.keys.gemini ? `Everything runs on your own Google key, so nothing uses credits.${u.usedCredits > 0 ? " The credits above were used while you were on Mindbird AI." : ""}`
+              : "On your own key, only knowledge-base search and voice notes use credits (a small amount); your replies are billed by your provider."}
           </p>
           {u.allowanceCredits === 0 && <p className="text-xs font-semibold rounded-control px-3 py-2 bg-slate-50 text-slate-600">Mindbird AI is not included in your plan. Add AI credits below, or use your own AI key.</p>}
           {u.level === "warn" && <p className="text-xs font-semibold rounded-control px-3 py-2 bg-amber-50 text-amber-800">You have used {u.pct}% of this month&apos;s AI credits. Add more below before they run out.</p>}
