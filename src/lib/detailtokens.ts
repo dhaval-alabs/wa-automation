@@ -107,21 +107,43 @@ export function fillFromFile(vars: readonly string[], row: Record<string, string
   return { values, missing };
 }
 
-// ── The screen's preview, with one real person's values (11 Dec 2026) ──────
+// ── The screen's preview, with real example values (11 Dec 2026) ────────────
 // The preview showed "{name}" and "{{contact.attr.…}}", so nobody could see
-// what a blank would actually say. It now shows one person from the chosen
-// audience: their first name, their saved details (as the send writes them,
-// timestamps in IST) and their row of the uploaded file. A value they don't
-// have reads "(their …)".
+// what a blank would actually say. It now shows, for each blank, the top
+// value of its field in the chosen list (as the send writes it, timestamps in
+// IST) or the top value of the file's column, and a real first name. A value
+// nobody has reads "(their …)".
+//
+// The screen shows the FORMAT of personal data, never the data: an example
+// phone number or email is masked; links, dates, amounts and text are not.
+export function maskPersonal(v: string): string {
+  const s = String(v ?? "").trim();
+  const digits = s.replace(/\D/g, "");
+  if (/^\+?[\d\s()-]+$/.test(s) && digits.length >= 10 && digits.length <= 15) {
+    return `${digits.slice(0, 2)}${"X".repeat(digits.length - 6)}${digits.slice(-4)}`;
+  }
+  const email = /^([^@\s])[^@\s]*@([^@\s]+\.[^@\s]+)$/.exec(s);
+  if (email) return `${email[1]}•••@${email[2]}`;
+  return s;
+}
+
 export interface PreviewPerson { name: string; details: DetailSource | null; fileRow?: Record<string, string> | null }
 
+/** The blanks for the preview: each field's example value (masked), their first name. */
 export function previewValues(vars: readonly string[], person: PreviewPerson | null): string[] {
   const first = String(person?.name ?? "").trim().split(/\s+/)[0] || "(their first name)";
   const row = person?.fileRow ?? null;
-  return fillDetails(vars, person?.details ?? null, k => `(their ${detailLabel(k).toLowerCase()})`).values
+  const details = person?.details ?? null;
+  // Masked before filling, so no value (a detail or a cell) shows in full.
+  const masked: DetailSource | null = details && {
+    email: details.email ? maskPersonal(String(details.email)) : details.email,
+    attributes: Object.fromEntries(Object.entries(details.attributes ?? {}).map(([k, v]) =>
+      [k, v === null || v === undefined || typeof v === "object" ? v : maskPersonal(String(v))])),
+  };
+  return fillDetails(vars, masked, k => `(their ${detailLabel(k).toLowerCase()})`).values
     .map(v => v.replace(new RegExp(FILE_SRC, "g"), (_whole, col: string) => {
       const c = col.trim();
-      const val = row && Object.prototype.hasOwnProperty.call(row, c) ? tidy(String(row[c] ?? "")) : "";
+      const val = row && Object.prototype.hasOwnProperty.call(row, c) ? maskPersonal(tidy(String(row[c] ?? ""))) : "";
       return val || `(their ${c})`;
     }).replace(/\{name\}/gi, first));
 }

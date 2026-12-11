@@ -3,7 +3,7 @@
 import { TemplateSelect } from "@/components/template-select";
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { recordHighlights, humanizeKey } from "@/lib/recordview";
-import { detailTokenKey, detailLabel, fileToken, fileTokenColumn, hasFileTokens, fillFromFile, previewValues, type DetailSource } from "@/lib/detailtokens";
+import { detailTokenKey, detailLabel, fileToken, fileTokenColumn, hasFileTokens, fillFromFile, previewValues, maskPersonal, type DetailSource } from "@/lib/detailtokens";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
@@ -1486,23 +1486,19 @@ function CampaignPicker({ value, onChange, pill = false, valueLabel = "" }: { va
 // remember "webinar-june" or "Pune" exactly and a typo can't send to nobody.
 type FacetUi = { value: string; count: number };
 type DetailUi = { key: string; label: string };
-// A detail a template's blank can be filled from, per person (contactdetails.ts).
-type BlankUi = { token: string; label: string; people: number };
-type FacetsUi = { tags: FacetUi[] | null; details: DetailUi[] | null; blanks: BlankUi[] | null };
+type FacetsUi = { tags: FacetUi[] | null; details: DetailUi[] | null };
+// The fields a blank can use: those people in the chosen audience have, with
+// how many have each and an example of its format (listfields.ts).
+type ListFieldUi = { key: string; token: string; label: string; people: number; example: string };
+type ListFieldsUi = { status: "loading" | "ready" | "failed"; total: number; name: string; fields: ListFieldUi[] };
 function useContactFacets(): FacetsUi {
-  const [data, setData] = useState<{ tags: FacetUi[] | null; details: DetailUi[] | null }>({ tags: null, details: null });
-  // Asked separately: it reads every contact's details, and the audience
-  // pickers above must not wait for it.
-  const [blanks, setBlanks] = useState<BlankUi[] | null>(null);
+  const [data, setData] = useState<FacetsUi>({ tags: null, details: null });
   useEffect(() => {
     fetch("/api/admin/contacts/facets").then(r => r.json())
       .then(d => setData({ tags: d.tags ?? [], details: d.details ?? [] }))
       .catch(() => setData({ tags: [], details: [] }));
-    fetch("/api/admin/contacts/facets?blanks=1").then(r => r.json())
-      .then(d => setBlanks(d.blanks ?? []))
-      .catch(() => setBlanks([]));
   }, []);
-  return { ...data, blanks };
+  return data;
 }
 const peopleCount = (n: number) => `${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
 
@@ -1767,10 +1763,9 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   // The uploaded file's other columns (a join link, a date, an amount), so a
   // blank can be one of them: the sender decides the data (11 Dec 2026).
   const [fileCols, setFileCols] = useState<FileColumns | null>(null);
-  // One real person from the chosen audience, so the preview shows the blanks
-  // with their own name and details (broadcastpreview.ts). `phone` is set for
-  // an uploaded list, to read their row of the file.
-  const [previewWho, setPreviewWho] = useState<{ name: string; details: DetailSource | null; phone: string | null } | null>(null);
+  // The chosen audience's fields for "From the list" blanks, and a first name
+  // for the preview. null until step 1 names who gets it.
+  const [listFields, setListFields] = useState<ListFieldsUi | null>(null);
   // An uploaded or pasted list: its people may have agreed to hear from us
   // somewhere we never saw (an enquiry form, an event sign-up). An admin can
   // say so here and the opt-in is recorded, under their name, before sending.
@@ -2147,60 +2142,47 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   // value, and one of those values, so the sender sees what the column holds.
   const fileReady = audMode === "recipients" && !!fileCols?.columns.length;
   const listPhones = fileReady ? parseRecipients().map(r => r.phone.replace(/\D/g, "")) : [];
-  const fileStats: Record<string, { filled: number; example: string }> = {};
+  const fileStats: Record<string, { filled: number; example: string; top: string }> = {};
   for (const c of fileReady ? fileCols!.columns : []) {
     let filled = 0, example = "";
     for (const ph of listPhones) {
       const val = (fileCols!.byPhone[ph]?.[c] ?? "").trim();
       if (val) { filled++; if (!example) example = val; }
     }
-    fileStats[c] = { filled, example: example.length > 36 ? `${example.slice(0, 35)}…` : example };
+    const shown = maskPersonal(example);
+    fileStats[c] = { filled, example: shown.length > 36 ? `${shown.slice(0, 35)}…` : shown, top: example };
   }
 
-  // The preview's real person: asked again only when the audience or the
-  // details the blanks use change, not on every keystroke in a text blank.
-  const previewKeys = [...new Set(varsArr.map(detailTokenKey).filter((k): k is string => k !== null))];
-  const previewKeysSig = previewKeys.join("\n");
-  const fileColsSig = varsArr.map(fileTokenColumn).filter(Boolean).join("\n");
+  // The fields of the chosen audience (listfields.ts), asked again only when
+  // who gets it changes. Everyone gets no fields, only a first name to show.
   useEffect(() => {
+    let body: Record<string, unknown> | null = null;
+    if (audMode === "recipients") {
+      const phones = [...new Set(parseRecipients().map(r => r.phone.replace(/\D/g, "")).filter(p => /^\d{10,15}$/.test(p)))].slice(0, 20_000);
+      if (phones.length) body = { phones };
+    } else if (audMode === "batch") { if (batchIds.length) body = { audience: { mode: "batch", batchIds } }; }
+    else if (audMode === "tag") { if (tag.trim()) body = { audience: { mode: "tag", tag: tag.trim() } }; }
+    else if (audMode === "attribute") { if (attrKey.trim()) body = { audience: { mode: "attribute", key: attrKey.trim(), value: attrValue.trim() } }; }
+    else body = { audience: { mode: "all" } };
+    if (!body) { setListFields(null); return; }
     let live = true;
     const t = setTimeout(() => {
-      let body: Record<string, unknown>;
-      let list: { phone: string; name: string }[] = [];
-      if (audMode === "recipients") {
-        // From an uploaded list: the first person whose row has every value the blanks use.
-        const all = parseRecipients().map(r => ({ phone: r.phone.replace(/\D/g, ""), name: r.name })).filter(r => /^\d{10,15}$/.test(r.phone));
-        const full = fileColsSig ? all.filter(r => !fillFromFile(varsArr, fileCols?.byPhone[r.phone]).missing.length) : all;
-        list = (full.length ? full : all).slice(0, 200);
-        if (!list.length) { setPreviewWho(null); return; }
-        if (!previewKeys.length) { setPreviewWho({ name: list[0].name, details: null, phone: list[0].phone }); return; }
-        body = { phones: list.map(r => r.phone), keys: previewKeys };
-      } else {
-        if (audMode === "batch" && !batchIds.length) { setPreviewWho(null); return; }
-        body = {
-          audience: {
-            mode: audMode,
-            ...(audMode === "tag" ? { tag: tag.trim() } : {}),
-            ...(audMode === "attribute" ? { key: attrKey.trim(), value: attrValue.trim() } : {}),
-            ...(audMode === "batch" ? { batchIds } : {}),
-          },
-          keys: previewKeys,
-        };
-      }
-      fetch("/api/admin/broadcast/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-        .then(r => r.json())
-        .then(d => {
-          if (!live) return;
-          const p = d?.person;
-          if (!p) { setPreviewWho(null); return; }
-          const fromList = audMode === "recipients" ? list[p.index] : undefined;
-          setPreviewWho({ name: fromList ? fromList.name : String(p.name ?? ""), details: p.details ?? null, phone: fromList?.phone ?? null });
-        })
-        .catch(() => { if (live) setPreviewWho(null); });
-    }, 500);
+      setListFields({ status: "loading", total: 0, name: "", fields: [] });
+      fetch("/api/admin/broadcast/fields", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(async r => { const d = await r.json(); if (!r.ok) throw new Error(d?.error); return d; })
+        .then(d => { if (live) setListFields({ status: "ready", total: d.total ?? 0, name: d.name ?? "", fields: d.fields ?? [] }); })
+        .catch(() => { if (live) setListFields({ status: "failed", total: 0, name: "", fields: [] }); });
+    }, 400);
     return () => { live = false; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audMode, tag, attrKey, attrValue, batchIds, recipientsText, fileCols, previewKeysSig, fileColsSig]);
+  }, [audMode, tag, attrKey, attrValue, batchIds, recipientsText]);
+  // The list's fields, split by whether most of the list has them.
+  const listReady = listFields?.status === "ready" ? listFields : null;
+  const listTotal = listReady?.total ?? 0;
+  const listCommon = (listReady?.fields ?? []).filter(f => f.people * 2 >= listTotal);
+  const listFewer = (listReady?.fields ?? []).filter(f => f.people * 2 < listTotal);
+  const fieldText = (f: ListFieldUi) =>
+    `${f.label} · ${f.people.toLocaleString()} of ${listTotal.toLocaleString()}${f.example ? ` · e.g. ${f.example.length > 36 ? `${f.example.slice(0, 35)}…` : f.example}` : ""}`;
 
   // Is the chosen template actually on the chosen number's WhatsApp Business
   // Account? Templates are account-scoped, and the picker reloads when the
@@ -2244,13 +2226,25 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       const gone = varsArr.map(fileTokenColumn).find(c => c !== null && !fileCols.columns.includes(c));
       if (gone) return `Your file has no column named "${gone}". Pick another column for that blank.`;
     }
+    if (selected && varsArr.some(v => detailTokenKey(v) !== null)) {
+      if (audMode === "all") return "Sending to everyone, a blank can be their first name or the same text for everyone. To use people's own details, pick a saved list or upload a list in step 1.";
+      const gone = listReady ? varsArr.map(detailTokenKey).find(k => k !== null && !listReady.fields.some(f => f.key === k)) : undefined;
+      if (gone) return `Nobody in this list has "${detailLabel(gone)}". Pick another field for that blank.`;
+    }
     return null;
   }
 
   // Live WhatsApp-style preview of the selected template, mirrored into the rail.
-  // Filled for one real person (previewWho), the way they would get it.
-  const shownVars = previewValues(varsArr, previewWho
-    ? { name: previewWho.name, details: previewWho.details, fileRow: previewWho.phone ? fileCols?.byPhone[previewWho.phone] ?? null : null }
+  // Each blank shows its field's top value in the chosen list, the file
+  // column's top value, and a real first name: the format of what people get.
+  // Phone numbers and emails show as a format only (maskPersonal).
+  const exampleDetails: DetailSource | null = listReady
+    ? { email: listReady.fields.find(f => f.key === "email")?.example ?? null, attributes: Object.fromEntries(listReady.fields.filter(f => f.key !== "email").map(f => [f.key, f.example])) }
+    : null;
+  const exampleName = audMode === "recipients" ? (parseRecipients().find(r => r.name.trim())?.name ?? "") : (listReady?.name ?? "");
+  const hasExamples = !!(exampleName || exampleDetails || fileReady);
+  const shownVars = previewValues(varsArr, hasExamples
+    ? { name: exampleName, details: exampleDetails, fileRow: fileReady ? Object.fromEntries(fileCols!.columns.map(c => [c, fileStats[c].top])) : null }
     : null);
   const filledBody = bodyPreview.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (whole, t: string) => {
     const i = isNamedFormat(varTokens) ? varTokens.indexOf(t) : Number(t) - 1;
@@ -2281,9 +2275,11 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       ) : <p className="text-xs text-ink-400">Pick a message in step 2 to see it here, the way people will get it.</p>}
       {selected && varCount > 0 && (
         <p className="mt-2 text-[11px] text-ink-400 leading-relaxed">
-          {previewWho
-            ? <>Shown with the details of {previewWho.name ? <b className="text-ink-600">{previewWho.name}</b> : "one person"} from step 1. Each person gets their own.</>
-            : "Pick who gets it in step 1 to see the message with a real person's details."}
+          {!hasExamples
+            ? "Pick who gets it in step 1 to see example values here."
+            : audMode === "all"
+              ? "An example first name from your contacts. Each person gets their own."
+              : "Example values from your list: the top one for each blank, with phone numbers and emails shown as a format. Each person gets their own."}
         </p>
       )}
     </div>
@@ -2501,17 +2497,20 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                 // A blank filled from each person's own saved details (detailtokens.ts).
                 const detailKey = detailTokenKey(v);
                 const fileCol = fileTokenColumn(v);
-                const blanks = facets.blanks ?? [];
-                const listed = blanks.some(b => b.token === v.trim());
+                const listed = (listReady?.fields ?? []).some(f => f.token === v.trim());
+                const everyone = audMode === "all";
                 return (
                   <div key={i} className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-mono text-slate-400 max-w-[9rem] truncate shrink-0" title={varLabel(i)}>{varLabel(i)}</span>
                     <select className={`${inp} w-48`} value={isName ? "name" : fileCol !== null ? "file" : detailKey !== null ? "detail" : "text"}
-                      onChange={e => setVar(i, e.target.value === "name" ? "{name}" : e.target.value === "file" ? fileToken(fileCols?.columns[0] ?? "") : e.target.value === "detail" ? (blanks[0]?.token ?? "") : "")} aria-label={`Blank ${i + 1}`}>
+                      onChange={e => setVar(i, e.target.value === "name" ? "{name}" : e.target.value === "file" ? fileToken(fileCols?.columns[0] ?? "") : e.target.value === "detail" ? (listReady?.fields[0]?.token ?? "") : "")} aria-label={`Blank ${i + 1}`}>
                       <option value="name">Their first name</option>
                       <option value="text">Same text for everyone</option>
                       <option value="file" disabled={!fileReady}>From a column in my file{fileReady ? "" : audMode !== "recipients" ? " (choose Upload a list in step 1)" : " (upload a file with column names in the first row)"}</option>
-                      <option value="detail" disabled={!blanks.length}>From their saved details{facets.blanks === null ? " (loading…)" : blanks.length ? "" : " (none saved yet)"}</option>
+                      {/* Sending to everyone: no fields (listfields.ts). Still listed when a blank already uses one, so the screen says why it can't send. */}
+                      {(!everyone || detailKey !== null) && (
+                        <option value="detail" disabled={everyone || !listReady?.fields.length}>{audMode === "recipients" ? "From their saved details" : "From the list"}{everyone ? " (not when sending to everyone)" : !listFields ? " (pick who gets it in step 1)" : listFields.status === "loading" ? " (loading…)" : listFields.status === "failed" ? " (couldn't load, try again)" : listFields.fields.length ? "" : " (no saved details in this list)"}</option>
+                      )}
                     </select>
                     {fileCol !== null ? (
                       <select className={`${inp} flex-1 min-w-[10rem]`} value={v.trim()} onChange={e => setVar(i, e.target.value)} aria-label={`Which column of your file fills blank ${i + 1}`}>
@@ -2522,10 +2521,11 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                         ))}
                       </select>
                     ) : detailKey !== null ? (
-                      <select className={`${inp} flex-1 min-w-[10rem]`} value={v.trim()} onChange={e => setVar(i, e.target.value)} aria-label={`Which detail fills blank ${i + 1}`}>
-                        {/* A detail no longer in the list still shows, so a reopened draft isn't quietly changed. */}
-                        {!listed && <option value={v.trim()}>{detailLabel(detailKey)}</option>}
-                        {blanks.map(b => <option key={b.token} value={b.token}>{b.label} · {peopleCount(b.people)}</option>)}
+                      <select className={`${inp} flex-1 min-w-[10rem]`} value={v.trim()} onChange={e => setVar(i, e.target.value)} aria-label={`Which field of the list fills blank ${i + 1}`}>
+                        {/* A field this list doesn't have still shows, so a reopened draft isn't quietly changed; the send is refused until it is. */}
+                        {!listed && <option value={v.trim()}>{detailLabel(detailKey)}{listReady ? " (nobody in this list has it)" : ""}</option>}
+                        {listCommon.length > 0 && <optgroup label="Most of the list has these">{listCommon.map(f => <option key={f.token} value={f.token}>{fieldText(f)}</option>)}</optgroup>}
+                        {listFewer.length > 0 && <optgroup label="Fewer people have these">{listFewer.map(f => <option key={f.token} value={f.token}>{fieldText(f)}</option>)}</optgroup>}
                       </select>
                     ) : !isName && <input className={`${inp} flex-1 min-w-[10rem]`} placeholder="What everyone gets, e.g. a date or a link" value={v} onChange={e => setVar(i, e.target.value)} />}
                   </div>
@@ -2540,9 +2540,14 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                   </p>
                 );
               })()}
-              {varsArr.some(v => detailTokenKey(v) !== null) && (
+              {audMode !== "all" && varsArr.some(v => detailTokenKey(v) !== null) && (
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Blanks from their saved details: each person gets their own. Anyone who doesn&apos;t have that detail saved is skipped and listed in History, never sent an empty blank.
+                  Blanks from the list: each person gets their own value. Anyone in the list without that field is skipped and listed in History, never sent an empty blank.
+                </p>
+              )}
+              {audMode === "all" && (
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Sending to everyone, a blank can be their first name or the same text for everyone. To use people&apos;s own details, like a link or a date, pick a saved list or upload a list in step 1.
                 </p>
               )}
             </div>
