@@ -3,7 +3,7 @@
 import { TemplateSelect } from "@/components/template-select";
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { recordHighlights, humanizeKey } from "@/lib/recordview";
-import { detailTokenKey, detailLabel, fileToken, fileTokenColumn, hasFileTokens, fillFromFile } from "@/lib/detailtokens";
+import { detailTokenKey, detailLabel, fileToken, fileTokenColumn, hasFileTokens, fillFromFile, previewValues, type DetailSource } from "@/lib/detailtokens";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
@@ -1767,6 +1767,10 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   // The uploaded file's other columns (a join link, a date, an amount), so a
   // blank can be one of them: the sender decides the data (11 Dec 2026).
   const [fileCols, setFileCols] = useState<FileColumns | null>(null);
+  // One real person from the chosen audience, so the preview shows the blanks
+  // with their own name and details (broadcastpreview.ts). `phone` is set for
+  // an uploaded list, to read their row of the file.
+  const [previewWho, setPreviewWho] = useState<{ name: string; details: DetailSource | null; phone: string | null } | null>(null);
   // An uploaded or pasted list: its people may have agreed to hear from us
   // somewhere we never saw (an enquiry form, an event sign-up). An admin can
   // say so here and the opt-in is recorded, under their name, before sending.
@@ -2153,6 +2157,51 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     fileStats[c] = { filled, example: example.length > 36 ? `${example.slice(0, 35)}…` : example };
   }
 
+  // The preview's real person: asked again only when the audience or the
+  // details the blanks use change, not on every keystroke in a text blank.
+  const previewKeys = [...new Set(varsArr.map(detailTokenKey).filter((k): k is string => k !== null))];
+  const previewKeysSig = previewKeys.join("\n");
+  const fileColsSig = varsArr.map(fileTokenColumn).filter(Boolean).join("\n");
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      let body: Record<string, unknown>;
+      let list: { phone: string; name: string }[] = [];
+      if (audMode === "recipients") {
+        // From an uploaded list: the first person whose row has every value the blanks use.
+        const all = parseRecipients().map(r => ({ phone: r.phone.replace(/\D/g, ""), name: r.name })).filter(r => /^\d{10,15}$/.test(r.phone));
+        const full = fileColsSig ? all.filter(r => !fillFromFile(varsArr, fileCols?.byPhone[r.phone]).missing.length) : all;
+        list = (full.length ? full : all).slice(0, 200);
+        if (!list.length) { setPreviewWho(null); return; }
+        if (!previewKeys.length) { setPreviewWho({ name: list[0].name, details: null, phone: list[0].phone }); return; }
+        body = { phones: list.map(r => r.phone), keys: previewKeys };
+      } else {
+        if (audMode === "batch" && !batchIds.length) { setPreviewWho(null); return; }
+        body = {
+          audience: {
+            mode: audMode,
+            ...(audMode === "tag" ? { tag: tag.trim() } : {}),
+            ...(audMode === "attribute" ? { key: attrKey.trim(), value: attrValue.trim() } : {}),
+            ...(audMode === "batch" ? { batchIds } : {}),
+          },
+          keys: previewKeys,
+        };
+      }
+      fetch("/api/admin/broadcast/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(r => r.json())
+        .then(d => {
+          if (!live) return;
+          const p = d?.person;
+          if (!p) { setPreviewWho(null); return; }
+          const fromList = audMode === "recipients" ? list[p.index] : undefined;
+          setPreviewWho({ name: fromList ? fromList.name : String(p.name ?? ""), details: p.details ?? null, phone: fromList?.phone ?? null });
+        })
+        .catch(() => { if (live) setPreviewWho(null); });
+    }, 500);
+    return () => { live = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audMode, tag, attrKey, attrValue, batchIds, recipientsText, fileCols, previewKeysSig, fileColsSig]);
+
   // Is the chosen template actually on the chosen number's WhatsApp Business
   // Account? Templates are account-scoped, and the picker reloads when the
   // number changes — but templateName does NOT reset, so choosing a template
@@ -2199,7 +2248,14 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   }
 
   // Live WhatsApp-style preview of the selected template, mirrored into the rail.
-  const filledBody = bodyPreview.replace(/\{\{(\d+)\}\}/g, (_, d) => varsArr[Number(d) - 1]?.trim() || `{{${d}}}`);
+  // Filled for one real person (previewWho), the way they would get it.
+  const shownVars = previewValues(varsArr, previewWho
+    ? { name: previewWho.name, details: previewWho.details, fileRow: previewWho.phone ? fileCols?.byPhone[previewWho.phone] ?? null : null }
+    : null);
+  const filledBody = bodyPreview.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (whole, t: string) => {
+    const i = isNamedFormat(varTokens) ? varTokens.indexOf(t) : Number(t) - 1;
+    return shownVars[i]?.trim() || whole;
+  });
   const previewFooter = comps.find(c => c.type === "FOOTER")?.text ?? "";
   const previewButtons = ((comps.find(c => c.type === "BUTTONS") as { buttons?: { text?: string }[] } | undefined)?.buttons) ?? [];
   const previewCard = (
@@ -2223,6 +2279,13 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
           </div>
         </div>
       ) : <p className="text-xs text-ink-400">Pick a message in step 2 to see it here, the way people will get it.</p>}
+      {selected && varCount > 0 && (
+        <p className="mt-2 text-[11px] text-ink-400 leading-relaxed">
+          {previewWho
+            ? <>Shown with the details of {previewWho.name ? <b className="text-ink-600">{previewWho.name}</b> : "one person"} from step 1. Each person gets their own.</>
+            : "Pick who gets it in step 1 to see the message with a real person's details."}
+        </p>
+      )}
     </div>
   );
 

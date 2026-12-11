@@ -106,3 +106,22 @@ export function fillFromFile(vars: readonly string[], row: Record<string, string
   }));
   return { values, missing };
 }
+
+// ── The screen's preview, with one real person's values (11 Dec 2026) ──────
+// The preview showed "{name}" and "{{contact.attr.…}}", so nobody could see
+// what a blank would actually say. It now shows one person from the chosen
+// audience: their first name, their saved details (as the send writes them,
+// timestamps in IST) and their row of the uploaded file. A value they don't
+// have reads "(their …)".
+export interface PreviewPerson { name: string; details: DetailSource | null; fileRow?: Record<string, string> | null }
+
+export function previewValues(vars: readonly string[], person: PreviewPerson | null): string[] {
+  const first = String(person?.name ?? "").trim().split(/\s+/)[0] || "(their first name)";
+  const row = person?.fileRow ?? null;
+  return fillDetails(vars, person?.details ?? null, k => `(their ${detailLabel(k).toLowerCase()})`).values
+    .map(v => v.replace(new RegExp(FILE_SRC, "g"), (_whole, col: string) => {
+      const c = col.trim();
+      const val = row && Object.prototype.hasOwnProperty.call(row, c) ? tidy(String(row[c] ?? "")) : "";
+      return val || `(their ${c})`;
+    }).replace(/\{name\}/gi, first));
+}
