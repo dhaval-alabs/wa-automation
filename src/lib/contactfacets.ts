@@ -10,6 +10,7 @@ import { db } from "./supabase";
 import { ownRows } from "./tenantfilter";
 import { tenantCache } from "./tenantcache";
 import { pageAll } from "./pagedselect";
+import { detailToken, detailLabel, EMAIL_TOKEN } from "./detailtokens";
 
 export interface Facet { value: string; count: number }
 
@@ -64,6 +65,56 @@ export async function detailKeys(): Promise<string[]> {
     }
     return keysCache.set([...keys].sort().slice(0, 150));
   }
+}
+
+// ── Details a broadcast blank can be filled from (11 Dec 2026) ─────────────
+// Unlike the audience list above, one-per-person details are exactly what a
+// blank wants (a join link, an email, a full name). Only our own bookkeeping
+// and ad click ids are left out. Any key a contact import wrote is allowed,
+// spaces included; "{" / "}" would break the token, so those keys are not.
+const INTERNAL = /(_token|_hash|_log|_sig)$|^rnr_|^wa_|^lsq_profile|gclid|fbclid|^fbc$|^fbp$/i;
+export interface BlankDetail { token: string; label: string; people: number }
+const blanksCache = tenantCache<BlankDetail[]>(TTL_MS);
+
+export function isBlankKey(key: string): boolean {
+  return /^[^{}\r\n]{1,64}$/.test(key) && key.trim() === key && !INTERNAL.test(key);
+}
+
+/**
+ * Pure: every detail these contacts have a value for, with how many people
+ * have it, A to Z. Two details that read the same ("city", "mc_city") are told
+ * apart by their saved name. At most 150, the most widely held kept.
+ */
+export function countBlankDetails(rows: { email: string | null; attributes: Record<string, unknown> | null }[]): BlankDetail[] {
+  const people = new Map<string, number>();
+  let emails = 0;
+  for (const r of rows) {
+    if (String(r.email ?? "").trim()) emails++;
+    for (const [k, v] of Object.entries(r.attributes ?? {})) {
+      if (isBlankKey(k) && v !== null && v !== undefined && typeof v !== "object" && String(v).trim()) people.set(k, (people.get(k) ?? 0) + 1);
+    }
+  }
+  const list = [...people].map(([key, n]) => ({ key, token: detailToken(key), label: detailLabel(key), people: n }));
+  if (emails) list.push({ key: "email", token: EMAIL_TOKEN, label: "Email", people: emails });
+  const sameLabel = new Map<string, number>();
+  for (const d of list) sameLabel.set(d.label, (sameLabel.get(d.label) ?? 0) + 1);
+  return list
+    .sort((a, b) => b.people - a.people).slice(0, 150)
+    .map(d => ({ token: d.token, label: (sameLabel.get(d.label) ?? 0) > 1 ? `${d.label} (${d.key})` : d.label, people: d.people }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/**
+ * The details a blank can be filled from. Every contact is read (paged past
+ * the 1,000-row cap): a recent sample left out 39 of one business's 82 details,
+ * fee amounts and payment status among them. Kept a few minutes per business.
+ */
+export async function blankDetails(): Promise<BlankDetail[]> {
+  const hit = blanksCache.get();
+  if (hit) return hit;
+  const rows = await pageAll<{ email: string | null; attributes: Record<string, unknown> | null }>(
+    () => ownRows(db().from("contacts").select("email, attributes")).order("id") as never, { label: "facet_blanks" });
+  return blanksCache.set(countBlankDetails(rows));
 }
 
 export async function detailValues(key: string): Promise<{ values: Facet[]; tooMany: boolean }> {

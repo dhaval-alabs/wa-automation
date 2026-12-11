@@ -3,6 +3,7 @@ import { platformCredsAllowed } from "./platformcreds";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { consentMissing } from "./audience";
 import { db } from "./supabase";
+import { hasDetailTokens, detailsByPhone, fillDetails, missingReason, detailLabel, type DetailSource } from "./contactdetails";
 import { templatePlaceholders, bodyParameters, paramText, isNamedFormat, bodyVariableError } from "./template-params";
 import { fillBody } from "./templatepreview";
 import { getTrackedUrls, mintLinks } from "./links";
@@ -228,6 +229,15 @@ export async function sendCampaign(params: {
   const noConsent = gateConsent
     ? await consentMissing(params.recipients.map(r => r.phone)).catch(() => { consentUnknown = true; return new Set<string>(); })
     : new Set<string>();
+  // Blanks filled from each person's details (contactdetails.ts). Most are
+  // filled when the send starts; whoever is still unfilled is looked up here,
+  // in one read for the chunk. An unreadable lookup holds them back, like the
+  // opt-out and opt-in checks above: never sent with an empty blank.
+  const unfilled = params.recipients.filter(r => hasDetailTokens(r.variables ?? params.variables));
+  let detailsUnknown = false;
+  const details: Map<string, DetailSource> = unfilled.length
+    ? await detailsByPhone(unfilled.map(r => r.phone)).catch(() => { detailsUnknown = true; return new Map<string, DetailSource>(); })
+    : new Map();
   const errors: string[] = [];
   const skips = new Map<string, number>();
   const skip = (why: string) => skips.set(why, (skips.get(why) ?? 0) + 1);
@@ -293,7 +303,19 @@ export async function sendCampaign(params: {
 
     // A recipient's own values (one broadcast, each student's amount) win over
     // the campaign's; {name} is swapped per recipient either way.
-    const vars = (r.variables ?? params.variables).map(v => v.replace(/\{name\}/gi, firstName(r.fullName)));
+    let own = r.variables ?? params.variables;
+    if (hasDetailTokens(own)) {
+      const why = detailsUnknown ? "details check failed" : null;
+      const f = why ? null : fillDetails(own, details.get(last10(r.phone)) ?? null);
+      const reason = why ?? (f!.missing.length ? missingReason(f!.missing) : null);
+      if (reason) {
+        skippedCount++; skip(reason); attempted++;
+        await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: reason });
+        continue;
+      }
+      own = f!.values;
+    }
+    const vars = own.map(v => v.replace(/\{name\}/gi, firstName(r.fullName)));
     const components: unknown[] = [];
     if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
     // NAMED templates need each value tagged with its placeholder name; sending
@@ -392,7 +414,14 @@ export async function sendTemplateTest(params: {
   if (blocked) return { error: blocked };
   const { token, phoneId } = getCreds(params.channel);
   if (!token || !phoneId) return { error: "WhatsApp credentials not configured" };
-  const vars = params.variables.map(v => v.replace(/\{name\}/gi, firstName(params.name ?? "") || "there"));
+  // Details: the test number's own when it is a contact; otherwise a reminder
+  // of what goes there, so the test still shows the message's shape.
+  let own = params.variables;
+  if (hasDetailTokens(own)) {
+    const person = (await detailsByPhone([params.phone]).catch(() => new Map<string, DetailSource>())).get(last10(params.phone)) ?? null;
+    own = fillDetails(own, person, k => `(their ${detailLabel(k).toLowerCase()})`).values;
+  }
+  const vars = own.map(v => v.replace(/\{name\}/gi, firstName(params.name ?? "") || "there"));
   const components: unknown[] = [];
   if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
   // Resolved the same way as a real send — a test that renders differently from

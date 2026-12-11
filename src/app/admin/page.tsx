@@ -3,6 +3,7 @@
 import { TemplateSelect } from "@/components/template-select";
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { recordHighlights, humanizeKey } from "@/lib/recordview";
+import { detailTokenKey, detailLabel } from "@/lib/detailtokens";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
@@ -1485,14 +1486,23 @@ function CampaignPicker({ value, onChange, pill = false, valueLabel = "" }: { va
 // remember "webinar-june" or "Pune" exactly and a typo can't send to nobody.
 type FacetUi = { value: string; count: number };
 type DetailUi = { key: string; label: string };
-function useContactFacets(): { tags: FacetUi[] | null; details: DetailUi[] | null } {
+// A detail a template's blank can be filled from, per person (contactdetails.ts).
+type BlankUi = { token: string; label: string; people: number };
+type FacetsUi = { tags: FacetUi[] | null; details: DetailUi[] | null; blanks: BlankUi[] | null };
+function useContactFacets(): FacetsUi {
   const [data, setData] = useState<{ tags: FacetUi[] | null; details: DetailUi[] | null }>({ tags: null, details: null });
+  // Asked separately: it reads every contact's details, and the audience
+  // pickers above must not wait for it.
+  const [blanks, setBlanks] = useState<BlankUi[] | null>(null);
   useEffect(() => {
     fetch("/api/admin/contacts/facets").then(r => r.json())
       .then(d => setData({ tags: d.tags ?? [], details: d.details ?? [] }))
       .catch(() => setData({ tags: [], details: [] }));
+    fetch("/api/admin/contacts/facets?blanks=1").then(r => r.json())
+      .then(d => setBlanks(d.blanks ?? []))
+      .catch(() => setBlanks([]));
   }, []);
-  return data;
+  return { ...data, blanks };
 }
 const peopleCount = (n: number) => `${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
 
@@ -2368,17 +2378,34 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
               <p className="text-xs font-bold text-slate-500">Fill in the blanks</p>
               {varsArr.map((v, i) => {
                 const isName = v.trim().toLowerCase() === "{name}";
+                // A blank filled from each person's own saved details (detailtokens.ts).
+                const detailKey = detailTokenKey(v);
+                const blanks = facets.blanks ?? [];
+                const listed = blanks.some(b => b.token === v.trim());
                 return (
                   <div key={i} className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-mono text-slate-400 max-w-[9rem] truncate shrink-0" title={varLabel(i)}>{varLabel(i)}</span>
-                    <select className={`${inp} w-48`} value={isName ? "name" : "text"} onChange={e => setVar(i, e.target.value === "name" ? "{name}" : "")} aria-label={`Blank ${i + 1}`}>
+                    <select className={`${inp} w-48`} value={isName ? "name" : detailKey !== null ? "detail" : "text"}
+                      onChange={e => setVar(i, e.target.value === "name" ? "{name}" : e.target.value === "detail" ? (blanks[0]?.token ?? "") : "")} aria-label={`Blank ${i + 1}`}>
                       <option value="name">Their first name</option>
                       <option value="text">Same text for everyone</option>
+                      <option value="detail" disabled={!blanks.length}>From their details{facets.blanks === null ? " (loading…)" : blanks.length ? "" : " (none saved yet)"}</option>
                     </select>
-                    {!isName && <input className={`${inp} flex-1 min-w-[10rem]`} placeholder="e.g. Sun 13 Dec, 8 PM" value={v} onChange={e => setVar(i, e.target.value)} />}
+                    {detailKey !== null ? (
+                      <select className={`${inp} flex-1 min-w-[10rem]`} value={v.trim()} onChange={e => setVar(i, e.target.value)} aria-label={`Which detail fills blank ${i + 1}`}>
+                        {/* A detail no longer in the list still shows, so a reopened draft isn't quietly changed. */}
+                        {!listed && <option value={v.trim()}>{detailLabel(detailKey)}</option>}
+                        {blanks.map(b => <option key={b.token} value={b.token}>{b.label} · {peopleCount(b.people)}</option>)}
+                      </select>
+                    ) : !isName && <input className={`${inp} flex-1 min-w-[10rem]`} placeholder="What everyone gets, e.g. a date or a link" value={v} onChange={e => setVar(i, e.target.value)} />}
                   </div>
                 );
               })}
+              {varsArr.some(v => detailTokenKey(v) !== null) && (
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Blanks from their details: each person gets their own. Anyone who doesn&apos;t have that detail saved is skipped and listed in History, never sent an empty blank.
+                </p>
+              )}
             </div>
           )
         ) : null}
@@ -7031,6 +7058,8 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // code. Editable and visible rather than a silent assumption.
   const [defaultCc, setDefaultCc] = useState("91");
   const [skipBlocked, setSkipBlocked] = useState(true);
+  // Import: let the file's values replace details already saved (off by default).
+  const [updateDetails, setUpdateDetails] = useState(false);
   const [adv, setAdv] = useState<AdvFilters>(EMPTY_ADV);          // draft (being edited)
   const [applied, setApplied] = useState<AdvFilters>(EMPTY_ADV);  // active (drives the query)
   // Everyone one campaign went out to (campaignfilter.ts). Never combined with a
@@ -7347,6 +7376,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
     setImporting(true); setMsg(null);
     try {
       const body: Record<string, unknown> = { contacts: rows };
+      if (updateDetails) body.updateDetails = true;
       if (withConsent && impSource.trim() && impMethod.trim()) {
         body.consent = {
           source: impSource.trim(), method: impMethod.trim(),
@@ -8191,6 +8221,15 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                         <label className="flex items-center gap-2 text-[12px] text-amber-700">
                           <input type="checkbox" checked={skipBlocked} onChange={e => setSkipBlocked(e.target.checked)} />
                           Skip the <b>{blocked}</b> contact(s) this file marks blocked
+                        </label>
+                      )}
+                      {csvPreview.rows.some(r => r.attributes && Object.keys(r.attributes).length) && (
+                        <label className="flex items-start gap-2 text-[12px] text-slate-600">
+                          <input type="checkbox" className="mt-0.5" checked={updateDetails} onChange={e => setUpdateDetails(e.target.checked)} />
+                          <span>
+                            Update details people already have with this file&apos;s values
+                            <span className="block text-[11px] text-slate-400">Tick this when the file has new values (this month&apos;s amounts, new dates) to use in a broadcast. Empty cells never erase anything. Left unticked, details already saved are kept.</span>
+                          </span>
                         </label>
                       )}
                       <div className="flex items-center gap-2 text-[12px] text-slate-600">

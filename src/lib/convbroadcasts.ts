@@ -27,10 +27,13 @@ const RULE_PREFIX = "API rule: ";
 export interface SendLogRow { id: string; campaign_id: string; status: string; sent_at: string | null; meta_message_id: string | null; error_detail: string | null }
 export interface CampaignRow { id: string; name: string | null; template_name: string; header_image_url: string | null; channel_id: string | null; language_code?: string | null; variables?: string[] | null }
 
-/** "{name}" → the lead's first name, as the broadcast filled it when it was sent. */
+/**
+ * "{name}" → the lead's first name, as the broadcast filled it when it was sent.
+ * A detail the queue didn't keep ({{contact.attr.x}}) reads "…", never the token.
+ */
 export function fillNamePlaceholder(vars: readonly string[], fullName: string): string[] {
   const first = String(fullName ?? "").trim().split(/\s+/)[0] || "there";
-  return vars.map(v => String(v ?? "").replace(/\{name\}/gi, first));
+  return vars.map(v => String(v ?? "").replace(/\{name\}/gi, first).replace(/\{\{\s*contact\.(?:email|attr\.[^{}]+?)\s*\}\}/g, "…"));
 }
 
 export type SendKind = "broadcast" | "automatic" | "drip";

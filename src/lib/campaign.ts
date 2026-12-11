@@ -6,6 +6,7 @@ import {
 } from "./store";
 import { audienceBatchIds } from "./batchids";
 import { sendCampaign, getCreds } from "./whatsapp";
+import { fillRecipients } from "./contactdetails";
 import { credsFor, explicitDefaultChannel } from "./channels";
 import { getDailyCap } from "./quota";
 import { automationReserve } from "./automationreserve";
@@ -160,7 +161,12 @@ export async function startSend(campaign: Campaign, recipients: { phone: string;
     return { enqueued: 0, sentNow: 0, queuedRemaining: 0, status: campaign.status, message: why, failed: 0, skipped: 0, reason: why };
   }
 
-  const enqueued = await enqueue(campaign.id, recipients);
+  // Blanks from each person's details (contactdetails.ts) are filled now, so the
+  // queue keeps what each person is sent: the chat thread reads it back, and a
+  // send paced over days doesn't change values halfway. Unreadable → queued
+  // unfilled; the send looks again and holds back anyone it still can't fill.
+  const people = await fillRecipients(campaign.variables, recipients).catch(() => recipients);
+  const enqueued = await enqueue(campaign.id, people);
   if (enqueued === 0) {
     const why = "No valid recipients — every number was blank, malformed, or a duplicate.";
     return { enqueued: 0, sentNow: 0, queuedRemaining: await countPending(campaign.id), status: campaign.status, message: why, failed: 0, skipped: 0, reason: why };

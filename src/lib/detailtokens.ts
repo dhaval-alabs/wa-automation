@@ -1,0 +1,75 @@
+// Blanks filled from each person's own details: the pure part (11 Dec 2026).
+// No imports, so the broadcast screen (a client component) can use it too; the
+// lookups that read contacts live in contactdetails.ts.
+//
+// Spelled the way automatic rules already spell it (apirules.ts):
+//   {{contact.attr.<key>}}  a detail from contacts.attributes
+//   {{contact.email}}       their email
+
+export const EMAIL_TOKEN = "{{contact.email}}";
+export const detailToken = (key: string): string => `{{contact.attr.${key}}}`;
+
+// Keys can be anything a contact import or a CRM wrote, spaces and dots
+// included ("Product Name", "Reg. Mode"), so a key is everything up to "}}".
+const TOKEN_SRC = String.raw`\{\{\s*contact\.(email|attr\.([^{}]+?))\s*\}\}`;
+
+/** The detail a blank is, when the whole blank is one detail; else null. */
+export function detailTokenKey(v: string): string | null {
+  const m = new RegExp(`^${TOKEN_SRC}$`).exec(String(v ?? "").trim());
+  return m ? (m[1] === "email" ? "email" : (m[2] ?? "").trim()) : null;
+}
+
+export function hasDetailTokens(vars: readonly string[]): boolean {
+  return vars.some(v => new RegExp(TOKEN_SRC).test(String(v ?? "")));
+}
+
+/** "mc_join_url" → "Join url", as contacts/facets labels details. */
+export function detailLabel(key: string): string {
+  if (key === "email") return "Email";
+  const s = key.replace(/^mc_/, "").replace(/[_.\s]+/g, " ").trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : key;
+}
+
+// A saved moment ("2026-12-13T14:30:00.000Z") is machine text in a message.
+// Only a full timestamp is rewritten, in IST (the business's clock; the
+// servers run on UTC); a plain date or anything else goes out as saved.
+const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function readable(v: string): string {
+  if (!STAMP.test(v)) return v;
+  const t = Date.parse(v);
+  if (isNaN(t)) return v;
+  const d = new Date(t + 5.5 * 3_600_000);
+  const h = d.getUTCHours(), m = d.getUTCMinutes();
+  return `${DAYS[d.getUTCDay()]}, ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
+export interface DetailSource { email?: string | null; attributes?: Record<string, unknown> | null }
+
+// WhatsApp refuses a blank with line breaks, tabs or long runs of spaces
+// (#132018); a saved detail is whatever was typed or imported.
+const tidy = (s: string) => s.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+
+/**
+ * Pure: fill every detail token from one person's details. `missing` lists each
+ * detail they don't have (once each); their values then still hold the token.
+ * "{name}" is left for the send, which fills it from the recipient's name.
+ * `ifMissing` (test sends only) fills a missing detail with a stand-in instead.
+ */
+export function fillDetails(vars: readonly string[], person: DetailSource | null, ifMissing?: (key: string) => string): { values: string[]; missing: string[] } {
+  const missing: string[] = [];
+  const values = vars.map(v => String(v ?? "").replace(new RegExp(TOKEN_SRC, "g"), (whole, kind: string, attr: string | undefined) => {
+    const key = kind === "email" ? "email" : String(attr ?? "").trim();
+    const raw = key === "email" ? person?.email : person?.attributes?.[key];
+    const val = raw === null || raw === undefined || typeof raw === "object" ? "" : readable(tidy(String(raw)));
+    if (!val) { if (!missing.includes(key)) missing.push(key); return ifMissing ? ifMissing(key) : whole; }
+    return val;
+  }));
+  return { values, missing };
+}
+
+/** The skip reason for a person without some details: "missing their join url". */
+export function missingReason(keys: string[]): string {
+  return `missing their ${keys.map(k => detailLabel(k).toLowerCase()).join(" or ")}`;
+}

@@ -70,6 +70,11 @@ export const POST = scoped(async (req: Request) => {
     contacts?: { phone: string; name?: string; email?: string; tags?: string[]; attributes?: Record<string, string> }[];
     consent?: { source?: string; method?: string; evidence?: string; at?: string };
     batchId?: string;
+    // Ticked "Update details people already have": the file's values replace
+    // saved ones (this month's amounts, new dates), so a broadcast filling
+    // blanks from their details sends what the file says. Off by default: an
+    // import fills, it does not overwrite. Blank cells never erase anything.
+    updateDetails?: boolean;
   };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   const rows = Array.isArray(body.contacts) ? body.contacts : [];
@@ -81,7 +86,10 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ error: "consent needs both a source and a method describing how opt-in was obtained" }, { status: 400 });
   }
   try {
-    const result = await upsertContacts(rows, "import");
+    const filled = rows.map(r => r.attributes
+      ? { ...r, attributes: Object.fromEntries(Object.entries(r.attributes).filter(([, v]) => String(v ?? "").trim())) }
+      : r);
+    const result = await upsertContacts(filled, "import", undefined, { overwriteAttributes: body.updateDetails === true });
     // Fire 'contact_added' automation for newly imported contacts.
     for (const r of rows) {
       const c = await getContactByPhone(r.phone);
