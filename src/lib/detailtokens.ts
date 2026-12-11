@@ -73,3 +73,36 @@ export function fillDetails(vars: readonly string[], person: DetailSource | null
 export function missingReason(keys: string[]): string {
   return `missing their ${keys.map(k => detailLabel(k).toLowerCase()).join(" or ")}`;
 }
+
+// ── A blank filled from a column of the uploaded file (11 Dec 2026) ─────────
+// The sender brings the data: "Upload a list" keeps every column of their file
+// (csvrecipients.ts csvColumns), and a blank can be one of those columns. The
+// broadcast screen fills each person's own value from their row before
+// sending; this placeholder must never reach WhatsApp as text, so the send
+// skips anyone still holding one (whatsapp.ts) and the API refuses a broadcast
+// that can't fill it (broadcast.ts).
+const FILE_SRC = String.raw`\{\{\s*file\.([^{}]+?)\s*\}\}`;
+export const fileToken = (column: string): string => `{{file.${column}}}`;
+
+/** The column a blank is, when the whole blank is one column; else null. */
+export function fileTokenColumn(v: string): string | null {
+  const m = new RegExp(`^${FILE_SRC}$`).exec(String(v ?? "").trim());
+  return m ? m[1].trim() : null;
+}
+
+export function hasFileTokens(vars: readonly string[]): boolean {
+  return vars.some(v => new RegExp(FILE_SRC).test(String(v ?? "")));
+}
+
+/** Pure: fill every column placeholder from one person's row. `missing` lists each empty column once. */
+export function fillFromFile(vars: readonly string[], row: Record<string, string> | null | undefined): { values: string[]; missing: string[] } {
+  const missing: string[] = [];
+  const values = vars.map(v => String(v ?? "").replace(new RegExp(FILE_SRC, "g"), (whole, col: string) => {
+    const c = col.trim();
+    // Own values only: a column named "toString" must not read a built-in.
+    const val = row && Object.prototype.hasOwnProperty.call(row, c) ? tidy(String(row[c] ?? "")) : "";
+    if (!val) { if (!missing.includes(c)) missing.push(c); return whole; }
+    return val;
+  }));
+  return { values, missing };
+}

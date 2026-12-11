@@ -9,6 +9,7 @@ import { isSeriesKey } from "./series";
 import { trialRecipientsLeft } from "./featuregate";
 import { currentTenantId, callerTenantId } from "./tenantstore";
 import { pacingOf, skipWhenOf } from "./broadcastpacing";
+import { hasFileTokens } from "./detailtokens";
 
 export type BroadcastMode = "campaign" | "audience" | "recipients";
 
@@ -112,6 +113,9 @@ export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft
   const series = input.series ?? null;
   const languageCode = input.languageCode?.trim() || "en_US";
   const variables = Array.isArray(input.variables) ? input.variables : [];
+  // A blank from a column of an uploaded file has its values only in that
+  // file's list, filled per person on the broadcast screen.
+  assert(!hasFileTokens(variables) || input.mode === "recipients", "A blank uses a column of an uploaded file. Choose Upload a list in step 1, or fill that blank another way.");
 
   let recipients: { phone: string; fullName: string; variables?: string[] }[];
   let audience: Campaign["audience"];
@@ -149,6 +153,7 @@ export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft
     recipients = input.recipients!.filter(r => r.phone?.trim()).map(r => ({
       phone: r.phone!.trim(), fullName: (r.name ?? "").trim(), ...(r.variables ? { variables: r.variables } : {}),
     }));
+    assert(!hasFileTokens(variables) || recipients.every(r => r.variables && !hasFileTokens(r.variables)), "Some people in the list have no value from the file for a blank. Upload the list again.");
   }
 
   assert(recipients.length > 0, "No recipients matched.");

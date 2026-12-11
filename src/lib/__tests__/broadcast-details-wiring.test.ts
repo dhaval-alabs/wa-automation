@@ -61,9 +61,9 @@ describe("broadcast blanks from each person's details: wiring", () => {
     for (const k of ["rnr_drip_log", "lsq_profile_sig", "fbclid", "fbc", "wa_status_hash", "api_token", "x{y}"]) expect(isBlankKey(k)).toBe(false);
   });
 
-  it("the broadcast screen offers 'From their details' next to name and same-text", () => {
+  it("the broadcast screen offers 'From their saved details' next to name and same-text", () => {
     const s = src("src/app/admin/page.tsx");
-    expect(s).toMatch(/<option value="detail"[^>]*>From their details/);
+    expect(s).toMatch(/<option value="detail"[^>]*>From their saved details/);
     expect(s).toMatch(/detailTokenKey\(/);
     expect(s).toMatch(/facets\.blanks/);
   });

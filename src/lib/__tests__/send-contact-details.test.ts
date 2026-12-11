@@ -102,6 +102,21 @@ describe("sendCampaign with blanks from each person's details", () => {
   });
 });
 
+describe("sendCampaign with a blank from an uploaded file", () => {
+  it("never sends the raw column placeholder: whoever has no value is skipped with the reason", async () => {
+    const r = await sendCampaign({
+      campaignId: "c4", templateName: "session_reminder", languageCode: "en", variables: ["{name}", "Sunday", "{{file.Join link}}"],
+      recipients: [
+        { phone: "919800000001", fullName: "Asha Verma", variables: ["{name}", "Sunday", "https://zoom.example/w/9"] },
+        { phone: "919800000002", fullName: "Rahul Mehta" },
+      ],
+    });
+    expect(sent).toEqual([{ to: "919800000001", params: ["Asha", "Sunday", "https://zoom.example/w/9"] }]);
+    expect(r.skipReasons).toEqual(["1 missing a value from the uploaded file"]);
+    expect(logged().find(l => l.phone === "919800000002")).toMatchObject({ status: "skipped", errorDetail: "missing a value from the uploaded file" });
+  });
+});
+
 describe("test send", () => {
   it("fills the test number's own details when it is a contact", async () => {
     await sendTemplateTest({ phone: "919800000001", name: "Asha Verma", templateName: "session_reminder", languageCode: "en", variables: VARS });
@@ -110,5 +125,10 @@ describe("test send", () => {
   it("shows what would go there when the test number doesn't have the detail", async () => {
     await sendTemplateTest({ phone: "919800000002", name: "Rahul", templateName: "session_reminder", languageCode: "en", variables: VARS });
     expect(sent[0].params).toEqual(["Rahul", "Sun, 13 December 2026", "(their join url)"]);
+  });
+  it("refuses a column placeholder instead of sending it as text", async () => {
+    const r = await sendTemplateTest({ phone: "919800000001", name: "Asha", templateName: "session_reminder", languageCode: "en", variables: ["{name}", "Sunday", "{{file.Join link}}"] });
+    expect(sent).toEqual([]);
+    expect(r.error).toMatch(/column of your file/);
   });
 });

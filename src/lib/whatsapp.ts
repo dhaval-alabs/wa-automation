@@ -3,7 +3,7 @@ import { platformCredsAllowed } from "./platformcreds";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { consentMissing } from "./audience";
 import { db } from "./supabase";
-import { hasDetailTokens, detailsByPhone, fillDetails, missingReason, detailLabel, type DetailSource } from "./contactdetails";
+import { hasDetailTokens, hasFileTokens, detailsByPhone, fillDetails, missingReason, detailLabel, type DetailSource } from "./contactdetails";
 import { templatePlaceholders, bodyParameters, paramText, isNamedFormat, bodyVariableError } from "./template-params";
 import { fillBody } from "./templatepreview";
 import { getTrackedUrls, mintLinks } from "./links";
@@ -315,6 +315,14 @@ export async function sendCampaign(params: {
       }
       own = f!.values;
     }
+    // A blank from a column of the uploaded file is filled on the broadcast
+    // screen, per person. One still unfilled here is never sent as text.
+    if (hasFileTokens(own)) {
+      const reason = "missing a value from the uploaded file";
+      skippedCount++; skip(reason); attempted++;
+      await record({ at: new Date().toISOString(), campaignId: params.campaignId, phone: digitsPhone, recipientName: r.fullName, status: "skipped", errorDetail: reason });
+      continue;
+    }
     const vars = own.map(v => v.replace(/\{name\}/gi, firstName(r.fullName)));
     const components: unknown[] = [];
     if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });
@@ -421,6 +429,8 @@ export async function sendTemplateTest(params: {
     const person = (await detailsByPhone([params.phone]).catch(() => new Map<string, DetailSource>())).get(last10(params.phone)) ?? null;
     own = fillDetails(own, person, k => `(their ${detailLabel(k).toLowerCase()})`).values;
   }
+  // The broadcast screen fills a column of the uploaded file before a test.
+  if (hasFileTokens(own)) return { error: "A blank uses a column of your file. Upload the list again in step 1, then send the test." };
   const vars = own.map(v => v.replace(/\{name\}/gi, firstName(params.name ?? "") || "there"));
   const components: unknown[] = [];
   if (params.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: params.headerImageUrl } }] });

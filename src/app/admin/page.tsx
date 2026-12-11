@@ -3,7 +3,7 @@
 import { TemplateSelect } from "@/components/template-select";
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { recordHighlights, humanizeKey } from "@/lib/recordview";
-import { detailTokenKey, detailLabel } from "@/lib/detailtokens";
+import { detailTokenKey, detailLabel, fileToken, fileTokenColumn, hasFileTokens, fillFromFile } from "@/lib/detailtokens";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import dynamic from "next/dynamic";
@@ -40,7 +40,7 @@ import { foreignCountry } from "@/lib/country";
 import { mutate, notify } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
-import { csvToRecipients } from "@/lib/csvrecipients";
+import { csvToRecipients, csvColumns, type FileColumns } from "@/lib/csvrecipients";
 import { campaignOptionLabel } from "@/lib/campaignlabel";
 import { istToIso, fmtIst, hh } from "@/lib/istime";
 import { ruleLine, type StoredRule } from "@/lib/rulesimple";
@@ -1764,6 +1764,9 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   const [attrKey, setAttrKey] = useState("");
   const [attrValue, setAttrValue] = useState("");
   const [recipientsText, setRecipientsText] = useState("");
+  // The uploaded file's other columns (a join link, a date, an amount), so a
+  // blank can be one of them: the sender decides the data (11 Dec 2026).
+  const [fileCols, setFileCols] = useState<FileColumns | null>(null);
   // An uploaded or pasted list: its people may have agreed to hear from us
   // somewhere we never saw (an enquiry form, an event sign-up). An admin can
   // say so here and the opt-in is recorded, under their name, before sending.
@@ -1895,6 +1898,21 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     }).filter(r => r.phone);
   }
 
+  // Blanks from a column of the uploaded file: each person's own row fills
+  // them. Whoever has an empty cell is left out and counted before the send,
+  // never sent an empty blank (detailtokens.ts fillFromFile).
+  function fileFilled() {
+    const kept: { phone: string; name: string; variables: string[] }[] = [];
+    const leftOut = new Map<string, number>();
+    for (const r of parseRecipients()) {
+      const f = fillFromFile(varsArr, fileCols?.byPhone[r.phone.replace(/\D/g, "")]);
+      if (f.missing.length) { const k = f.missing.join("\" or \""); leftOut.set(k, (leftOut.get(k) ?? 0) + 1); }
+      else kept.push({ ...r, variables: f.values });
+    }
+    const leftOutText = [...leftOut].map(([cols, n]) => `${n.toLocaleString()} with nothing in "${cols}"`).join(", ");
+    return { kept, leftOutCount: [...leftOut.values()].reduce((a, b) => a + b, 0), leftOutText };
+  }
+
   async function send() {
     setError(null); setResult(null);
     const problem = templateProblem();
@@ -1916,7 +1934,9 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     const timing = timingProblem();
     if (timing) { setError(timing); return; }
     const startIso = startLater ? istToIso(startAt) : null;
-    const typed = audMode === "recipients" ? parseRecipients().length : count;
+    const fromFile = audMode === "recipients" && hasFileTokens(varsArr) ? fileFilled() : null;
+    if (fromFile && !fromFile.kept.length) { setError(`Nobody in your list has a value for every blank from the file (${fromFile.leftOutText}). Fill those cells, or pick other columns.`); return; }
+    const typed = fromFile ? fromFile.kept.length : audMode === "recipients" ? parseRecipients().length : count;
     const reach = typed == null ? "not counted yet" : `${typed.toLocaleString()} ${typed === 1 ? "person" : "people"}`;
     const from = channelId
       ? (channelRows.find(c => c.id === channelId)?.name ?? "selected number")
@@ -1933,6 +1953,8 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       ...(startIso ? [{ label: "Starts", value: `${fmtIst(startIso)} IST` }] : []),
       ...(paceOn ? [{ label: "Pace", value: `at most ${Number(perDay).toLocaleString()} a day, ${hh(winStart)}–${hh(winEnd)} IST` }] : []),
       ...(skipOn ? [{ label: "Skips", value: `anyone whose ${skipKey.trim()} is "${skipValue.trim()}" when their turn comes` }] : []),
+      // People whose own row has an empty cell for a blank from the file.
+      ...(fromFile?.leftOutCount ? [{ label: "Left out", value: `${fromFile.leftOutText}: they won't get it` }] : []),
     ];
     // A shortfall is the thing most worth seeing here: "500 selected, 320 will
     // actually receive it" is a reason to stop, and it is invisible on the form.
@@ -1981,7 +2003,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
         ...(paceOn ? { pacing: { perDay: Number(perDay), windowStartHour: Number(winStart), windowEndHour: Number(winEnd) } } : {}),
         ...(skipOn ? { skipWhen: { key: skipKey.trim(), value: skipValue.trim(), label: `already ${skipKey.trim()} = ${skipValue.trim()}` } } : {}),
       };
-      if (audMode === "recipients") body.recipients = parseRecipients();
+      if (audMode === "recipients") body.recipients = fromFile ? fromFile.kept : parseRecipients();
       else body.audience = {
         mode: audMode,
         tag: audMode === "tag" ? tag.trim() : undefined,
@@ -2028,6 +2050,18 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     if (problem) { setTestMsg({ ok: false, text: problem }); return; }
     const [phone, ...rest] = testPhone.split(",");
     if (phone.replace(/\D/g, "").length < 10) { setTestMsg({ ok: false, text: "Enter a number with country code, e.g. 919876543210" }); return; }
+    // Blanks from the file: the test number's own row when it is in the file,
+    // otherwise the first row that has every value, so the test shows real data.
+    let testVars = variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
+    let fromRow = "";
+    if (hasFileTokens(varsArr)) {
+      const own = fileCols?.byPhone[phone.replace(/\D/g, "")];
+      const row = own ?? Object.values(fileCols?.byPhone ?? {}).find(x => !fillFromFile(varsArr, x).missing.length);
+      const f = fillFromFile(varsArr, row);
+      if (f.missing.length) { setTestMsg({ ok: false, text: `Nobody in your file has a value in "${f.missing.join("\" or \"")}".` }); return; }
+      testVars = f.values;
+      fromRow = own ? " Blanks from the file use this number's own row." : " Blanks from the file use the first full row of your file.";
+    }
     setTesting(true);
     try {
       const res = await fetch("/api/admin/broadcast/test", {
@@ -2035,7 +2069,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
         body: JSON.stringify({
           phone: phone.trim(), name: rest.join(",").trim() || undefined,
           templateName: templateName.trim(), languageCode: languageCode.trim() || "en_US",
-          variables: variables.split(/\r?\n/).map(v => v.trim()).filter(Boolean),
+          variables: testVars,
           headerImageUrl: headerImageUrl.trim() || null, channelId,
         }),
       });
@@ -2052,7 +2086,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       setTestMsg(res.ok && d.success
         ? {
             ok: true,
-            text: `Accepted by Meta ✓ — check WhatsApp on that number.${isMarketing
+            text: `Accepted by Meta ✓ — check WhatsApp on that number.${fromRow}${isMarketing
               ? " If it doesn't arrive, Meta most likely capped it: a MARKETING template is dropped for a recipient who has had too many recently. A utility template to the same number is not capped."
               : ""}`,
           }
@@ -2105,6 +2139,19 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   // A named placeholder is labelled by its name; a positional one by its index.
   const varLabel = (i: number) => isNamedFormat(varTokens) ? `{{${varTokens[i] ?? ""}}}` : `{{${i + 1}}}`;
   const setVar = (i: number, val: string) => setVariables(varsArr.map((v, j) => (j === i ? val : v)).join("\n"));
+  // For each column of the uploaded file: how many people in the list have a
+  // value, and one of those values, so the sender sees what the column holds.
+  const fileReady = audMode === "recipients" && !!fileCols?.columns.length;
+  const listPhones = fileReady ? parseRecipients().map(r => r.phone.replace(/\D/g, "")) : [];
+  const fileStats: Record<string, { filled: number; example: string }> = {};
+  for (const c of fileReady ? fileCols!.columns : []) {
+    let filled = 0, example = "";
+    for (const ph of listPhones) {
+      const val = (fileCols!.byPhone[ph]?.[c] ?? "").trim();
+      if (val) { filled++; if (!example) example = val; }
+    }
+    fileStats[c] = { filled, example: example.length > 36 ? `${example.slice(0, 35)}…` : example };
+  }
 
   // Is the chosen template actually on the chosen number's WhatsApp Business
   // Account? Templates are account-scoped, and the picker reloads when the
@@ -2141,6 +2188,12 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     if (selected && needsImage && !headerImageUrl.trim()) return "This template has an image header — add or upload the image first.";
     if (selected && varCount > 0 && varsArr.some(v => !v.trim())) {
       return `Fill all ${varCount} variable value(s) — this template's text uses ${varTokens.map(t => `{{${t}}}`).join(", ")}.`;
+    }
+    if (selected && hasFileTokens(varsArr)) {
+      if (audMode !== "recipients") return "A blank uses a column from your file. Choose Upload a list in step 1, or fill that blank another way.";
+      if (!fileCols?.columns.length) return "A blank uses a column from your file. Upload the file again in step 1.";
+      const gone = varsArr.map(fileTokenColumn).find(c => c !== null && !fileCols.columns.includes(c));
+      if (gone) return `Your file has no column named "${gone}". Pick another column for that blank.`;
     }
     return null;
   }
@@ -2180,7 +2233,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       {retargetNote && (
         <div className="bg-brand-50 border border-brand-100 rounded-card px-4 py-3 text-sm text-brand-700 flex items-center justify-between">
           <span><b>{retargetNote}</b>. They&apos;re filled in below; pick a message and send.</span>
-          <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setAudMode("batch"); }} className="text-brand-600 font-bold">×</button>
+          <button onClick={() => { setRetargetNote(null); setRecipientsText(""); setFileCols(null); setAudMode("batch"); }} className="text-brand-600 font-bold">×</button>
         </div>
       )}
 
@@ -2251,10 +2304,14 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                   const f = e.target.files?.[0];
                   e.target.value = "";
                   if (!f) return;
-                  const r = csvToRecipients(await f.text());
+                  const raw = await f.text();
+                  const r = csvToRecipients(raw);
+                  const cols = csvColumns(raw);
                   setRecipientsText(r.text);
+                  setFileCols(cols);
                   const notes = [
                     `${r.recipients.length.toLocaleString()} ${r.recipients.length === 1 ? "person" : "people"} from ${f.name}.`,
+                    cols.columns.length ? `Columns you can put in the message's blanks: ${cols.columns.join(", ")}.` : "",
                     r.noCountryCode ? `${r.noCountryCode} left out: the number has no country code (add it, e.g. 91 for India).` : "",
                     r.duplicates ? `${r.duplicates} repeated ${r.duplicates === 1 ? "number" : "numbers"} counted once.` : "",
                     r.noNumber ? `${r.noNumber} ${r.noNumber === 1 ? "row has" : "rows have"} no phone number.` : "",
@@ -2262,7 +2319,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                   setCsvNote(notes.join(" "));
                 }} />
               </label>
-              <p className="text-[11px] text-slate-500">A spreadsheet saved as CSV, with a phone number column (with country code, e.g. 919876543210) and, if you like, a name column. Or type one per line below as <span className="font-mono">phone, name</span>.</p>
+              <p className="text-[11px] text-slate-500">A spreadsheet saved as CSV, with a phone number column (with country code, e.g. 919876543210) and, if you like, a name column. Add any other columns, named in the first row (a join link, a date, an amount), and each blank in the message can use one: every person gets the value in their own row. Or type one per line below as <span className="font-mono">phone, name</span>.</p>
               {csvNote && <p className="text-[12px] text-brand-700 font-semibold">{csvNote}</p>}
               <textarea className={`${inp} w-full font-mono`} rows={4} placeholder={"919876543210, Asha\n919812345678, Ravi"} value={recipientsText} onChange={e => { setRecipientsText(e.target.value); setCsvNote(null); }} />
               {!!noConsent && !uploadConsentOn && (
@@ -2380,18 +2437,28 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                 const isName = v.trim().toLowerCase() === "{name}";
                 // A blank filled from each person's own saved details (detailtokens.ts).
                 const detailKey = detailTokenKey(v);
+                const fileCol = fileTokenColumn(v);
                 const blanks = facets.blanks ?? [];
                 const listed = blanks.some(b => b.token === v.trim());
                 return (
                   <div key={i} className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-mono text-slate-400 max-w-[9rem] truncate shrink-0" title={varLabel(i)}>{varLabel(i)}</span>
-                    <select className={`${inp} w-48`} value={isName ? "name" : detailKey !== null ? "detail" : "text"}
-                      onChange={e => setVar(i, e.target.value === "name" ? "{name}" : e.target.value === "detail" ? (blanks[0]?.token ?? "") : "")} aria-label={`Blank ${i + 1}`}>
+                    <select className={`${inp} w-48`} value={isName ? "name" : fileCol !== null ? "file" : detailKey !== null ? "detail" : "text"}
+                      onChange={e => setVar(i, e.target.value === "name" ? "{name}" : e.target.value === "file" ? fileToken(fileCols?.columns[0] ?? "") : e.target.value === "detail" ? (blanks[0]?.token ?? "") : "")} aria-label={`Blank ${i + 1}`}>
                       <option value="name">Their first name</option>
                       <option value="text">Same text for everyone</option>
-                      <option value="detail" disabled={!blanks.length}>From their details{facets.blanks === null ? " (loading…)" : blanks.length ? "" : " (none saved yet)"}</option>
+                      <option value="file" disabled={!fileReady}>From a column in my file{fileReady ? "" : audMode !== "recipients" ? " (choose Upload a list in step 1)" : " (upload a file with column names in the first row)"}</option>
+                      <option value="detail" disabled={!blanks.length}>From their saved details{facets.blanks === null ? " (loading…)" : blanks.length ? "" : " (none saved yet)"}</option>
                     </select>
-                    {detailKey !== null ? (
+                    {fileCol !== null ? (
+                      <select className={`${inp} flex-1 min-w-[10rem]`} value={v.trim()} onChange={e => setVar(i, e.target.value)} aria-label={`Which column of your file fills blank ${i + 1}`}>
+                        {/* A column the current file doesn't have still shows, and the send is refused until it is changed. */}
+                        {!(fileCols?.columns ?? []).includes(fileCol) && <option value={v.trim()}>{fileCol} (not in this file)</option>}
+                        {(fileReady ? fileCols!.columns : []).map(c => (
+                          <option key={c} value={fileToken(c)}>{c} · {fileStats[c].filled.toLocaleString()} of {listPhones.length.toLocaleString()} have it{fileStats[c].example ? ` · e.g. ${fileStats[c].example}` : ""}</option>
+                        ))}
+                      </select>
+                    ) : detailKey !== null ? (
                       <select className={`${inp} flex-1 min-w-[10rem]`} value={v.trim()} onChange={e => setVar(i, e.target.value)} aria-label={`Which detail fills blank ${i + 1}`}>
                         {/* A detail no longer in the list still shows, so a reopened draft isn't quietly changed. */}
                         {!listed && <option value={v.trim()}>{detailLabel(detailKey)}</option>}
@@ -2401,9 +2468,18 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
                   </div>
                 );
               })}
+              {fileReady && hasFileTokens(varsArr) && (() => {
+                const { kept, leftOutCount, leftOutText } = fileFilled();
+                return (
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Blanks from your file: each person gets the value in their own row. <b className="text-brand-dark">{kept.length.toLocaleString()}</b> {kept.length === 1 ? "person has" : "people have"} every value
+                    {leftOutCount ? <>; <b className="text-amber-700">{leftOutCount.toLocaleString()}</b> will be left out ({leftOutText}).</> : "."}
+                  </p>
+                );
+              })()}
               {varsArr.some(v => detailTokenKey(v) !== null) && (
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Blanks from their details: each person gets their own. Anyone who doesn&apos;t have that detail saved is skipped and listed in History, never sent an empty blank.
+                  Blanks from their saved details: each person gets their own. Anyone who doesn&apos;t have that detail saved is skipped and listed in History, never sent an empty blank.
                 </p>
               )}
             </div>

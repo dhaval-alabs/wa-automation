@@ -49,3 +49,24 @@ describe("runBroadcast with per-recipient variables", () => {
     expect(h.started).toEqual([]);
   });
 });
+
+describe("runBroadcast with a blank from an uploaded file", () => {
+  const vars = ["{name}", "{{file.Join link}}"];
+  it("refuses it for an audience: only an uploaded list has the file's values", async () => {
+    await expect(runBroadcast({ mode: "audience", templateName: "t", languageCode: "en", variables: vars, audience: { mode: "all" } }))
+      .rejects.toThrow(/column of an uploaded file/);
+    expect(h.started).toEqual([]);
+  });
+  it("refuses it when someone in the list has no values of their own", async () => {
+    await expect(runBroadcast({ ...base, variables: vars, recipients: [
+      { phone: "919876500001", name: "Asha", variables: ["{name}", "https://zoom.example/w/1"] },
+      { phone: "919876500002", name: "Rahul" },
+    ] })).rejects.toThrow(/no value from the file/);
+    expect(h.started).toEqual([]);
+  });
+  it("sends when everyone has their own value", async () => {
+    const r = await runBroadcast({ ...base, variables: vars, recipients: [{ phone: "919876500001", name: "Asha", variables: ["{name}", "https://zoom.example/w/1"] }] });
+    expect(r.success).toBe(true);
+    expect(h.started).toEqual([{ phone: "919876500001", fullName: "Asha", variables: ["{name}", "https://zoom.example/w/1"] }]);
+  });
+});

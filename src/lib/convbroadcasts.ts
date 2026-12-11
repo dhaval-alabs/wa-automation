@@ -33,7 +33,7 @@ export interface CampaignRow { id: string; name: string | null; template_name: s
  */
 export function fillNamePlaceholder(vars: readonly string[], fullName: string): string[] {
   const first = String(fullName ?? "").trim().split(/\s+/)[0] || "there";
-  return vars.map(v => String(v ?? "").replace(/\{name\}/gi, first).replace(/\{\{\s*contact\.(?:email|attr\.[^{}]+?)\s*\}\}/g, "…"));
+  return vars.map(v => String(v ?? "").replace(/\{name\}/gi, first).replace(/\{\{\s*(?:contact\.(?:email|attr\.[^{}]+?)|file\.[^{}]+?)\s*\}\}/g, "…"));
 }
 
 export type SendKind = "broadcast" | "automatic" | "drip";
