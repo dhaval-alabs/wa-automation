@@ -33,9 +33,12 @@ import { COMPANY_TENANT_ID } from "./tenant";
 import { checkAiBudget, overBudgetMessage, recordAiSpend, managedGeminiKey, type AiPurpose, type BudgetVerdict, type KeySource } from "./aibudget";
 import { costMicros, estimateEmbedUsage, priceFor, usageFromGemini, type Usage } from "./aipricing";
 import { asGeminiResponse, cleanChoice, modelFor, runOnProvider, statusOf, PROVIDER_SECRET, type OwnKeyProvider, type ProviderChoice } from "./aiproviders";
+import { isRetiredForKey, successorRequest } from "./modelsuccessor";
 
 const clients = new Map<string, GoogleGenAI>();
 const MAX_CLIENTS = 64;
+/** Per key: the older models Google has refused it (modelsuccessor.ts). Lives and is cleared with `clients`. */
+const retiredFor = new Map<string, Set<string>>();
 
 /** Raised when a business cannot use Mindbird AI right now (allowance, plan, burst, platform budget). */
 export class AiBudgetError extends Error {
@@ -167,7 +170,7 @@ export async function genai(purpose: AiPurpose): Promise<MeteredGenAI> {
 
   let c = clients.get(apiKey);
   if (!c) {
-    if (clients.size >= MAX_CLIENTS) clients.clear();
+    if (clients.size >= MAX_CLIENTS) { clients.clear(); retiredFor.clear(); }
     c = new GoogleGenAI({ apiKey });
     clients.set(apiKey, c);
   }
@@ -186,9 +189,25 @@ export async function genai(purpose: AiPurpose): Promise<MeteredGenAI> {
     keySource,
     models: {
       async generateContent(params) {
-        const res = await client.models.generateContent(params);
-        meter(String(params.model), usageFromGemini((res as { usageMetadata?: unknown } | undefined)?.usageMetadata));
-        return res;
+        const run = async (p: GenParams) => {
+          const res = await client.models.generateContent(p);
+          meter(String(p.model), usageFromGemini((res as { usageMetadata?: unknown } | undefined)?.usageMetadata));
+          return res;
+        };
+        // A model Google has already refused this key: straight to the newer one.
+        const known = retiredFor.get(apiKey)?.has(String(params.model)) ? successorRequest(params) : null;
+        if (known) return run(known);
+        try {
+          return await run(params);
+        } catch (e) {
+          const next = isRetiredForKey(e) ? successorRequest(params) : null;
+          if (!next) throw e;
+          const seen = retiredFor.get(apiKey) ?? new Set<string>();
+          seen.add(String(params.model));
+          retiredFor.set(apiKey, seen);
+          console.warn(JSON.stringify({ tag: "ai_model_stepped_up", from: params.model, to: next.model, keySource, tenantId }));
+          return run(next);
+        }
       },
       async embedContent(params) {
         const res = await client.models.embedContent(params);
@@ -199,7 +218,7 @@ export async function genai(purpose: AiPurpose): Promise<MeteredGenAI> {
   };
 }
 
-export function clearGenaiClients(): void { clients.clear(); }
+export function clearGenaiClients(): void { clients.clear(); retiredFor.clear(); }
 
 /** Is this business's AI running on Mindbird's own key (and so tuned for cost)? */
 export async function isManagedAi(): Promise<boolean> {

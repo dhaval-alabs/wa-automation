@@ -111,6 +111,7 @@ describe("the list itself", () => {
       "gemini-2.5-flash",
       "gemini-2.5-flash-lite",
       "gemini-3.5-flash",
+      "gemini-3.5-flash-lite",
     ]);
     expect([...ALLOWED_EMBED_MODELS].sort()).toEqual(["gemini-embedding-001"]);
   });

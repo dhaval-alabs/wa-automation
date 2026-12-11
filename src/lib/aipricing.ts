@@ -25,6 +25,9 @@ export const PRICES: Record<string, ModelPrice> = {
   // Audio input on 3.5 Flash was not in any source found; priced at twice
   // text, the same ratio as 2.5 Flash, until confirmed.
   "gemini-3.5-flash":      { input: 1.50, cachedInput: 0.15, output: 9.00, audioInput: 3.00 },
+  // 3.5 Flash-Lite at the standard rate, from price trackers citing Google's
+  // page (11 Dec 2026); audio input not found, priced at twice text as above.
+  "gemini-3.5-flash-lite": { input: 0.30, cachedInput: 0.03, output: 2.50, audioInput: 0.60 },
   "gemini-2.5-flash":      { input: 0.30, cachedInput: 0.03, output: 2.50, audioInput: 1.00 },
   "gemini-2.5-flash-lite": { input: 0.10, cachedInput: 0.01, output: 0.40, audioInput: 0.30 },
   "gemini-embedding-001":  { input: 0.15, cachedInput: 0.15, output: 0,    audioInput: 0.15 },

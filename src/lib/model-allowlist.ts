@@ -19,10 +19,13 @@
 // why the list is deliberately NOT env-overridable.
 
 // Text generation: replies, briefs, personas, transforms, transcription.
+// 3.5 Flash-Lite added 11 Dec 2026: Google no longer serves the 2.5 models to
+// keys made after its cut-off, and points them here (modelsuccessor.ts).
 const CHAT = [
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
   "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
 ] as const;
 
 // Embeddings. A mismatched model here is worse than expensive: it writes
