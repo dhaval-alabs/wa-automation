@@ -120,3 +120,44 @@ describe("setLeadOwner", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+// 11 Dec 2026: two personal lines had dropped off WhatsApp (Meta: "does not
+// exist, cannot be loaded due to missing permissions"), so their numbers could
+// not be read and Settings saved nothing at all. The person's own mobile is on
+// their LeadSquared profile — not in Users.Get, only in the single-user read.
+describe("lsqUserMobile", () => {
+  it("reads the mobile from the person's LeadSquared profile, as digits", async () => {
+    reply = () => ({ ok: true, status: 200, body: { ID: "u1", PhoneMobile: "+91-98000 00005", PhoneMain: "+91-98000 00006" } });
+    const { lsqUserMobile } = await lsq();
+    expect(await lsqUserMobile("u1")).toBe("919800000005");
+    expect(calls[0].url).toContain("UserManagement.svc/User/Retrieve/ByUserId");
+    expect(calls[0].url).toContain("userId=u1");
+  });
+
+  it("falls back to the main phone when there is no mobile", async () => {
+    reply = () => ({ ok: true, status: 200, body: [{ ID: "u1", PhoneMobile: "", PhoneMain: "+91 98000 00006" }] });
+    const { lsqUserMobile } = await lsq();
+    expect(await lsqUserMobile("u1")).toBe("919800000006");
+  });
+
+  // wa.me needs the country code; a bare 10-digit number reaches nobody.
+  it("never returns a number without a country code", async () => {
+    reply = () => ({ ok: true, status: 200, body: { ID: "u1", PhoneMobile: "9800000005", PhoneMain: "" } });
+    const { lsqUserMobile } = await lsq();
+    expect(await lsqUserMobile("u1")).toBeNull();
+  });
+
+  it("null when LeadSquared can't be read or the profile has no phone", async () => {
+    reply = () => ({ ok: false, status: 500, body: { Status: "Error" } });
+    const { lsqUserMobile } = await lsq();
+    expect(await lsqUserMobile("u1")).toBeNull();
+    reply = () => ({ ok: true, status: 200, body: { ID: "u1" } });
+    expect(await lsqUserMobile("u1")).toBeNull();
+  });
+
+  it("asks nothing for an empty id", async () => {
+    const { lsqUserMobile } = await lsq();
+    expect(await lsqUserMobile("")).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+});

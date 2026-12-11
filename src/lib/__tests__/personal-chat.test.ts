@@ -169,6 +169,16 @@ describe("the saved links", () => {
     expect(parseLines(null)).toEqual({});
     expect(parseLines([1, 2])).toEqual({});
   });
+
+  it("remembers a number that came from LeadSquared, and nothing else about where it came from", () => {
+    expect(parseLines({
+      "ch-1": { email: "a@x.com", number: "919800000001", source: "leadsquared" },
+      "ch-2": { email: "b@x.com", number: "919800000002", source: "typed-in" },
+    })).toEqual({
+      "ch-1": { email: "a@x.com", number: "919800000001", source: "leadsquared" },
+      "ch-2": { email: "b@x.com", number: "919800000002" },
+    });
+  });
 });
 
 describe("suggesting who a line belongs to", () => {

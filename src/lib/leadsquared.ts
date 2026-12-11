@@ -1351,6 +1351,34 @@ export async function lsqUsers(): Promise<LsqUser[] | null> {
 }
 
 /**
+ * A person's own mobile from their LeadSquared profile, as digits with the
+ * country code, or null. Users.Get carries no phone at all; only the
+ * single-user read does. Used when WhatsApp can't say a personal line's number
+ * (a line that has dropped off the account). A number without a country code
+ * is no use to wa.me, so it counts as none.
+ */
+export async function lsqUserMobile(userId: string): Promise<string | null> {
+  const id = (userId ?? "").trim();
+  if (!id || !await lsqConfigured()) return null;
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    const res = await lsqFetch(`${host}/v2/UserManagement.svc/User/Retrieve/ByUserId?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&userId=${encodeURIComponent(id)}`);
+    if (!res.ok) return null;
+    const body = JSON.parse(await res.text()) as unknown;
+    const rec = (Array.isArray(body) ? body[0] : body) as Record<string, unknown> | null;
+    if (!rec || typeof rec !== "object") return null;
+    for (const field of ["PhoneMobile", "PhoneMain"]) {
+      const digits = String(rec[field] ?? "").replace(/\D/g, "");
+      if (digits.length >= 11 && digits.length <= 15) return digits;
+    }
+    return null;
+  } catch (err) {
+    console.error("[leadsquared] user profile read failed:", errorMessage(err));
+    return null;
+  }
+}
+
+/**
  * A lead's id and owner by phone. `reached` says LeadSquared actually
  * answered: a lead with no owner, or no lead at all, is an answer; a failed
  * or unconfigured call is not, and an owner must never be changed on it.

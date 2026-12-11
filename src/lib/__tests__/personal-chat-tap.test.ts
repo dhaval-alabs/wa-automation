@@ -14,6 +14,18 @@ const h = vi.hoisted(() => ({
   tenants: [] as string[],
   attrs: [] as { phone: string; attrs: Record<string, string> }[],
   owners: [] as { leadId: string; userId: string }[],
+  channels: [
+    { id: "ch-asha", name: "Asha", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "sales", phoneId: "p-asha", token: "t" },
+    { id: "ch-ravi", name: "Ravi", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "sales", phoneId: "p-ravi", token: "t" },
+    { id: "ch-ops", name: "Ops", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "ops", phoneId: "p-ops", token: "t" },
+    { id: "ch-moved", name: "Moved", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "api", phoneId: "p-moved", token: "t" },
+    { id: "ch-api", name: "Organic", kind: "whatsapp", active: true, coex: false, mode: "full", team: "api", phoneId: "p-api", token: "t" },
+    { id: "ch-main", name: "Main", kind: "whatsapp", active: true, coex: false, mode: "full", team: "api", phoneId: "p-main", token: "t", isDefault: true },
+    { id: "ch-dead", name: "Dropped", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "sales", phoneId: "p-dead", token: "t" },
+    { id: "ch-ig", name: "Insta", kind: "instagram", active: true, coex: false, mode: "full", team: "api", phoneId: "p-ig", token: "t" },
+  ] as Record<string, unknown>[],
+  defaultChannel: null as null | string,
+  displays: {} as Record<string, string>,
 }));
 
 vi.mock("../links", () => ({ linkRecipient: async (code: string) => h.links[code] ?? null }));
@@ -21,14 +33,14 @@ vi.mock("../tenantcontext", () => ({
   withTenantIfEnabled: async (t: string, fn: () => Promise<unknown>) => { h.tenants.push(t); return fn(); },
 }));
 vi.mock("../channels", () => ({
-  listChannels: async () => [
-    { id: "ch-asha", name: "Asha", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "sales" },
-    { id: "ch-ravi", name: "Ravi", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "sales" },
-    { id: "ch-ops", name: "Ops", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "ops" },
-    { id: "ch-moved", name: "Moved", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "api" },
-    { id: "ch-api", name: "Organic", kind: "whatsapp", active: true, coex: false, mode: "full", team: "api" },
-  ],
+  listChannels: async () => h.channels,
+  getChannel: async (id: string) => h.channels.find(c => c.id === id) ?? null,
+  explicitDefaultChannel: async () => h.channels.find(c => c.id === h.defaultChannel) ?? undefined,
+  displayNumberFor: async (c: { phoneId?: string }) => h.displays[c.phoneId ?? ""] ?? null,
 }));
+// The deployment's own number. The real getCreds() also refuses it to other
+// businesses; here it always answers, so the tap's own check is what's tested.
+vi.mock("../whatsapp", () => ({ getCreds: () => ({ token: "env-token", phoneId: "p-env", wabaId: "w-env" }) }));
 vi.mock("../store", () => ({
   getSetting: async (k: string, fb: unknown) => (k in h.settings ? h.settings[k] : fb),
   setSetting: async (k: string, v: unknown) => { h.settings[k] = v; },
@@ -71,6 +83,8 @@ beforeEach(() => {
   ];
   h.paused = false;
   h.tenants = []; h.attrs = []; h.owners = [];
+  h.defaultChannel = "ch-main";
+  h.displays = { "p-api": "+91 97000 00001", "p-main": "+91 97000 00002", "p-env": "+91 97000 00009" };
 });
 
 const msg = encodeURIComponent("Hi, I'm Neha. Can we talk?");
@@ -130,9 +144,54 @@ describe("a tap on Personal chat", () => {
     }
   });
 
-  it("an unknown link, or a business with no linked lines, gets no chat", async () => {
+  it("an unknown link gets no chat", async () => {
     expect((await personalChatTap("nope0000", TARGET)).url).toBeNull();
-    h.settings = {};
+  });
+});
+
+// 11 Dec 2026: when no team member could take the lead, the tap landed on the
+// website. It now opens a chat with the business's own WhatsApp number: the
+// one the lead is already talking to, else the default sending number.
+describe("when no team member can take the lead", () => {
+  it("opens a chat with the business number the lead is talking to, changing nothing", async () => {
+    h.settings = {};   // no linked lines at all
+    const r = await personalChatTap("abc12345", TARGET);
+    expect(r.url).toBe(`https://wa.me/919700000001?text=${msg}`);
+    expect(r.followUp).toBeNull();
+    expect(h.attrs).toEqual([]);
+    expect(h.settings[TURN_SETTING]).toBeUndefined();
+  });
+
+  it("an owner with no line and nobody to cover for them keeps the lead, and the lead gets the business number", async () => {
+    h.settings = { [LINES_SETTING]: { "ch-ops": { email: "ops@x.com", number: "919800000003" } } };
+    h.lead.ownerEmail = "meena@x.com";
+    h.users!.push({ id: "u-meena", email: "meena@x.com", firstName: "Meena", lastName: "", active: true });
+    const r = await personalChatTap("abc12345", TARGET);
+    expect(r.url).toBe(`https://wa.me/919700000001?text=${msg}`);
+    expect(r.followUp).toBeNull();
+  });
+
+  it("with no chat yet, uses the business's default sending number", async () => {
+    h.settings = {}; h.conv = null;
+    expect((await personalChatTap("abc12345", TARGET)).url).toBe(`https://wa.me/919700000002?text=${msg}`);
+  });
+
+  it("skips a chat number WhatsApp no longer knows, or one that isn't WhatsApp", async () => {
+    h.displays["p-ig"] = "+91 97000 00007";   // has a number, but is Instagram
+    for (const channelId of ["ch-dead", "ch-ig"]) {
+      resetPersonalChatMemo();
+      h.settings = {}; h.conv = { channelId };
+      expect((await personalChatTap("abc12345", TARGET)).url).toBe(`https://wa.me/919700000002?text=${msg}`);
+    }
+  });
+
+  // The deployment's own number belongs to the company. A tap has no session,
+  // so the business is the one recorded on the link, never the request's.
+  it("falls back to the company's own number only for the company", async () => {
+    h.settings = {}; h.conv = null; h.defaultChannel = null;
     expect((await personalChatTap("abc12345", TARGET)).url).toBeNull();
+    resetPersonalChatMemo();
+    h.links.abc12345.tenantId = "00000000-0000-0000-0000-000000000001";
+    expect((await personalChatTap("abc12345", TARGET)).url).toBe(`https://wa.me/919700000009?text=${msg}`);
   });
 });

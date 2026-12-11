@@ -390,20 +390,24 @@ export async function verifyWhatsappPhoneId(phoneId: string, token: string): Pro
  * that cost an afternoon, because the message arrived in a chat nobody was
  * looking at and everyone concluded it had not been sent.
  *
- * Cached for the life of the process: a display number changes about never,
- * and a Graph round trip on every button press is not worth it. Failure is
- * silent and returns null — naming the number is a courtesy, and must never
- * be the reason a send cannot be reported.
+ * A number is cached for the life of the process: it changes about never, and
+ * a Graph round trip on every button press is not worth it. A failure is
+ * cached only for a few minutes (11 Dec 2026: kept for good, one bad moment
+ * at Meta blanked a line until the next deploy). Failure is silent and
+ * returns null — naming the number is a courtesy, and must never be the
+ * reason a send cannot be reported.
  */
-const displayNumbers = new Map<string, string | null>();
+const displayNumbers = new Map<string, { n: string | null; at: number }>();
+const DISPLAY_RETRY_MS = 5 * 60_000;
 
 export async function displayNumberFor(creds: ChannelCreds | undefined): Promise<string | null> {
   const id = creds?.phoneId?.trim();
   if (!id || !creds?.token) return null;
-  if (displayNumbers.has(id)) return displayNumbers.get(id) ?? null;
+  const hit = displayNumbers.get(id);
+  if (hit && (hit.n || Date.now() - hit.at < DISPLAY_RETRY_MS)) return hit.n;
   const r = await verifyWhatsappPhoneId(id, creds.token).catch(() => null);
   const n = r?.ok ? (r.displayPhone ?? null) : null;
-  displayNumbers.set(id, n);
+  displayNumbers.set(id, { n, at: Date.now() });
   return n;
 }
 

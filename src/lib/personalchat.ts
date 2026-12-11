@@ -57,7 +57,12 @@ export function isPersonalLine(c: { kind?: string | null; active?: boolean | nul
   return (c.kind ?? "whatsapp") === "whatsapp" && c.active === true && c.coex === true && c.mode === "manual" && c.team !== "api";
 }
 
-export interface LinkedLine { email: string; number: string }
+/**
+ * `source: "leadsquared"` marks a number taken from the person's LeadSquared
+ * profile because WhatsApp couldn't say the line's own (a line that has
+ * dropped off the account). Absent means WhatsApp reported it.
+ */
+export interface LinkedLine { email: string; number: string; source?: "leadsquared" }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -70,7 +75,7 @@ export function parseLines(raw: unknown): Record<string, LinkedLine> {
     const email = String((v as Record<string, unknown>).email ?? "").trim().toLowerCase();
     const number = String((v as Record<string, unknown>).number ?? "").replace(/\D/g, "");
     if (!EMAIL.test(email) || number.length < 10 || number.length > 15) continue;
-    out[id] = { email, number };
+    out[id] = (v as Record<string, unknown>).source === "leadsquared" ? { email, number, source: "leadsquared" } : { email, number };
   }
   return out;
 }

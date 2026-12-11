@@ -14294,7 +14294,7 @@ function buildNextjsSnippet(origin: string, areaLine: string, sampleArea: string
 // button in a template reads this to open the WhatsApp of the person who owns
 // the lead (personalchattap.ts). Names are only suggested; nothing is linked
 // until an admin saves.
-type PersonalChatLineUi = { channelId: string; name: string; team: Team | null; email: string | null; last4: string; suggestion: string | null };
+type PersonalChatLineUi = { channelId: string; name: string; team: Team | null; email: string | null; last4: string; suggestion: string | null; numberFrom: "leadsquared" | null };
 type PersonalChatUi = { lsq: boolean; usersRead: boolean; lines: PersonalChatLineUi[]; people: { email: string; name: string }[] };
 
 function PersonalChatCard() {
@@ -14323,7 +14323,15 @@ function PersonalChatCard() {
       const d = await r.json().catch(() => ({}));
       if (!r.ok || d.error) { setMsg({ ok: false, text: apiErrorText(new ApiError(r.status, d.error ?? "")) }); return; }
       apply(d as PersonalChatUi);
-      setMsg({ ok: true, text: "Saved." });
+      // A line WhatsApp can't read uses the person's LeadSquared mobile; one with
+      // neither is left out and the rest are saved (11 Dec 2026).
+      const names = (xs: string[]) => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0];
+      const fromLsq: string[] = d.fromLeadSquared ?? [];
+      const missed: string[] = d.notLinked ?? [];
+      const parts = ["Saved."];
+      if (fromLsq.length) parts.push(`WhatsApp couldn't read ${names(fromLsq)}, so ${fromLsq.length > 1 ? "they use each person's" : "it uses the person's"} mobile number from LeadSquared.`);
+      if (missed.length) parts.push(`${names(missed)} couldn't be linked: the number isn't on WhatsApp or their LeadSquared profile. Their leads go to another team member, or to your business number.`);
+      setMsg({ ok: !missed.length, text: parts.join(" ") });
     } finally { setBusy(false); }
   }
 
@@ -14334,7 +14342,8 @@ function PersonalChatCard() {
         <p className="text-xs text-slate-500 mt-0.5">
           A template can have a Personal chat button. When a lead taps it, WhatsApp opens on the personal line of the person who
           owns them in LeadSquared, with a message already typed. A lead nobody owns goes to the next sales team member, who
-          becomes their owner. Ops team members are never given new leads this way. Link each line to its person.
+          becomes their owner. If nobody can take a lead, WhatsApp opens on your business number instead. Ops team members are
+          never given new leads this way. Link each line to its person.
         </p>
       </div>
       {!st.lsq ? (
@@ -14352,7 +14361,7 @@ function PersonalChatCard() {
                 <div key={l.channelId} className="flex items-center gap-3 px-3 py-2">
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold text-ink-900 truncate">{l.name}</p>
-                    <p className="text-[11px] text-ink-400">{l.team ? TEAM_SHORT[l.team] : "No team"}{l.last4 ? ` · ending ${l.last4}` : ""}{suggested ? " · suggested by name, check it" : ""}</p>
+                    <p className="text-[11px] text-ink-400">{l.team ? TEAM_SHORT[l.team] : "No team"}{l.last4 ? ` · ending ${l.last4}` : ""}{l.numberFrom === "leadsquared" ? " · number from LeadSquared" : ""}{suggested ? " · suggested by name, check it" : ""}</p>
                   </div>
                   <select className={`${inp} w-56 shrink-0`} value={v} onChange={e => setDraft(d => ({ ...d, [l.channelId]: e.target.value }))} disabled={!st.usersRead}>
                     <option value="">Not linked</option>

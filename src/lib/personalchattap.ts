@@ -11,12 +11,20 @@
 // nobody's owner is changed (choosePersonalLine never changes an owner on a
 // guess). The owner change itself runs after the redirect (followUp), so the
 // lead is never kept waiting on a write.
+//
+// When no team member can take the lead (no linked lines, or an owner with no
+// line and nobody to cover), the chat opens on the business's own WhatsApp
+// number rather than the website (11 Dec 2026): the number the lead is already
+// talking to, else the default sending number.
 import { linkRecipient } from "./links";
 import { withTenantIfEnabled } from "./tenantcontext";
 import { getSetting, setSetting, getContactByPhoneLoose, getConversationByPhone, setContactAttributes } from "./store";
 import { lookupLeadOwner, lsqUsers, lsqPaused, setLeadOwner } from "./leadsquared";
 import { choosePersonalLine, chatLink, prefillOf, type PersonalLine } from "./personalchat";
 import { loadPersonalLines, TURN_SETTING } from "./personallines";
+import { getChannel, explicitDefaultChannel, displayNumberFor, type Channel } from "./channels";
+import { COMPANY_TENANT_ID } from "./tenant";
+import { getCreds } from "./whatsapp";
 /** The member we gave this lead, so a second tap finds the same person. */
 const STICKY_ATTR = "personal_chat_email";
 /** The LeadSquared owner last acted on — the same key handover.ts keeps. */
@@ -37,6 +45,29 @@ const memo = new Map<string, { url: string; at: number }>();
 const MEMO_MS = 10 * 60_000;
 export function resetPersonalChatMemo(): void { memo.clear(); }
 
+/**
+ * The business's own WhatsApp number, for a tap no team member can take: the
+ * number the lead is already chatting with, else the default sending number.
+ * The deployment's own number belongs to the company alone (platformcreds.ts);
+ * a tap has no session, so that is decided by the business recorded on the
+ * link, never by the request.
+ */
+async function businessNumber(chatChannelId: string | null, tenantId: string): Promise<string | null> {
+  const usable = (c: Channel | null | undefined): c is Channel => !!c && c.active && (c.kind ?? "whatsapp") === "whatsapp";
+  const chat = chatChannelId ? await getChannel(chatChannelId).catch(() => null) : null;
+  const fallback = await explicitDefaultChannel().catch(() => undefined);
+  for (const c of [chat, fallback]) {
+    if (!usable(c)) continue;
+    const n = await displayNumberFor(c).catch(() => null);
+    if (n) return n;
+  }
+  // getCreds() itself hands the deployment number only to company work; the
+  // link's business is checked first all the same.
+  if (tenantId !== COMPANY_TENANT_ID) return null;
+  const env = getCreds();
+  return env.token && env.phoneId ? displayNumberFor({ phoneId: env.phoneId, token: env.token, wabaId: env.wabaId ?? "" }).catch(() => null) : null;
+}
+
 export interface TapResult {
   url: string | null;                       // null → the caller falls back to the site
   followUp: (() => Promise<void>) | null;   // run after the redirect
@@ -54,18 +85,20 @@ export async function personalChatTap(code: string, target: string, opts: { wait
 
   return withTenantIfEnabled(tenantId, async () => {
     const lines = await loadPersonalLines().catch(() => [] as PersonalLine[]);
-    if (!lines.length) return none;
+    const nobody = { reached: false, leadId: null, ownerEmail: null };
 
+    // LeadSquared is only asked when there is a team member's line to choose.
     const [contact, conv, lead, users, turnRaw] = await Promise.all([
       getContactByPhoneLoose(who.phone).catch(() => null),
       getConversationByPhone(who.phone).catch(() => null),
-      within(lookupLeadOwner(who.phone), wait, { reached: false, leadId: null, ownerEmail: null }),
-      within(lsqUsers(), wait, null),
-      getSetting<number>(TURN_SETTING, 0).catch(() => 0),
+      lines.length ? within(lookupLeadOwner(who.phone), wait, nobody) : Promise.resolve(nobody),
+      lines.length ? within(lsqUsers(), wait, null) : Promise.resolve(null),
+      lines.length ? getSetting<number>(TURN_SETTING, 0).catch(() => 0) : Promise.resolve(0),
     ]);
     const turn = Number(turnRaw) || 0;
     const attrs = contact?.attributes ?? {};
-    const pick = choosePersonalLine({
+    const leadName = contact?.name || conv?.name || null;
+    const pick = lines.length ? choosePersonalLine({
       lines,
       chatChannelId: conv?.channelId ?? null,
       owner: { reached: lead.reached, email: lead.ownerEmail },
@@ -73,10 +106,16 @@ export async function personalChatTap(code: string, target: string, opts: { wait
       activeEmails: users ? new Set(users.filter(u => u.active).map(u => u.email)) : null,
       turn,
       phone: who.phone,
-    });
-    if (!pick) return none;
-    const url = chatLink(pick.line.number, prefillOf(target), contact?.name || conv?.name || null);
-    if (!url) return none;
+    }) : null;
+    const url = pick ? chatLink(pick.line.number, prefillOf(target), leadName) : null;
+    if (!pick || !url) {
+      const number = await businessNumber(conv?.channelId ?? null, tenantId);
+      const own = number ? chatLink(number, prefillOf(target), leadName) : null;
+      if (!own) return none;
+      console.log(JSON.stringify({ tag: "personal_chat_tap", why: "business", phone: `…${who.phone.slice(-4)}` }));
+      memo.set(code, { url: own, at: Date.now() });
+      return { url: own, followUp: null };
+    }
 
     const canonical = contact?.phone ?? who.phone;
     if (pick.why === "assigned") {

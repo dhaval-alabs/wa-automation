@@ -36,4 +36,19 @@ describe("Settings → Numbers", () => {
     // a suggestion is shown as one, never saved behind the admin's back
     expect(card).toContain("suggested by name, check it");
   });
+
+  // 11 Dec 2026: one line that had dropped off WhatsApp stopped all fifteen
+  // from saving. Now the rest save, and the card says what happened to each.
+  it("says which lines use a number from LeadSquared, and which couldn't be linked and why", () => {
+    const card = fn("PersonalChatCard");
+    expect(card).toContain('l.numberFrom === "leadsquared"');
+    expect(card).toContain("number from LeadSquared");
+    expect(card).toContain("d.fromLeadSquared");
+    expect(card).toContain("d.notLinked");
+    expect(card).toContain("isn't on WhatsApp or their LeadSquared profile");
+  });
+
+  it("tells the admin where a lead goes when nobody can take it", () => {
+    expect(fn("PersonalChatCard")).toContain("your business number");
+  });
 });

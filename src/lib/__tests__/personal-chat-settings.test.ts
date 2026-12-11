@@ -4,8 +4,10 @@
 // Admins only. Only this business's own personal lines can be linked — never an
 // API, campaign or automatic number, never another business's — and only to a
 // person LeadSquared lists as active. The number saved is the one WhatsApp
-// reports for the line, never one typed in. If LeadSquared can't be read,
-// nothing is saved.
+// reports for the line or, when WhatsApp can't say (a line that has dropped
+// off the account, 11 Dec 2026), the person's mobile on their LeadSquared
+// profile. Never one typed in. A line with neither is left unlinked and the
+// rest are still saved. If LeadSquared users can't be read, nothing is saved.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -13,6 +15,7 @@ const h = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
   users: [] as { id: string; email: string; firstName: string; lastName: string; active: boolean }[] | null,
   numbers: {} as Record<string, string | null>,
+  mobiles: {} as Record<string, string | null>,
   logged: [] as string[],
 }));
 
@@ -26,7 +29,11 @@ vi.mock("../store", () => ({
   getSetting: async (k: string, fb: unknown) => (k in h.settings ? h.settings[k] : fb),
   setSetting: async (k: string, v: unknown) => { h.settings[k] = v; },
 }));
-vi.mock("../leadsquared", () => ({ lsqUsers: async () => h.users, lsqConfigured: async () => true }));
+vi.mock("../leadsquared", () => ({
+  lsqUsers: async () => h.users,
+  lsqConfigured: async () => true,
+  lsqUserMobile: async (id: string) => h.mobiles[id] ?? null,
+}));
 vi.mock("../channels", () => ({
   listChannels: async () => [
     { id: "ch-asha", name: "Asha Verma", kind: "whatsapp", active: true, coex: true, mode: "manual", team: "sales", phoneId: "p1", token: "t" },
@@ -50,6 +57,7 @@ beforeEach(() => {
     { id: "u3", email: "gone@x.com", firstName: "Gone", lastName: "Away", active: false },
   ];
   h.numbers = { p1: "+91 98000 00001", p2: "+91 98000 00002" };
+  h.mobiles = {};
 });
 
 describe("GET", () => {
@@ -66,6 +74,13 @@ describe("GET", () => {
     expect(d.lines[1]).toMatchObject({ email: "saman@x.com", last4: "0002" });
     expect(JSON.stringify(d)).not.toContain("919800000002");
     expect(d.people).toEqual([{ email: "asha.verma@x.com", name: "Asha Verma" }, { email: "saman@x.com", name: "Saman K" }]);
+  });
+
+  it("says which lines use a number from LeadSquared", async () => {
+    h.settings[LINES_SETTING] = { "ch-asha": { email: "asha.verma@x.com", number: "919800000009", source: "leadsquared" } };
+    const d = await (await GET()).json();
+    expect(d.lines[0]).toMatchObject({ channelId: "ch-asha", last4: "0009", numberFrom: "leadsquared" });
+    expect(d.lines[1].numberFrom).toBeNull();
   });
 
   it("says when LeadSquared users can't be read", async () => {
@@ -115,12 +130,38 @@ describe("POST", () => {
     expect(h.settings).toEqual({});
   });
 
-  it("saves nothing when WhatsApp won't say the line's number", async () => {
+  it("when WhatsApp can't say the line's number, uses the chosen person's mobile from LeadSquared and says so", async () => {
     h.numbers = {};
+    h.mobiles = { u1: "919800000009", u2: "919800000008" };
     const res = await post({ "ch-asha": "asha.verma@x.com" });
-    expect(res.status).toBe(502);
-    expect((await res.json()).error).toContain("Asha Verma");
-    expect(h.settings).toEqual({});
+    expect(res.status).toBe(200);
+    expect(h.settings[LINES_SETTING]).toEqual({ "ch-asha": { email: "asha.verma@x.com", number: "919800000009", source: "leadsquared" } });
+    const d = await res.json();
+    expect(d.fromLeadSquared).toEqual(["Asha Verma"]);
+    expect(d.notLinked).toEqual([]);
+  });
+
+  it("prefers WhatsApp's number over LeadSquared's", async () => {
+    h.mobiles = { u1: "919800000009" };
+    await post({ "ch-asha": "asha.verma@x.com" });
+    expect(h.settings[LINES_SETTING]).toEqual({ "ch-asha": { email: "asha.verma@x.com", number: "919800000001" } });
+  });
+
+  it("a line with no number on WhatsApp or LeadSquared is left unlinked, and the rest are still saved", async () => {
+    h.numbers = { p2: "+91 98000 00002" };
+    const res = await post({ "ch-asha": "asha.verma@x.com", "ch-ops": "saman@x.com" });
+    expect(res.status).toBe(200);
+    expect(h.settings[LINES_SETTING]).toEqual({ "ch-ops": { email: "saman@x.com", number: "919800000002" } });
+    const d = await res.json();
+    expect(d.notLinked).toEqual(["Asha Verma"]);
+    expect(h.logged).toEqual(["personal_chat.link: Saman → saman@x.com"]);
+  });
+
+  it("an unreadable line keeps what it was linked to before rather than losing it", async () => {
+    h.settings[LINES_SETTING] = { "ch-asha": { email: "asha.verma@x.com", number: "919800000001" } };
+    h.numbers = {};
+    await post({ "ch-asha": "saman@x.com" });
+    expect(h.settings[LINES_SETTING]).toEqual({ "ch-asha": { email: "asha.verma@x.com", number: "919800000001" } });
   });
 
   it("keeps the other lines when one is changed", async () => {

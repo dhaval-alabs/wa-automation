@@ -4,7 +4,7 @@ import { scoped } from "@/lib/routescope";
 import { logActivity } from "@/lib/team";
 import { getSetting, setSetting } from "@/lib/store";
 import { listChannels, displayNumberFor, type Channel } from "@/lib/channels";
-import { lsqConfigured, lsqUsers, type LsqUser } from "@/lib/leadsquared";
+import { lsqConfigured, lsqUsers, lsqUserMobile, type LsqUser } from "@/lib/leadsquared";
 import { isPersonalLine, parseLines, suggestEmail, type LinkedLine } from "@/lib/personalchat";
 import { LINES_SETTING } from "@/lib/personallines";
 
@@ -18,6 +18,12 @@ export const dynamic = "force-dynamic";
 // business's own personal lines are offered or accepted (listChannels is
 // confined to the caller's business), and the number saved is the one WhatsApp
 // reports for the line, so nobody can point a tap at a number they typed.
+//
+// When WhatsApp can't say a line's number (11 Dec 2026: two lines had dropped
+// off the account and Meta no longer knew them), the chosen person's mobile
+// from their LeadSquared profile is used instead, and marked as such. A line
+// with neither is left as it was, and the other lines are still saved: one
+// dead line used to stop all fifteen from saving.
 
 const lastFour = (n: string) => n.replace(/\D/g, "").slice(-4);
 const personName = (u: LsqUser) => `${u.firstName} ${u.lastName}`.trim() || u.email;
@@ -39,6 +45,7 @@ async function view() {
       team: c.team,
       email: linked[c.id]?.email ?? null,
       last4: linked[c.id] ? lastFour(linked[c.id].number) : "",
+      numberFrom: linked[c.id]?.source ?? null,
       suggestion: linked[c.id] ? null : suggestEmail(c.name, active),
     })),
     people: active.map(u => ({ email: u.email, name: personName(u) })),
@@ -70,6 +77,8 @@ export const POST = scoped(async (req: Request) => {
 
   const next: Record<string, LinkedLine> = parseLines(await getSetting<unknown>(LINES_SETTING, {}));
   const done: string[] = [];
+  const fromLeadSquared: string[] = [];
+  const notLinked: string[] = [];
   for (const [channelId, raw] of Object.entries(changes)) {
     const channel = channels.get(channelId);
     if (!channel) return NextResponse.json({ error: "Only a team member's own WhatsApp line can be linked. API, campaign and automatic numbers can't." }, { status: 400 });
@@ -80,16 +89,19 @@ export const POST = scoped(async (req: Request) => {
       continue;
     }
     if (!active.has(email)) return NextResponse.json({ error: `${email} isn't an active LeadSquared user. Pick someone from the list.` }, { status: 400 });
-    const display = await displayNumberFor(channel).catch(() => null);
-    const number = (display ?? "").replace(/\D/g, "");
-    if (number.length < 10) {
-      return NextResponse.json({ error: `Couldn't get ${channel.name}'s number from WhatsApp just now, so nothing was saved. Try again in a minute.` }, { status: 502 });
+    const display = ((await displayNumberFor(channel).catch(() => null)) ?? "").replace(/\D/g, "");
+    if (display.length >= 10) {
+      next[channelId] = { email, number: display };
+    } else {
+      const mobile = await lsqUserMobile(active.get(email)!.id).catch(() => null);
+      if (!mobile) { notLinked.push(channel.name); continue; }
+      next[channelId] = { email, number: mobile, source: "leadsquared" };
+      fromLeadSquared.push(channel.name);
     }
-    next[channelId] = { email, number };
     done.push(`${channel.name} → ${email}`);
   }
   await setSetting(LINES_SETTING, next);
   const me = await currentUser();
   for (const d of done) logActivity(me, "personal_chat.link", d);
-  return NextResponse.json({ success: true, ...(await view()) });
+  return NextResponse.json({ success: true, fromLeadSquared, notLinked, ...(await view()) });
 });
