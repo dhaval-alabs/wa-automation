@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useConfirm } from "@/components/confirm-dialog";
 import { Drawer } from "@/components/overlay";
+import { LeadSquaredSetup } from "@/components/leadsquared-setup";
 import { templatePlaceholders, paramCount, isNamedFormat } from "@/lib/template-params";
 import {
   CATALOG, CATEGORY_LABELS, OUTBOUND_EVENTS, type CatalogEntry, type CatalogEvent, type IntegrationCategory,
@@ -166,8 +167,7 @@ export default function IntegrationsTab() {
       )}
 
       {openEntry && (
-        <IntegrationPanel entry={openEntry} connection={byKind.get(openEntry.id) ?? null}
-          builtinOn={openEntry.id === "leadsquared" ? builtin.leadsquared : false} googleEmail={googleEmail}
+        <IntegrationPanel entry={openEntry} connection={byKind.get(openEntry.id) ?? null} googleEmail={googleEmail}
           onClose={() => setOpen(null)} onChanged={load} />
       )}
     </div>
@@ -175,8 +175,17 @@ export default function IntegrationsTab() {
 }
 
 // ── One tool: connect it, and say what each of its events should send ───────
-function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, onChanged }: {
-  entry: CatalogEntry; connection: Connection | null; builtinOn: boolean; googleEmail: string | null; onClose: () => void; onChanged: () => void;
+function Gives({ entry }: { entry: CatalogEntry }) {
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]">What you get</p>
+      {entry.gives.map(g => <p key={g} className="text-xs text-ink-700 flex items-start gap-2"><CircleCheck className="w-3.5 h-3.5 text-brand-600 shrink-0 mt-0.5" />{g}</p>)}
+    </div>
+  );
+}
+
+function IntegrationPanel({ entry, connection, googleEmail, onClose, onChanged }: {
+  entry: CatalogEntry; connection: Connection | null; googleEmail: string | null; onClose: () => void; onChanged: () => void;
 }) {
   const ask = useConfirm();
   const [values, setValues] = useState<Record<string, string>>({});
@@ -196,29 +205,18 @@ function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, 
     setSendEvents(chosen.length ? chosen : [...(entry.sends ?? [])]);
   }, [entry.id, entry.sends, connection]);
 
-  const showForm = entry.availability !== "next" && (!connection && !builtinOn || editing || entry.id === "leadsquared" && !builtinOn);
+  const showForm = entry.availability !== "next" && (!connection || editing);
 
   async function connect() {
     setBusy(true); setMsg(null);
     try {
-      if (entry.id === "leadsquared") {
-        // LeadSquared runs on the business's own credentials (tenant secrets).
-        for (const f of entry.fields ?? []) {
-          const v = (values[f.key] ?? "").trim();
-          if (!v) continue;
-          const r = await fetch("/api/admin/settings/secrets", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: f.key, value: v }) });
-          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Could not save ${f.label}`);
-        }
-        setMsg({ ok: true, text: "Saved. WhatsApp conversations now sync to LeadSquared." });
-      } else {
-        const config: Record<string, string> = {}, secrets: Record<string, string> = {};
-        for (const f of entry.fields ?? []) (f.secret ? secrets : config)[f.key] = values[f.key] ?? "";
-        if (outbound) config.events = sendEvents.join(",");
-        const r = await fetch("/api/admin/integrations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: entry.id, config, secrets }) });
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-        setMsg({ ok: true, text: d.detail || "Connected." });
-      }
+      const config: Record<string, string> = {}, secrets: Record<string, string> = {};
+      for (const f of entry.fields ?? []) (f.secret ? secrets : config)[f.key] = values[f.key] ?? "";
+      if (outbound) config.events = sendEvents.join(",");
+      const r = await fetch("/api/admin/integrations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: entry.id, config, secrets }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setMsg({ ok: true, text: d.detail || "Connected." });
       setEditing(false);
       onChanged();
     } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }); }
@@ -257,16 +255,24 @@ function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, 
     setBusy(false); onChanged();
   }
 
+  const title = <span className="flex items-center gap-3"><Monogram e={entry} size={36} />{entry.name}</span>;
+
+  // LeadSquared runs on the business's own saved keys rather than a webhook
+  // connection, and has its own switches, so it has its own setup.
+  if (entry.id === "leadsquared") return (
+    <Drawer open onClose={onClose} width="lg" title={title} subtitle={entry.blurb}>
+      <div className="space-y-5">
+        <Gives entry={entry} />
+        <LeadSquaredSetup fields={entry.fields ?? []} onChanged={onChanged} />
+      </div>
+    </Drawer>
+  );
+
   return (
-    <Drawer open onClose={onClose} width="lg"
-      title={<span className="flex items-center gap-3"><Monogram e={entry} size={36} />{entry.name}</span>}
-      subtitle={entry.blurb}>
+    <Drawer open onClose={onClose} width="lg" title={title} subtitle={entry.blurb}>
         <div className="space-y-5">
 
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]">What you get</p>
-            {entry.gives.map(g => <p key={g} className="text-xs text-ink-700 flex items-start gap-2"><CircleCheck className="w-3.5 h-3.5 text-brand-600 shrink-0 mt-0.5" />{g}</p>)}
-          </div>
+          <Gives entry={entry} />
 
           {entry.availability === "next" && (
             <p className="text-xs text-slate-600 bg-slate-50 border border-line rounded-control px-3 py-2.5"><b>Coming next.</b> {entry.pending}</p>
@@ -286,9 +292,6 @@ function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, 
               {outbound && <p className="text-slate-600">Sends: {OUTBOUND_EVENTS.filter(x => sendEvents.includes(x.key)).map(x => x.label.toLowerCase()).join(", ") || "nothing"}</p>}
               {connection.lastError && <p className="text-amber-800">{connection.lastError} <span className="text-amber-600">· {ago(connection.lastErrorAt)}</span></p>}
             </div>
-          )}
-          {entry.id === "leadsquared" && builtinOn && !editing && (
-            <p className="text-xs font-semibold text-brand-700 bg-brand-50 border border-brand-100 rounded-control px-3 py-2.5 flex items-center gap-1.5"><CircleCheck className="w-3.5 h-3.5" /> Connected with your LeadSquared keys.</p>
           )}
 
           {/* Setup: the URL and secret to paste into the tool */}
@@ -312,15 +315,15 @@ function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, 
           {/* Connect / edit form */}
           {showForm && (
             <div className="space-y-3 border border-line rounded-card p-4">
-              <p className="text-sm font-extrabold text-ink-900">{connection || builtinOn ? "Settings" : `Connect ${entry.name}`}</p>
-              {!connection && entry.steps && entry.id !== "leadsquared" && (
+              <p className="text-sm font-extrabold text-ink-900">{connection ? "Settings" : `Connect ${entry.name}`}</p>
+              {!connection && entry.steps && (
                 <p className="text-[11px] text-slate-500">After you connect, Mindbird shows the webhook URL{entry.generated ? " and secret" : ""} to paste into {entry.name}, with the steps.</p>
               )}
               {(entry.fields ?? []).map(f => (
                 <label key={f.key} className="block space-y-1">
                   <span className="text-[11px] font-bold text-slate-600">{f.label}{f.required ? " *" : ""}</span>
                   <input className={`${inp} w-full`} type={f.secret ? "password" : "text"} autoComplete="off"
-                    placeholder={f.secret && (connection?.storedSecrets.includes(f.key) || builtinOn) ? "Saved — leave blank to keep" : f.placeholder}
+                    placeholder={f.secret && connection?.storedSecrets.includes(f.key) ? "Saved — leave blank to keep" : f.placeholder}
                     value={values[f.key] ?? ""} onChange={e => setValues(v => ({ ...v, [f.key]: e.target.value }))} />
                   {f.hint && <span className="block text-[11px] text-slate-400">{f.hint}</span>}
                 </label>
@@ -340,7 +343,7 @@ function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, 
               {outbound && entry.docsUrl && <a href={entry.docsUrl} target="_blank" rel="noreferrer" className="text-[11px] font-bold text-brand-700 inline-flex items-center gap-1 hover:underline">{entry.name}&apos;s guide <ExternalLink className="w-3 h-3" /></a>}
               <div className="flex items-center gap-2">
                 <button onClick={connect} disabled={busy || (outbound && !sendEvents.length && !entry.sendsOptional)} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60">
-                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plug className="w-4 h-4" />} {connection || builtinOn ? "Save" : "Connect"}
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plug className="w-4 h-4" />} {connection ? "Save" : "Connect"}
                 </button>
                 {editing && <button onClick={() => setEditing(false)} className="px-3 py-2 rounded-lg text-xs font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>}
               </div>
@@ -348,7 +351,7 @@ function IntegrationPanel({ entry, connection, builtinOn, googleEmail, onClose, 
           )}
           {msg && <p className={`text-xs font-semibold rounded-control px-3 py-2 border ${msg.ok ? "text-brand-700 bg-brand-50 border-brand-200" : "text-amber-800 bg-amber-50 border-amber-200"}`}>{msg.text}</p>}
 
-          {(connection || (entry.id === "leadsquared" && builtinOn)) && !editing && (
+          {connection && !editing && (
             <div className="flex flex-wrap gap-2">
               <button onClick={() => setEditing(true)} className="px-3 py-1.5 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas">Edit settings</button>
               {connection && (outbound || linked) && connection.status !== "paused" && (

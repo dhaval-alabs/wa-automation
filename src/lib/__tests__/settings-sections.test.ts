@@ -8,7 +8,7 @@ const settings = PAGE.slice(PAGE.indexOf("function SettingsTab("), PAGE.indexOf(
 
 describe("Settings is split into sections", () => {
   it("every card on the Settings tab sits inside a section", () => {
-    for (const card of ["<ChannelsManager />", "<OtpServiceCard />", "<SystemHealthCard />", "<TeamManager />", "<CredentialsPanel />", "<ActivityLog />"]) {
+    for (const card of ["<ChannelsManager />", "<OtpServiceCard />", "<SystemHealthCard />", "<TeamManager />", "<AiKeysPanel />", "<ActivityLog />"]) {
       expect(settings, card).toMatch(new RegExp(`\\{section === "\\w+" && isAdmin && ${card.replace(/[<>/]/g, m => `\\${m}`)}\\}`));
     }
     expect(settings).toMatch(/\{section === "automation" && \(<>/);

@@ -67,7 +67,7 @@ export const POST = scoped(async (req: Request) => {
   if (Object.keys(changes).length > 200) return NextResponse.json({ error: "Too many lines at once." }, { status: 400 });
 
   if (!(await lsqConfigured())) {
-    return NextResponse.json({ error: "Connect LeadSquared first, in Settings → CRM. A Personal chat button finds each lead's owner there." }, { status: 400 });
+    return NextResponse.json({ error: "Connect LeadSquared first, in Integrations → LeadSquared. A Personal chat button finds each lead's owner there." }, { status: 400 });
   }
   const channels = new Map((await listChannels()).filter(isPersonalLine).map(c => [c.id, c] as [string, Channel]));
   const users = await lsqUsers();

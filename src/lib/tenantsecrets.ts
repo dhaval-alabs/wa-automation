@@ -37,29 +37,31 @@ export interface SecretDef {
   label: string;
   /** Shown in the portal. Never the value. */
   hint: string;
+  /** Where the portal asks for it: Integrations → LeadSquared, or Settings → AI keys. */
+  group: "leadsquared" | "ai";
 }
 
 // The secrets a tenant may configure. A registry rather than free-form keys so
 // that "which credentials does a tenant own, and what happens if they have not
 // set one?" has an answer that can be read, tested and rendered.
 export const SECRETS: SecretDef[] = [
-  { key: "LSQ_ACCESS_KEY", env: "LSQ_ACCESS_KEY", fallback: "company-only",
+  { key: "LSQ_ACCESS_KEY", env: "LSQ_ACCESS_KEY", fallback: "company-only", group: "leadsquared",
     label: "LeadSquared access key", hint: "LSQ → My Profile → Settings → API and Webhooks" },
-  { key: "LSQ_SECRET_KEY", env: "LSQ_SECRET_KEY", fallback: "company-only",
+  { key: "LSQ_SECRET_KEY", env: "LSQ_SECRET_KEY", fallback: "company-only", group: "leadsquared",
     label: "LeadSquared secret key", hint: "Issued alongside the access key" },
-  { key: "LSQ_API_HOST", env: "LSQ_API_HOST", fallback: "company-only",
+  { key: "LSQ_API_HOST", env: "LSQ_API_HOST", fallback: "company-only", group: "leadsquared",
     label: "LeadSquared API host", hint: "e.g. https://api-in21.leadsquared.com" },
   // company-only: the DEPLOYMENT's key is the company's own and never reaches
   // another business. A business without its own key is not left without AI
   // any more (0129): genai.ts gives it Mindbird's managed key, inside its plan's
   // AI credits. Saving a key here switches that business to its own bill.
-  { key: "GEMINI_API_KEY", env: "GEMINI_API_KEY", fallback: "company-only",
+  { key: "GEMINI_API_KEY", env: "GEMINI_API_KEY", fallback: "company-only", group: "ai",
     label: "Gemini API key (optional)", hint: "Leave empty to use Mindbird AI, which comes with your plan's monthly AI credits. Add your own key to have Google bill you directly with no credit limit. Get one at aistudio.google.com/apikey" },
   // Another provider, chosen in Settings > AI (aiproviders.ts). The business's
   // own account, billed by that provider; never a deployment fallback.
-  { key: "AI_ANTHROPIC_API_KEY", env: "AI_ANTHROPIC_API_KEY", fallback: "company-only",
+  { key: "AI_ANTHROPIC_API_KEY", env: "AI_ANTHROPIC_API_KEY", fallback: "company-only", group: "ai",
     label: "Anthropic API key (optional)", hint: "To run your AI replies on Claude instead of Mindbird AI. Anthropic bills you directly. Choose the model in Settings > AI." },
-  { key: "AI_OPENAI_API_KEY", env: "AI_OPENAI_API_KEY", fallback: "company-only",
+  { key: "AI_OPENAI_API_KEY", env: "AI_OPENAI_API_KEY", fallback: "company-only", group: "ai",
     label: "OpenAI API key (optional)", hint: "To run your AI replies on GPT instead of Mindbird AI. OpenAI bills you directly. Choose the model in Settings > AI." },
 ];
 

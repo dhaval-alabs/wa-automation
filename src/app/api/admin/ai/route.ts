@@ -20,7 +20,7 @@ export const dynamic = "force-dynamic";
 //
 // Admin-only, and scoped, so every read and write is this business's own. The
 // business comes from the session, never from the request. Keys are saved
-// through Settings > CRM & keys (the encrypted credential store); this route
+// through Settings > AI keys (the encrypted credential store); this route
 // only reports whether one is set, never a value.
 
 async function state(tenantId: string) {
@@ -97,7 +97,7 @@ export const PUT = scoped(async (req: Request) => {
     if (!isOwnKeyModel(provider, body.model)) return NextResponse.json({ error: "Choose one of the listed models." }, { status: 400 });
     // Never switch to a provider that cannot answer: that would be silence.
     if (!(await tenantSecret(PROVIDER_SECRET[provider])).trim()) {
-      return NextResponse.json({ error: `Save your ${provider === "anthropic" ? "Anthropic" : "OpenAI"} API key in Settings > CRM & keys first.` }, { status: 400 });
+      return NextResponse.json({ error: `Save your ${provider === "anthropic" ? "Anthropic" : "OpenAI"} API key in Settings > AI keys first.` }, { status: 400 });
     }
     choice = { provider, model: String(body.model) };
   } else return NextResponse.json({ error: "Unknown provider" }, { status: 400 });

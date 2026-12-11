@@ -543,7 +543,7 @@ export async function runHealthChecks(
     detail: crm.broken
       ? `QUEUE TABLE UNAVAILABLE — failed CRM pushes are being LOST (apply migration 0062_crm_sync.sql): ${crm.broken}`
       : paused
-      ? `SYNC PAUSED — ${crm.pending} buffered, nothing is reaching LeadSquared. Resume in Settings → LeadSquared.`
+      ? `SYNC PAUSED — ${crm.pending} buffered, nothing is reaching LeadSquared. Resume in Integrations → LeadSquared.`
       : `${crm.pending} pending · ${crm.dead} dead${crm.dead ? " — pushes gave up after retries (key/config?)" : ""}`,
   });
 

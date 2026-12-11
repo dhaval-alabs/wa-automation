@@ -13668,7 +13668,7 @@ function StorageCard() {
 
 // ── Settings > AI ────────────────────────────────────────────────────────────
 // Which AI answers this business's customers, and how much of the month's AI
-// credits it has used. Keys are saved in CRM & keys (the encrypted store); this
+// credits it has used. Keys are saved in Settings → AI keys (the encrypted store); this
 // card chooses between them. See src/app/api/admin/ai/route.ts.
 type AiProviderKey = "gemini" | "anthropic" | "openai";
 type AiInfo = {
@@ -13746,7 +13746,7 @@ function AiSettingsCard() {
 
       {info.lastError && (
         <p className="text-xs font-semibold rounded-control px-3 py-2 bg-red-50 text-red-700">
-          {info.lastError.provider === "anthropic" ? "Anthropic" : "OpenAI"} refused your key on {new Date(info.lastError.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })} ({info.lastError.status}). Chats are waiting for your team. Replace the key in CRM &amp; keys, or switch back to Mindbird AI below.
+          {info.lastError.provider === "anthropic" ? "Anthropic" : "OpenAI"} refused your key on {new Date(info.lastError.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })} ({info.lastError.status}). Chats are waiting for your team. Replace the key in AI keys, or switch back to Mindbird AI below.
         </p>
       )}
 
@@ -13776,7 +13776,7 @@ function AiSettingsCard() {
       <div className="space-y-2">
         <p className="text-xs font-bold text-slate-400 uppercase">Choose your AI</p>
         {([
-          ["gemini", info.company ? "Gemini" : "Mindbird AI (recommended)", info.company ? "Your own Google key." : "Gemini, run by us. No key needed; uses your AI credits. To use your own Google key instead, add it in CRM & keys."],
+          ["gemini", info.company ? "Gemini" : "Mindbird AI (recommended)", info.company ? "Your own Google key." : "Gemini, run by us. No key needed; uses your AI credits. To use your own Google key instead, add it in AI keys."],
           ["anthropic", "Claude, with your own Anthropic key", "Anthropic bills you directly. No AI credit limit on replies."],
           ["openai", "GPT, with your own OpenAI key", "OpenAI bills you directly. No AI credit limit on replies."],
         ] as [AiProviderKey, string, string][]).map(([key, label, sub]) => (
@@ -13786,7 +13786,7 @@ function AiSettingsCard() {
             <span className="min-w-0">
               <span className="block text-sm font-semibold text-ink-900">{label}</span>
               <span className="block text-xs text-slate-500">{sub}</span>
-              {key !== "gemini" && !info.keys[key] && <span className="block text-[11px] text-amber-700 mt-0.5">No {key === "anthropic" ? "Anthropic" : "OpenAI"} key saved yet: add it in CRM &amp; keys first.</span>}
+              {key !== "gemini" && !info.keys[key] && <span className="block text-[11px] text-amber-700 mt-0.5">No {key === "anthropic" ? "Anthropic" : "OpenAI"} key saved yet: add it in AI keys first.</span>}
             </span>
           </label>
         ))}
@@ -14350,7 +14350,7 @@ function PersonalChatCard() {
         </p>
       </div>
       {!st.lsq ? (
-        <p className="text-xs text-amber-700">Connect LeadSquared first, in Settings → CRM. The button finds each lead&apos;s owner there.</p>
+        <p className="text-xs text-amber-700">Connect LeadSquared first, in Integrations → LeadSquared. The button finds each lead&apos;s owner there.</p>
       ) : !st.lines.length ? (
         <p className="text-xs text-slate-500">No personal lines yet. Set a number above to &quot;Personal line&quot; first.</p>
       ) : (
@@ -18583,27 +18583,24 @@ function WebchatTab() {
 }
 
 type SecretState = {
-  key: string; label: string; hint: string;
+  key: string; label: string; hint: string; group: "leadsquared" | "ai";
   set: boolean; source: "tenant" | "server" | "platform" | "none";
   updatedAt: string | null; updatedBy: string | null;
 };
 
-// This business's own integration credentials.
+// This business's own AI keys: Gemini, and Anthropic or OpenAI if it runs its
+// AI replies on one of those. The panel says what each one is actually using
+// right now (its own key, Mindbird AI, or nothing), because "not configured"
+// and "quietly using someone else's" look the same from outside.
 //
-// Until these existed there was one LeadSquared account for the whole platform,
-// so every tenant's leads pushed into the company's CRM. The panel shows what
-// each integration is actually using right now — the tenant's own key, the
-// platform's, or nothing — because "not configured" and "quietly using someone
-// else's" look identical from the outside and only one of them is acceptable.
+// LeadSquared's keys are not here: LeadSquared is an integration, so its keys
+// and switches live in Integrations → LeadSquared (leadsquared-setup.tsx).
 //
 // A stored value is never sent back to the browser. The person who typed it has
-// it; anyone else reading it is what the encryption is for. So a set credential
-// shows as dots and is replaced rather than edited.
-function CredentialsPanel() {
+// it; anyone else reading it is what the encryption is for. So a set key shows
+// as dots and is replaced rather than edited.
+function AiKeysPanel() {
   const [secrets, setSecrets] = useState<SecretState[] | null>(null);
-  // Whether each integration is actually switched on — the server runs the
-  // same check the integration uses, so "Connected" is never a guess here.
-  const [conn, setConn] = useState<{ leadsquared?: boolean }>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -18611,8 +18608,8 @@ function CredentialsPanel() {
   const load = useCallback(() => {
     fetch("/api/admin/settings/secrets")
       .then(r => r.json())
-      .then(d => { if (d.error) setError(d.error); else { setSecrets(d.secrets ?? []); setConn(d.connections ?? {}); } })
-      .catch(() => setError("Could not load credentials"));
+      .then(d => { if (d.error) setError(d.error); else setSecrets(d.secrets ?? []); })
+      .catch(() => setError("Could not load your AI keys."));
   }, []);
   useEffect(load, [load]);
 
@@ -18625,7 +18622,7 @@ function CredentialsPanel() {
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "That didn't work. Please try again.");
-      setSecrets(d.secrets); if (d.connections) setConn(d.connections); setDrafts(p => ({ ...p, [key]: "" }));
+      setSecrets(d.secrets); setDrafts(p => ({ ...p, [key]: "" }));
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
   }
@@ -18636,41 +18633,26 @@ function CredentialsPanel() {
       const r = await fetch(`/api/admin/settings/secrets?key=${encodeURIComponent(key)}`, { method: "DELETE" });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "That didn't work. Please try again.");
-      setSecrets(d.secrets); if (d.connections) setConn(d.connections);
+      setSecrets(d.secrets);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
   }
 
   if (!secrets) return null;
+  const aiKeys = secrets.filter(s => s.group === "ai");
 
   return (
     <section className="bg-white rounded-card border border-line p-5 space-y-4">
       <div>
-        <p className="text-xs font-bold text-slate-400 uppercase">Your integration credentials</p>
+        <p className="text-xs font-bold text-slate-400 uppercase">Your AI keys</p>
         <p className="text-xs text-ink-400 mt-1">
-          Used for this business only. Stored encrypted — once saved a credential is never shown again,
+          Used for this business only. Stored encrypted — once saved a key is never shown again,
           only replaced.
         </p>
       </div>
       {error && <p className="text-xs text-red-700 bg-red-50 rounded-control px-3 py-2">{error}</p>}
 
-      {/* LeadSquared needs three keys to work, so it gets one line that says
-          whether it IS working, above the keys themselves. */}
-      {secrets.some(s => s.key.startsWith("LSQ_")) && (
-        <div className={`rounded-control px-3 py-2.5 text-xs flex items-start gap-2 ${conn.leadsquared ? "bg-brand-50 text-brand-700" : "bg-amber-50 text-amber-800"}`}>
-          {conn.leadsquared ? <CircleCheck className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
-          <p>
-            <b>LeadSquared: {conn.leadsquared ? "connected" : "not connected"}.</b>{" "}
-            {conn.leadsquared
-              ? "Conversations and new leads are syncing with your LeadSquared account."
-              : secrets.filter(s => s.key.startsWith("LSQ_") && s.source === "none").length
-                ? `Add the missing ${secrets.filter(s => s.key.startsWith("LSQ_") && s.source === "none").map(s => s.label.replace(/^LeadSquared /, "")).join(" and ")} below.`
-                : "All three keys are present, but the activity code (LSQ_ACTIVITY_CODE) isn't set on the server, so nothing can be posted to a lead's timeline."}
-          </p>
-        </div>
-      )}
-
-      {secrets.map(s => (
+      {aiKeys.map(s => (
         <div key={s.key} className="border-t border-line pt-3 first:border-0 first:pt-0">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -18693,8 +18675,7 @@ function CredentialsPanel() {
              : s.source === "platform" && s.key === "GEMINI_API_KEY" ? "Using Mindbird AI, inside your plan's monthly AI credits (see Settings > AI). Add your own key to have Google bill you directly with no credit limit."
              : s.source === "platform" ? "Using Mindbird's key — billed to the platform. Add your own to use your account."
              : s.key === "GEMINI_API_KEY" ? "Mindbird AI is not available on this deployment yet. Add your own Gemini key to turn on AI replies; Google bills you directly."
-             : s.key.startsWith("AI_") ? "Optional. Only needed if you choose this provider in Settings > AI."
-             : "Not configured, so this integration is switched off for you."}
+             : "Optional. Only needed if you choose this provider in Settings > AI."}
           </p>
 
           <div className="flex gap-2 mt-2">
@@ -18728,12 +18709,12 @@ function CredentialsPanel() {
 // few numbers and a team, finding the away message meant scrolling past
 // hundreds of health rows. Now one section shows at a time, chosen from a bar
 // at the top, and remembered in the address (?section=) so a refresh keeps it.
-type SettingsSection = "numbers" | "health" | "team" | "crm" | "ai" | "storage" | "automation" | "replies";
+type SettingsSection = "numbers" | "health" | "team" | "keys" | "ai" | "storage" | "automation" | "replies";
 const SETTINGS_SECTIONS: { key: SettingsSection; label: string; adminOnly: boolean }[] = [
   { key: "numbers", label: "WhatsApp numbers", adminOnly: true },
   { key: "health", label: "System health", adminOnly: true },
   { key: "team", label: "Team", adminOnly: true },
-  { key: "crm", label: "CRM & keys", adminOnly: true },
+  { key: "keys", label: "AI keys", adminOnly: true },
   { key: "ai", label: "AI", adminOnly: true },
   { key: "storage", label: "Files and storage", adminOnly: true },
   { key: "automation", label: "Automatic messages", adminOnly: false },
@@ -18743,7 +18724,10 @@ const SECTION_PARAM = "section";
 
 function sectionFromUrl(): SettingsSection | null {
   if (typeof window === "undefined") return null;
-  const v = new URLSearchParams(window.location.search).get(SECTION_PARAM);
+  const raw = new URLSearchParams(window.location.search).get(SECTION_PARAM);
+  // "crm" was this section's name while it also held LeadSquared; old links
+  // and bookmarks still open it.
+  const v = raw === "crm" ? "keys" : raw;
   return SETTINGS_SECTIONS.some(x => x.key === v) ? (v as SettingsSection) : null;
 }
 
@@ -18813,21 +18797,12 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const [qrShortcut, setQrShortcut] = useState("");
   const [qrBody, setQrBody] = useState("");
 
-  // Follow LeadSquared ownership. null = still loading; false is a real value
-  // here (unlike the other toggles it defaults OFF), so `!== false` would be wrong.
-  const [crmOwnerOn, setCrmOwnerOn] = useState<boolean | null>(null);
-  // Sync pause. Also defaults OFF (i.e. not paused), so `=== true` not `!== false`.
-  const [crmPaused, setCrmPaused] = useState<boolean | null>(null);
-  const [crmBuffered, setCrmBuffered] = useState<number | null>(null);
-
   const loadQr = useCallback(() => { fetch("/api/admin/quick-replies").then(r => r.json()).then(d => setQuickReplies(d.quickReplies ?? [])).catch(() => {}); }, []);
   useEffect(() => {
     fetch("/api/admin/settings").then(r => r.json()).then(d => {
       setWelcome(d.welcome); setAway(d.away); setAiOn(d.ai?.enabled !== false);
       setNudgeOn(d.flowNudge?.enabled !== false); setNudgeVars((d.flowNudge?.variations ?? []) as string[]);
       setRemOn(d.flowReminders?.enabled !== false); setRemSteps((d.flowReminders?.steps ?? []) as { minutes: number; text: string }[]);
-      setCrmOwnerOn(d.crmOwnerSync?.enabled === true);
-      setCrmPaused(d.crmPaused?.enabled === true);
     }).catch(() => {});
     loadQr();
   }, [loadQr]);
@@ -18916,32 +18891,6 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
     void persistReminders(next, () => setRemOn(prev));
   }
 
-  // Follow LeadSquared ownership — moves chats between teams' inboxes, so it
-  // persists instantly and is logged, like the AI master switch.
-  async function toggleCrmOwner() {
-    if (crmOwnerOn === null) return;
-    const prev = crmOwnerOn, next = !crmOwnerOn;
-    setCrmOwnerOn(next);
-    await persist({ crmOwnerSync: { enabled: next } }, () => setCrmOwnerOn(prev));
-  }
-
-  // Pause / resume all automatic LeadSquared writes. Persists instantly and is
-  // logged, like the AI master switch — while it is on the CRM goes stale.
-  async function toggleCrmPause() {
-    if (crmPaused === null) return;
-    const prev = crmPaused, next = !crmPaused;
-    setCrmPaused(next);
-    const ok = await persist({ crmPaused: { enabled: next } }, () => setCrmPaused(prev));
-    if (ok === null) return;
-    // Show how much is waiting, so "resume" is an informed decision rather
-    // than a blind flip that dumps an unknown backlog into the CRM. Only once
-    // the pause itself actually saved — a count beside a switch that did not
-    // move would describe a state nobody is in.
-    getJson<{ checks?: { key: string; detail?: unknown }[] }>("/api/admin/health")
-      .then(d => { const c = (d.checks ?? []).find(x => x.key === "crmsync"); setCrmBuffered(c ? Number((String(c.detail).match(/(\d+)/) ?? [])[1] ?? 0) : null); })
-      .catch(() => setCrmBuffered(null));
-  }
-
   async function addQr() {
     if (!qrShortcut.trim() || !qrBody.trim()) return;
     await mutate("/api/admin/quick-replies", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shortcut: qrShortcut, body: qrBody }) });
@@ -18953,7 +18902,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
     <div className="flex-1 min-w-0 max-w-2xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Settings</h2>
-        <p className="text-sm text-slate-500">Numbers, health, team, CRM, files and storage, and automatic messages. Pick a section below.</p>
+        <p className="text-sm text-slate-500">Numbers, health, team, AI, files and storage, and automatic messages. Pick a section below.</p>
       </div>
 
       <SettingsSectionBar section={section} onPick={setSection} isAdmin={isAdmin} failing={healthFailing} />
@@ -18964,76 +18913,15 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {section === "health" && isAdmin && <SystemHealthCard />}
       {section === "team" && isAdmin && <TeamManager />}
 
-      {section === "crm" && isAdmin && <CredentialsPanel />}
+      {section === "keys" && isAdmin && <AiKeysPanel />}
+      {section === "keys" && isAdmin && (
+        <p className="text-xs text-slate-500 px-1">
+          Looking for LeadSquared? Its keys and sync switches are in{" "}
+          <button onClick={() => goTo("integrations")} className="font-bold text-brand-700 hover:underline">Integrations → LeadSquared</button>.
+        </p>
+      )}
       {section === "ai" && isAdmin && <AiSettingsCard />}
       {section === "storage" && isAdmin && <StorageCard />}
-
-      {/* Follow LeadSquared ownership — the sales → ops hand-off, driven by the CRM */}
-      {section === "crm" && isAdmin && (
-        <section className="bg-white rounded-card border border-line p-5 space-y-1">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold text-slate-400 uppercase">Pause LeadSquared sync</p>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Holds every automatic write to LeadSquared — timeline activities, lead auto-creation, profile
-                updates and the ownership sweep. Reading is unaffected, so the CRM panel and lead lookups keep
-                working. Nothing is thrown away: conversations keep buffering and replay in order when you resume.
-              </p>
-            </div>
-            {crmPaused === null ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : (
-              <button onClick={toggleCrmPause} disabled={saving}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold disabled:opacity-60 shrink-0 ${crmPaused ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-500"}`}>
-                {crmPaused ? "PAUSED" : "LIVE"}
-              </button>
-            )}
-          </div>
-          {crmPaused === true && (
-            <p className="text-[11px] text-amber-600">
-              Paused — nothing is reaching LeadSquared and the CRM is going stale.
-              {crmBuffered ? ` ${crmBuffered} message(s) are waiting to be replayed.` : ""} Resuming sends the whole
-              backlog, so if it built up during an incident, clear what you don&apos;t want first.
-            </p>
-          )}
-          {crmPaused === false && (
-            <p className="text-[11px] text-slate-500">
-              Live — WhatsApp, Instagram and Messenger conversations are posting to the lead timeline as they happen.
-            </p>
-          )}
-        </section>
-      )}
-
-      {section === "crm" && isAdmin && (
-        <section className="bg-white rounded-card border border-line p-5 space-y-1">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold text-slate-400 uppercase">Follow LeadSquared ownership</p>
-              <p className="text-xs text-slate-500 mt-0.5">
-                When a lead changes owner in LeadSquared, move its chat onto that person&apos;s number here — so a
-                sales → ops hand-off in the CRM lands in the ops inbox without anybody re-doing it. Matches the CRM
-                owner&apos;s email to a team member, then to the number set against them in Team above.
-              </p>
-            </div>
-            {crmOwnerOn === null ? <Loader2 className="w-4 h-4 animate-spin text-slate-300" /> : (
-              <button onClick={toggleCrmOwner} disabled={saving}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold disabled:opacity-60 shrink-0 ${crmOwnerOn ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
-                {crmOwnerOn ? "ON" : "OFF"}
-              </button>
-            )}
-          </div>
-          {crmOwnerOn === false && (
-            <p className="text-[11px] text-slate-500">
-              Off — chats only change hands when someone presses <b>Hand to</b> in Live Chat, or LeadSquared posts an
-              owner-changed webhook. Turning this on also checks recently active chats every 10 minutes.
-            </p>
-          )}
-          {crmOwnerOn === true && (
-            <p className="text-[11px] text-amber-600">
-              On — LeadSquared decides who owns a lead. A chat handed over by hand stays put until the CRM owner
-              actually changes; a member with no number of their own moves nothing.
-            </p>
-          )}
-        </section>
-      )}
 
       {section === "team" && isAdmin && <ActivityLog />}
 
