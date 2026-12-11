@@ -1310,6 +1310,102 @@ export async function leadsOnStageSince(
   }
 }
 
+// ── People and owners (the "Personal chat" button, 11 Dec 2026) ─────────────
+
+export interface LsqUser { id: string; email: string; firstName: string; lastName: string; active: boolean }
+
+// Who can own a lead. Read on every button tap, and changes about weekly.
+// Per tenant: each business has its own LeadSquared account.
+const usersCache = tenantCache<LsqUser[]>(10 * 60_000);
+
+/**
+ * The account's users, or null when they could not be read. Null and [] are
+ * different answers: null means "we do not know who is active", and the
+ * caller must then take nobody's lead.
+ */
+export async function lsqUsers(): Promise<LsqUser[] | null> {
+  const hit = usersCache.get();
+  if (hit) return hit;
+  if (!await lsqConfigured()) return null;
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    const res = await lsqFetch(`${host}/v2/UserManagement.svc/Users.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`);
+    if (!res.ok) return null;
+    const rows = JSON.parse(await res.text()) as unknown;
+    if (!Array.isArray(rows)) return null;
+    const users = (rows as Record<string, unknown>[])
+      .map(u => ({
+        id: String(u.ID ?? "").trim(),
+        email: String(u.EmailAddress ?? "").trim().toLowerCase(),
+        firstName: String(u.FirstName ?? "").trim(),
+        lastName: String(u.LastName ?? "").trim(),
+        // LeadSquared's StatusCode: "0" is an active user, anything else is not.
+        active: String(u.StatusCode ?? "") === "0",
+      }))
+      .filter(u => u.id && u.email);
+    return usersCache.set(users);
+  } catch (err) {
+    console.error("[leadsquared] users read failed:", errorMessage(err));
+    return null;
+  }
+}
+
+/**
+ * A lead's id and owner by phone. `reached` says LeadSquared actually
+ * answered: a lead with no owner, or no lead at all, is an answer; a failed
+ * or unconfigured call is not, and an owner must never be changed on it.
+ */
+export async function lookupLeadOwner(phone: string): Promise<{ reached: boolean; leadId: string | null; ownerEmail: string | null }> {
+  const nobody = { leadId: null, ownerEmail: null };
+  if (!await lsqConfigured()) return { reached: false, ...nobody };
+  const digits = (phone || "").replace(/\D/g, "");
+  if (!digits) return { reached: false, ...nobody };
+  let reached = false;
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    for (const candidate of [`+${digits}`, digits]) {
+      const res = await lsqFetch(`${host}/v2/LeadManagement.svc/RetrieveLeadByPhoneNumber?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&phone=${encodeURIComponent(candidate)}`);
+      if (!res.ok) continue;
+      reached = true;
+      const leads = JSON.parse(await res.text()) as unknown;
+      const l = Array.isArray(leads) ? (leads[0] as Record<string, unknown> | undefined) : undefined;
+      if (!l?.ProspectID) continue;
+      const email = String(l.OwnerIdEmailAddress ?? l.OwnerEmailAddress ?? "").trim().toLowerCase();
+      return { reached: true, leadId: String(l.ProspectID), ownerEmail: email && !/^(null|undefined)$/.test(email) ? email : null };
+    }
+  } catch (err) {
+    console.error("[leadsquared] owner lookup failed:", errorMessage(err));
+    return { reached: false, ...nobody };
+  }
+  return { reached, ...nobody };
+}
+
+/**
+ * Make `userId` the lead's owner. True only when LeadSquared says Success —
+ * it answers HTTP 200 to an update it ignores, so the status alone proves
+ * nothing.
+ */
+export async function setLeadOwner(leadId: string, userId: string): Promise<boolean> {
+  if (!leadId?.trim() || !userId?.trim()) return false;
+  if (!await lsqConfigured()) return false;
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Lead.Update?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}&leadId=${encodeURIComponent(leadId.trim())}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([{ Attribute: "OwnerId", Value: userId.trim() }]),
+    });
+    const text = await res.text().catch(() => "");
+    let body: { Status?: string } | null = null;
+    try { body = JSON.parse(text); } catch { /* not JSON: not a success */ }
+    if (res.ok && body?.Status === "Success") return true;
+    console.error(`[leadsquared] owner update refused (HTTP ${res.status})`);
+    return false;
+  } catch (err) {
+    console.error("[leadsquared] owner update failed:", errorMessage(err));
+    return false;
+  }
+}
+
 // Reads the lead's core CRM fields by phone. Returns null when LSQ isn't
 // configured or the number isn't in the CRM. Never throws.
 export async function fetchLeadDetails(phone: string): Promise<CrmLead | null> {

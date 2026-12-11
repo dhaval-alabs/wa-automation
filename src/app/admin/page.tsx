@@ -3,6 +3,7 @@
 import { TemplateSelect } from "@/components/template-select";
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type Dispatch, type SetStateAction } from "react";
 import { recordHighlights, humanizeKey } from "@/lib/recordview";
+import { personalTarget } from "@/lib/personalchat";
 import { detailTokenKey, detailLabel, fileToken, fileTokenColumn, hasFileTokens, fillFromFile, previewValues, maskPersonal, type DetailSource } from "@/lib/detailtokens";
 import { useRouter } from "next/navigation";
 import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
@@ -5130,15 +5131,17 @@ type WaTemplateRow = {
   components?: WaTplComponent[];
 };
 
-type TplBtnType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
+// PERSONAL is the builder's own: it is sent as a link button (personalchat.ts).
+type TplBtnType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE" | "PERSONAL";
 // Meta lets a template be edited only in these states (whatsapp.ts EDITABLE_TEMPLATE_STATUSES).
 const EDITABLE_TPL_STATUSES = ["APPROVED", "REJECTED", "PAUSED"];
-type TplButton = { type: TplBtnType; text: string; url: string; phoneNumber: string; example: string };
+type TplButton = { type: TplBtnType; text: string; url: string; phoneNumber: string; example: string; prefill: string };
 type TplCard = { headerFormat: "IMAGE" | "VIDEO"; headerHandle: string; fileName: string; previewUrl: string; bodyText: string; buttons: TplButton[]; uploading: boolean };
 type TplHeaderType = "NONE" | "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT";
 
 const newTplButton = (type: TplBtnType = "QUICK_REPLY"): TplButton =>
-  ({ type, text: type === "URL" ? "Visit website" : type === "PHONE_NUMBER" ? "Call us" : "", url: "", phoneNumber: "", example: "" });
+  ({ type, text: type === "URL" ? "Visit website" : type === "PHONE_NUMBER" ? "Call us" : type === "PERSONAL" ? "Talk to us" : "", url: "", phoneNumber: "", example: "",
+     prefill: type === "PERSONAL" ? "Hi! I'd like to talk to you." : "" });
 const newTplCard = (): TplCard =>
   ({ headerFormat: "IMAGE", headerHandle: "", fileName: "", previewUrl: "", bodyText: "", buttons: [newTplButton("QUICK_REPLY")], uploading: false });
 
@@ -5149,6 +5152,9 @@ function serializeTplButtons(btns: TplButton[]) {
     // or Meta refuses the template.
     : b.type === "URL" ? { type: b.type, text: b.text, url: b.url, ...(/\{\{1\}\}/.test(b.url) && b.example ? { example: b.example } : {}) }
     : b.type === "PHONE_NUMBER" ? { type: b.type, text: b.text, phoneNumber: b.phoneNumber }
+    // A link button whose address is the message to type; the server turns it
+    // into a tracked link and keeps the message (templates route).
+    : b.type === "PERSONAL" ? { type: "URL", text: b.text, url: personalTarget(b.prefill) }
     : { type: b.type, example: b.example });
 }
 
@@ -5195,7 +5201,7 @@ function SamplePicker({ accept, fileName, uploading, previewUrl, hint, onFile }:
   );
 }
 
-function TplButtonEditor({ btns, max, onChange }: { btns: TplButton[]; max: number; onChange: (b: TplButton[]) => void }) {
+function TplButtonEditor({ btns, max, onChange, personal = false }: { btns: TplButton[]; max: number; onChange: (b: TplButton[]) => void; personal?: boolean }) {
   const set = (i: number, patch: Partial<TplButton>) => onChange(btns.map((b, j) => (j === i ? { ...b, ...patch } : b)));
   return (
     <div className="space-y-2">
@@ -5206,12 +5212,14 @@ function TplButtonEditor({ btns, max, onChange }: { btns: TplButton[]; max: numb
             <option value="URL">URL</option>
             <option value="PHONE_NUMBER">Phone</option>
             <option value="COPY_CODE">Copy code</option>
+            {(personal || b.type === "PERSONAL") && <option value="PERSONAL">Personal chat</option>}
           </select>
           {b.type === "COPY_CODE"
             ? <input className={`${inp} flex-1`} placeholder="Example code, e.g. SAVE20" maxLength={15} value={b.example} onChange={e => set(i, { example: e.target.value })} />
             : <input className={`${inp} w-40 shrink-0`} placeholder="Button text" maxLength={25} value={b.text} onChange={e => set(i, { text: e.target.value })} />}
           {b.type === "URL" && <input className={`${inp} flex-1`} placeholder="https://example.com" value={b.url} onChange={e => set(i, { url: e.target.value })} />}
           {b.type === "PHONE_NUMBER" && <input className={`${inp} flex-1`} placeholder="+919876543210" value={b.phoneNumber} onChange={e => set(i, { phoneNumber: e.target.value })} />}
+          {b.type === "PERSONAL" && <input className={`${inp} flex-1`} placeholder="Message it types for them, e.g. Hi! I'd like to talk to you." maxLength={500} value={b.prefill} onChange={e => set(i, { prefill: e.target.value })} title="{name} becomes their first name" />}
           <button onClick={() => onChange(btns.filter((_, j) => j !== i))} className="p-1.5 text-slate-400 hover:text-red-600 shrink-0"><X className="w-4 h-4" /></button>
         </div>
       ))}
@@ -5232,7 +5240,7 @@ function TplPreview({ mode, headerType, headerText, headerExample, headerPreview
 }) {
   const btnRow = (b: TplButton, i: number) => (
     <div key={i} className="border-t border-slate-100 py-1.5 text-center text-[12px] font-semibold text-sky-600 flex items-center justify-center gap-1">
-      {b.type === "URL" && <Link2 className="w-3 h-3" />}{b.type === "PHONE_NUMBER" && <Phone className="w-3 h-3" />}{b.type === "COPY_CODE" && <Copy className="w-3 h-3" />}
+      {b.type === "URL" && <Link2 className="w-3 h-3" />}{b.type === "PERSONAL" && <MessageCircle className="w-3 h-3" />}{b.type === "PHONE_NUMBER" && <Phone className="w-3 h-3" />}{b.type === "COPY_CODE" && <Copy className="w-3 h-3" />}
       {b.type === "COPY_CODE" ? "Copy code" : b.text || "Button"}
     </div>
   );
@@ -5440,6 +5448,8 @@ function TemplatesTab() {
       }
       if (buttons.some(b => b.type !== "COPY_CODE" && !b.text.trim())) { setMsg("Every button needs text."); return; }
       if (buttons.some(b => b.type === "URL" && !b.url.trim())) { setMsg("Link buttons need a web address."); return; }
+      if (buttons.filter(b => b.type === "URL" || b.type === "PERSONAL").length > 2) { setMsg("A template can have at most 2 link buttons, and a Personal chat button counts as one."); return; }
+      if (editing && buttons.some(b => b.type === "PERSONAL")) { setMsg("A Personal chat button can only be added to a new template. Duplicate this one and add it there."); return; }
       if (buttons.length) payload.buttons = serializeTplButtons(buttons);
       if (clickTracking && !editing && buttons.some(b => b.type === "URL")) payload.clickTracking = true;
     }
@@ -5641,7 +5651,14 @@ function TemplatesTab() {
           {mode === "standard" && (
             <div className="space-y-2">
               <p className="text-xs font-bold text-slate-400 uppercase">Buttons <span className="font-normal normal-case">(optional, up to 10: at most 2 links and 1 call button)</span></p>
-              <TplButtonEditor btns={buttons} max={10} onChange={setButtons} />
+              <TplButtonEditor btns={buttons} max={10} onChange={setButtons} personal={!editing} />
+              {buttons.some(b => b.type === "PERSONAL") && (
+                <p className="text-[11px] text-ink-500 bg-canvas border border-line rounded-lg px-3 py-2">
+                  Personal chat opens WhatsApp on the personal line of the person who owns the lead in LeadSquared, with your message
+                  typed for them. {"{name}"} becomes their first name. A lead nobody owns goes to the next sales team member, who becomes
+                  the owner. Link your team&apos;s lines first, in Settings → Numbers → Personal chat. It counts as one of the 2 links.
+                </p>
+              )}
               {!editing && buttons.some(b => b.type === "URL") && (
                 <div className="flex items-start gap-3 bg-brand-50 border border-brand-100 rounded-lg px-3 py-2.5">
                   <label className="flex items-center gap-2 shrink-0 cursor-pointer pt-0.5">
@@ -14269,6 +14286,94 @@ function buildNextjsSnippet(origin: string, areaLine: string, sampleArea: string
   ].join("\n");
 }
 
+// ── Personal chat (11 Dec 2026) ─────────────────────────────────────────────
+// Which LeadSquared user each personal line belongs to. A "Personal chat"
+// button in a template reads this to open the WhatsApp of the person who owns
+// the lead (personalchattap.ts). Names are only suggested; nothing is linked
+// until an admin saves.
+type PersonalChatLineUi = { channelId: string; name: string; team: Team | null; email: string | null; last4: string; suggestion: string | null };
+type PersonalChatUi = { lsq: boolean; usersRead: boolean; lines: PersonalChatLineUi[]; people: { email: string; name: string }[] };
+
+function PersonalChatCard() {
+  const [st, setSt] = useState<PersonalChatUi | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const apply = (d: PersonalChatUi) => {
+    setSt(d);
+    setDraft(Object.fromEntries(d.lines.map(l => [l.channelId, l.email ?? l.suggestion ?? ""])));
+  };
+  useEffect(() => {
+    fetch("/api/admin/personal-chat").then(r => r.ok ? r.json() : null).then(d => { if (d?.lines) apply(d); }).catch(() => {});
+  }, []);
+
+  if (!st) return null;
+  const changed = st.lines.filter(l => (draft[l.channelId] ?? "") !== (l.email ?? ""));
+  const linkedSales = st.lines.filter(l => l.email && l.team === "sales").length;
+
+  async function save() {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await fetch("/api/admin/personal-chat", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ links: Object.fromEntries(changed.map(l => [l.channelId, draft[l.channelId] ?? ""])) }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) { setMsg({ ok: false, text: apiErrorText(new ApiError(r.status, d.error ?? "")) }); return; }
+      apply(d as PersonalChatUi);
+      setMsg({ ok: true, text: "Saved." });
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <section className="bg-white rounded-card border border-line p-5 space-y-3">
+      <div>
+        <p className="text-xs font-bold text-slate-400 uppercase">Personal chat</p>
+        <p className="text-xs text-slate-500 mt-0.5">
+          A template can have a Personal chat button. When a lead taps it, WhatsApp opens on the personal line of the person who
+          owns them in LeadSquared, with a message already typed. A lead nobody owns goes to the next sales team member, who
+          becomes their owner. Ops team members are never given new leads this way. Link each line to its person.
+        </p>
+      </div>
+      {!st.lsq ? (
+        <p className="text-xs text-amber-700">Connect LeadSquared first, in Settings → CRM. The button finds each lead&apos;s owner there.</p>
+      ) : !st.lines.length ? (
+        <p className="text-xs text-slate-500">No personal lines yet. Set a number above to &quot;Personal line&quot; first.</p>
+      ) : (
+        <>
+          {!st.usersRead && <p className="text-xs text-amber-700">Couldn&apos;t read your LeadSquared users just now. Try again in a minute.</p>}
+          <div className="divide-y divide-line border border-line rounded-control">
+            {st.lines.map(l => {
+              const v = draft[l.channelId] ?? "";
+              const suggested = !l.email && !!l.suggestion && v === l.suggestion;
+              return (
+                <div key={l.channelId} className="flex items-center gap-3 px-3 py-2">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold text-ink-900 truncate">{l.name}</p>
+                    <p className="text-[11px] text-ink-400">{l.team ? TEAM_SHORT[l.team] : "No team"}{l.last4 ? ` · ending ${l.last4}` : ""}{suggested ? " · suggested by name, check it" : ""}</p>
+                  </div>
+                  <select className={`${inp} w-56 shrink-0`} value={v} onChange={e => setDraft(d => ({ ...d, [l.channelId]: e.target.value }))} disabled={!st.usersRead}>
+                    <option value="">Not linked</option>
+                    {st.people.map(p => <option key={p.email} value={p.email}>{p.name}</option>)}
+                    {l.email && !st.people.some(p => p.email === l.email) && <option value={l.email}>{l.email} (no longer active)</option>}
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-3">
+            <button onClick={save} disabled={busy || !changed.length || !st.usersRead}
+              className="px-4 py-2 rounded-control bg-brand-700 text-white text-sm font-bold disabled:opacity-50">
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : changed.length ? `Save ${changed.length} change${changed.length === 1 ? "" : "s"}` : "Saved"}
+            </button>
+            <span className="text-xs text-ink-400">{linkedSales} sales line{linkedSales === 1 ? "" : "s"} linked</span>
+            {msg && <span className={`text-xs ${msg.ok ? "text-brand-700" : "text-red-600"}`}>{msg.text}</span>}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function OtpServiceCard() {
   const [st, setSt] = useState<OtpState | null>(null);
   const [routes, setRoutes] = useState<OtpRouteRow[]>([]);
@@ -18839,6 +18944,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       <SettingsSectionBar section={section} onPick={setSection} isAdmin={isAdmin} failing={healthFailing} />
 
       {section === "numbers" && isAdmin && <ChannelsManager />}
+      {section === "numbers" && isAdmin && <PersonalChatCard />}
       {section === "numbers" && isAdmin && <OtpServiceCard />}
       {section === "health" && isAdmin && <SystemHealthCard />}
       {section === "team" && isAdmin && <TeamManager />}

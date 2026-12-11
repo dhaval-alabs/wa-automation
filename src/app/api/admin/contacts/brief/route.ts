@@ -10,6 +10,7 @@ import { generateSalesBrief } from "@/lib/llm";
 import { db } from "@/lib/supabase";
 import { scoped } from "@/lib/routescope";
 import { errorBody } from "@/lib/plainerror";
+import { shownTarget } from "@/lib/personalchat";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // LLM call — must outlast Vercel's ~10s default
@@ -86,7 +87,7 @@ export const POST = scoped(async (req: Request) => {
     drips,
     thread: msgs.slice().reverse().map(m => ({ role: m.role === "user" ? "user" as const : "assistant" as const, body: (m.body as string) ?? "" })),
     campaigns: { received: logRows.length, read: logRows.filter(r => r.status === "read").length },
-    links: linkRows.map(l => ({ url: l.target_url as string, clicks: l.clicks as number })),
+    links: linkRows.map(l => ({ url: shownTarget(l.target_url as string) as string, clicks: l.clicks as number })),
   });
   try {
     const brief = await generateSalesBrief(lines.join("\n"));

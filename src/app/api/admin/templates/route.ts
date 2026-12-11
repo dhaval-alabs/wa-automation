@@ -9,6 +9,8 @@ import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { errorBody, plainError } from "@/lib/plainerror";
+import { isPersonalTarget, prefillOf, PREFILL_MAX } from "@/lib/personalchat";
+import { loadPersonalLines } from "@/lib/personallines";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +41,9 @@ export const GET = scoped(async (req: Request) => {
 //         headerType?, headerText?, headerExample?, headerHandle?,   ← media headers
 //         buttons?, carouselCards?,                                   ← CTAs / carousel
 //         clickTracking? }   ← wrap URL buttons in {SITE}/r/<code> tracked links
+// A "Personal chat" button arrives as a URL button whose url is the message to
+// type, behind "personal-chat:" (personalchat.ts). It is always tracked: the
+// tap has to come back here to find whose WhatsApp to open.
 export const POST = scoped(async (req: Request) => {
   // A template written here can be approved by Meta and then sent, unattended,
   // to any number a broadcast targets — this is not a "member" action. The
@@ -57,7 +62,19 @@ export const POST = scoped(async (req: Request) => {
   // original targets are stored in wa_template_meta; sendCampaign mints a
   // unique /r/<code> per recipient and passes it as the button's URL suffix.
   const trackedUrls: TrackedUrl[] = [];
-  if (body.clickTracking && buttons?.length) {
+  const isPersonal = (b: TemplateButton) => b.type === "URL" && isPersonalTarget(b.url?.trim());
+  const personal = (buttons ?? []).filter(isPersonal);
+  if (personal.length) {
+    if (personal.some(b => b.type === "URL" && prefillOf(b.url.trim()).length > PREFILL_MAX)) {
+      return NextResponse.json({ error: `The message the Personal chat button types is too long. Keep it under ${PREFILL_MAX} characters.` }, { status: 400 });
+    }
+    // With no sales line linked, every tap would land on the website.
+    const lines = await loadPersonalLines().catch(() => []);
+    if (!lines.some(l => l.team === "sales")) {
+      return NextResponse.json({ error: "Link your team's personal lines first, in Settings → Numbers → Personal chat. Until a sales team member's line is linked, the button would only open your website." }, { status: 400 });
+    }
+  }
+  if ((body.clickTracking || personal.length) && buttons?.length) {
     // Meta approves the button URL once and it can't be edited afterwards, so a
     // dead origin would permanently ship a broken link to every recipient.
     // Prefer the configured site URL, fall back to the host this request came
@@ -72,6 +89,8 @@ export const POST = scoped(async (req: Request) => {
     }
     buttons = buttons.map((b, i) => {
       if (b.type !== "URL" || !b.url.trim() || /\{\{1\}\}/.test(b.url)) return b;
+      // Click tracking off: only a Personal chat button is tracked.
+      if (!body.clickTracking && !isPersonal(b)) return b;
       trackedUrls.push({ index: i, url: b.url.trim() });
       return { ...b, url: `${site}/r/{{1}}`, example: `${site}/r/sample01` };
     });
@@ -130,6 +149,12 @@ export const PATCH = scoped(async (req: Request) => {
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id || !/^\d+$/.test(body.id)) return NextResponse.json({ error: "id required" }, { status: 400 });
   if (!body.bodyText?.trim()) return NextResponse.json({ error: "bodyText is required" }, { status: 400 });
+
+  // The button's meaning lives in wa_template_meta, written when a template is
+  // created; an edit can't add one, and Meta would refuse the bare address.
+  if ((body.buttons ?? []).some(b => b.type === "URL" && isPersonalTarget(b.url?.trim()))) {
+    return NextResponse.json({ error: "A Personal chat button can only be added to a new template. Duplicate this one and add it there." }, { status: 400 });
+  }
 
   const channel = await credsFor(body.channelId);
   let current;

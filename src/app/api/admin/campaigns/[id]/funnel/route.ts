@@ -10,6 +10,7 @@ import { scoped } from "@/lib/routescope";
 import { lastInboundByPhone } from "@/lib/campaignfilter";
 import { errorBody } from "@/lib/plainerror";
 import { sendProgress } from "@/lib/sendprogress";
+import { shownTarget } from "@/lib/personalchat";
 
 export const dynamic = "force-dynamic";
 
@@ -79,7 +80,7 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       progress: await sendProgress(ids).catch(() => null),
       info: {
         ...scope.info,
-        ctaUrl: clicks.ctaUrl,
+        ctaUrl: shownTarget(clicks.ctaUrl),
         clickTracking: clicks.trackedRecipients > 0,
       },
     });

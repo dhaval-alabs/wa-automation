@@ -403,10 +403,23 @@ export async function sendCampaign(params: {
   };
 }
 
+// The button parameters for a template's tracked link buttons ({SITE}/r/{{1}}:
+// click tracking, or a "Personal chat" button). Meta requires one on every
+// send. Outside a campaign the code belongs to no campaign; if it cannot be
+// saved the send still goes, with "0", which opens the site.
+async function trackedButtons(templateName: string, phone: string, campaignId: string | null): Promise<unknown[]> {
+  const tracked = await getTrackedUrls(templateName).catch(() => []);
+  if (!tracked.length) return [];
+  const digits = (phone || "").replace(/\D/g, "");
+  const codes = await mintLinks({ campaignId, phone: digits, tracked })
+    .catch(() => tracked.map(t => ({ index: t.index, code: "0" })));
+  return codes.map(c => ({ type: "button", sub_type: "url", index: String(c.index), parameters: [{ type: "text", text: c.code }] }));
+}
+
 // One-off test send to any number — renders exactly like a campaign send
 // ({name} substitution, header image, click-tracking button params) but creates
-// no campaign, contact, or send-log row. Tracked URL buttons get code "0"
-// (redirects to the site home) since there is no campaign to mint links for.
+// no campaign, contact, or send-log row. Tracked URL buttons get a real code
+// that belongs to no campaign.
 export async function sendTemplateTest(params: {
   phone: string;
   name?: string;
@@ -439,10 +452,9 @@ export async function sendTemplateTest(params: {
   const spec = await templateSpec(params.templateName, params.languageCode, params.channel);
   const bodyParams = bodyParameters(vars, spec.tokens);
   if (bodyParams.length) components.push({ type: "body", parameters: bodyParams });
-  const trackedUrls = await getTrackedUrls(params.templateName).catch(() => []);
-  for (const t of trackedUrls) {
-    components.push({ type: "button", sub_type: "url", index: String(t.index), parameters: [{ type: "text", text: "0" }] });
-  }
+  // A real code, not "0": a tester tapping the button should land where a
+  // recipient will (for a Personal chat button, the chat it opens).
+  components.push(...await trackedButtons(params.templateName, params.phone, null));
   try {
     const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",
@@ -608,6 +620,8 @@ export async function sendTemplateSingle(phone: string, templateName: string, la
     const params = bodyParameters(bodyParams, tokens);
     if (params.length) components.push({ type: "body", parameters: params });
   }
+  // A tracked link button needs its code here too, or Meta refuses the send.
+  components.push(...(await trackedButtons(templateName, phone, null)) as Record<string, unknown>[]);
   try {
     const res = await extFetch(`${GRAPH}/${phoneId}/messages`, {
       method: "POST",

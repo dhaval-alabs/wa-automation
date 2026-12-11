@@ -3,6 +3,7 @@ import { getConversationByPhone } from "@/lib/store";
 import { db } from "@/lib/supabase";
 import { keyScoped } from "@/lib/routescope";
 import { apiFailure } from "@/lib/apierror";
+import { shownTarget } from "@/lib/personalchat";
 
 export const dynamic = "force-dynamic";
 
@@ -41,7 +42,7 @@ export const GET = keyScoped("crm", async (req: Request) => {
 
     const { data: linkRows } = await db().from("wa_links")
       .select("target_url, clicks, first_clicked_at").eq("phone", phone).gt("clicks", 0).limit(10);
-    const clicks = (linkRows ?? []).map(l => ({ url: l.target_url as string, clicks: l.clicks as number, at: l.first_clicked_at as string | null }));
+    const clicks = (linkRows ?? []).map(l => ({ url: shownTarget(l.target_url as string) as string, clicks: l.clicks as number, at: l.first_clicked_at as string | null }));
 
     const windowOpen = !!lastInboundAt && Date.now() - new Date(lastInboundAt).getTime() < WINDOW_MS;
     return NextResponse.json({

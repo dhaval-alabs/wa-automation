@@ -1,5 +1,5 @@
 import { randomBytes } from "crypto";
-import { db } from "./supabase";
+import { db, serviceDb } from "./supabase";
 import { idChunks, pageAll } from "./pagedselect";
 import { campaignIdList, type CampaignIds } from "./store";
 
@@ -123,8 +123,10 @@ export async function getTrackedUrls(templateName: string): Promise<TrackedUrl[]
 
 // ── Link minting + resolution ────────────────────────────────────────────────
 
-// Creates one short code per tracked button for one recipient.
-export async function mintLinks(params: { campaignId: string; phone: string; tracked: TrackedUrl[] }): Promise<{ index: number; code: string }[]> {
+// Creates one short code per tracked button for one recipient. A send that is
+// not part of a campaign (a test send, a flow or follow-up step) mints with no
+// campaign: the code still works, it just counts toward no campaign's clicks.
+export async function mintLinks(params: { campaignId: string | null; phone: string; tracked: TrackedUrl[] }): Promise<{ index: number; code: string }[]> {
   const rows = params.tracked.map(t => ({
     code: genCode(),
     campaign_id: params.campaignId,
@@ -135,6 +137,21 @@ export async function mintLinks(params: { campaignId: string; phone: string; tra
   const { error } = await db().from("wa_links").insert(rows);
   if (error) throw error;
   return rows.map(r => ({ index: r.button_index, code: r.code }));
+}
+
+/**
+ * Whose link a code is: the business it was minted for and the phone it was
+ * sent to. Read on the service client by name, because the public /r route
+ * has no session — the code is the only thing that says which business this
+ * is, and the caller then runs that business's work inside its own context.
+ */
+export async function linkRecipient(code: string): Promise<{ tenantId: string; phone: string } | null> {
+  if (!/^[A-Za-z0-9]{4,32}$/.test(code ?? "")) return null;
+  try {
+    const { data } = await serviceDb().from("wa_links").select("tenant_id, phone").eq("code", code).maybeSingle();
+    const row = data as { tenant_id?: string | null; phone?: string | null } | null;
+    return row?.tenant_id && row.phone ? { tenantId: row.tenant_id, phone: row.phone } : null;
+  } catch { return null; }
 }
 
 // Registers a click and returns the target URL (null when code is unknown).
