@@ -754,7 +754,7 @@ function HomeTab({ goTo, name, email, isAdmin, jobs, openJob }: {
   const t = week?.messaging.totals;
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-4xl space-y-6">
       <FeedbackAsk />
       <div>
@@ -1696,8 +1696,11 @@ function BroadcastTab({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   // Three places to go, so they read as tabs (4 Dec): an underline marks
   // where you are; nothing here looks like a button you press to act.
   const tabCls = (active: boolean) => `-mb-px px-1 pb-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap ${active ? "border-brand-700 text-brand-700 font-bold" : "border-transparent text-ink-600 hover:text-ink-900 hover:border-line"}`;
+  // On very wide monitors the tabs and whichever sub-screen is open move to the
+  // middle as one block, as wide as the send form plus its side panel
+  // (42rem + 1.5rem gap + 20rem), so the tabs stay over the form.
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-[2000px]:max-w-[63.5rem] min-[2000px]:mx-auto">
       <div>
         <div className="flex gap-7 border-b border-line overflow-x-auto" role="tablist" aria-label="How to send">
           {BROADCAST_PARTS.map(p => (
@@ -2287,7 +2290,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   );
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-2xl space-y-5">
 
       {retargetNote && (
@@ -2770,7 +2773,7 @@ function AssistantTab({ goTo }: { goTo: (t: Tab) => void }) {
   useEffect(() => { load(); }, [load]);
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-4xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
@@ -5522,7 +5525,7 @@ function TemplatesTab() {
     `px-3 py-1.5 rounded-lg text-xs font-bold ${active ? "bg-brand-700 text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"}`;
 
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="max-w-5xl min-[2000px]:mx-auto space-y-5">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-xl font-extrabold text-brand-dark">Templates</h2>
@@ -6105,7 +6108,7 @@ function FormsTab({ goTo }: { goTo: (t: Tab) => void }) {
     : s === "DEPRECATED" ? "bg-canvas text-ink-400" : "bg-red-100 text-red-600";
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-4xl space-y-5">
       <div className="flex items-start justify-between gap-4">
         <div>
@@ -6529,7 +6532,7 @@ function AnalyticsTab({ isAdmin }: { isAdmin: boolean }) {
   ] : [];
 
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="max-w-5xl min-[2000px]:mx-auto space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-ink-900">Overview</h2>
@@ -7751,7 +7754,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   const remainingToday = quota ? Math.max(0, dailyCap - quota.sentToday) : null;
 
   return (
-    <div className="max-w-5xl space-y-4">
+    <div className="max-w-5xl min-[2000px]:mx-auto space-y-4">
       <div className="flex items-end justify-between gap-4 flex-wrap">
         <div>
           <h2 className="text-xl font-extrabold text-brand-dark">Contacts <span className="text-sm font-normal text-slate-500">({total.toLocaleString()}{noFilters ? "" : " match"})</span></h2>
@@ -9373,7 +9376,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
 
   // ── List view ──
   return (
-    <div className="max-w-3xl space-y-4">
+    <div className="max-w-3xl min-[2000px]:mx-auto space-y-4">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">History</h2>
         <p className="text-sm text-slate-500">Every message you sent, and how many people got it, read it, or didn&apos;t get it. Open one to see who replied, why some didn&apos;t get it, and to send it again to the people it missed.</p>
@@ -9783,7 +9786,7 @@ function OptoutsTab() {
   }
   const visible = list.filter(o => !search.trim() || o.phone.includes(search.replace(/\D/g, "")));
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-xl space-y-4">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Opt-outs</h2>
@@ -10311,7 +10314,7 @@ function AdsTab({ goTo }: { goTo: (t: Tab) => void }) {
 
   // ── Connected dashboard ──
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
@@ -11201,7 +11204,7 @@ function CreateAdBuilder({ currency, hasPage, campaigns = [], onClose, onCreated
   const pv = previews[pIdx];
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-2xl space-y-3">
       <button onClick={onClose} className="text-xs font-bold text-brand-700 flex items-center gap-1 hover:gap-1.5 transition-all"><ArrowLeft className="w-3.5 h-3.5" /> Back to campaigns</button>
       {done ? (
@@ -16663,7 +16666,7 @@ function SequencesTab() {
   const setStepAction = (i: number, patch: Partial<StepDraft["action"]>) => setForm(f => f ? { ...f, steps: f.steps.map((s, j) => j === i ? { ...s, action: { ...s.action, ...patch } } : s) } : f);
 
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="max-w-5xl min-[2000px]:mx-auto space-y-5">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Workflow className="w-5 h-5" /> Sequences</h2>
@@ -16921,7 +16924,7 @@ function CatalogTab() {
   }
 
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="max-w-5xl min-[2000px]:mx-auto space-y-5">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><ShoppingBag className="w-5 h-5" /> Catalog</h2>
@@ -17242,7 +17245,7 @@ function GrowthTab() {
   }
 
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="max-w-3xl min-[2000px]:mx-auto space-y-5">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><TrendingUp className="w-5 h-5" /> Growth Tools</h2>
@@ -17437,7 +17440,7 @@ function HandleHubTab() {
   function copy(link: string, id: string) { navigator.clipboard.writeText(link); setCopied(id); setTimeout(() => setCopied(c => c === id ? null : c), 1500); }
 
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="max-w-3xl min-[2000px]:mx-auto space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Link2 className="w-5 h-5" /> Tracked Links</h2>
         <p className="text-sm text-slate-500">One WhatsApp link per campaign. Each carries a hidden tag so every chat it starts is attributed — and its new CRM leads land under the source name you choose. Run this on as many WhatsApp numbers as you like.</p>
@@ -17573,7 +17576,7 @@ function HandleHubTab() {
 // Dedicated Instagram section (its own nav tab).
 function InstagramTab() {
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="max-w-3xl min-[2000px]:mx-auto space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Instagram className="w-5 h-5 text-pink-600" /> Instagram</h2>
         <p className="text-sm text-slate-500">Auto-reply to Instagram DMs with your AI, and turn post comments into DMs — all within Meta&apos;s rules (24-hour window, no cold DMs, one reply per comment).</p>
@@ -18523,7 +18526,7 @@ function WebchatCard() {
 // Facebook Messenger — first-class channel page (mirrors the Instagram tab).
 function FacebookTab() {
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="max-w-3xl min-[2000px]:mx-auto space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Facebook className="w-5 h-5 text-blue-600" /> Facebook Messenger</h2>
         <p className="text-sm text-slate-500">Auto-reply to Facebook Page DMs with your AI — all within Meta&apos;s rules (24-hour window, no cold messages). Page DMs land in the same Live Chat inbox.</p>
@@ -18547,7 +18550,7 @@ function FacebookTab() {
 // Website web-chat widget — first-class channel page.
 function WebchatTab() {
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="max-w-3xl min-[2000px]:mx-auto space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><MessageSquare className="w-5 h-5 text-brand-600" /> Website Web Chat</h2>
         <p className="text-sm text-slate-500">Add a live-chat bubble to your website with one line of code. Visitor chats land in the same Live Chat inbox and your AI replies instantly — no Meta setup needed.</p>
@@ -18934,7 +18937,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
   }
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-2xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Settings</h2>
@@ -19281,7 +19284,7 @@ function FlowsTab() {
   }
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark">Chatbot Flows</h2>
@@ -19381,7 +19384,7 @@ function AiHubTab({ goTo }: { goTo: (t: Tab) => void }) {
   }
 
   return (
-    <div className="flex gap-6 items-start">
+    <div className="flex gap-6 items-start min-[2000px]:justify-center">
     <div className="flex-1 min-w-0 max-w-3xl space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Sparkles className="w-5 h-5" /> AI Hub</h2>

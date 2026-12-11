@@ -114,7 +114,7 @@ export default function IntegrationsTab() {
   const openEntry = open ? CATALOG.find(e => e.id === open) ?? null : null;
 
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="max-w-5xl min-[2000px]:mx-auto space-y-5">
       <div>
         <h2 className="text-xl font-extrabold text-brand-dark flex items-center gap-2"><Plug className="w-5 h-5" /> Integrations</h2>
         <p className="text-sm text-slate-500">Connect the tools you already use. Their events become WhatsApp messages — order confirmations, payment receipts, booking confirmations, an instant reply to every new lead.</p>
