@@ -27,8 +27,24 @@
 
 import { getSetting, setSetting } from "./store";
 
-const BASELINE_KEY = "waba_template_baseline";
+// One record PER WhatsApp account (12 Dec). It used to be one shared record for
+// all of a business's accounts, and the health run checks its numbers in
+// parallel: each check read the record, added its account and wrote it back,
+// so the last write won. The company's record held 3 of its ~19 accounts; the
+// rest re-recorded ("first sight") on every hourly run, which means the guard
+// never compared them against anything and could never fire. Separate records
+// cannot overwrite each other. The old shared record is still read, so a list
+// saved before this keeps working.
+const LEGACY_KEY = "waba_template_baseline";
+const keyFor = (wabaId: string) => `${LEGACY_KEY}:${wabaId}`;
 type Store = Record<string, string[]>;
+
+async function readBaseline(wabaId: string): Promise<string[] | null> {
+  const own = await getSetting<string[] | null>(keyFor(wabaId), null);
+  if (Array.isArray(own)) return own;
+  const legacy = (await getSetting<Store>(LEGACY_KEY, {}))[wabaId];
+  return Array.isArray(legacy) ? legacy : null;
+}
 
 // Meta scopes a template name per WABA but allows one name per language, so the
 // name alone is the identity that matters here.
@@ -42,9 +58,8 @@ export interface TemplateVerdict {
 }
 
 export async function verifyTemplates(wabaId: string, live: string[]): Promise<TemplateVerdict> {
-  const all = await getSetting<Store>(BASELINE_KEY, {});
-  const base = all[wabaId];
-  if (!base) { await setSetting(BASELINE_KEY, { ...all, [wabaId]: live }); return { adopted: true, added: [] }; }
+  const base = await readBaseline(wabaId);
+  if (!base) { await setSetting(keyFor(wabaId), live); return { adopted: true, added: [] }; }
   const known = new Set(base);
   return { adopted: false, added: live.filter(n => !known.has(n)) };
 }
@@ -53,16 +68,17 @@ export async function verifyTemplates(wabaId: string, live: string[]): Promise<T
 // creates a template, and when an operator accepts what the sweep found.
 export async function adoptTemplates(wabaId: string, names: string[]): Promise<void> {
   if (!wabaId || !names.length) return;
-  const all = await getSetting<Store>(BASELINE_KEY, {});
-  const merged = [...new Set([...(all[wabaId] ?? []), ...names])].sort();
-  await setSetting(BASELINE_KEY, { ...all, [wabaId]: merged });
+  const merged = [...new Set([...((await readBaseline(wabaId)) ?? []), ...names])].sort();
+  await setSetting(keyFor(wabaId), merged);
 }
 
 export async function forgetTemplates(wabaId: string): Promise<void> {
-  const all = await getSetting<Store>(BASELINE_KEY, {});
-  if (!(wabaId in all)) return;
-  delete all[wabaId];
-  await setSetting(BASELINE_KEY, all);
+  await setSetting(keyFor(wabaId), null);
+  // And from the old shared record, or the next read would find it there.
+  const legacy = await getSetting<Store>(LEGACY_KEY, {});
+  if (!(wabaId in legacy)) return;
+  delete legacy[wabaId];
+  await setSetting(LEGACY_KEY, legacy);
 }
 
 export function describeTemplates(added: string[], limit = 6): string {

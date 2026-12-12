@@ -13877,6 +13877,7 @@ function StorageNotice() {
 }
 
 function SystemHealthCard() {
+  const ask = useConfirm();
   const [checks, setChecks] = useState<HealthCheckRow[] | null>(null);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [allIn, setAllIn] = useState<Record<string, boolean>>({});
@@ -13916,6 +13917,30 @@ function SystemHealthCard() {
       }).then(r => r.json());
       if (d.error) setMsg(d.error);
       else setMsg(`${d.released} conversation(s) queued for immediate retry — the next cron tick (within a minute) pushes them.`);
+    } catch { setMsg("Connection error"); }
+    finally { setBusy(false); await load(); }
+  }
+
+  // "These are ours": a template alert for templates the business made itself
+  // (in WhatsApp Manager, or by a path that did not record them) can be cleared
+  // here. It is the hijack early warning, so it asks first and says what to do
+  // if the templates are NOT theirs.
+  async function acceptTemplateAlert(c: HealthCheckRow) {
+    const wabaId = c.key.slice("templates:".length);
+    const ok = await ask({
+      title: "Are these templates yours?", tone: "danger", confirmLabel: "Yes, these are ours",
+      message: "Only confirm if you or your team created them. If you don't recognise them, don't confirm: delete them in WhatsApp Manager and check which apps and people can manage this WhatsApp account.",
+      facts: [{ label: "Found", value: c.detail }],
+    });
+    if (!ok) return;
+    setBusy(true); setMsg(null);
+    try {
+      const d = await fetch("/api/admin/health", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acceptTemplates: wabaId }),
+      }).then(r => r.json());
+      if (d.error) { setMsg(d.error); return; }
+      setMsg("Saved. These templates are now treated as yours.");
     } catch { setMsg("Connection error"); }
     finally { setBusy(false); await load(); }
   }
@@ -14004,6 +14029,12 @@ function SystemHealthCard() {
                     <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.ok ? c.detail : plainError(c.detail)}</p>
                   </div>
                   {/* The recovery step, on the row that reports the problem. */}
+                  {c.key.startsWith("templates:") && !c.ok && (
+                    <button onClick={() => void acceptTemplateAlert(c)} disabled={busy}
+                      className="shrink-0 px-2.5 py-1 rounded-control border border-line text-ink-700 text-xs font-bold hover:bg-canvas disabled:opacity-60">
+                      These are ours
+                    </button>
+                  )}
                   {c.key === "lsq" && !c.ok && (
                     <button onClick={retryCrm} disabled={busy}
                       title="Pull every held conversation back to due-now so the next cron tick retries the whole backlog instead of trickling it over 24 hours"

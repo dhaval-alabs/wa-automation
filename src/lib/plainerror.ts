@@ -125,16 +125,23 @@ function splitHead(s: string): { head: string; tail: string } | null {
   return { head: head.replace(/[.\s]+$/, ""), tail };
 }
 
-// Already says what happened and what to do (tenantsecrets.unreadableSecretMessage).
-// Without this, "Your saved LeadSquared access key can't be read…" matched the
-// LeadSquared-refused family and lost the instruction to paste it again.
-const ALREADY_PLAIN = /^Your saved [\w ]+ can't be read any more, so it isn't being used\. Paste it again in [^.]+ and press Save\.$/;
+// Sentences written for people on purpose, passed through untouched.
+//  • tenantsecrets.unreadableSecretMessage: "Your saved LeadSquared access key
+//    can't be read…" matched the LeadSquared-refused family and lost the
+//    instruction to paste it again.
+//  • templateguard.describeTemplates: the hijack early warning names the new
+//    templates, and template names have underscores, so the whole alert read
+//    as code and became "Something went wrong on our side" (12 Dec).
+const ALREADY_PLAIN: RegExp[] = [
+  /^Your saved [\w ]+ can't be read any more, so it isn't being used\. Paste it again in [^.]+ and press Save\.$/,
+  /^\d+ TEMPLATES? THIS PORTAL DID NOT CREATE — /,
+];
 
 /** What went wrong and what to do, from any thrown value or error text. */
 export function explainError(raw: unknown): PlainError {
   const s = rawText(raw).trim();
   if (!s) return { message: "Something went wrong.", fix: GENERIC_FIX };
-  if (ALREADY_PLAIN.test(s)) return { message: s };
+  if (ALREADY_PLAIN.some(r => r.test(s))) return { message: s };
   const detail = redactDetail(s);
 
   const split = splitHead(s);

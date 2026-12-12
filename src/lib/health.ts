@@ -31,7 +31,7 @@ import { crmSyncStats, lsqHealthCheck, lsqConfigured, lsqPaused } from "./leadsq
 import { sendText, getBusinessProfile } from "./whatsapp";
 import { verifyProfile, describe as describeProfileChanges } from "./profileguard";
 import { compareSends, describeGap, type Bucket } from "./sendgap";
-import { templateNames, verifyTemplates, describeTemplates } from "./templateguard";
+import { templateNames, verifyTemplates, describeTemplates, adoptTemplates } from "./templateguard";
 import { auditActiveFlows, describeDrops } from "./flowaudit";
 import { overdueRenewal, describeOverdue } from "./billingsweep";
 
@@ -247,6 +247,40 @@ async function checkTemplates(name: string, wabaId: string, token: string): Prom
   } catch (err) {
     return { key, label, ok: true, warn: true, detail: `Meta unreachable: ${err instanceof Error ? err.message : String(err)}` };
   }
+}
+
+const NOT_YOURS = "That WhatsApp account isn't one of yours, so nothing was changed.";
+
+/**
+ * "These are ours": add the templates now on one of this business's WhatsApp
+ * accounts to its known list, clearing a template alert that was a false alarm
+ * (a template made in WhatsApp Manager, or by a path that did not record it).
+ *
+ * The account must be on one of THIS business's own active numbers (or, for
+ * the company, the deployment's main number); the business comes from the
+ * session. The names are re-read from Meta here, never taken from the request.
+ * Returns the names that were being flagged.
+ */
+export async function acceptTemplates(tenantId: string, wabaId: string): Promise<{ accepted: string[] }> {
+  // No business is not "the platform" here: fail closed.
+  if (!tenantId || !/^\d{6,25}$/.test(wabaId)) throw new Error(NOT_YOURS);
+  const own = (await listChannels({ allBusinesses: true }))
+    .find(c => c.kind === "whatsapp" && c.active && c.tenantId === tenantId && c.wabaId === wabaId && c.token);
+  // The deployment's main number is the company's own (the same gate that
+  // adds it to the company's checks).
+  const envToken = platformInScope(tenantId) && wabaId === (process.env.META_WA_WABA_ID ?? "") ? process.env.META_WA_ACCESS_TOKEN ?? "" : "";
+  const token = own?.token || envToken;
+  if (!token) throw new Error(NOT_YOURS);
+
+  const res = await fetch(`${GRAPH}/${wabaId}/message_templates?fields=name&limit=500`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+  const j = (await res.json().catch(() => ({}))) as { data?: { name?: string }[]; error?: { message?: string } };
+  if (!res.ok) throw new Error(`Couldn't read this account's templates from Meta: ${j.error?.message ?? res.status}`);
+  const live = templateNames(j.data);
+  const { added } = await verifyTemplates(wabaId, live);
+  await adoptTemplates(wabaId, live);
+  // The saved run still says FAILING; drop it so the next load re-checks.
+  await setSetting(cacheKey(tenantId), null).catch(() => undefined);
+  return { accepted: added };
 }
 
 /**

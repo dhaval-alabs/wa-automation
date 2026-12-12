@@ -26,6 +26,7 @@ import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { rnrTemplates, templateDrafts, validateButtons, type RnrSeedOptions } from "@/lib/rnrseed";
 import { createTemplate, fetchTemplates } from "@/lib/whatsapp";
 import { credsFor, listChannels } from "@/lib/channels";
+import { adoptTemplates } from "@/lib/templateguard";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { errorBody } from "@/lib/plainerror";
@@ -115,6 +116,8 @@ export const POST = scoped(async (req: Request) => {
     }
 
     const submitted = results.filter(r => r.outcome === "submitted").length;
+    // Made here, so they are ours (the health check's template guard).
+    await adoptTemplates(channel.wabaId ?? "", results.filter(r => r.outcome === "submitted").map(r => r.name)).catch(() => undefined);
     logActivity(await currentUser(), "templates.rnr-submit", `${submitted} submitted on ${channel.name ?? channelId}`);
 
     return NextResponse.json({

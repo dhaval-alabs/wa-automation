@@ -2,7 +2,8 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { getSetting, setSetting } from "@/lib/store";
-import { runHealthChecks } from "@/lib/health";
+import { runHealthChecks, acceptTemplates } from "@/lib/health";
+import { errorBody } from "@/lib/plainerror";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 
@@ -43,8 +44,23 @@ export const GET = scoped(async (req: Request) => {
 // this check must not become: it is what would surface a WABA hijack.
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { alertPhone?: string; allowedAppIds?: string[] | string };
+  let body: { alertPhone?: string; allowedAppIds?: string[] | string; acceptTemplates?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+
+  // "These are ours" on a FAILING message-templates row. The business is the
+  // session's; the account must be on one of its own numbers, and the names
+  // are re-read from Meta (health.acceptTemplates), never taken from here.
+  if (body.acceptTemplates !== undefined) {
+    const user = await currentUser();
+    if (!user?.tenantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    try {
+      const r = await acceptTemplates(user.tenantId, String(body.acceptTemplates));
+      logActivity(user, "health.templates.accept", `${r.accepted.join(", ") || "nothing new"} on …${String(body.acceptTemplates).slice(-4)}`);
+      return NextResponse.json(r);
+    } catch (e) {
+      return NextResponse.json(errorBody(e instanceof Error ? e.message : String(e)), { status: 400 });
+    }
+  }
 
   if (body.allowedAppIds !== undefined) {
     // Accept a textarea or an array. Meta app ids are numeric; anything else is

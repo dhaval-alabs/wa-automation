@@ -4,7 +4,8 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser } from "@/lib/auth";
 import { setSetting } from "@/lib/store";
 import { credsFor } from "@/lib/channels";
-import { fetchTemplates, createAuthTemplate } from "@/lib/whatsapp";
+import { fetchTemplates, createAuthTemplate, wabaCreds } from "@/lib/whatsapp";
+import { adoptTemplates } from "@/lib/templateguard";
 import { otpStatus, setOtpRoutes, OTP_CHANNEL_KEY, OTP_TEMPLATE_LANG, type OtpRoute } from "@/lib/otp";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
@@ -70,7 +71,12 @@ export const POST = scoped(async (req: Request) => {
     const channel = cid ? await credsFor(cid) : undefined;
     const created = await createAuthTemplate(st.template, OTP_TEMPLATE_LANG, channel);
     if (created.error) createError = created.error;   // "already exists" surfaces here; status refresh reflects reality
-    else logActivity(await currentUser(), "otp.template", `${st.template} on ${cid || "primary"} (${created.status ?? "PENDING"})`);
+    else {
+      // Made here, so it is ours: without this the health check's template
+      // guard reported it as "a template this portal did not create" (12 Dec).
+      await adoptTemplates(wabaCreds(channel).wabaId ?? "", [st.template]).catch(() => undefined);
+      logActivity(await currentUser(), "otp.template", `${st.template} on ${cid || "primary"} (${created.status ?? "PENDING"})`);
+    }
   }
 
   return NextResponse.json({ ...(await fullStatus()), ...(createError ? { createError } : {}) });
