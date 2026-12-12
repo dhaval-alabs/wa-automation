@@ -29,7 +29,7 @@ describe("Settings is split into sections", () => {
   });
 });
 
-const h = vi.hoisted(() => ({ rows: [] as { key: string; tenant_id?: string }[] }));
+const h = vi.hoisted(() => ({ rows: [] as { key: string; tenant_id?: string; value_enc?: string }[] }));
 // secretStates filters by business explicitly (.eq("tenant_id", …)), so the
 // fake honours that filter: a row is only ever seen by its own business.
 const selectRows = () => Object.assign(Promise.resolve({ data: h.rows, error: null }), {
@@ -84,8 +84,9 @@ describe("where each credential comes from", () => {
   });
 
   it("a key saved in the portal wins", async () => {
-    h.rows = [{ key: "LSQ_ACCESS_KEY", tenant_id: "t-other" }];
-    const { secretStates } = await import("../tenantsecrets");
+    process.env.ADMIN_JWT_SECRET ||= "k".repeat(48);
+    const { secretStates, encryptValue } = await import("../tenantsecrets");
+    h.rows = [{ key: "LSQ_ACCESS_KEY", tenant_id: "t-other", value_enc: encryptValue("their-key") }];
     expect((await secretStates("t-other")).find(x => x.key === "LSQ_ACCESS_KEY")!.source).toBe("tenant");
     // …and only for the business that saved it.
     expect((await secretStates("t-third")).find(x => x.key === "LSQ_ACCESS_KEY")!.source).toBe("none");

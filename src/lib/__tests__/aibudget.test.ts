@@ -35,6 +35,8 @@ vi.mock("../tenantstore", () => ({ currentTenantId: () => tenant, callerTenantId
 // any other business gets only what it saved itself.
 vi.mock("../tenantsecrets", () => ({
   tenantSecret: async () => (!tenant || tenant === COMPANY ? process.env.GEMINI_API_KEY ?? "" : ownKey),
+  readTenantSecret: async () => ({ value: !tenant || tenant === COMPANY ? process.env.GEMINI_API_KEY ?? "" : ownKey, unreadable: false }),
+  UnreadableSecretError: class extends Error {},
 }));
 vi.mock("../planlimits", () => ({ aiCreditsFor: async () => credits }));
 vi.mock("@google/genai", () => ({

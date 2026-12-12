@@ -324,7 +324,7 @@ describe.each(MODES)("fix 2 — tenant secrets, enforcement %s", (mode) => {
   });
 
   it("secretStates shows a business only its own keys", async () => {
-    H.tables.tenant_secrets = [{ tenant_id: COMPANY, key: "LSQ_SECRET_KEY", value_enc: "x", updated_at: "2026-11-01", updated_by: "a@co" }];
+    H.tables.tenant_secrets = [{ tenant_id: COMPANY, key: "LSQ_SECRET_KEY", value_enc: encryptValue("x"), updated_at: "2026-11-01", updated_by: "a@co" }];
     const b = await as(mode, B, () => secretStates(B));
     expect(b.find(s => s.key === "LSQ_SECRET_KEY")).toMatchObject({ set: false, source: "none", updatedBy: null });
     const co = await as(mode, COMPANY, () => secretStates(COMPANY));

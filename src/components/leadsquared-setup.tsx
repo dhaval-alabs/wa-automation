@@ -21,7 +21,7 @@ const SECRETS_URL = "/api/admin/settings/secrets";
 
 export type LsqKey = {
   key: string; label: string; hint: string; group: string;
-  set: boolean; source: "tenant" | "server" | "platform" | "none"; updatedBy: string | null;
+  set: boolean; source: "tenant" | "server" | "platform" | "none" | "unreadable"; updatedBy: string | null;
 };
 export type LsqState = {
   keys: LsqKey[];
@@ -39,6 +39,8 @@ type SettingsReply = { crmPaused?: { enabled?: boolean }; crmOwnerSync?: { enabl
 
 const onlyLsq = (s: LsqKey[] | undefined) => (s ?? []).filter(k => k.group === "leadsquared");
 const shortLabel = (k: LsqKey) => k.label.replace(/^LeadSquared /, "");
+/** A row saved here, readable or not: it can be removed. */
+const savedHere = (k: LsqKey | undefined) => k?.source === "tenant" || k?.source === "unreadable";
 const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
 function statusLine(state: LsqState): { ok: boolean; title: string; detail: string } {
@@ -46,6 +48,16 @@ function statusLine(state: LsqState): { ok: boolean; title: string; detail: stri
     return { ok: true, title: "LeadSquared: connected.", detail: "Conversations and new leads are syncing with your LeadSquared account." };
   }
   const missing = state.keys.filter(k => k.source === "none").map(shortLabel);
+  // Saved here, but the server can't unlock it (tenantsecrets.ts): not used,
+  // and no other key is used in its place, so it must be pasted again.
+  const unreadable = state.keys.filter(k => k.source === "unreadable").map(shortLabel);
+  if (unreadable.length) {
+    const one = unreadable.length === 1;
+    return {
+      ok: false, title: "LeadSquared: not connected.",
+      detail: `Your saved ${list(unreadable)} can't be read any more, so ${one ? "it isn't" : "they aren't"} being used. Paste your ${list(unreadable)} again${missing.length ? `, add your ${list(missing)},` : ""} below and press Save keys.`,
+    };
+  }
   return {
     ok: false, title: "LeadSquared: not connected.",
     detail: missing.length
@@ -55,7 +67,8 @@ function statusLine(state: LsqState): { ok: boolean; title: string; detail: stri
 }
 
 const badge = (k: LsqKey | undefined) =>
-  k?.source === "tenant" ? { text: "saved here", cls: "bg-brand-50 text-brand-700" }
+  k?.source === "unreadable" ? { text: "can't be read", cls: "bg-red-50 text-red-700" }
+  : k?.source === "tenant" ? { text: "saved here", cls: "bg-brand-50 text-brand-700" }
   : k?.source === "server" ? { text: "set on the server", cls: "bg-brand-50 text-brand-700" }
   : { text: "not set", cls: "bg-ink-100 text-ink-500" };
 
@@ -69,7 +82,7 @@ export function LeadSquaredSetupView({ state, fields, busy, msg, onSaveKeys, onR
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const status = statusLine(state);
   const byKey = new Map(state.keys.map(k => [k.key, k]));
-  const anySaved = state.keys.some(k => k.source === "tenant");
+  const anySaved = state.keys.some(savedHere);
   const typed = Object.values(drafts).some(v => v.trim());
   // The switches only do something once LeadSquared is connected — but a
   // paused sync or a live ownership rule is never hidden, so it can be undone.
@@ -98,9 +111,9 @@ export function LeadSquaredSetupView({ state, fields, busy, msg, onSaveKeys, onR
                 <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${b.cls}`}>{b.text}</span>
               </span>
               <input className={`${inp} w-full`} type={f.secret ? "password" : "text"} autoComplete="off"
-                placeholder={saved ? "Saved — leave blank to keep" : f.placeholder}
+                placeholder={k?.source === "unreadable" ? "Paste it again" : saved ? "Saved — leave blank to keep" : f.placeholder}
                 value={drafts[f.key] ?? ""} onChange={e => setDrafts(d => ({ ...d, [f.key]: e.target.value }))} />
-              {k?.source === "tenant" && k.updatedBy && <span className="block text-[11px] text-slate-400">Saved by {k.updatedBy}.</span>}
+              {savedHere(k) && k?.updatedBy && <span className="block text-[11px] text-slate-400">Saved by {k.updatedBy}.</span>}
               {f.hint && <span className="block text-[11px] text-slate-400">{f.hint}</span>}
             </label>
           );
@@ -242,7 +255,7 @@ export function LeadSquaredSetup({ fields, onChanged }: { fields: IntegrationFie
   }
 
   async function removeKeys() {
-    const saved = (state?.keys ?? []).filter(k => k.source === "tenant");
+    const saved = (state?.keys ?? []).filter(savedHere);
     if (!saved.length) return;
     const ok = await ask({
       title: "Remove your LeadSquared keys?", tone: "danger", confirmLabel: "Remove keys",

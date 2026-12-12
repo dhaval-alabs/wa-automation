@@ -125,10 +125,16 @@ function splitHead(s: string): { head: string; tail: string } | null {
   return { head: head.replace(/[.\s]+$/, ""), tail };
 }
 
+// Already says what happened and what to do (tenantsecrets.unreadableSecretMessage).
+// Without this, "Your saved LeadSquared access key can't be read…" matched the
+// LeadSquared-refused family and lost the instruction to paste it again.
+const ALREADY_PLAIN = /^Your saved [\w ]+ can't be read any more, so it isn't being used\. Paste it again in [^.]+ and press Save\.$/;
+
 /** What went wrong and what to do, from any thrown value or error text. */
 export function explainError(raw: unknown): PlainError {
   const s = rawText(raw).trim();
   if (!s) return { message: "Something went wrong.", fix: GENERIC_FIX };
+  if (ALREADY_PLAIN.test(s)) return { message: s };
   const detail = redactDetail(s);
 
   const split = splitHead(s);

@@ -13674,8 +13674,10 @@ type AiProviderKey = "gemini" | "anthropic" | "openai";
 type AiInfo = {
   company: boolean;
   choice: { provider: AiProviderKey; model: string | null };
-  running: "mindbird" | "own-gemini" | "company" | "anthropic" | "openai";
+  running: "mindbird" | "own-gemini" | "company" | "anthropic" | "openai" | "key-unreadable";
   keys: Record<AiProviderKey, boolean>;
+  /** Saved in AI keys, but the server can't read them: not used, nothing replaces them. */
+  unreadable?: Record<AiProviderKey, boolean>;
   models: { anthropic: { models: readonly string[]; light: string }; openai: { models: readonly string[]; light: string } };
   usage: { usedCredits: number; allowanceCredits: number | null; pct: number | null; level: "ok" | "warn" | "full"; resetsOn: string };
   creditPaise: number;
@@ -13686,6 +13688,7 @@ const AI_MODEL_NAMES: Record<string, string> = {
   "claude-opus-5-5": "Claude Opus 5.5 (most capable)", "claude-sonnet-5-5": "Claude Sonnet 5.5 (balanced)", "claude-haiku-5-5": "Claude Haiku 5.5 (fastest, lowest cost)",
   "gpt-5.1": "GPT-5.1 (most capable)", "gpt-5-mini": "GPT-5 mini (fast, lower cost)",
 };
+const AI_KEY_NAMES: Record<AiProviderKey, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI" };
 const fmtDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
 
 function AiSettingsCard() {
@@ -13733,7 +13736,9 @@ function AiSettingsCard() {
     : info.running === "openai" ? `GPT, on your own OpenAI key (${AI_MODEL_NAMES[info.choice.model ?? ""] ?? info.choice.model}). OpenAI bills you directly.`
     : info.running === "own-gemini" ? "Gemini, on your own Google key. Google bills you directly, with no credit limit."
     : info.running === "company" ? "Gemini, on your own key."
+    : info.running === "key-unreadable" ? "Nothing right now. Your saved key can't be read, so AI isn't answering."
     : "Mindbird AI (Gemini), included with your plan's monthly AI credits.";
+  const unreadableKeys = (Object.keys(AI_KEY_NAMES) as AiProviderKey[]).filter(p => info.unreadable?.[p]);
   const needsKey = pick.provider !== "gemini" && !info.keys[pick.provider];
   const changed = pick.provider !== info.choice.provider || (pick.provider !== "gemini" && pick.model !== (info.choice.model ?? ""));
 
@@ -13743,6 +13748,12 @@ function AiSettingsCard() {
         <p className="text-xs font-bold text-slate-400 uppercase">AI</p>
         <p className="text-sm text-ink-900 mt-1"><b>Your AI replies run on:</b> {runningText}</p>
       </div>
+
+      {unreadableKeys.map(p => (
+        <p key={p} className="text-xs font-semibold rounded-control px-3 py-2 bg-red-50 text-red-700">
+          Your saved {AI_KEY_NAMES[p]} key can&apos;t be read any more, so it isn&apos;t being used. Paste it again in AI keys and press Save.
+        </p>
+      ))}
 
       {info.lastError && (
         <p className="text-xs font-semibold rounded-control px-3 py-2 bg-red-50 text-red-700">
@@ -18584,7 +18595,7 @@ function WebchatTab() {
 
 type SecretState = {
   key: string; label: string; hint: string; group: "leadsquared" | "ai";
-  set: boolean; source: "tenant" | "server" | "platform" | "none";
+  set: boolean; source: "tenant" | "server" | "platform" | "none" | "unreadable";
   updatedAt: string | null; updatedBy: string | null;
 };
 
@@ -18660,17 +18671,19 @@ function AiKeysPanel() {
               <p className="text-xs text-ink-400">{s.hint}</p>
             </div>
             <span className={`text-[11px] px-2 py-1 rounded-full font-medium shrink-0 ${
-              s.source === "tenant" || s.source === "server" ? "bg-brand-50 text-brand-700"
+              s.source === "unreadable" ? "bg-red-50 text-red-700"
+              : s.source === "tenant" || s.source === "server" ? "bg-brand-50 text-brand-700"
               : s.source === "platform" ? "bg-blue-50 text-blue-700"
               : "bg-ink-100 text-ink-500"}`}>
-              {s.source === "tenant" ? "saved here" : s.source === "server" ? "set on the server" : s.source === "platform" ? (s.key === "GEMINI_API_KEY" ? "Mindbird AI" : "Mindbird's") : "not set"}
+              {s.source === "unreadable" ? "can't be read" : s.source === "tenant" ? "saved here" : s.source === "server" ? "set on the server" : s.source === "platform" ? (s.key === "GEMINI_API_KEY" ? "Mindbird AI" : "Mindbird's") : "not set"}
             </span>
           </div>
 
           {/* The honest part: say what is actually happening, including when the
               answer is "this integration is off for you". */}
           <p className="text-xs text-ink-400 mt-1.5">
-            {s.source === "tenant" ? `Set${s.updatedBy ? ` by ${s.updatedBy}` : ""}. Enter a new value to replace it.`
+            {s.source === "unreadable" ? `Saved${s.updatedBy ? ` by ${s.updatedBy}` : ""}, but it can't be read any more, so it isn't being used and no other key is used instead. This happens when the server's security settings change after a key is saved. Paste the key again and press Save.`
+             : s.source === "tenant" ? `Set${s.updatedBy ? ` by ${s.updatedBy}` : ""}. Enter a new value to replace it.`
              : s.source === "server" ? "Your own key, set in this deployment's environment settings. Saving one here replaces it for this workspace."
              : s.source === "platform" && s.key === "GEMINI_API_KEY" ? "Using Mindbird AI, inside your plan's monthly AI credits (see Settings > AI). Add your own key to have Google bill you directly with no credit limit."
              : s.source === "platform" ? "Using Mindbird's key — billed to the platform. Add your own to use your account."
@@ -18683,7 +18696,7 @@ function AiKeysPanel() {
               type="password" autoComplete="off"
               value={drafts[s.key] ?? ""}
               onChange={e => setDrafts(p => ({ ...p, [s.key]: e.target.value }))}
-              placeholder={s.set || s.source === "server" ? "••••••••  already set — enter a new value to replace" : "Paste your key"}
+              placeholder={s.source === "unreadable" ? "Paste your key again" : s.set || s.source === "server" ? "••••••••  already set — enter a new value to replace" : "Paste your key"}
               className="flex-1 border border-line rounded-control px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400" />
             <button disabled={busy === s.key || !(drafts[s.key] ?? "").trim()} onClick={() => save(s.key)}
               className="px-3 py-2 rounded-control bg-ink-900 text-white text-xs font-semibold disabled:opacity-40">

@@ -58,6 +58,25 @@ export function cleanChoice(raw: unknown): ProviderChoice {
   return DEFAULT_CHOICE;
 }
 
+/** What answers this business's customers right now, after genai.ts's fallbacks. */
+export type AiRunning = "mindbird" | "own-gemini" | "company" | "anthropic" | "openai" | "key-unreadable";
+type PerProvider = Record<OwnKeyProvider | "gemini", boolean>;
+
+/**
+ * Mirrors genai(): the chosen provider when its key is saved, else Gemini.
+ * A saved key the server can't read (tenantsecrets) stops the AI rather than
+ * switching keys, so it is "key-unreadable", never "on your own key".
+ */
+export function runningAi(o: { choice: ProviderChoice; keys: PerProvider; unreadable: PerProvider; company: boolean }): AiRunning {
+  const p = o.choice.provider;
+  if (p !== "gemini") {
+    if (o.keys[p]) return p;
+    if (o.unreadable[p]) return "key-unreadable";
+  }
+  if (o.unreadable.gemini) return "key-unreadable";
+  return o.company ? "company" : o.keys.gemini ? "own-gemini" : "mindbird";
+}
+
 /** Which model a call runs on: the business's choice, or its provider's light model for small calls. */
 export function modelFor(provider: OwnKeyProvider, chosen: string | null, light: boolean): string {
   if (light) return OWN_KEY_MODELS[provider].light;

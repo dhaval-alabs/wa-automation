@@ -158,7 +158,11 @@ const h = vi.hoisted(() => ({
   settings: [] as [string, unknown][], gemini: 0,
 }));
 vi.mock("../tenantstore", () => ({ currentTenantId: () => ACME, callerTenantId: () => ACME }));
-vi.mock("../tenantsecrets", () => ({ tenantSecret: async (k: string) => h.secrets[k] ?? "" }));
+vi.mock("../tenantsecrets", () => ({
+  tenantSecret: async (k: string) => h.secrets[k] ?? "",
+  readTenantSecret: async (k: string) => ({ value: h.secrets[k] ?? "", unreadable: false }),
+  UnreadableSecretError: class extends Error {},
+}));
 vi.mock("../planlimits", () => ({ aiCreditsFor: async () => 1000 }));
 vi.mock("../store", () => ({
   getSetting: async (k: string, d: unknown) => (k === "ai_provider" ? h.choice ?? d : d),
@@ -237,7 +241,10 @@ describe("wiring", () => {
   });
   it("Settings > AI never switches to a provider without a saved key, and takes the business from the session", () => {
     const route = read("src/app/api/admin/ai/route.ts");
-    expect(route).toContain("if (!(await tenantSecret(PROVIDER_SECRET[provider])).trim())");
+    expect(route).toContain("const saved = await readTenantSecret(PROVIDER_SECRET[provider]);");
+    expect(route).toContain("if (!saved.value.trim()) {");
+    // A saved key the server can't read is refused too, with its own words.
+    expect(route).toContain("if (saved.unreadable) return NextResponse.json({ error: unreadableSecretMessage(PROVIDER_SECRET[provider]) }, { status: 400 });");
     // From the session, and never "the company" when there is none (fail closed).
     expect(route).toContain("const t = (await currentUser())?.tenantId;");
     expect(route).toContain('if (!t) throw new Error("No signed-in business on this request.");');

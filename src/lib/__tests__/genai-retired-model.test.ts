@@ -36,7 +36,8 @@ vi.mock("../supabase", () => ({
 }));
 vi.mock("../tenantstore", () => ({ currentTenantId: () => tenant, callerTenantId: () => tenant }));
 vi.mock("../tenantsecrets", () => ({
-  tenantSecret: async () => (!tenant || tenant === COMPANY ? "company-old-key" : ownKey),
+  readTenantSecret: async () => ({ value: !tenant || tenant === COMPANY ? "company-old-key" : ownKey, unreadable: false }),
+  UnreadableSecretError: class extends Error {},
 }));
 vi.mock("../planlimits", () => ({ aiCreditsFor: async () => 1000 }));
 vi.mock("../store", () => ({ getSetting: async () => null, setSetting: async () => {} }));

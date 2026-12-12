@@ -92,7 +92,10 @@ export function decryptValue(stored: string): string {
 // so that rotating a credential takes effect within a minute rather than
 // needing a redeploy.
 const TTL_MS = 60_000;
-const cache = new Map<string, { value: string | null; at: number }>();
+const cache = new Map<string, Stored & { at: number }>();
+
+/** A saved row's value, or null if there is none — and whether a row exists that can't be unlocked. */
+type Stored = { value: string | null; unreadable: boolean };
 
 export function clearSecretCache(): void { cache.clear(); }
 
@@ -109,6 +112,29 @@ function secretBusiness(): string | null {
 
 const UNKNOWN_BUSINESS = "Could not tell which business this credential belongs to, so nothing was changed.";
 
+// ── A saved key the server can't unlock (11 Dec) ─────────────────────────────
+// Saved keys are locked with a key derived from the server's sign-in secret
+// (keys.ts). If that secret changes, every row saved before it can no longer be
+// opened. AnalytixLabs' Gemini key, saved 3 Nov, was one: the server quietly
+// used its own backup key instead (refused by Google), and Settings still said
+// "saved here". So an unreadable row is now its own state: never replaced by
+// another key, shown as unreadable, and the error says to paste it again.
+
+/** What a person sees when a saved key can't be read. Plain words; no names from the code. */
+export function unreadableSecretMessage(key: string): string {
+  const def = SECRET_BY_KEY.get(key);
+  const name = (def?.label ?? "saved key").replace(/\s*\(optional\)\s*$/i, "");
+  const where = def?.group === "leadsquared" ? "Integrations → LeadSquared" : "Settings → AI keys";
+  return `Your saved ${name} can't be read any more, so it isn't being used. Paste it again in ${where} and press Save.`;
+}
+
+export class UnreadableSecretError extends Error {
+  constructor(public readonly key: string) {
+    super(unreadableSecretMessage(key));
+    this.name = "UnreadableSecretError";
+  }
+}
+
 /**
  * The value for `key` in the CURRENT tenant context, or "" if there is none.
  *
@@ -117,6 +143,19 @@ const UNKNOWN_BUSINESS = "Could not tell which business this credential belongs 
  * turn an unconfigured integration into a failed webhook.
  */
 export async function tenantSecret(key: string): Promise<string> {
+  return (await readTenantSecret(key)).value;
+}
+
+/**
+ * tenantSecret, plus whether this business has a saved key that can't be read.
+ *
+ * An unreadable key gives "" and `unreadable: true` — NEVER the deployment's
+ * key in its place. The business chose its own key; quietly running on another
+ * one (or on Mindbird AI credits) is a switch nobody agreed to. Callers that
+ * can say so (genai.ts) raise UnreadableSecretError; the rest treat "" as
+ * "not configured", which they already handle.
+ */
+export async function readTenantSecret(key: string): Promise<{ value: string; unreadable: boolean }> {
   const def = SECRET_BY_KEY.get(key);
   if (!def) throw new Error(`Unknown tenant secret "${key}"`);
 
@@ -125,23 +164,21 @@ export async function tenantSecret(key: string): Promise<string> {
   // that is the company's own deployment. A recorded caller is NOT "no
   // business": it is that business, whether or not isolation is on.
   const tenantId = secretBusiness();
-  if (!tenantId) return process.env[def.env] ?? "";
+  if (!tenantId) return { value: process.env[def.env] ?? "", unreadable: false };
 
-  const cacheKey = `${tenantId}:${key}`;
-  const hit = cache.get(cacheKey);
-  const stored = hit && Date.now() - hit.at < TTL_MS
-    ? hit.value
-    : await readStored(tenantId, key);
+  const hit = cache.get(`${tenantId}:${key}`);
+  const stored = hit && Date.now() - hit.at < TTL_MS ? hit : await readStored(tenantId, key);
 
-  if (stored) return stored;
+  if (stored.unreadable) return { value: "", unreadable: true };
+  if (stored.value) return { value: stored.value, unreadable: false };
 
   // Nothing of their own. What happens now is the policy.
-  if (def.fallback === "platform") return process.env[def.env] ?? "";
-  return tenantId === COMPANY_TENANT_ID ? process.env[def.env] ?? "" : "";
+  if (def.fallback === "platform") return { value: process.env[def.env] ?? "", unreadable: false };
+  return { value: tenantId === COMPANY_TENANT_ID ? process.env[def.env] ?? "" : "", unreadable: false };
 }
 
-async function readStored(tenantId: string, key: string): Promise<string | null> {
-  let value: string | null = null;
+async function readStored(tenantId: string, key: string): Promise<Stored> {
+  let enc: string | undefined;
   try {
     // Filtered by business EXPLICITLY. RLS confines a tenant's confined
     // client, but the company runs on the unconfined service client and, with
@@ -150,17 +187,25 @@ async function readStored(tenantId: string, key: string): Promise<string | null>
     // business's credential when only one exists).
     const { data } = await db().from("tenant_secrets").select("value_enc")
       .eq("tenant_id", tenantId).eq("key", key).maybeSingle();
-    const enc = (data as { value_enc?: string } | null)?.value_enc;
-    value = enc ? decryptValue(enc) : null;
+    enc = (data as { value_enc?: string } | null)?.value_enc;
   } catch (e) {
-    // A decrypt failure means ADMIN_JWT_SECRET changed or the row is corrupt.
-    // Loud, because the symptom otherwise is an integration quietly reverting
-    // to the platform's credentials.
-    console.error(`[tenantsecrets] could not read ${key} for ${tenantId}`, e);
-    value = null;
+    console.error(`[tenantsecrets] could not load ${key} for ${tenantId}: ${e instanceof Error ? e.message : String(e)}`);
   }
-  cache.set(`${tenantId}:${key}`, { value, at: Date.now() });
-  return value;
+  const stored = enc ? unlock(enc, key, tenantId) : { value: null, unreadable: false };
+  cache.set(`${tenantId}:${key}`, { ...stored, at: Date.now() });
+  return stored;
+}
+
+/** Open a saved row. A row that won't open is "unreadable", never "none". */
+function unlock(enc: string, key: string, tenantId: string): Stored {
+  try {
+    return { value: decryptValue(enc), unreadable: false };
+  } catch (e) {
+    // The sign-in secret changed after this was saved, or the row is corrupt.
+    // The message only (never the row): it says nothing about the value.
+    console.error(`[tenantsecrets] saved ${key} for ${tenantId} can't be read: ${e instanceof Error ? e.message : String(e)}`);
+    return { value: null, unreadable: true };
+  }
 }
 
 /** Which of a tenant's secrets are set, and what happens for the ones that are not. */
@@ -173,25 +218,31 @@ export interface SecretState extends SecretDef {
    *              (a company-only fallback: no other business can reach it)
    *   platform — Mindbird's shared key, billed to the platform
    *   none     — not configured, so the integration is off
+   *   unreadable — saved here, but the server can't unlock it, so it is not
+   *              used and nothing replaces it: paste it again
    */
-  source: "tenant" | "server" | "platform" | "none";
+  source: "tenant" | "server" | "platform" | "none" | "unreadable";
   updatedAt: string | null;
   updatedBy: string | null;
 }
 
 export async function secretStates(tenantId: string): Promise<SecretState[]> {
-  const rows = new Map<string, { updated_at: string; updated_by: string }>();
+  const rows = new Map<string, { updated_at: string; updated_by: string; unreadable: boolean }>();
   try {
     // This business's rows only — see readStored for why it is explicit.
-    const { data } = await db().from("tenant_secrets").select("key,updated_at,updated_by").eq("tenant_id", tenantId);
-    for (const r of (data ?? []) as { key: string; updated_at: string; updated_by: string }[]) {
-      rows.set(r.key, r);
+    // value_enc is read only to check it still opens; no value leaves here.
+    const { data } = await db().from("tenant_secrets").select("key,value_enc,updated_at,updated_by").eq("tenant_id", tenantId);
+    for (const r of (data ?? []) as { key: string; value_enc: string; updated_at: string; updated_by: string }[]) {
+      rows.set(r.key, { updated_at: r.updated_at, updated_by: r.updated_by, unreadable: unlock(r.value_enc, r.key, tenantId).unreadable });
     }
   } catch { /* table missing → everything reads as unset, which is honest */ }
 
   return SECRETS.map(def => {
     const row = rows.get(def.key);
     const set = !!row;
+    if (row?.unreadable) {
+      return { ...def, set, source: "unreadable" as const, updatedAt: row.updated_at ?? null, updatedBy: row.updated_by ?? null };
+    }
     const platformHas = !!(process.env[def.env] ?? "").trim();
     const mayFallBack = def.fallback === "platform" || tenantId === COMPANY_TENANT_ID;
     // Gemini with no key of its own runs on Mindbird AI (0129), so it is not
@@ -279,8 +330,8 @@ export async function signInSecret(key: string, opts: { fresh?: boolean } = {}):
   const tenantId = secretBusiness();
   if (!tenantId) return "";
   const hit = opts.fresh ? undefined : cache.get(`${tenantId}:${key}`);
-  const value = hit && Date.now() - hit.at < TTL_MS ? hit.value : await readStored(tenantId, key);
-  return value ?? "";
+  const stored = hit && Date.now() - hit.at < TTL_MS ? hit : await readStored(tenantId, key);
+  return stored.value ?? "";
 }
 
 export async function setSignInSecret(key: string, value: string, actor: string): Promise<void> {

@@ -27,7 +27,7 @@
 // client would be a cross-tenant bug (whichever key came first would bill
 // everybody), so the cache is keyed by the key itself.
 import { GoogleGenAI, type GenerateContentResponse, type EmbedContentResponse } from "@google/genai";
-import { tenantSecret } from "./tenantsecrets";
+import { readTenantSecret, UnreadableSecretError } from "./tenantsecrets";
 import { currentTenantId, callerTenantId } from "./tenantstore";
 import { COMPANY_TENANT_ID } from "./tenant";
 import { checkAiBudget, overBudgetMessage, recordAiSpend, managedGeminiKey, type AiPurpose, type BudgetVerdict, type KeySource } from "./aibudget";
@@ -79,9 +79,13 @@ function aiBusiness(): string | null {
 /** Which key, and who pays for it, in the current tenant context. */
 export async function resolveGeminiKey(): Promise<{ apiKey: string; keySource: KeySource; tenantId: string | null }> {
   const tenantId = aiBusiness();
-  // tenantSecret returns the business's own saved key, or — for the company
-  // and for no-tenant platform work only — the deployment's key.
-  const stored = (await tenantSecret("GEMINI_API_KEY")).trim();
+  // The business's own saved key, or — for the company and for no-tenant
+  // platform work only — the deployment's key. A saved key the server can't
+  // read stops here: running on the deployment's key or on Mindbird AI credits
+  // instead is a switch the business never made.
+  const read = await readTenantSecret("GEMINI_API_KEY");
+  if (read.unreadable) throw new UnreadableSecretError("GEMINI_API_KEY");
+  const stored = read.value.trim();
   if (!tenantId || tenantId === COMPANY_TENANT_ID) return { apiKey: stored, keySource: "company", tenantId };
   if (stored) return { apiKey: stored, keySource: "own", tenantId };
   return { apiKey: managedGeminiKey(), keySource: "platform", tenantId };
@@ -129,7 +133,11 @@ async function ownProviderClient(purpose: AiPurpose, tenantId: string | null): P
   const choice = await providerChoice(tenantId);
   if (choice.provider === "gemini") return null;
   const provider = choice.provider;
-  const apiKey = (await tenantSecret(PROVIDER_SECRET[provider])).trim();
+  const read = await readTenantSecret(PROVIDER_SECRET[provider]);
+  // Saved but unreadable is not "no key": falling back to Gemini would move
+  // the business onto a provider (and bill) it did not choose.
+  if (read.unreadable) throw new UnreadableSecretError(PROVIDER_SECRET[provider]);
+  const apiKey = read.value.trim();
   if (!apiKey) {
     // Chosen but no key saved (or removed since): Gemini rather than silence.
     console.warn(JSON.stringify({ tag: "ai_provider_no_key", provider, purpose }));
