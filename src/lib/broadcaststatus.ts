@@ -51,6 +51,12 @@ interface QueueRow { campaign_id: string; phone: string; recipient_name: string 
 
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
+// "Retry failed" sends a new run named "<run> · retry" in the same series
+// (retry-failed/route.ts; a retry of a retry keeps that name). Its result
+// belongs to the run it retried: the fee sheet points at the original run.
+const RETRY_SUFFIX = " · retry";
+const baseName = (n: string | null) => (n ?? "").replace(/ · retry$/, "");
+
 /** The business's own matching broadcasts, newest first, each person in words. */
 export async function broadcastStatuses(tenantId: string, q: StatusQuery, now: number = Date.now()): Promise<CampaignStatus[]> {
   if (!tenantId) throw new Error("No business for this request.");   // the route checks too: never read unscoped
@@ -66,7 +72,19 @@ export async function broadcastStatuses(tenantId: string, q: StatusQuery, now: n
   if (error) throw error;
   const campaigns = (data ?? []) as CampaignRow[];
   if (!campaigns.length) return [];
-  const ids = campaigns.map(c => c.id);
+
+  // Each run's own retries: same business, the retry name, sent after it.
+  const retryNames = [...new Set(campaigns.map(c => baseName(c.name)).filter(Boolean).map(n => n + RETRY_SUFFIX))];
+  let retries: CampaignRow[] = [];
+  if (retryNames.length) {
+    const r = await db().from("wa_campaigns").select("id, name, created_at").eq("tenant_id", tenantId).in("name", retryNames);
+    if (r.error) throw r.error;
+    retries = (r.data ?? []) as CampaignRow[];
+  }
+  const groupOf = new Map<string, Set<string>>(campaigns.map(c => [c.id, new Set([c.id, ...retries
+    .filter(x => x.id !== c.id && baseName(c.name) && x.name === baseName(c.name) + RETRY_SUFFIX && x.created_at > c.created_at)
+    .map(x => x.id)])]));
+  const ids = [...new Set([...groupOf.values()].flatMap(g => [...g]))];
 
   // Ids from the business's own campaigns only, so these rows are its own.
   const logs = await loadLogRows(ids);
@@ -79,7 +97,8 @@ export async function broadcastStatuses(tenantId: string, q: StatusQuery, now: n
   }
 
   return campaigns.map(c => {
-    const people: PersonStatus[] = collapseRecipients(logs.filter(l => l.campaign_id === c.id)).map(r => {
+    const group = groupOf.get(c.id)!;
+    const people: PersonStatus[] = collapseRecipients(logs.filter(l => group.has(l.campaign_id))).map(r => {
       const m = withMeaning(r, now);
       return { phone: r.phone, name: r.name, status: m.word, meaning: m.meaning, sentAt: r.sentAt, deliveredAt: r.deliveredAt, readAt: r.readAt };
     });
@@ -87,7 +106,7 @@ export async function broadcastStatuses(tenantId: string, q: StatusQuery, now: n
     const seen = new Set(people.map(p => last10(p.phone)));
     for (const w of waiting) {
       const k = last10(w.phone);
-      if (w.campaign_id !== c.id || !k || seen.has(k)) continue;
+      if (!group.has(w.campaign_id) || !k || seen.has(k)) continue;
       seen.add(k);
       const m = deliveryMeaning({ status: "pending" }, now);
       people.push({ phone: w.phone, name: (w.recipient_name ?? "").trim(), status: m.word, meaning: m.meaning, sentAt: null, deliveredAt: null, readAt: null });

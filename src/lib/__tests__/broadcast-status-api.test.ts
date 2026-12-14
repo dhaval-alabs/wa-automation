@@ -99,6 +99,31 @@ describe("by campaign id", () => {
   });
 });
 
+describe("a retry counts toward the run it retried", () => {
+  // "Retry failed" (and a resend of 14 Dec 2026) sends a NEW run named
+  // "<run> · retry" in the same series. The fee sheet points at the original
+  // run, so it must see the retry's result there, as History does.
+  const RETRY = "44444444-4444-4444-8444-444444444444";
+  const FOREIGN = "55555555-5555-4555-8555-555555555555";
+  beforeEach(() => {
+    T.tables.wa_campaigns.push(
+      { id: RETRY, tenant_id: "t-own", name: "Run A · retry", series: "fee-reminders", created_at: ago(1) },
+      { id: FOREIGN, tenant_id: "t-other", name: "Run A · retry", series: "fee-reminders", created_at: ago(1) },
+    );
+    T.tables.wa_send_log.push(
+      { campaign_id: RETRY, tenant_id: "t-own", phone: "919000000002", recipient_name: "B", status: "delivered", error_detail: null, sent_at: ago(1), delivered_at: ago(1), read_at: null, id: 10 },
+      { campaign_id: FOREIGN, tenant_id: "t-other", phone: "919000000077", recipient_name: "Q", status: "read", error_detail: null, sent_at: ago(1), delivered_at: ago(1), read_at: ago(1), id: 11 },
+    );
+  });
+  it("the person who failed and was then delivered by the retry shows Delivered on the original", async () => {
+    const { body } = await get(`campaignId=${OWN_A}`);
+    const by = Object.fromEntries(body.campaigns[0].recipients.map((p: { phone: string; status: string }) => [p.phone, p.status]));
+    expect(by["919000000002"]).toBe("Delivered");
+    expect(by["919000000001"]).toBe("Read");
+    expect(by["919000000077"]).toBeUndefined();   // another business's "retry" with the same name is not folded in
+  });
+});
+
 describe("refuses what it cannot answer", () => {
   it("no key business: refused, nothing read", async () => {
     T.tenant = null;
