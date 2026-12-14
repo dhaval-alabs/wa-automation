@@ -20,6 +20,7 @@ type Method = "GET" | "POST";
 // empty, not that it is exhaustive.
 const ROUTES: { path: string; method: Method; scope: string }[] = [
   { path: "../../app/api/broadcast/route", method: "POST", scope: "broadcast" },
+  { path: "../../app/api/broadcast/status/route", method: "GET", scope: "broadcast" },
   { path: "../../app/api/contacts/route", method: "POST", scope: "contacts" },
   { path: "../../app/api/events/route", method: "POST", scope: "events" },
   { path: "../../app/api/otp/send/route", method: "POST", scope: "otp" },
@@ -53,7 +54,7 @@ async function call(path: string, method: Method, headers: Record<string, string
 
 describe("no credential is refused", () => {
   it("there are routes to check — the control", () => {
-    expect(ROUTES.length).toBeGreaterThanOrEqual(13);
+    expect(ROUTES.length).toBeGreaterThanOrEqual(14);
   });
 
   for (const { path, method, scope } of ROUTES) {

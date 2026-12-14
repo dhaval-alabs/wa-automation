@@ -35,6 +35,10 @@ export function explainSendFailure(detail: string | null | undefined): FailureEx
     return { reason: "A billing problem on the WhatsApp account.", fix: "Check the payment method in Meta Business settings, then retry.", retryable: true };
   if (has("368", "blocked", "restricted", "policy"))
     return { reason: "The number is restricted by Meta for a policy reason.", fix: "Check the number's status and quality rating in Meta before sending more.", retryable: false };
+  // The number's connection key was refused (13 Dec 2026: a run sent through the
+  // old address failed 3/3 with a bare "Authentication Error").
+  if (has("authentication error", "access token", "#190", "(190)"))
+    return { reason: "We couldn't connect to this WhatsApp number when sending, so nothing went out.", fix: "Check the number in WhatsApp numbers, then send again. If it keeps happening, reconnect the number.", retryable: true };
   if (has("aborted after"))
     return { reason: "Sending stopped early after several errors in a row (usually a template or image problem).", fix: "Fix the template or image, then retry.", retryable: true };
   if (has("131000", "temporar", "internal", "timeout", "timed out", "unavailable", "fetch failed"))

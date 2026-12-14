@@ -4,6 +4,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { collapseRecipients, explainSkip, type LogRow } from "../campaignrecipients";
+import { deliveryMeaning } from "../deliverystatus";
 
 const row = (over: Partial<LogRow>): LogRow => ({
   campaign_id: "c1", phone: "919800000001", recipient_name: "Asha", status: "skipped", error_detail: null,
@@ -37,6 +38,10 @@ describe("why someone was skipped", () => {
 
   it("History shows the reason on skipped rows, not only failed ones", () => {
     const page = readFileSync(`${process.cwd()}/src/app/admin/page.tsx`, "utf8");
-    expect(page).toMatch(/\(r\.status === "failed" \|\| r\.status === "skipped"\) && r\.reason/);
+    // Every row now shows what its status means (14 Dec: deliverystatus.ts); a
+    // skipped row's meaning IS its reason, from explainSkip.
+    const list = page.slice(page.indexOf("function CampaignRecipients"), page.indexOf("function CampaignRecipients") + 6000);
+    expect(list).toMatch(/<p className="[^"]*">\{r\.meaning\}<\/p>/);
+    expect(deliveryMeaning({ status: "skipped", ...explainSkip("opted out") }).meaning).toMatch(/opted out/);
   });
 });

@@ -110,9 +110,15 @@ describe("the recipient list", () => {
     expect(pageRecipients(all, {}).counts).toMatchObject({ all: 3, read: 1, delivered: 1, failed: 1 });
     expect(pageRecipients(all, {}).rows[0].status).toBe("failed");   // problems first
   });
+  it("the CSV download gets every person, not just the first page of 200", () => {
+    const many = Array.from({ length: 450 }, (_, i) => ({ ...all[0], phone: `91900000${String(i).padStart(4, "0")}`, name: `P${i}` }));
+    expect(pageRecipients(many, { limit: 5000 }).rows).toHaveLength(200);       // a page stays capped
+    expect(pageRecipients(many, { everyone: true }).rows).toHaveLength(450);
+    expect(pageRecipients(many, { everyone: true, status: "failed" }).rows).toHaveLength(many.filter(r => r.status === "failed").length);
+  });
   it("CSV: one line per person, and a value a spreadsheet would run as a formula is made inert", () => {
     const csv = recipientsCsv([{ ...all[0], name: "=HYPERLINK(\"x\")" }]);
-    expect(csv.split("\n")[0]).toBe("Name,Phone,Status,Sent at,Delivered at,Read at,Why it failed,What to do,WhatsApp error");
+    expect(csv.split("\n")[0]).toBe("Name,Phone,Status,What it means,Sent at,Delivered at,Read at,WhatsApp error");
     expect(csv).toContain(`"'=HYPERLINK(""x"")"`);
   });
 });

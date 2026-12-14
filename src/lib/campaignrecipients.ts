@@ -11,6 +11,7 @@
 import { db } from "./supabase";
 import { pageAll, idChunks } from "./pagedselect";
 import { explainSendFailure } from "./sendfailure";
+import { deliveryMeaning, type DeliveryWord } from "./deliverystatus";
 import type { PersonCounts } from "./series";
 
 export type RecipientStatus = "read" | "delivered" | "sent" | "failed" | "skipped";
@@ -256,8 +257,12 @@ function repliedAfterSend(r: Recipient, lastInboundLast10?: Map<string, string>)
   return !!inbound && !!r.sentAt && time(inbound) > time(r.sentAt);
 }
 
-/** A page of the list, filtered by status and a search on name or number. */
-export function pageRecipients(all: Recipient[], opts: { status?: string | null; q?: string | null; offset?: number; limit?: number }) {
+/**
+ * A page of the list, filtered by status and a search on name or number.
+ * `everyone`: every match, for the CSV download (a page is at most 200 people,
+ * and the download used to stop there).
+ */
+export function pageRecipients(all: Recipient[], opts: { status?: string | null; q?: string | null; offset?: number; limit?: number; everyone?: boolean }) {
   const q = (opts.q ?? "").trim().toLowerCase();
   const qDigits = q.replace(/\D/g, "");
   const order: Record<RecipientStatus, number> = { failed: 0, skipped: 1, sent: 2, delivered: 3, read: 4 };
@@ -265,21 +270,32 @@ export function pageRecipients(all: Recipient[], opts: { status?: string | null;
     .filter(r => !opts.status || opts.status === "all" || r.status === opts.status)
     .filter(r => !q || r.name.toLowerCase().includes(q) || (qDigits.length >= 3 && r.phone.replace(/\D/g, "").includes(qDigits)))
     .sort((a, b) => order[a.status] - order[b.status] || (time(b.sentAt) || 0) - (time(a.sentAt) || 0));
-  const offset = Math.max(0, opts.offset ?? 0), limit = Math.min(200, Math.max(1, opts.limit ?? 50));
+  const offset = opts.everyone ? 0 : Math.max(0, opts.offset ?? 0);
+  const limit = opts.everyone ? filtered.length : Math.min(200, Math.max(1, opts.limit ?? 50));
   const counts: Record<string, number> = { all: all.length, read: 0, delivered: 0, sent: 0, failed: 0, skipped: 0 };
   for (const r of all) counts[r.status]++;
   return { total: filtered.length, counts, rows: filtered.slice(offset, offset + limit) };
 }
 
+export type RecipientWithMeaning = Recipient & { word: DeliveryWord; meaning: string };
+
+/** The person's status as one word, and what it means (the same words everywhere: deliverystatus.ts). */
+export function withMeaning(r: Recipient, now: number = Date.now()): RecipientWithMeaning {
+  return { ...r, ...deliveryMeaning({ status: r.status, reason: r.reason, fix: r.fix, sentAt: r.sentAt }, now) };
+}
+
 /** CSV for download. Values that a spreadsheet would treat as a formula are made inert. */
-export function recipientsCsv(rows: Recipient[]): string {
+export function recipientsCsv(rows: (Recipient | RecipientWithMeaning)[]): string {
   const cell = (v: string | null | undefined) => {
     let s = String(v ?? "");
     if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const head = ["Name", "Phone", "Status", "Sent at", "Delivered at", "Read at", "Why it failed", "What to do", "WhatsApp error"];
-  return [head.join(","), ...rows.map(r => [r.name, r.phone, r.status, r.sentAt, r.deliveredAt, r.readAt, r.reason, r.fix, r.error].map(cell).join(","))].join("\n") + "\n";
+  const head = ["Name", "Phone", "Status", "What it means", "Sent at", "Delivered at", "Read at", "WhatsApp error"];
+  return [head.join(","), ...rows.map(r => {
+    const m = "word" in r ? r : withMeaning(r);
+    return [r.name, r.phone, m.word, m.meaning, r.sentAt, r.deliveredAt, r.readAt, r.error].map(cell).join(",");
+  })].join("\n") + "\n";
 }
 
 /**

@@ -16,6 +16,17 @@
  *   4. writes "WA Status", "WA Sent At" and "WA Sent For" back to the row, so
  *      nobody is messaged twice for the same amount and due date.
  *
+ * Every 30 minutes it also reads back from Mindbird where each message stands
+ * and fills two more columns, in the same words Mindbird's History uses:
+ *
+ *   "Delivery Status"  Waiting / Sent / Delivered / Read / Failed / Skipped
+ *   "What it means"    e.g. "Usually the phone is off or has no internet…"
+ *
+ * Run `refreshDeliveryStatus` to fill them straight away.
+ *
+ * Pasting a new version of this script keeps every setting below; the 5-minute
+ * schedule keeps running it, so there is nothing to set up again.
+ *
  * A row added after the day's send waits for the next day's. To send at once
  * (a first test, a catch-up), run `sendFeeRemindersNow`.
  *
@@ -36,10 +47,13 @@ var COLUMNS = {
   amount: 'Installment Amount',
   id: 'Installment ID',
 };
-var OUT = { status: 'WA Status', sentAt: 'WA Sent At', sentFor: 'WA Sent For' };
+var OUT = { status: 'WA Status', sentAt: 'WA Sent At', sentFor: 'WA Sent For', delivery: 'Delivery Status', meaning: 'What it means' };
 var TAG = 'Fee Defaulter';
 var DEFAULT_SEND_TIME = '12:30';   // India time; SEND_TIME in Script properties overrides it
 var TRIES_PER_DAY = 6;             // a refused or failed daily send retries every 5 minutes, this many times
+var REFRESH_MINUTES = 30;          // how often the delivery status is read back from Mindbird
+var REFRESH_DAYS = 30;             // runs this recent are re-read every time; older ones once
+var BROADCAST_ID = /broadcast ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 /**
  * Run once (and again after pasting a new version of this script): asks for
@@ -110,18 +124,25 @@ function markExistingAsSent() {
   }
 }
 
-/** The scheduled job: does nothing until the day's send time, then sends once. */
+/**
+ * The scheduled job: sends once a day at the send time, and every
+ * REFRESH_MINUTES reads the delivery status back. Otherwise it returns without
+ * opening the sheet.
+ */
 function sendFeeReminders() {
-  if (!dailySendDue_()) return;           // the common case, and cheap: no lock, no sheet
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) return;       // a previous run is still going
-  try {
-    if (!dailySendDue_()) return;         // it sent while this one waited
-    var done = false;
-    try { done = run_(); } finally { recordDailySend_(done); }
-  } finally {
-    lock.releaseLock();
+  if (dailySendDue_()) {                  // cheap: no lock, no sheet
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(30000)) return;     // a previous run is still going
+    try {
+      if (dailySendDue_()) {              // it may have sent while this one waited
+        var done = false;
+        try { done = run_(); } finally { recordDailySend_(done); }
+      }
+    } finally {
+      lock.releaseLock();
+    }
   }
+  if (refreshDue_()) refreshDeliveryStatus();
 }
 
 /** Sends to new and changed rows now, whatever the time. The daily send still runs. */
@@ -134,6 +155,98 @@ function sendFeeRemindersNow() {
     lock.releaseLock();
   }
 }
+
+/**
+ * Fills "Delivery Status" and "What it means" from Mindbird. One call for the
+ * last REFRESH_DAYS days of fee reminders; an older run is asked for by its id
+ * only while its rows are still empty. A row the sheet refused itself
+ * ("Not sent: …") shows Skipped with that reason.
+ */
+function refreshDeliveryStatus() {
+  PropertiesService.getScriptProperties().setProperty('LAST_REFRESH', String(new Date().getTime()));
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    refresh_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function refreshDue_() {
+  var last = Number(PropertiesService.getScriptProperties().getProperty('LAST_REFRESH')) || 0;
+  return new Date().getTime() - last >= REFRESH_MINUTES * 60000;
+}
+
+function refresh_() {
+  var base = (PropertiesService.getScriptProperties().getProperty('MINDBIRD_URL') || '').replace(/\/+$/, '');
+  var key = PropertiesService.getUserProperties().getProperty('MINDBIRD_API_KEY');
+  if (!base || !key) throw new Error('Set MINDBIRD_URL in Script properties and run setupFeeReminders.');
+
+  var sheet = sheet_();
+  var values = sheet.getDataRange().getDisplayValues();
+  if (values.length < 2) return;
+  var col = columnsOf_(sheet, values[0]);
+
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var status = row[col.status] || '';
+    var m = BROADCAST_ID.exec(status);
+    rows.push({
+      id: m ? m[1].toLowerCase() : '',
+      refused: !m && /^Not sent:/.test(status) ? status.replace(/^Not sent:\s*/, '') : '',
+      phone: last10_(waNumber_(clean_(row[col.phone])) || row[col.phone]),
+      delivery: row[col.delivery] || '',
+      meaning: row[col.meaning] || '',
+    });
+  }
+
+  // 1) Every fee-reminder run of the last REFRESH_DAYS days.
+  var runs = {};
+  addRuns_(runs, get_(base + '/api/broadcast/status?series=fee-reminders&days=' + REFRESH_DAYS, key));
+  // 2) Older runs, only for rows never filled (at most 100 runs a pass).
+  var older = [];
+  rows.forEach(function (x) { if (x.id && !runs[x.id] && !x.delivery && older.indexOf(x.id) < 0) older.push(x.id); });
+  older = older.slice(0, 100);
+  for (var i = 0; i < older.length; i += 50) {
+    var part = older.slice(i, i + 50);
+    addRuns_(runs, get_(base + '/api/broadcast/status?' + part.map(function (id) { return 'campaignId=' + id; }).join('&'), key));
+  }
+
+  var changed = false;
+  var delivery = [], meaning = [];
+  rows.forEach(function (x) {
+    var word = x.delivery, text = x.meaning;
+    if (x.refused) {
+      word = 'Skipped'; text = x.refused.charAt(0).toUpperCase() + x.refused.slice(1);
+    } else if (x.id && runs[x.id]) {
+      var p = runs[x.id][x.phone];
+      word = p ? p.status : 'Unknown';
+      text = p ? p.meaning : 'Mindbird has no message to this number in that broadcast.';
+    } else if (x.id && older.indexOf(x.id) >= 0) {
+      word = 'Unknown'; text = 'Mindbird has no record of this broadcast.';
+    }
+    if (word !== x.delivery || text !== x.meaning) changed = true;
+    delivery.push([word]);
+    meaning.push([text]);
+  });
+  if (!changed) return;
+  sheet.getRange(2, col.delivery + 1, delivery.length, 1).setValues(delivery);
+  sheet.getRange(2, col.meaning + 1, meaning.length, 1).setValues(meaning);
+}
+
+/** runs[campaignId][last 10 digits] = { status, meaning }. Throws on a refusal, so nothing is written. */
+function addRuns_(runs, res) {
+  if (!res.ok) throw new Error('Mindbird refused the delivery status request: ' + res.error);
+  (res.data.campaigns || []).forEach(function (c) {
+    var people = {};
+    (c.recipients || []).forEach(function (p) { people[last10_(p.phone)] = { status: p.status, meaning: p.meaning }; });
+    runs[String(c.campaignId).toLowerCase()] = people;
+  });
+}
+
+function last10_(phone) { return String(phone || '').replace(/\D/g, '').slice(-10); }
 
 /** True from the send time until today's send has gone (or has failed TRIES_PER_DAY times). */
 function dailySendDue_() {
@@ -288,16 +401,29 @@ function mark_(sheet, col, sheetRow, status, sentAt, sentFor) {
   sheet.getRange(sheetRow, col.status + 1).setValue(status);
   sheet.getRange(sheetRow, col.sentAt + 1).setValue(sentAt);
   sheet.getRange(sheetRow, col.sentFor + 1).setValue(sentFor);
+  // A new send starts the delivery status again; the next refresh fills it in.
+  var refused = /^Not sent:/.test(status) ? status.replace(/^Not sent:\s*/, '') : '';
+  sheet.getRange(sheetRow, col.delivery + 1).setValue(refused ? 'Skipped' : 'Waiting');
+  sheet.getRange(sheetRow, col.meaning + 1).setValue(refused
+    ? refused.charAt(0).toUpperCase() + refused.slice(1)
+    : 'Handed to Mindbird. Where it stands shows here within ' + REFRESH_MINUTES + ' minutes.');
 }
 
 function call_(url, key, payload) {
-  var resp = UrlFetchApp.fetch(url, {
+  return reply_(UrlFetchApp.fetch(url, {
     method: 'post',
     contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + key },
     payload: JSON.stringify(payload),
     muteHttpExceptions: true,
-  });
+  }));
+}
+
+function get_(url, key) {
+  return reply_(UrlFetchApp.fetch(url, { method: 'get', headers: { Authorization: 'Bearer ' + key }, muteHttpExceptions: true }));
+}
+
+function reply_(resp) {
   var data = {};
   try { data = JSON.parse(resp.getContentText()); } catch (e) { data = {}; }
   var ok = resp.getResponseCode() < 300 && data.success !== false;

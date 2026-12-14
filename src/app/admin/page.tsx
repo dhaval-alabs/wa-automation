@@ -31,6 +31,8 @@ import { LANES, AIDA_STAGES, AIDA_LABELS, type Lane, type AidaStage } from "@/li
 import { crmChatKey, type ChatCrmStatus } from "@/lib/crmkey";
 import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
+import { DELIVERY_LEGEND, deliveryMeaning, deliveryWord } from "@/lib/deliverystatus";
+import { explainSendFailure } from "@/lib/sendfailure";
 import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, type Team, type Role } from "@/lib/teams";
 import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
 import { jobsFor, screenFor, type Job, type JobKey } from "@/lib/portal-jobs";
@@ -2882,7 +2884,6 @@ type ThreadMessage = { id: string; role: "user" | "assistant"; body: string; sou
   broadcast?: { name: string; template: string; status: string; kind: "broadcast" | "automatic" | "drip"; error: string | null } | null;
   // Meta's delivery report for a message sent outside a campaign (RNR, drips, replies).
   delivery?: { status: string; reason: string | null; fix: string | null } | null };
-const BROADCAST_STATUS: Record<string, string> = { read: "Read", delivered: "Delivered", sent: "Sent", failed: "Not delivered", skipped: "Skipped" };
 // One step in a lead's ownership trail (which number owned it, and who moved it).
 type OwnerHistoryRow = { id: string; channelId: string | null; changedBy: string; reason: string | null; createdAt: string };
 // "20 Aug, 6:21 am" — compact absolute stamp for the ownership trail, where the
@@ -4143,15 +4144,15 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                   ) : (
                     <p className="whitespace-pre-wrap break-words">{linkify(body)}</p>
                   )}
-                  {m.broadcast?.status === "failed" && m.broadcast.error && (
-                    <p className="mt-1 text-[11px] text-red-700">Not delivered: {m.broadcast.error}</p>
+                  {m.broadcast?.status === "failed" && (
+                    <p className="mt-1 text-[11px] text-red-700">Failed: {deliveryMeaning({ status: "failed", ...explainSendFailure(m.broadcast.error) }).meaning}</p>
                   )}
                   {m.delivery?.status === "failed" && m.delivery.reason && (
                     <p className="mt-1 text-[11px] text-red-700">Not delivered: {m.delivery.reason}{m.delivery.fix ? ` ${m.delivery.fix}` : ""}</p>
                   )}
                   {!contNext && (
                     <p className={`text-[10px] mt-1 text-right ${m.role === "user" ? "text-ink-400" : "text-brand-900/50"}`}>
-                      {m.role === "user" ? "" : m.broadcast ? `${BROADCAST_STATUS[m.broadcast.status] ?? m.broadcast.status} · ` : m.source === "rnr" ? "RNR message · " : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      {m.role === "user" ? "" : m.broadcast ? <span title={deliveryMeaning({ status: m.broadcast.status, sentAt: m.createdAt }).meaning}>{deliveryWord(m.broadcast.status)} · </span> : m.source === "rnr" ? "RNR message · " : m.source === "bot" ? "AI · " : "agent · "}{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                       {multiChannelThread && channelNote(m) && <span className="ml-1.5 font-semibold opacity-80" title={m.role === "user" ? "The number this message arrived on" : "The number this message was sent from"}>· {channelNote(m)}</span>}
                     </p>
                   )}
@@ -8690,7 +8691,7 @@ function fmtDuration(ms: number | null | undefined): string {
 // Every person a campaign (or History series) went to: their status, when it
 // was sent, delivered and read, and for a failure what it means. Filter, search,
 // page, and download as CSV.
-type RecipientRowUi = { phone: string; name: string; status: "read" | "delivered" | "sent" | "failed" | "skipped"; sentAt: string | null; deliveredAt: string | null; readAt: string | null; reason: string | null; fix: string | null; error: string | null };
+type RecipientRowUi = { phone: string; name: string; status: "read" | "delivered" | "sent" | "failed" | "skipped"; word: string; meaning: string; sentAt: string | null; deliveredAt: string | null; readAt: string | null; reason: string | null; fix: string | null; error: string | null };
 type ResultLineUi = { event: string; label: string; people: number; bySource: { source: string; people: number }[] };
 type ResultEventUi = { event: string; label: string };
 type CampaignResultsUi = { reached: number; windowDays: number; from: "broadcast" | "template" | "none"; template: string; results: ResultLineUi[] };
@@ -8923,7 +8924,8 @@ function CampaignRecipients({ campaignId }: { campaignId: string }) {
   }, [campaignId, status, query, offset]);
   const at = (v: string | null) => (v ? new Date(v).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
   const tone: Record<string, string> = { read: "bg-brand-50 text-brand-700", delivered: "bg-emerald-50 text-emerald-700", sent: "bg-slate-100 text-slate-600", failed: "bg-red-50 text-red-700", skipped: "bg-amber-50 text-amber-800" };
-  const CHIPS: [string, string][] = [["all", "All"], ["read", "Read"], ["delivered", "Delivered, not read"], ["sent", "Sent, no receipt"], ["failed", "Failed"], ["skipped", "Skipped"]];
+  // The same words as everywhere else (deliverystatus.ts); the legend says what each means.
+  const CHIPS: [string, string][] = [["all", "All"], ["read", "Read"], ["delivered", "Delivered"], ["sent", "Sent"], ["failed", "Failed"], ["skipped", "Skipped"]];
   const csv = `/api/admin/campaigns/${encodeURIComponent(campaignId)}/recipients?${new URLSearchParams({ status, q: query, format: "csv" })}`;
   return (
     <div className="bg-white rounded-card border border-line p-5 space-y-3">
@@ -8939,6 +8941,14 @@ function CampaignRecipients({ campaignId }: { campaignId: string }) {
           </button>
         ))}
       </div>
+      <details className="text-xs text-ink-600">
+        <summary className="cursor-pointer font-semibold text-brand-700 hover:underline w-fit">What do these mean?</summary>
+        <dl className="mt-2 space-y-1.5 bg-slate-50 rounded-control px-3 py-2.5">
+          {DELIVERY_LEGEND.map(l => (
+            <div key={l.word}><dt className="inline font-bold text-ink-900">{l.word}: </dt><dd className="inline">{l.meaning}</dd></div>
+          ))}
+        </dl>
+      </details>
       <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search by name or number" aria-label="Search recipients"
         className="w-full border border-line rounded-control px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400" />
       {err && <p className="text-xs text-red-700 bg-red-50 rounded-control px-3 py-2">{err}</p>}
@@ -8955,8 +8965,8 @@ function CampaignRecipients({ campaignId }: { campaignId: string }) {
                     <tr key={r.phone} className="border-t border-line align-top">
                       <td className="px-5 py-2"><p className="font-semibold text-ink-900">{r.name || "—"}</p><p className="text-slate-400 font-mono">{r.phone}</p></td>
                       <td className="px-3 py-2">
-                        <span className={`inline-block px-2 py-0.5 rounded-full font-semibold ${tone[r.status]}`}>{r.status}</span>
-                        {(r.status === "failed" || r.status === "skipped") && r.reason && <p className="text-[11px] text-slate-600 mt-1 max-w-[260px]">{r.reason}{r.fix ? ` ${r.fix}` : ""}</p>}
+                        <span className={`inline-block px-2 py-0.5 rounded-full font-semibold ${tone[r.status]}`}>{r.word}</span>
+                        <p className="text-[11px] text-slate-600 mt-1 max-w-[260px]">{r.meaning}</p>
                       </td>
                       <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{at(r.sentAt)}</td>
                       <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{at(r.deliveredAt)}</td>
