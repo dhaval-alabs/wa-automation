@@ -41,9 +41,12 @@ const UNKNOWN: NumberStatus = { state: "unknown", label: "Not checked", detail: 
 // How to bring a number back depends on how it was connected: a number that
 // stays on the WhatsApp Business phone app is linked by scanning a code from
 // that phone; any other number goes through the normal Facebook sign-in.
+// Always through the number's OWN "Reconnect this number" (under Edit): the
+// top-level "Connect existing app number" made a second entry and split the
+// person's chats between two rows (15 Dec 2026).
 const howToReconnect = (coex: boolean | undefined) => coex
-  ? "Reconnect it with Connect existing app number, scanning the code from the phone that uses this number."
-  : "Reconnect it with Connect with Facebook.";
+  ? "To bring it back, open Edit on this number and press Reconnect this number: the person who uses this phone scans a code from the WhatsApp Business app. It comes back on this same entry, with its chats."
+  : "To bring it back, open Edit on this number, press Reconnect this number and sign in with Facebook. It comes back on this same entry, with its chats.";
 
 /** Pure: Meta's answer about one phone number → one plain status. */
 export function describeNumber(resp: MetaPhoneAnswer | null, opts: { coex?: boolean } = {}): NumberStatus {
@@ -86,6 +89,11 @@ export function describeNumber(resp: MetaPhoneAnswer | null, opts: { coex?: bool
   }
 
   return { state: "connected", label: "Connected", detail: "Messages come in and go out through Mindbird." };
+}
+
+/** Drop a number's remembered status, so the next check asks Meta (after a reconnect). */
+export function forgetNumberStatus(phoneId: string): void {
+  if (phoneId) cache.delete(phoneId);
 }
 
 /** One number's status from Meta. Never throws; a failed check is "Not checked" and is not cached. */

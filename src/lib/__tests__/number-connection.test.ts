@@ -81,7 +81,11 @@ describe("Meta's answer about a number, said plainly", () => {
     expect(s.state).toBe("not_connected");
     expect(s.label).toBe("Not connected");
     expect(s.detail).toMatch(/no longer finds/);
-    expect(s.detail).toMatch(/Connect existing app number/);
+    // Points at the number's own Reconnect, never at "Connect existing app
+    // number", which made a second entry and split the chats (15 Dec 2026).
+    expect(s.detail).toMatch(/Reconnect this number/);
+    expect(s.detail).toMatch(/scans a code from the WhatsApp Business app/);
+    expect(s.detail).not.toMatch(/Connect existing app number/);
   });
 
   it("a number that was never linked is not connected, even when Meta also reports a payment block", () => {
@@ -91,10 +95,12 @@ describe("Meta's answer about a number, said plainly", () => {
     expect(s.detail).toMatch(/CRM/);
   });
 
-  it("a number that is not on the phone app reconnects with Connect with Facebook", () => {
+  it("a number that is not on the phone app reconnects by signing in with Facebook", () => {
     const s = describeNumber({ status: "DISCONNECTED", platform_type: "CLOUD_API" }, { coex: false });
     expect(s.state).toBe("not_connected");
-    expect(s.detail).toMatch(/Connect with Facebook/);
+    expect(s.detail).toMatch(/Reconnect this number/);
+    expect(s.detail).toMatch(/sign in with Facebook/);
+    expect(s.detail).not.toMatch(/scans a code/);
     expect(s.detail).not.toMatch(/Connect existing app number/);
   });
 
@@ -219,6 +225,20 @@ describe("GET /api/admin/channels/status", () => {
     H.role = null;
     expect((await GET()).status).toBe(403);
     expect(H.metaCalls).toEqual([]);
+  });
+});
+
+describe("forgetNumberStatus", () => {
+  it("after a reconnect the next check asks Meta again instead of using the 5-minute memory", async () => {
+    H.metaCalls = [];
+    H.meta = { "777": { status: "CONNECTED", platform_type: "CLOUD_API", health_status: { can_send_message: "AVAILABLE" } } };
+    const { numberStatus, forgetNumberStatus } = await import("../numberstatus");
+    await numberStatus({ phoneId: "777", token: "t" });
+    await numberStatus({ phoneId: "777", token: "t" });
+    expect(H.metaCalls.filter(u => u.includes("/777?")).length).toBe(1);
+    forgetNumberStatus("777");
+    await numberStatus({ phoneId: "777", token: "t" });
+    expect(H.metaCalls.filter(u => u.includes("/777?")).length).toBe(2);
   });
 });
 

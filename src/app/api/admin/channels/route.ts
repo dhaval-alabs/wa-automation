@@ -1,6 +1,7 @@
 import { countGate, tenantRowCount } from "@/lib/featuregate";
 import { NextResponse } from "next/server";
-import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, displayNumberFor, claimForConnect, type Channel } from "@/lib/channels";
+import { listChannels, getChannel, saveChannel, deleteChannel, verifyWhatsappPhoneId, displayNumberFor, claimForConnect, wabaStillUsed, type Channel } from "@/lib/channels";
+import { disconnectWaba } from "@/lib/wabarelease";
 import { subscribeWaba } from "@/lib/embeddedsignup";
 import { currentUser, requireRoleAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/team";
@@ -110,18 +111,40 @@ export const POST = scoped(async (req: Request) => {
   }
 });
 
+// DELETE — remove a number, and let go of its WhatsApp account at Meta
+// (15 Dec 2026). Removing only the row left Meta sending that account's
+// messages to Mindbird and the account sitting in the business portfolio.
+//
+// Order matters: "does another number still use this account?" is answered
+// BEFORE anything is deleted, and if it can't be answered nothing is deleted,
+// so the delete can simply be tried again. Unsubscribing an account another
+// number uses would cut that number off. Meta itself has no way for an app to
+// delete a WhatsApp account, so the answer names the account (name + ID) for an
+// admin to delete in Meta Business Suite.
 export const DELETE = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
   let body: { id?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.id) return NextResponse.json({ error: "id required" }, { status: 400 });
   // Only this workspace's own number; another business's id is "not found".
-  if (!(await getChannel(body.id))) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
+  const channel = await getChannel(body.id);
+  if (!channel) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
+  const waba = (channel.kind ?? "whatsapp") === "whatsapp" ? (channel.wabaId ?? "").trim() : "";
+  let shared = false;
+  if (waba) {
+    try { shared = await wabaStillUsed(waba, channel.id); }
+    catch {
+      return NextResponse.json({ error: "Mindbird couldn't check whether another number uses this number's WhatsApp account, so nothing was removed. Try again in a minute." }, { status: 503 });
+    }
+  }
   try {
     await deleteChannel(body.id);
     logActivity(await currentUser(), "channel.delete", body.id);
-    return NextResponse.json({ success: true });
   } catch (err) {
     return NextResponse.json(errorBody(err), { status: 500 });
   }
+  if (!waba) return NextResponse.json({ success: true });
+  const whatsappAccount = await disconnectWaba(waba, channel.token, { shared });
+  logActivity(await currentUser(), "channel.waba_release", `${waba} ${whatsappAccount.disconnected ? "disconnected" : `kept (${whatsappAccount.reason})`}`);
+  return NextResponse.json({ success: true, whatsappAccount });
 });

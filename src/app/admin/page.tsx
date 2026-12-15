@@ -40,7 +40,7 @@ import { needsYou, setupSteps, greeting, type NeedsInput, type SetupInput } from
 import { previewParts, type TemplateComponent } from "@/lib/templatepreview";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { foreignCountry } from "@/lib/country";
-import { mutate, notify } from "@/components/notice";
+import { mutate, notify, failureInfo } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { Drawer, Modal } from "@/components/overlay";
 import { csvToRecipients, csvColumns, type FileColumns } from "@/lib/csvrecipients";
@@ -13394,6 +13394,10 @@ function ChannelsManager() {
   // Each number's connection, as Meta reports it (admins only; cached 5 min server-side).
   const [numStatus, setNumStatus] = useState<Record<string, NumberStatusView>>({});
   const [numStatusPending, setNumStatusPending] = useState(true);
+  // What happened at Meta after a delete or a reconnect. Kept on screen until
+  // dismissed: it names the WhatsApp account (ID) an admin may delete in Meta.
+  const [metaNote, setMetaNote] = useState<string | null>(null);
+  const [reconnectNote, setReconnectNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const d = await fetch("/api/admin/channels").then(r => r.json()).catch(() => ({ channels: [] }));
@@ -13470,14 +13474,43 @@ function ChannelsManager() {
     finally { setBusy(false); }
   }
 
+  // Removing a number also disconnects Mindbird from its WhatsApp account at
+  // Meta (never one another number uses), so Meta stops sending its messages
+  // here. Meta lets no app delete the account itself, so the answer names it.
   async function remove(id: string) {
+    const ch = channels.find(c => c.id === id);
     if (!(await ask({
       title: "Remove this number?", tone: "danger", confirmLabel: "Remove number",
-      message: "Its conversations stay, but replies will go out through the default credentials instead — which may be a different WhatsApp Business Account, where this number's templates do not exist.",
+      message: "Mindbird also disconnects from this number's WhatsApp account at Meta, so its messages stop arriving here (not if another number uses the same account). Its conversations stay, and replies to them go out through your default number, where this number's templates may not exist.",
+      ...(ch ? { facts: [{ label: "Number", value: [ch.name, ch.displayPhone].filter(Boolean).join(" · ") }, ...(ch.wabaId ? [{ label: "WhatsApp account ID", value: ch.wabaId }] : [])] } : {}),
     }))) return;
-    await mutate("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    const res = await fetch("/api/admin/channels", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => null);
+    if (!res?.ok) { const { text, detail } = await failureInfo(res); notify(text, "error", detail); return; }
+    const d = await res.json().catch(() => ({})) as { whatsappAccount?: { note?: string } };
     closeIfDeleted(setForm, id);
+    setMetaNote(d.whatsappAccount?.note ?? null);
     load();
+  }
+
+  // Reconnect from the number's own drawer: the same Meta window as connecting,
+  // but the result goes back onto THIS entry (reconnectId), never a new one.
+  async function reconnectNumber(c: { id: string; coex: boolean }) {
+    if (!whatsappSignupReady()) { setMsg(`Not enabled yet — this deployment is missing ${whatsappSignupMissing().join(" + ")} (an EMPTY value counts as missing; NEXT_PUBLIC_* vars are baked in at build time, so redeploy after setting them).`); return; }
+    setBusy(true); setMsg(null); setReconnectNote(null);
+    try {
+      const { code, wabaId, phoneNumberId } = await launchWhatsAppSignup(c.coex ? "coex" : "new");
+      const res = await fetch("/api/admin/onboarding/whatsapp", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, wabaId, phoneNumberId, coex: c.coex, reconnectId: c.id }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setMsg(d.error || "Reconnecting didn't work. Try again."); return; }
+      // The drawer's id fields must follow, or a later Save would write the old ids back.
+      if (d.channel) setForm(f => (f && f.id === c.id ? { ...f, phoneId: d.channel.phoneId, wabaId: d.channel.wabaId, token: "" } : f));
+      setReconnectNote([d.reconnect?.note, d.notice].filter(Boolean).join(" ") || "Reconnected.");
+      load();
+    } catch (e) { setMsg(e instanceof Error ? e.message : "Reconnecting was cancelled"); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -13546,6 +13579,13 @@ function ChannelsManager() {
         ) : null;
       })()}
 
+      {metaNote && (
+        <div className="flex items-start gap-2 rounded-control border border-line bg-canvas px-3 py-2.5" role="status">
+          <p className="text-xs text-ink-700 flex-1">{metaNote}</p>
+          <button onClick={() => setMetaNote(null)} aria-label="Dismiss" className="p-0.5 text-ink-400 hover:text-ink-900 shrink-0"><X className="w-3.5 h-3.5" /></button>
+        </div>
+      )}
+
       <NumbersStatusSummary statuses={waGroups.flatMap(([, cs]) => cs.map(c => numStatus[c.id]))} />
 
       {waGroups.map(([team, allChans]) => {
@@ -13581,7 +13621,7 @@ function ChannelsManager() {
               </div>
               <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
                 className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>
-              <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", team: c.team ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault }); setMsg(null); setProfileFor(null); }}
+              <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", team: c.team ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault }); setMsg(null); setReconnectNote(null); setProfileFor(null); }}
                 className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
               <button onClick={() => remove(c.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
             </div>
@@ -13598,9 +13638,28 @@ function ChannelsManager() {
 
       {profileFor && <BusinessProfileEditor key={profileFor.id} channelId={profileFor.id} name={profileFor.name} onClose={() => setProfileFor(null)} />}
 
-      <Drawer open={!!form} onClose={() => setForm(null)} width="lg" title={form?.id ? "Edit WhatsApp number" : "Connect a WhatsApp number"}>
+      <Drawer open={!!form} onClose={() => { setForm(null); setReconnectNote(null); }} width="lg" title={form?.id ? "Edit WhatsApp number" : "Connect a WhatsApp number"}>
         {form && (<div className="space-y-3">
           {form.id && <div className="rounded-control border border-line px-3 py-2"><NumberStatusLine status={numStatus[form.id]} pending={numStatusPending} full /></div>}
+          {form.id && numStatus[form.id]?.state === "not_connected" && (() => {
+            const id = form.id;
+            const coex = !!channels.find(c => c.id === id)?.coex;
+            return (
+              <div className="rounded-control border border-red-200 bg-red-50 px-3 py-2.5 space-y-2">
+                <p className="text-xs text-red-800">
+                  {coex
+                    ? "The person who uses this phone needs to be with you: in the window that opens, they scan a code from the WhatsApp Business app on their phone."
+                    : "In the window that opens, sign in with Facebook and pick this same number."}
+                  {" "}It comes back on this entry with its chats and settings. No new entry is made.
+                </p>
+                <button onClick={() => reconnectNumber({ id, coex })} disabled={busy}
+                  className="px-3 py-1.5 rounded-control bg-[#0783fd] hover:bg-[#0668d6] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60">
+                  {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Reconnect this number
+                </button>
+              </div>
+            );
+          })()}
+          {reconnectNote && <p className="text-xs text-ink-900 bg-brand-50 border border-brand-100 rounded-control px-3 py-2" role="status">{reconnectNote}</p>}
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. Sales India" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Phone Number ID (Meta → API Setup)" value={form.phoneId} onChange={e => setForm({ ...form, phoneId: e.target.value.trim() })} />

@@ -755,3 +755,23 @@ export async function deleteChannel(id: string): Promise<void> {
   const { error } = await ownedBy(db().from("wa_channels").delete().eq("id", id));
   if (error) throw error;
 }
+
+/**
+ * Does any OTHER number still use this WhatsApp account? Decides whether
+ * Mindbird may unsubscribe from it (wabarelease.ts) when a number is deleted or
+ * moves to another account on reconnect.
+ *
+ * Across EVERY business on the service client, on purpose: unsubscribing is per
+ * account, not per business, so another workspace's number on the same account
+ * would be cut off too. The env number (META_WA_*) has no row and counts as a
+ * user of its account. Throws when it can't tell, so the caller can fail closed
+ * rather than read a failed lookup as "unused".
+ */
+export async function wabaStillUsed(wabaId: string, exceptChannelId: string): Promise<boolean> {
+  const id = wabaId.trim();
+  if (!id) return false;
+  if ((process.env.META_WA_WABA_ID ?? "").trim() === id) return true;
+  const { data, error } = await serviceDb().from("wa_channels").select("id").eq("waba_id", id).neq("id", exceptChannelId);
+  if (error) throw error;
+  return (data ?? []).length > 0;
+}
