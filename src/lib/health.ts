@@ -202,7 +202,9 @@ async function checkProfile(name: string, phoneId: string, token: string, wabaId
 // See sendgap.ts for how the thresholds were measured.
 async function checkSendGap(name: string, channelId: string, wabaId: string, token: string): Promise<UntaggedCheck> {
   const key = `sendgap:${wabaId}`, label = `${name} — unexplained sends`;
-  if (!channelId) return { key, label, ok: true, warn: true, detail: "no channel row — cannot account for this number's sends" };
+  // Not amber: the missing Settings entry is already its own amber row
+  // ("Main number listed in Settings → Numbers"), and saying it twice is noise.
+  if (!channelId) return { key, label, ok: true, detail: "not listed in Settings → Numbers, so its sends can't be compared (see the row about listing the main number)" };
   try {
     // Three days is enough to always contain one finished bucket, and keeps the
     // response small enough for the admin route's budget.
@@ -213,14 +215,58 @@ async function checkSendGap(name: string, channelId: string, wabaId: string, tok
     if (!res.ok) return { key, label, ok: true, warn: true, detail: `could not read Meta's send counts: ${j.error?.message ?? res.status}` };
     const v = await compareSends(channelId, j.analytics?.data_points ?? []);
     // Confirmed-quiet (Meta AND our own logs both show zero) is a clean OK —
-    // not every low-volume number should sit in WATCH forever. Only warn when
-    // there is genuinely nothing to compare yet, or Meta shows no data at all
-    // for a day we know we sent on (a reporting-lag question worth a glance).
-    const warn = v.skipped || (v.metaDataMissing && v.accounted > 0);
+    // not every low-volume number should sit in WATCH forever.
+    //
+    // Meta showing no data for a day we sent on is NOT amber either. It was
+    // (a "reporting-lag question worth a glance"), and on 15 Dec it made nine
+    // amber rows that each said "likely a reporting lag, not evidence of a
+    // problem" — nothing anybody could act on, on a screen people were reading
+    // as "everything is broken". Meta under-reporting is never hijack evidence
+    // (judge() only alerts on Meta counting MORE), so the row stays green and
+    // keeps saying why there is nothing to compare.
+    const warn = v.skipped;
     return { key, label, ok: !v.alert, warn, detail: describeGap(v) };
   } catch (err) {
     return { key, label, ok: true, warn: true, detail: `Meta unreachable: ${err instanceof Error ? err.message : String(err)}` };
   }
+}
+
+// One row for a number Meta can't see, not six (15 Dec 2026).
+//
+// When Meta no longer finds a number (it was unlinked from the phone app, or
+// reconnected under new ids), every check on it fails or warns with the same
+// code-100 answer: token & number, webhook, app access, then "could not read"
+// for the profile, the send counts and the templates. Two such numbers were
+// twelve rows, most of the screen, all saying one thing.
+//
+// So when a number's own check says Meta can't see it, the rows on that
+// number and its account that fail for that SAME reason are folded into one
+// red "not connected" row. It keeps the number's existing key (token:<id>),
+// so the hourly alert state carries on rather than announcing a new problem.
+// A row that failed for any other reason — a stranger's app on the account, a
+// changed profile — is a separate finding and is never folded away.
+const NOT_VISIBLE = /Meta cannot see this|does not exist, cannot be loaded|missing permissions/i;
+
+export function foldUnreachableNumbers<C extends UntaggedCheck>(
+  targets: { name: string; phoneId: string; wabaId: string }[],
+  checks: C[],
+): C[] {
+  let out = checks;
+  for (const t of targets) {
+    const head = out.find(c => c.key === `token:${t.phoneId}` && !c.ok && NOT_VISIBLE.test(String(c.detail)));
+    if (!head) continue;
+    const onThisNumber = (k: string) => k.endsWith(`:${t.phoneId}`) || (!!t.wabaId && k.endsWith(`:${t.wabaId}`));
+    out = out.flatMap(c => {
+      if (c === head) {
+        return [{
+          ...c, label: `${t.name} — not connected`, warn: false,
+          detail: "Meta no longer finds this number for Mindbird, so its messages don't reach Mindbird or the CRM. Reconnect it in Settings → WhatsApp numbers, or delete its entry there if the number is no longer used.",
+        }];
+      }
+      return onThisNumber(c.key) && NOT_VISIBLE.test(String(c.detail)) ? [] : [c];
+    });
+  }
+  return out;
 }
 
 // Did anyone add a template we did not create?
@@ -430,7 +476,7 @@ export async function runHealthChecks(
       jobs.push(tag(t.tenantId, checkTemplates(t.name, t.wabaId, t.token)));
     }
   }
-  const ran = (await Promise.all(jobs)).flat();
+  const ran = foldUnreachableNumbers(targets, (await Promise.all(jobs)).flat());
 
   // Record any account that just told us to slow down, so the next load
   // leaves it alone rather than spending more of its allowance.
@@ -653,7 +699,7 @@ export async function runHealthChecks(
     checks.push({
       key: "legal-identity", label: "Legal pages", tenantId: COMPANY_TENANT_ID,
       ok: false, warn: false,
-      detail: `The published privacy policy and terms do not say who operates this service. Set ${missingLegal.join(", ")} in the environment — until then the pages read "the operator of this service" and name no Grievance Officer, which the DPDP Act requires.`,
+      detail: `The published privacy policy and terms do not say who operates this service. Set ${missingLegal.join(", ")} in the environment — until then the pages read "the operator of this service" and name no Grievance Officer, which the DPDP Act requires, and Meta's App Review reads the same privacy page.`,
     });
   }
 
@@ -709,20 +755,11 @@ export async function runHealthChecks(
     });
   }
 
-  // The legal pages exist, but do they name anybody?
-  //
-  // Meta's App Review checks the privacy policy URL, and a policy that reads
-  // "the operator of this service" instead of a company name looks unfinished
-  // to a reviewer and is worth nothing to a regulator. The pages fall back to
-  // that wording rather than to a hardcoded name, so the gap is invisible
-  // unless something says it out loud.
-  if (!process.env.NEXT_PUBLIC_LEGAL_ENTITY?.trim() || !(process.env.LEGAL_CONTACT_EMAIL?.trim() || process.env.PUBLIC_CONTACT_EMAIL?.trim())) {
-    checks.push({
-      key: "legal-pages", label: "Privacy & terms", tenantId: COMPANY_TENANT_ID,
-      ok: false, warn: true,
-      detail: "The legal pages do not name the operating company or a contact address. Set NEXT_PUBLIC_LEGAL_ENTITY and LEGAL_CONTACT_EMAIL (and optionally NEXT_PUBLIC_LEGAL_ADDRESS) before submitting the privacy policy URL to Meta.",
-    });
-  }
+  // There used to be a second legal row here ("Privacy & terms", key
+  // legal-pages). It tested the company name and contact email, both of which
+  // "Legal pages" (legal-identity, above) already requires, so it could only
+  // ever appear alongside it: the same gap, said twice, both red (15 Dec 2026).
+  // Its one extra point, Meta App Review, is now in legal-identity's wording.
 
   // Is the request limiter actually counting?
   //
