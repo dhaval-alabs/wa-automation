@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { requireRoleAdmin, currentUser, isPlatformOwner, mayManageAccount } from "@/lib/auth";
 import { listUsers, saveUser, deleteUser, logActivity, memberById } from "@/lib/team";
 import { isOwnerAddress } from "@/lib/owneremail";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
+import { ownerTenantId } from "@/lib/tenant";
 import { asTeam, asRole } from "@/lib/teams";
 import { errorMessage } from "@/lib/errors";
 import { claimForAccount } from "@/lib/recovery";
@@ -25,7 +25,7 @@ export const GET = scoped(async () => {
     const me = await currentUser();
     const all = await listUsers();
     const users = all.filter(u => u.tenantId === me?.tenantId);
-    return NextResponse.json({ users, owner: (await isPlatformOwner()) || me?.tenantId === COMPANY_TENANT_ID ? process.env.ADMIN_USER ?? null : null });
+    return NextResponse.json({ users, owner: (await isPlatformOwner()) || me?.tenantId === ownerTenantId() ? process.env.ADMIN_USER ?? null : null });
   } catch (err) {
     return NextResponse.json({ users: [], notice: plainError(err) });
   }

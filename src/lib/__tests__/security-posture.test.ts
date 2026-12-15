@@ -172,6 +172,33 @@ describe("who can see it", () => {
     expect(d.ownerSecurityPage).toBe(true);
   });
 
+  it("once the owner works in their own business, Analytix Labs' 2FA list no longer shows the owner's account", async () => {
+    // Before 9 Dec the owner worked inside Analytix Labs, so its list carried
+    // an "Owner" row. Since the owner moved to MindBird.in (OWNER_TENANT_ID)
+    // that row belongs on MindBird.in's list, not on a customer's (15 Dec).
+    const COMPANY = "00000000-0000-0000-0000-000000000001";
+    const OWNER_HOME = "33333333-3333-3333-3333-333333333333";
+    process.env.OWNER_TENANT_ID = OWNER_HOME;
+    const before = { owner: h.owner, me: h.me, members: h.members };
+    try {
+      h.owner = false;
+      h.me = { email: "dev@mindbird.test", tenantId: COMPANY, role: "admin" };
+      h.members = [{ email: "dev@mindbird.test", name: "Dev", role: "admin", tenantId: COMPANY }];
+      const { GET } = await import("../../app/api/admin/2fa/route");
+      const al = await (await (GET as unknown as () => Promise<Response>)()).json();
+      expect(al.users.map((u: { email: string }) => u.email)).toEqual(["dev@mindbird.test"]);
+      // Control: the owner's own business still lists it.
+      h.owner = true;
+      h.me = { email: "owner@mindbird.test", tenantId: OWNER_HOME, role: "admin" };
+      h.members = [];
+      const mine = await (await (GET as unknown as () => Promise<Response>)()).json();
+      expect(mine.users.map((u: { email: string }) => u.email)).toEqual(["owner@mindbird.test"]);
+    } finally {
+      delete process.env.OWNER_TENANT_ID;
+      Object.assign(h, before);
+    }
+  });
+
   it("a business's admin still sees exactly their own team", async () => {
     h.owner = false;
     h.me = { email: "asha@acme.test", tenantId: "t-acme", role: "admin" };

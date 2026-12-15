@@ -12,7 +12,7 @@
 import { getSetting, setSetting } from "./store";
 import { getPlatformSetting, setPlatformSetting } from "./platformsettings";
 import { metaAppUsage, PAUSE_AT, WARN_AT } from "./metausage";
-import { COMPANY_TENANT_ID, listTenants } from "./tenant";
+import { COMPANY_TENANT_ID, listTenants, ownerTenantId } from "./tenant";
 import { checkStageDrip } from "./rnrhealth";
 import { verifyTenantDb, preflightPossible, isolationCheck } from "./tenantpreflight";
 import { rateLimit } from "./ratelimit";
@@ -58,9 +58,22 @@ type UntaggedCheck = Omit<HealthCheck, "tenantId">;
 const GRAPH = "https://graph.facebook.com/v22.0";
 const ago = (iso: string) => Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
 
-// Does this scope include the platform's own infrastructure? True for an
-// owner-wide call (no tenant) and for the company, which operates Mindbird.
-const platformInScope = (tenantId?: string) => !tenantId || tenantId === COMPANY_TENANT_ID;
+// Two different questions, which used to be one.
+//
+// The company (Analytix Labs) owns some things here that no other business
+// has: the env number and its token, its LeadSquared keys and CRM queue, its
+// chatbot flows and stage drip. Those are ITS checks.
+//
+// The platform's own infrastructure (cron, Meta's app-wide limit, signup,
+// the legal pages, renewals, row ownership, isolation) belongs to whoever runs
+// Mindbird: the owner's business (OWNER_TENANT_ID). Until 9 Dec 2026 that was
+// the company, so one test answered both. Since the owner moved to MindBird.in
+// it is not, and treating the company as the platform showed Analytix Labs'
+// admins Mindbird's internals on their own health card (15 Dec) while the
+// owner's card had none of them. Unset OWNER_TENANT_ID → the owner is the
+// company, and both questions give the old answer.
+const companyInScope = (tenantId?: string) => !tenantId || tenantId === COMPANY_TENANT_ID;
+const platformInScope = (tenantId?: string) => !tenantId || tenantId === ownerTenantId();
 
 // Meta answers "this object is not yours" and "this object does not exist"
 // with the SAME error — code 100, "Unsupported get request. Object with ID X
@@ -166,7 +179,7 @@ async function checkSubscription(name: string, wabaId: string, token: string, ap
         key: appsKey, label: appsLabel, ok: foreign.length === 0 && overrides.length === 0,
         detail: [
           overrides.length ? `WEBHOOKS REDIRECTED — ${overrides.join("; ")}. Inbound messages are being delivered to that host.` : "",
-          foreign.length ? `UNRECOGNISED APP ON THIS WABA — ${foreign.join("; ")}. It can send as this number. Remove it in Business Settings, or add the id to Settings → allowed app ids if it is genuinely yours.` : "",
+          foreign.length ? `UNRECOGNISED APP ON THIS WABA — ${foreign.join("; ")}. It can send as this number. Remove it in Business Settings, or, if it is genuinely yours, add the id under "Allowed apps" at the bottom of Settings → System health.` : "",
           !foreign.length && !overrides.length ? `${apps.length} app(s), all recognised, no callback override` : "",
         ].filter(Boolean).join(" "),
       },
@@ -314,7 +327,7 @@ export async function acceptTemplates(tenantId: string, wabaId: string): Promise
     .find(c => c.kind === "whatsapp" && c.active && c.tenantId === tenantId && c.wabaId === wabaId && c.token);
   // The deployment's main number is the company's own (the same gate that
   // adds it to the company's checks).
-  const envToken = platformInScope(tenantId) && wabaId === (process.env.META_WA_WABA_ID ?? "") ? process.env.META_WA_ACCESS_TOKEN ?? "" : "";
+  const envToken = companyInScope(tenantId) && wabaId === (process.env.META_WA_WABA_ID ?? "") ? process.env.META_WA_ACCESS_TOKEN ?? "" : "";
   const token = own?.token || envToken;
   if (!token) throw new Error(NOT_YOURS);
 
@@ -413,7 +426,7 @@ export async function runHealthChecks(
   //
   // The env number is the company's own primary line, so it only appears when
   // the company is in scope.
-  if (envPhoneId && !all.some(c => c.phoneId === envPhoneId) && platformInScope(tenantId)) {
+  if (envPhoneId && !all.some(c => c.phoneId === envPhoneId) && companyInScope(tenantId)) {
     targets.push({ id: "", name: "Primary (env)", phoneId: envPhoneId, wabaId: process.env.META_WA_WABA_ID ?? "", token: process.env.META_WA_ACCESS_TOKEN ?? "", appId: process.env.META_WA_APP_ID, tenantId: COMPANY_TENANT_ID });
     // A number that answers customers but has no entry here is saved with no
     // number on every message: Live Chat called it "unknown number", hid the
@@ -527,7 +540,13 @@ export async function runHealthChecks(
   // So they appear for an owner-scoped call and for the company's own admins,
   // and NOT for a customer, to whom "cron is stale" is both meaningless and a
   // disclosure of platform internals they cannot act on.
-  if (!platformInScope(tenantId)) return storeRun(tenantId, checks);
+  //
+  // Which of them, since the owner moved out of the company (see
+  // companyInScope above): the platform's rows are filed under the owner's
+  // business, the company's own under the company, and a scoped call keeps
+  // only its own (the filter at the end).
+  if (!platformInScope(tenantId) && !companyInScope(tenantId)) return storeRun(tenantId, checks);
+  const PLATFORM = ownerTenantId();
 
   // Meta's application-level rate limit — one allowance for the whole app, so
   // every workspace on it. Read from Meta's own header, no call of its own.
@@ -537,9 +556,9 @@ export async function runHealthChecks(
         key: "meta_app_usage", label: "Meta app rate limit",
         ok: usage.pct < PAUSE_AT, warn: usage.pct >= WARN_AT,
         detail: `${usage.pct}% of the app's hourly Meta allowance used (${sinceWords(usage.at)}). At 100% Meta blocks the app's calls (#4); number health checks pause at ${PAUSE_AT}%. See docs/meta-rate-limits.md.`,
-        tenantId: COMPANY_TENANT_ID,
+        tenantId: PLATFORM,
       }
-    : { key: "meta_app_usage", label: "Meta app rate limit", ok: true, detail: "no counted Meta call in the last hour — usage is low", tenantId: COMPANY_TENANT_ID });
+    : { key: "meta_app_usage", label: "Meta app rate limit", ok: true, detail: "no counted Meta call in the last hour — usage is low", tenantId: PLATFORM });
 
   // Cron liveness — process-queue stamps this every tick (per-minute Vercel
   // cron + the */5 GitHub pinger). Stale >10 min = nothing is draining
@@ -555,12 +574,12 @@ export async function runHealthChecks(
   const lastRun = await getPlatformSetting<{ at?: string } | null>("cron_last_run", null).catch(() => null);
   const finishedAgo = lastRun?.at ? ago(lastRun.at) : null;
   checks.push(!tick
-    ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: "no tick recorded yet — cron never ran on this deployment", tenantId: COMPANY_TENANT_ID }
+    ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: "no tick recorded yet — cron never ran on this deployment", tenantId: PLATFORM }
     : ago(tick) > 10
-      ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: `route last invoked ${ago(tick)} min ago — nothing is draining`, tenantId: COMPANY_TENANT_ID }
+      ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: `route last invoked ${ago(tick)} min ago — nothing is draining`, tenantId: PLATFORM }
       : finishedAgo !== null && finishedAgo > 15
-        ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: `called ${ago(tick)} min ago, but runs are not finishing: the last one to complete started ${finishedAgo} min ago (see cron logs)`, tenantId: COMPANY_TENANT_ID }
-        : { key: "cron", label: "Cron (queues & follow-ups)", ok: true, detail: `route invoked ${ago(tick)} min ago${finishedAgo !== null ? `, last run finished (started ${finishedAgo} min ago)` : ""}`, tenantId: COMPANY_TENANT_ID });
+        ? { key: "cron", label: "Cron (queues & follow-ups)", ok: false, detail: `called ${ago(tick)} min ago, but runs are not finishing: the last one to complete started ${finishedAgo} min ago (see cron logs)`, tenantId: PLATFORM }
+        : { key: "cron", label: "Cron (queues & follow-ups)", ok: true, detail: `route invoked ${ago(tick)} min ago${finishedAgo !== null ? `, last run finished (started ${finishedAgo} min ago)` : ""}`, tenantId: PLATFORM });
 
   // Inbound freshness — informational (traffic-dependent): quiet ≥24h on a
   // line that normally hums is suspicious, but never alert-worthy on its own.
@@ -638,7 +657,7 @@ export async function runHealthChecks(
     const blocked = signupBlockedReason();
     if (blocked) {
       checks.push({
-        key: "signup-blocked", label: "Public signup", tenantId: COMPANY_TENANT_ID,
+        key: "signup-blocked", label: "Public signup", tenantId: PLATFORM,
         ok: false, warn: true,
         detail: `MINDBIRD_SIGNUP=open, but signup is still CLOSED. ${blocked}`,
       });
@@ -651,7 +670,7 @@ export async function runHealthChecks(
     const unverified = signupUnverifiedWarning();
     if (unverified) {
       checks.push({
-        key: "signup-unverified", label: "Public signup", tenantId: COMPANY_TENANT_ID,
+        key: "signup-unverified", label: "Public signup", tenantId: PLATFORM,
         ok: false, warn: true,
         detail: unverified,
       });
@@ -673,7 +692,7 @@ export async function runHealthChecks(
     const deadLink = signupVerifyLinkBroken();
     if (deadLink) {
       checks.push({
-        key: "signup-verify-link", label: "Public signup", tenantId: COMPANY_TENANT_ID,
+        key: "signup-verify-link", label: "Public signup", tenantId: PLATFORM,
         ok: false, warn: false,
         detail: deadLink,
       });
@@ -697,7 +716,7 @@ export async function runHealthChecks(
   const missingLegal = missingLegalIdentity();
   if (missingLegal.length) {
     checks.push({
-      key: "legal-identity", label: "Legal pages", tenantId: COMPANY_TENANT_ID,
+      key: "legal-identity", label: "Legal pages", tenantId: PLATFORM,
       ok: false, warn: false,
       detail: `The published privacy policy and terms do not say who operates this service. Set ${missingLegal.join(", ")} in the environment — until then the pages read "the operator of this service" and name no Grievance Officer, which the DPDP Act requires, and Meta's App Review reads the same privacy page.`,
     });
@@ -718,7 +737,7 @@ export async function runHealthChecks(
       .map(t => ({ tenantId: t.id, name: t.name, renewsAt: t.renewsAt }));
     if (overdue.length) {
       checks.push({
-        key: "renewals-overdue", label: "Renewals", tenantId: COMPANY_TENANT_ID,
+        key: "renewals-overdue", label: "Renewals", tenantId: PLATFORM,
         ok: true, warn: true,
         detail: describeOverdue(overdue, now),
       });
@@ -744,12 +763,12 @@ export async function runHealthChecks(
     ]);
     const live = tenants.filter(t => !t.deletedAt).length || 1;
     checks.push({
-      key: "tenant-id-not-null", label: "Row ownership (stage 3)", tenantId: COMPANY_TENANT_ID,
+      key: "tenant-id-not-null", label: "Row ownership (stage 3)", tenantId: PLATFORM,
       ...stage3Check(gaps, live),
     });
   } catch (e) {
     checks.push({
-      key: "tenant-id-not-null", label: "Row ownership (stage 3)", tenantId: COMPANY_TENANT_ID,
+      key: "tenant-id-not-null", label: "Row ownership (stage 3)", tenantId: PLATFORM,
       ok: false, warn: true,
       detail: `Could not be checked: ${e instanceof Error ? e.message : String(e)}`,
     });
@@ -783,24 +802,24 @@ export async function runHealthChecks(
     const probe = await rateLimit("health:probe", { limit: 0, windowSec: 1 });
     checks.push(probe.degraded
       ? {
-          key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+          key: "rate-limiter", label: "Request limiter", tenantId: PLATFORM,
           ok: false, warn: true,
           detail: "Running on the per-instance fallback — the shared counter could not be reached, so each serverless instance is limiting only itself and the real ceiling is not being enforced. Usually means 0094_rate_limits.sql is not applied, or the database is unreachable. See the [ratelimit] lines in the logs.",
         }
       : probe.allowed
       ? {
-          key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+          key: "rate-limiter", label: "Request limiter", tenantId: PLATFORM,
           ok: false, warn: true,
           detail: "NOT counting — a bucket with a limit of zero was allowed through. The public web-chat widget and the integration API are unthrottled. Apply 0094_rate_limits.sql.",
         }
       : {
-          key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+          key: "rate-limiter", label: "Request limiter", tenantId: PLATFORM,
           ok: true, warn: false,
           detail: "Counting. The widget and the integration API are throttled.",
         });
   } catch (e) {
     checks.push({
-      key: "rate-limiter", label: "Request limiter", tenantId: COMPANY_TENANT_ID,
+      key: "rate-limiter", label: "Request limiter", tenantId: PLATFORM,
       ok: false, warn: true,
       detail: `Could not be checked: ${e instanceof Error ? e.message : String(e)}`,
     });
@@ -826,12 +845,12 @@ export async function runHealthChecks(
       fix: "Check the Supabase URL and secret.",
     }));
     checks.push({
-      key: "tenant-isolation", label: "Tenant isolation (RLS token)", tenantId: COMPANY_TENANT_ID,
+      key: "tenant-isolation", label: "Tenant isolation (RLS token)", tenantId: PLATFORM,
       ...isolationCheck(v, enforcementEnabled()),
     });
   } else {
     checks.push({
-      key: "tenant-isolation", label: "Tenant isolation (RLS token)", tenantId: COMPANY_TENANT_ID,
+      key: "tenant-isolation", label: "Tenant isolation (RLS token)", tenantId: PLATFORM,
       ok: false, warn: true,
       detail: "Not configured — SUPABASE_JWT_SECRET is unset, so a second tenant cannot be isolated.",
     });
@@ -857,7 +876,7 @@ export async function runHealthChecks(
       role = u ? `${u.role}${u.active ? "" : ", INACTIVE"}` : "no matching user — the bypass currently applies to nobody";
     } catch { /* the warning matters more than the role lookup */ }
     checks.push({
-      key: "meta-review-bypass", label: "Meta review 2FA bypass", tenantId: COMPANY_TENANT_ID,
+      key: "meta-review-bypass", label: "Meta review 2FA bypass", tenantId: PLATFORM,
       ok: true, warn: true,
       detail: `ON for ${reviewEmail} (role: ${role}) — this account signs in with a password and NO second factor. Remove META_REVIEW_EMAIL from the deployment when App Review is finished.`,
     });
@@ -875,7 +894,7 @@ export async function runHealthChecks(
     checks.push({ ...c, tenantId: COMPANY_TENANT_ID });
   }
 
-  return storeRun(tenantId, checks);
+  return storeRun(tenantId, tenantId ? checks.filter(c => c.tenantId === tenantId) : checks);
 }
 
 // ── Hourly alerting (from the cron) ───────────────────────────────────────────

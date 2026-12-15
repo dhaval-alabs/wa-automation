@@ -33,9 +33,12 @@ const keysOf = (re: RegExp) => {
 const platform = keysOf(/(?:get|set)PlatformSetting(?:<[^>]*>)?\(\s*"([^"]+)"/g);
 const scoped = keysOf(/\b(?:get|set)Setting(?:<[^>]*>)?\(\s*"([^"]+)"/g);
 
-// Deliberate: the company admin saves its alert phone from Settings (a
-// company-scoped setSetting, which IS the company row platformsettings reads).
-const ALLOWED_BOTH = new Set(["alert_phone"]);
+// Nothing is allowed both ways. alert_phone used to be: the company admin
+// saved it with the workspace-scoped setSetting, which only worked because the
+// company's row IS the one platformsettings pins. Once the owner moved to their
+// own business that let an Analytix Labs admin redirect the platform's alerts,
+// and the owner's own save went to a row nothing read (15 Dec 2026).
+const ALLOWED_BOTH = new Set<string>([]);
 
 describe("platform settings keys", () => {
   it("finds the platform keys it is meant to guard", () => {

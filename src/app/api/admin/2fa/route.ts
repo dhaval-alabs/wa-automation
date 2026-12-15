@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { currentUser, requireRoleAdmin, mayManageAccount, isPlatformOwner } from "@/lib/auth";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
+import { ownerTenantId } from "@/lib/tenant";
 import { listUsers, logActivity } from "@/lib/team";
 import { enrolledEmails, resetTwoFactor, twoFactorStatus } from "@/lib/twofactor";
 import { recoveryDirectory } from "@/lib/recovery";
@@ -39,7 +39,9 @@ export const GET = scoped(async () => {
   const me = await currentUser();
   const isOwner = await isPlatformOwner();
   const visible = members.filter(m => m.tenantId === me?.tenantId);
-  const showOwner = !!owner && me?.tenantId === COMPANY_TENANT_ID;
+  // The owner's row belongs on the list of the business the owner works in
+  // (OWNER_TENANT_ID), which since 9 Dec 2026 is not Analytix Labs.
+  const showOwner = !!owner && me?.tenantId === ownerTenantId();
   const rows = [
     ...(showOwner && !visible.some(m => m.email.toLowerCase() === owner) ? [{ email: owner, name: "Owner", role: "admin" as const, enrolled: enrolled.has(owner), recovery: rec(owner), passkeys: pk(owner) }] : []),
     ...visible.map(m => ({ email: m.email, name: m.name || m.email, role: m.role, enrolled: enrolled.has(m.email), recovery: rec(m.email), passkeys: pk(m.email) })),

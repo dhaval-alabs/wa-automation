@@ -1,7 +1,8 @@
 export const maxDuration = 60;
 import { NextResponse } from "next/server";
-import { requireRoleAdmin, currentUser } from "@/lib/auth";
+import { requireRoleAdmin, currentUser, isPlatformOwner } from "@/lib/auth";
 import { getSetting, setSetting } from "@/lib/store";
+import { getPlatformSetting, setPlatformSetting } from "@/lib/platformsettings";
 import { runHealthChecks, acceptTemplates } from "@/lib/health";
 import { errorBody } from "@/lib/plainerror";
 import { logActivity } from "@/lib/team";
@@ -25,12 +26,14 @@ export const GET = scoped(async (req: Request) => {
   // an uncapped refresh is a way to spend seventy of them per click, which is
   // how Meta's per-WABA limit was reached on 16 Oct. See healthcache.ts.
   const force = new URL(req.url).searchParams.get("force") === "1";
+  // The alert number is the PLATFORM's (see POST): only the owner sees it.
+  const owner = await isPlatformOwner();
   const [checks, alertPhone, allowedAppIds] = await Promise.all([
     runHealthChecks(user.tenantId, { force }),
-    getSetting<string>("alert_phone", ""),
+    owner ? getPlatformSetting<string>("alert_phone", "") : Promise.resolve(null),
     getSetting<string[]>("waba_allowed_app_ids", []),
   ]);
-  return NextResponse.json({ checks, alertPhone, allowedAppIds, checkedAt: new Date().toISOString() });
+  return NextResponse.json({ checks, alertPhone, canSetAlertPhone: owner, allowedAppIds, checkedAt: new Date().toISOString() });
 });
 
 // POST { alertPhone? , allowedAppIds? } — the two settings this card owns.
@@ -76,9 +79,19 @@ export const POST = scoped(async (req: Request) => {
     return NextResponse.json({ allowedAppIds: ids });
   }
 
+  // The alert number is the platform's, not this business's: the hourly sweep
+  // (health.drainHealthAlerts) sends EVERY failure on the platform to it, other
+  // businesses' numbers included, and reads it with getPlatformSetting. Saved
+  // here with the workspace-scoped setSetting it only reached that row because
+  // the company's workspace IS the row platformsettings pins, so an Analytix
+  // Labs admin could point the platform's alerts anywhere, and the owner, who
+  // since 9 Dec works in their own business, saved to a row nothing read.
+  if (!(await isPlatformOwner())) {
+    return NextResponse.json({ error: "Only the person who runs Mindbird can change where platform alerts go." }, { status: 403 });
+  }
   const phone = (body.alertPhone ?? "").replace(/\D/g, "");
   if (phone && (phone.length < 10 || phone.length > 15)) return NextResponse.json({ error: "Alert phone must be 10–15 digits (with country code) or empty to disable." }, { status: 400 });
-  await setSetting("alert_phone", phone);
+  await setPlatformSetting("alert_phone", phone);
   logActivity(await currentUser(), "health.alertphone", phone ? `…${phone.slice(-4)}` : "disabled");
   return NextResponse.json({ alertPhone: phone });
 });

@@ -14021,6 +14021,9 @@ function SystemHealthCard() {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [allIn, setAllIn] = useState<Record<string, boolean>>({});
   const [alertPhone, setAlertPhone] = useState("");
+  // The alert number is the PLATFORM's: every failure on Mindbird, other
+  // businesses' numbers included, goes to it. Only the owner sees or sets it.
+  const [canSetAlertPhone, setCanSetAlertPhone] = useState(false);
   // Apps you have acknowledged as yours on a WABA. The "UNRECOGNISED APP" check
   // has always told people to edit this and there was no screen for it.
   const [allowedApps, setAllowedApps] = useState("");
@@ -14034,7 +14037,7 @@ function SystemHealthCard() {
     setBusy(true); setMsg(null);
     try {
       const d = await fetch(`/api/admin/health${force ? "?force=1" : ""}`).then(r => r.json()).catch(() => null);
-      if (d?.checks) { setChecks(d.checks); setAlertPhone(d.alertPhone ?? ""); setAllowedApps((d.allowedAppIds ?? []).join(", ")); }
+      if (d?.checks) { setChecks(d.checks); setAlertPhone(d.alertPhone ?? ""); setCanSetAlertPhone(d.canSetAlertPhone === true); setAllowedApps((d.allowedAppIds ?? []).join(", ")); }
       else { setChecks(cs => cs ?? []); setMsg(d?.error ?? "Could not run the checks — try again (Meta may be slow)."); }
     } finally { setBusy(false); }
   }, []);
@@ -14117,7 +14120,9 @@ function SystemHealthCard() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <p className="text-xs font-bold text-slate-400 uppercase">System health</p>
-          <p className="text-xs text-slate-500 mt-0.5">Live checks on the plumbing that breaks silently: Meta tokens, webhook subscriptions, the cron, and CRM sync. The cron re-checks hourly and WhatsApps NEW failures to the alert number.</p>
+          <p className="text-xs text-slate-500 mt-0.5">{canSetAlertPhone
+            ? "Live checks on the plumbing that breaks silently: Meta tokens, webhook subscriptions, the cron, and CRM sync. The cron re-checks hourly and WhatsApps NEW failures to the alert number."
+            : "Live checks on your WhatsApp numbers and their connections. Re-checked every hour."}</p>
         </div>
         <button onClick={() => void load(true)} disabled={busy} className="px-3 py-1.5 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0 disabled:opacity-60">{busy ? "…" : "Re-check"}</button>
       </div>
@@ -14196,7 +14201,7 @@ function SystemHealthCard() {
 
       <details className="group">
         <summary className="cursor-pointer list-none text-xs font-semibold text-ink-600 hover:text-ink-900 flex items-center gap-1">
-          <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" /> Alert number and allowed apps
+          <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" /> {canSetAlertPhone ? "Allowed apps and alert number" : "Allowed apps"}
         </summary>
         <div className="space-y-3 pt-3">
       <div className="flex items-center gap-2 flex-wrap">
@@ -14211,13 +14216,17 @@ function SystemHealthCard() {
         it empty means every app except this portal&apos;s own is reported.
       </p>
 
+      {canSetAlertPhone && (
+        <>
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-[10px] font-bold text-ink-400 uppercase tracking-wide shrink-0">Alert WhatsApp</span>
         <input className={`${inp} !py-1.5 text-xs w-48 font-mono`} placeholder="91XXXXXXXXXX (empty = off)" value={alertPhone} onChange={e => setAlertPhone(e.target.value)} />
         <button onClick={saveAlertPhone} disabled={busy} className="px-3 py-1 rounded-control bg-brand-700 hover:bg-brand-600 text-white text-xs font-bold disabled:opacity-60">Save</button>
-        {msg && <span className="text-[11px] text-ink-500">{msg}</span>}
       </div>
       <p className="text-[11px] text-ink-400">Alerts are free-form WhatsApp texts from the primary number — they deliver only inside Meta&apos;s 24h window, so send any message from the alert phone to the primary number now and then to keep that channel open. Failures always show here and in the logs regardless.</p>
+        </>
+      )}
+      {msg && <p className="text-[11px] text-ink-500">{msg}</p>}
         </div>
       </details>
     </section>

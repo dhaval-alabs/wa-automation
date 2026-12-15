@@ -124,6 +124,16 @@ describe("the Team screen", () => {
   });
 });
 
+describe("the owner's account is shown to the owner's own business", () => {
+  it("not to Analytix Labs, which has been a customer since 9 Dec 2026", () => {
+    for (const f of ["src/app/api/admin/team/route.ts", "src/app/api/admin/team/members/route.ts", "src/app/api/admin/2fa/route.ts"]) {
+      const s = readFileSync(f, "utf8");
+      expect(s, f).not.toMatch(/me\?\.tenantId === COMPANY_TENANT_ID/);
+      expect(s, f).toMatch(/me\?\.tenantId === ownerTenantId\(\)/);
+    }
+  });
+});
+
 describe("every table the code touches is classified", () => {
   it("as business-owned (scoped by db()) or platform-wide (left alone)", async () => {
     const { BUSINESS_TABLES, PLATFORM_TABLES } = await import("../scopedclient");

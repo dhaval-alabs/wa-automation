@@ -10,7 +10,7 @@
 // them everything is fine. So every isolation assertion here is paired with a
 // positive control — a test that returns nothing at all would otherwise pass
 // the leak check perfectly.
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const COMPANY = "00000000-0000-0000-0000-000000000001";
 const CUSTOMER = "22222222-2222-2222-2222-222222222222";
@@ -160,6 +160,75 @@ describe("the env primary number", () => {
   });
 });
 
+// 9 Dec 2026: the platform owner moved into their own business (MindBird.in,
+// OWNER_TENANT_ID) and Analytix Labs became a customer. The platform's checks
+// stayed with "the company", so on 15 Dec Analytix Labs' admins were shown
+// Mindbird's legal pages, cron and signup rows on their own health card, and
+// the owner's own card had none of them. The platform's checks follow the
+// owner; what is Analytix Labs' own (its env number, its LeadSquared and CRM
+// queue, its inbound heartbeat) stays with Analytix Labs.
+describe("once the owner works in their own business", () => {
+  const OWNER = "33333333-3333-3333-3333-333333333333";
+  const PLATFORM_ONLY = ["cron", "meta_app_usage", "legal-identity"];
+  const COMPANY_OWN = ["inbound", "lsq", "crmsync"];
+  const LEGAL = ["NEXT_PUBLIC_LEGAL_ENTITY", "NEXT_PUBLIC_LEGAL_ADDRESS", "LEGAL_CONTACT_EMAIL", "LEGAL_GRIEVANCE_OFFICER", "PUBLIC_CONTACT_EMAIL"];
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const k of LEGAL) { saved[k] = process.env[k]; delete process.env[k]; }
+    process.env.OWNER_TENANT_ID = OWNER;
+    h.channels.push(channel(OWNER, "Mindbird Line", "3333", "waba-c"));
+  });
+  afterEach(() => {
+    delete process.env.OWNER_TENANT_ID;
+    for (const k of LEGAL) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+
+  it("Analytix Labs no longer gets the platform's checks", async () => {
+    const { runHealthChecks } = await import("../health");
+    const checks = await runHealthChecks(COMPANY);
+    const keys = checks.map(c => c.key);
+    // Control: its own number and its own CRM checks are still there.
+    expect(JSON.stringify(checks)).toContain("1111");
+    for (const k of COMPANY_OWN) expect(keys, `${k} is Analytix Labs' own`).toContain(k);
+    for (const k of PLATFORM_ONLY) expect(keys, `${k} must not reach Analytix Labs`).not.toContain(k);
+  });
+
+  it("the owner's business gets them — and not Analytix Labs' own", async () => {
+    const { runHealthChecks } = await import("../health");
+    const checks = await runHealthChecks(OWNER);
+    const keys = checks.map(c => c.key);
+    expect(JSON.stringify(checks)).toContain("3333");
+    for (const k of PLATFORM_ONLY) expect(keys, `${k} must reach the owner`).toContain(k);
+    for (const k of COMPANY_OWN) expect(keys, `${k} is not the owner's`).not.toContain(k);
+    expect(JSON.stringify(checks)).not.toContain("1111");
+  });
+
+  it("every check in a scoped answer belongs to that business", async () => {
+    const { runHealthChecks } = await import("../health");
+    for (const scope of [COMPANY, OWNER, CUSTOMER]) {
+      const checks = await runHealthChecks(scope);
+      expect(checks.length, scope).toBeGreaterThan(0);
+      expect(checks.filter(c => c.tenantId !== scope).map(c => c.key), scope).toEqual([]);
+    }
+  });
+
+  it("the unscoped owner board still has everything, filed under the right business", async () => {
+    const { runHealthChecks } = await import("../health");
+    const checks = await runHealthChecks();
+    for (const k of PLATFORM_ONLY) expect(checks.find(c => c.key === k)?.tenantId, k).toBe(OWNER);
+    for (const k of COMPANY_OWN) expect(checks.find(c => c.key === k)?.tenantId, k).toBe(COMPANY);
+  });
+
+  it("the env number stays with Analytix Labs", async () => {
+    process.env.META_WA_PHONE_NUMBER_ID = "9999";
+    process.env.META_WA_WABA_ID = "waba-env";
+    process.env.META_WA_ACCESS_TOKEN = "tok";
+    const { runHealthChecks } = await import("../health");
+    expect(JSON.stringify(await runHealthChecks(COMPANY))).toContain("9999");
+    expect(JSON.stringify(await runHealthChecks(OWNER))).not.toContain("9999");
+  });
+});
+
 // The Graph error an admin actually sees.
 //
 // Six of the eleven failing checks on 21 Sep read "Unsupported get request.
@@ -210,6 +279,24 @@ describe("the allowed-app-ids setting is reachable from the UI", () => {
     const page = readFileSync(join(__dirname, "../../app/admin/page.tsx"), "utf8");
     expect(page).toMatch(/Allowed app ids/);
     expect(page).toMatch(/saveAllowedApps/);
+  });
+
+  it("the warning names the box the way the screen labels it", () => {
+    // "Settings → allowed app ids" named a place nobody could find: the box is
+    // on the System health card, under a collapsed line (15 Dec 2026).
+    const { readFileSync } = require("fs");
+    const { join } = require("path");
+    const health = readFileSync(join(__dirname, "../health.ts"), "utf8");
+    const page = readFileSync(join(__dirname, "../../app/admin/page.tsx"), "utf8");
+    expect(health).not.toMatch(/Settings → allowed app ids/);
+    expect(health).toMatch(/under "Allowed apps" at the bottom of Settings → System health/);
+    expect(page).toMatch(/canSetAlertPhone \? "Allowed apps and alert number" : "Allowed apps"/);
+  });
+
+  it("the platform alert number box is shown only to the owner", () => {
+    const page = require("fs").readFileSync(require("path").join(__dirname, "../../app/admin/page.tsx"), "utf8");
+    expect(page).toMatch(/setCanSetAlertPhone\(d\.canSetAlertPhone === true\)/);
+    expect(page).toMatch(/\{canSetAlertPhone && \(\s*<>\s*<div className="flex items-center gap-2 flex-wrap">\s*<span[^>]*>Alert WhatsApp/);
   });
 
   it("rejects anything that is not a Meta app id", () => {

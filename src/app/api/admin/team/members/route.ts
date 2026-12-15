@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin, currentUser } from "@/lib/auth";
-import { COMPANY_TENANT_ID } from "@/lib/tenant";
+import { ownerTenantId } from "@/lib/tenant";
 import { listUsers } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 
@@ -21,7 +21,7 @@ export const GET = scoped(async () => {
     // information, the same class as the name and title already here.
     .map(u => ({ name: u.name || u.email, email: u.email, title: u.title, role: u.role, channelId: u.channelId }));
   const owner = process.env.ADMIN_USER;
-  if (owner && me?.tenantId === COMPANY_TENANT_ID && !members.some(m => m.email === owner)) {
+  if (owner && me?.tenantId === ownerTenantId() && !members.some(m => m.email === owner)) {
     members.unshift({ name: owner, email: owner, title: "Owner", role: "admin", channelId: null });
   }
   return NextResponse.json({ members });

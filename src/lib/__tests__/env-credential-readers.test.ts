@@ -14,7 +14,7 @@ import { join } from "node:path";
 const ALLOWED_READERS: Record<string, string> = {
   "src/lib/whatsapp.ts": "getCreds()/wabaCreds(): the env token only after platformCredsAllowed(), and never for another business's channel row",
   "src/lib/ads.ts": "adsToken(): returns nothing unless platformCredsAllowed()",
-  "src/lib/health.ts": "the env-number target is added only when platformInScope(tenantId) — the company's or the owner's own checks",
+  "src/lib/health.ts": "the env number and its token only when companyInScope(tenantId): an owner-wide run or the company's own checks (not the owner's business, since the env number is the company's)",
   "src/app/api/admin/channels/route.ts": "Settings → Numbers: presence check only, after the !platformCredsAllowed() early return; the token is never sent",
   "src/app/api/admin/system/setup/route.ts": "owner-only setup page (isPlatformOwner): checks the token is set and starts with EAA; never calls Meta with it",
   "src/app/api/admin/system/status/route.ts": "owner-only readiness checklist (isPlatformOwner): presence check only (isReal)",
@@ -26,7 +26,7 @@ const ALLOWED_READERS: Record<string, string> = {
 const GATES: Record<string, RegExp> = {
   "src/lib/whatsapp.ts": /platformCredsAllowed\(\)/,
   "src/lib/ads.ts": /platformCredsAllowed\(\)/,
-  "src/lib/health.ts": /platformInScope\(tenantId\)/,
+  "src/lib/health.ts": /companyInScope\(tenantId\)/,
   "src/app/api/admin/channels/route.ts": /if \(!platformCredsAllowed\(\)\)/,
   "src/app/api/admin/system/setup/route.ts": /if \(!\(await isPlatformOwner\(\)\)\)/,
   "src/app/api/admin/system/status/route.ts": /if \(!owner \|\| !lsq\) return/,
