@@ -13308,6 +13308,56 @@ async function fetchKbTags(): Promise<string[]> {
   } catch { return []; }
 }
 
+// Is each number actually connected? (lib/numberstatus.ts, 15 Dec 2026.) The
+// list used to say nothing, so a line that had dropped off Meta looked exactly
+// like one that worked, and System health was the only place it showed.
+type NumberStatusView = {
+  state: "connected" | "replies_only" | "cannot_send" | "not_connected" | "restricted" | "unknown";
+  label: string; detail: string; lastInboundAt?: string | null;
+};
+const NUMBER_STATUS_TONE: Record<NumberStatusView["state"], string> = {
+  connected: "bg-brand-50 text-brand-700",
+  replies_only: "bg-amber-50 text-amber-700",
+  cannot_send: "bg-amber-50 text-amber-700",
+  not_connected: "bg-red-50 text-red-700",
+  restricted: "bg-red-50 text-red-700",
+  unknown: "bg-canvas text-ink-600",
+};
+const numberDown = (s?: NumberStatusView) => s?.state === "not_connected" || s?.state === "restricted";
+
+function NumberStatusLine({ status, pending, full }: { status?: NumberStatusView; pending: boolean; full?: boolean }) {
+  if (!status) return pending ? <p className="text-[11px] text-ink-400 mt-1">Checking with Meta…</p> : null;
+  const last = status.lastInboundAt ? `last message ${agoShort(status.lastInboundAt)}` : status.lastInboundAt === null ? "no messages in the last day" : "";
+  const why = full || status.state !== "connected";
+  return (
+    <div className="mt-1 space-y-0.5">
+      <p className="text-[11px] flex items-center gap-2 flex-wrap">
+        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold ${NUMBER_STATUS_TONE[status.state]}`} title={status.detail}>
+          <span className="w-1.5 h-1.5 rounded-full bg-current" aria-hidden />{status.label}
+        </span>
+        {last && <span className="text-ink-400">{last}</span>}
+      </p>
+      {why && <p className={`text-[11px] ${numberDown(status) ? "text-red-700" : status.state === "connected" ? "text-ink-600" : status.state === "unknown" ? "text-ink-400" : "text-amber-700"}`}>{status.detail}</p>}
+    </div>
+  );
+}
+
+function NumbersStatusSummary({ statuses }: { statuses: (NumberStatusView | undefined)[] }) {
+  const known = statuses.filter((s): s is NumberStatusView => !!s);
+  if (!known.length) return null;
+  const count = (...st: NumberStatusView["state"][]) => known.filter(s => st.includes(s.state)).length;
+  const ok = count("connected"), down = count("not_connected", "restricted"), replies = count("replies_only"), cant = count("cannot_send"), unknown = count("unknown");
+  return (
+    <p className="text-xs flex items-center gap-x-3 gap-y-1 flex-wrap" aria-live="polite">
+      <span className="font-bold text-brand-700">● {ok} connected</span>
+      {down > 0 && <span className="font-bold text-red-700">● {down} not connected</span>}
+      {replies > 0 && <span className="font-bold text-amber-700">● {replies} replies only</span>}
+      {cant > 0 && <span className="font-bold text-amber-700">● {cant} can&apos;t send</span>}
+      {unknown > 0 && <span className="text-ink-400">{unknown} not checked</span>}
+    </p>
+  );
+}
+
 function ChannelsManager() {
   const ask = useConfirm();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
@@ -13341,6 +13391,9 @@ function ChannelsManager() {
   const [envPrimary, setEnvPrimary] = useState<{ phoneId: string; wabaId: string; appId: string; hasToken: boolean } | null>(null);
   const [envManaged, setEnvManaged] = useState(false);
   const [primaryPhone, setPrimaryPhone] = useState<string | null>(null);   // live dialable number of the effective default
+  // Each number's connection, as Meta reports it (admins only; cached 5 min server-side).
+  const [numStatus, setNumStatus] = useState<Record<string, NumberStatusView>>({});
+  const [numStatusPending, setNumStatusPending] = useState(true);
 
   const load = useCallback(async () => {
     const d = await fetch("/api/admin/channels").then(r => r.json()).catch(() => ({ channels: [] }));
@@ -13352,6 +13405,18 @@ function ChannelsManager() {
     if (Array.isArray(d.channels)) DEPLOYMENT_NUMBER = !!d.envPrimary?.phoneId;
   }, []);
   useEffect(() => { load(); }, [load]);
+  // Re-read whenever the list reloads (after a save or a connect). A failed or
+  // refused read leaves the rows without a status rather than "Checking…" forever.
+  useEffect(() => {
+    if (!channels.some(c => (c.kind ?? "whatsapp") === "whatsapp")) { setNumStatusPending(false); return; }
+    let live = true;
+    fetch("/api/admin/channels/status")
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (live && d?.numbers) setNumStatus(d.numbers); })
+      .catch(() => {})
+      .finally(() => { if (live) setNumStatusPending(false); });
+    return () => { live = false; };
+  }, [channels]);
   // The effective default number's real phone number: the explicit default
   // channel if one is set, else the env number (no channelId). Best-effort.
   useEffect(() => {
@@ -13481,6 +13546,8 @@ function ChannelsManager() {
         ) : null;
       })()}
 
+      <NumbersStatusSummary statuses={waGroups.flatMap(([, cs]) => cs.map(c => numStatus[c.id]))} />
+
       {waGroups.map(([team, allChans]) => {
         const q = numQuery.trim().toLowerCase();
         const chans = q ? allChans.filter(c => [c.name, c.displayPhone ?? "", (c.displayPhone ?? "").replace(/\D/g, ""), c.phoneId, c.wabaId, ownerOf(c.id)?.name ?? ""].some(v => String(v ?? "").toLowerCase().includes(q))) : allChans;
@@ -13497,7 +13564,8 @@ function ChannelsManager() {
               {team ? TEAM_LABELS[team] : "Not assigned to a team"}
             </p>
             <span className="text-[10px] font-bold text-ink-400 bg-canvas rounded-full px-1.5 py-0.5">{chans.length}</span>
-            {folded && <span className="text-[11px] text-ink-400 truncate">{allChans.slice(0, 3).map(c => c.name).join(", ")}{allChans.length > 3 ? ` +${allChans.length - 3}` : ""}</span>}
+            {(() => { const down = allChans.filter(c => numberDown(numStatus[c.id])).length; return down > 0 ? <span className="text-[10px] font-bold text-red-700 bg-red-50 rounded-full px-1.5 py-0.5">{down} not connected</span> : null; })()}
+            {folded &&<span className="text-[11px] text-ink-400 truncate">{allChans.slice(0, 3).map(c => c.name).join(", ")}{allChans.length > 3 ? ` +${allChans.length - 3}` : ""}</span>}
             <div className="flex-1 h-px bg-line" />
           </button>
           {!folded && !team && (
@@ -13509,6 +13577,7 @@ function ChannelsManager() {
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-ink-900 truncate">{c.name}{c.displayPhone && <span className="font-mono text-[12px] font-medium text-ink-600"> · {c.displayPhone}</span>} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.mode === "broadcast" && <span className="text-[10px] font-bold text-sky-700"> · BROADCAST ONLY</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
                 <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}{ownerOf(c.id) ? ` · ${ownerOf(c.id)!.name}` : ""}</p>
+                <NumberStatusLine status={numStatus[c.id]} pending={numStatusPending} />
               </div>
               <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
                 className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>
@@ -13531,6 +13600,7 @@ function ChannelsManager() {
 
       <Drawer open={!!form} onClose={() => setForm(null)} width="lg" title={form?.id ? "Edit WhatsApp number" : "Connect a WhatsApp number"}>
         {form && (<div className="space-y-3">
+          {form.id && <div className="rounded-control border border-line px-3 py-2"><NumberStatusLine status={numStatus[form.id]} pending={numStatusPending} full /></div>}
           <div className="grid grid-cols-2 gap-2">
             <input className={inp} placeholder="Label, e.g. Sales India" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
             <input className={inp} placeholder="Phone Number ID (Meta → API Setup)" value={form.phoneId} onChange={e => setForm({ ...form, phoneId: e.target.value.trim() })} />
