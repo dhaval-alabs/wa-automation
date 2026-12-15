@@ -12,7 +12,8 @@
 // refuses new conversations because the account has no payment method".
 //
 // Meta's codes, as seen on this account:
-//   141006  payment method problem: business-started conversations blocked;
+//   141006  payment method problem: conversations started through the API are
+//           blocked (a phone-app number still starts chats from the phone);
 //           replies inside the customer's 24-hour window still go out
 //   141000  number not linked (goes with status PENDING)
 //   138024 / 138025  informational; present on numbers that work normally
@@ -70,9 +71,14 @@ export function describeNumber(resp: MetaPhoneAnswer | null, opts: { coex?: bool
   if ((hs?.can_send_message ?? "").toUpperCase() === "BLOCKED") {
     const codes = (hs?.entities ?? []).flatMap(e => (e.errors ?? []).map(x => x.error_code)).filter((c): c is number => typeof c === "number");
     if (codes.includes(141006)) {
+      // A phone-app (coexistence) number still starts chats from the phone, and
+      // those are free; only what Mindbird starts through the API is billed and
+      // so blocked. Saying "blocks new conversations" there was wrong.
       return {
         state: "replies_only", label: "Replies only",
-        detail: "Meta blocks new conversations from this number because its WhatsApp account has no working payment method. Messages still come in, and replies to people who wrote in the last 24 hours still go out. Add a payment method in Meta Business Manager, under Billing.",
+        detail: opts.coex
+          ? "Chats your team starts from the WhatsApp Business app on the phone still work and are free. Only messages Mindbird starts (templates, broadcasts and automations) are blocked, because this number's WhatsApp account has no working payment method. Messages still come in, and replies to people who wrote in the last 24 hours still go out. To let Mindbird start chats too, add a payment method to this number's WhatsApp account in Meta Business Manager, under Billing."
+          : "Meta blocks new conversations from this number because its WhatsApp account has no working payment method. Messages still come in, and replies to people who wrote in the last 24 hours still go out. Add a payment method in Meta Business Manager, under Billing.",
       };
     }
     const shown = codes.filter(c => c !== 138024 && c !== 138025);

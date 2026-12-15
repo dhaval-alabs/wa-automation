@@ -45,6 +45,30 @@ describe("Meta's answer about a number, said plainly", () => {
     expect(s.detail).toMatch(/Billing/);
   });
 
+  // A number that also stays on the WhatsApp Business phone app is not blocked
+  // from new conversations: chats started on the phone are free and still go
+  // out. Only what Mindbird starts through Meta's API needs the payment method,
+  // so saying "Meta blocks new conversations from this number" was wrong there.
+  it("a phone-app (coexistence) number: chats from the phone still work; only what Mindbird starts is blocked", () => {
+    const s = describeNumber({ status: "CONNECTED", platform_type: "CLOUD_API", health_status: health("BLOCKED", [["WABA", 141006]]) }, { coex: true });
+    expect(s.state).toBe("replies_only");
+    expect(s.label).toBe("Replies only");
+    expect(s.detail).not.toMatch(/blocks new conversations from this number/);
+    expect(s.detail).toMatch(/from the WhatsApp Business app on the phone still work and are free/);
+    expect(s.detail).toMatch(/Mindbird starts/);
+    expect(s.detail).toMatch(/templates, broadcasts and automations/);
+    expect(s.detail).toMatch(/payment method/);
+    expect(s.detail).toMatch(/24 hours/);
+    expect(s.detail).toMatch(/this number's WhatsApp account/);
+    expect(s.detail).toMatch(/Billing/);
+  });
+
+  it("a number that is only on Meta's API keeps the plain wording (it really can't start conversations)", () => {
+    const s = describeNumber({ status: "CONNECTED", platform_type: "CLOUD_API", health_status: health("BLOCKED", [["WABA", 141006]]) }, { coex: false });
+    expect(s.detail).toMatch(/blocks new conversations from this number/);
+    expect(s.detail).not.toMatch(/phone/);
+  });
+
   it("blocked for another reason: can't send, with Meta's code", () => {
     const s = describeNumber({ status: "CONNECTED", platform_type: "CLOUD_API", health_status: health("BLOCKED", [["PHONE_NUMBER", 131056]]) });
     expect(s.state).toBe("cannot_send");
