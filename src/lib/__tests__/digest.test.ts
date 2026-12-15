@@ -107,6 +107,11 @@ describe("drainDailyDigest", () => {
     expect(h.sent.map(s => s.to)).toEqual(["admin@x.co"]);
   });
 
+  it("is filed under the workspace it reports on, never under nobody", async () => {
+    await drainDailyDigest({ now: MORNING });
+    expect((h.sent[0] as { tenantId?: string }).tenantId).toBe(COMPANY);
+  });
+
   it("stamps the day before sending, so a failing provider is not retried every minute", async () => {
     await drainDailyDigest({ now: MORNING });
     expect(h.stampedBeforeSend).toBe(true);

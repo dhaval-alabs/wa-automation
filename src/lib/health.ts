@@ -884,7 +884,11 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
   // it; that used to be logged and dropped (audit WABA-011). The owner is the
   // env ADMIN_USER account, an email address.
   const ownerEmail = (process.env.ADMIN_USER ?? "").trim();
-  const alertSend = async (body: string): Promise<boolean> => {
+  // `tenantId` is the business the check is about. The email log files every
+  // send under one; sent with none, 102 alerts sat in it owned by nobody and
+  // turned "Row ownership (stage 3)" red, which sent another unowned alert
+  // every six hours (15 Dec).
+  const alertSend = async (body: string, tenantId: string): Promise<boolean> => {
     if (alertPhone) {
       for (const s of senders) {
         const r = await sendText(alertPhone, body, s);
@@ -895,7 +899,7 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
     try {
       const { sendMail } = await import("./mail");
       const subject = body.split("\n").slice(0, 2).join(": ").replace(/[^\x20-\x7E]/g, "").trim() || "Mindbird health";
-      const r = await sendMail({ to: ownerEmail, subject, text: body, kind: "alert" });
+      const r = await sendMail({ to: ownerEmail, subject, text: body, kind: "alert", tenantId });
       return r.ok;
     } catch (e) {
       console.error("[health] alert email failed", e instanceof Error ? e.message : String(e));
@@ -908,7 +912,7 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
     if (!c.ok) {
       const lastAt = prev.lastAlertAt ? new Date(prev.lastAlertAt).getTime() : 0;
       if (!prev.failing || Date.now() - lastAt > 6 * 3600_000) {
-        if (await alertSend(`⚠️ Mindbird health\n${c.label}\n${c.detail}\n\nDetails: Settings → System health`)) {
+        if (await alertSend(`⚠️ Mindbird health\n${c.label}\n${c.detail}\n\nDetails: Settings → System health`, c.tenantId || COMPANY_TENANT_ID)) {
           alerts++; prev.lastAlertAt = new Date().toISOString();
         } else console.error(`[health] alert not delivered by WhatsApp or email (${c.key})`);
       }
@@ -917,7 +921,7 @@ export async function drainHealthAlerts(): Promise<{ checked: boolean; alerts: n
       // Recovery note only for incidents that were actually ANNOUNCED — a
       // failure that predates alerting (or had no alert phone) heals silently.
       if (prev.failing && prev.lastAlertAt) {
-        if (!(await alertSend(`✅ Recovered\n${c.label}\n${c.detail}`))) console.error(`[health] recovery note failed (${c.key})`);
+        if (!(await alertSend(`✅ Recovered\n${c.label}\n${c.detail}`, c.tenantId || COMPANY_TENANT_ID))) console.error(`[health] recovery note failed (${c.key})`);
       }
       state[c.key] = { failing: false };
     }

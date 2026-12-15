@@ -58,7 +58,7 @@ import { launchWhatsAppSignup, whatsappSignupReady, whatsappSignupMissing, launc
 import { BrandMark } from "@/components/brand-mark";
 import { useTabInUrl } from "@/lib/tab-url";
 import { uploadFile } from "@/lib/clientupload";
-import { plainError } from "@/lib/plainerror";
+import { plainError, plainFinding } from "@/lib/plainerror";
 import { WhatsAppIcon } from "@/components/brand-icons";
 import { chatIntentState, type ChatIntent } from "@/lib/chatintent";
 import { samePhone } from "@/lib/convsearch";
@@ -14036,7 +14036,7 @@ function SystemHealthCard() {
                     {/* A FAILING detail wraps. It used to be truncated like every other
                         row, so the one message worth reading — the reason — was clipped
                         to a hover tooltip. Healthy rows stay on one line. */}
-                    <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.ok ? c.detail : plainError(c.detail)}</p>
+                    <p className={`text-[11px] ${!c.ok ? "text-red-600" : "text-ink-400 truncate"}`} title={c.detail}>{c.ok ? c.detail : plainFinding(c.detail)}</p>
                   </div>
                   {/* The recovery step, on the row that reports the problem. */}
                   {c.key.startsWith("templates:") && !c.ok && (

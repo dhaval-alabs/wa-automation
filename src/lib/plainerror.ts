@@ -164,6 +164,23 @@ export function plainError(raw: unknown): string {
   return e.fix ? `${e.message} ${e.fix}` : e.message;
 }
 
+/**
+ * A System health finding, for the person who has to act on it (15 Dec).
+ *
+ * A finding is a sentence a check wrote on purpose, not a thrown error. When it
+ * names a setting or a table, that name is the instruction. plainError swapped
+ * every such sentence for "Something went wrong on our side… contact support",
+ * shown to the owner, who is support, about things that had not gone wrong.
+ * A raw error inside a finding ("Meta unreachable: fetch failed") still gets
+ * plain words. Only the "looks like code" fallback is dropped.
+ */
+export function plainFinding(raw: unknown): string {
+  if (raw == null || raw === "") return "";
+  const s = rawText(raw).trim();
+  if (!s) return "";
+  return splitHead(s) || matchFamily(s) ? plainError(s) : s;
+}
+
 /** The technical text, safe to show: phones, emails, keys and tokens masked; at most 400 characters. */
 export function redactDetail(raw: string): string {
   let d = String(raw)

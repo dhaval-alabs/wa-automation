@@ -144,7 +144,7 @@ export async function drainDailyDigest(opts: { now?: number; force?: boolean } =
 
   let sent = 0;
   for (const addr of to) {
-    const r = await sendMail({ to: addr, subject: mail.subject, text: mail.text, html: mail.html, kind: "alert" }).catch(() => null);
+    const r = await sendMail({ to: addr, subject: mail.subject, text: mail.text, html: mail.html, kind: "alert", tenantId: workspaceId() }).catch(() => null);
     if (r?.ok) sent++;
   }
   return { sent, ...(sent < to.length ? { reason: `${to.length - sent} of ${to.length} could not be sent.` } : {}) };
