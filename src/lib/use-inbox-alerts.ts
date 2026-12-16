@@ -6,7 +6,8 @@
 // Live Chat refreshes only while its own tab is visible, so a counselor
 // working anywhere else heard nothing until they happened to look. This polls
 // a small, scoped endpoint (/api/admin/inbox/waiting) from every screen —
-// every 15s, every 30s while hidden, at once on coming back — and:
+// every 15s, every 30s while hidden, at once on coming back, one check shared
+// by all of a browser's tabs — and:
 //  - puts the number waiting in the browser tab's title and on Live Chat;
 //  - plays a short chime for each chat that newly needs someone (one switch);
 //  - shows a desktop notification while Mindbird is not in front, once the
@@ -37,6 +38,69 @@ function writePrefs(p: Prefs) {
 /** Which chats in `chats` have not been announced yet, by chat and message time. */
 export function freshChats(chats: WaitingChat[], seen: Set<string>): WaitingChat[] {
   return chats.filter(c => !seen.has(`${c.id}@${c.lastInboundAt}`));
+}
+
+// One check serves all of this browser's Mindbird tabs. Every screen runs this
+// hook, so five open tabs used to ask the server five times for the same list.
+// After a tab asks, it shares the answer; the other tabs show it and skip their
+// own check while it is newer than their own interval. A tab that has just been
+// opened, or just come back into view, always asks the server itself.
+const SHARE_CHANNEL = "mb-inbox-waiting";
+type WaitingResult = { count: number; chats: WaitingChat[] };
+/** Another tab's answer is `ageMs` old: use it instead of asking the server? Only while it is newer than this tab's own interval. */
+export function shareIsFresh(ageMs: number, hidden: boolean): boolean {
+  return ageMs >= 0 && ageMs < (hidden ? 30_000 : 15_000) - 1_000;
+}
+
+/** The part of a BroadcastChannel the poller uses (so a test can stand in for it). */
+export interface ShareChannel {
+  postMessage(message: unknown): void;
+  onmessage: ((e: MessageEvent) => void) | null;
+  close(): void;
+}
+export interface InboxPollerDeps {
+  fetchWaiting(): Promise<WaitingResult | null>;
+  apply(d: WaitingResult, mayAnnounce: boolean): void;
+  hidden(): boolean;
+  openChannel(): ShareChannel | null;
+}
+/**
+ * Ask the server every 15 s (30 s while hidden), but skip a turn when another
+ * tab's shared answer is still newer than that. Starts with a real check, and
+ * `wake()` (the tab coming back into view) always asks the server at once.
+ */
+export function startInboxPoller(deps: InboxPollerDeps): { stop(): void; wake(): void } {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let sharedAt = 0;
+  const channel = deps.openChannel();
+  if (channel) channel.onmessage = (e: MessageEvent) => {
+    const msg = e.data as { at?: unknown; data?: WaitingResult } | null;
+    if (!msg || typeof msg.at !== "number" || !msg.data || !Array.isArray(msg.data.chats)) return;
+    sharedAt = msg.at;
+    deps.apply(msg.data, false);
+  };
+  const tick = async (force = false) => {
+    if (!force && shareIsFresh(Date.now() - sharedAt, deps.hidden())) {
+      // Another tab asked moments ago, and its answer is already on this screen.
+    } else {
+      try {
+        const d = await deps.fetchWaiting();
+        if (d && !stopped) {
+          deps.apply(d, true);
+          channel?.postMessage({ at: Date.now(), data: d });
+        }
+      } catch { /* offline for a moment: the next tick tries again */ }
+    }
+    // One pending timer at most: a wake() during a check in flight must not start a second chain.
+    if (!stopped) { clearTimeout(timer); timer = setTimeout(() => void tick(), deps.hidden() ? 30_000 : 15_000); }
+  };
+  void tick(true);
+  return {
+    stop() { stopped = true; clearTimeout(timer); channel?.close(); },
+    // Coming back to the tab: catch up at once, from the server, rather than at the next tick.
+    wake() { if (!stopped && !deps.hidden()) { clearTimeout(timer); void tick(true); } },
+  };
 }
 
 /** The browser tab's title with the waiting count in front (or none). */
@@ -113,29 +177,31 @@ export function useInboxAlerts(openChat: (chat: WaitingChat) => void) {
   }, []);
 
   useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = async () => {
-      try {
-        const r = await fetch("/api/admin/inbox/waiting", { cache: "no-store" });
-        if (r.ok) {
-          const d = (await r.json()) as { count: number; chats: WaitingChat[] };
-          const fresh = freshChats(d.chats, seen.current);
-          for (const c of d.chats) seen.current.add(`${c.id}@${c.lastInboundAt}`);
-          if (seen.current.size > 1000) seen.current = new Set([...seen.current].slice(-500));
-          if (primed.current && fresh.length) announce(fresh);
-          primed.current = true;
-          setCount(d.count);
-          setChats(d.chats);
-        }
-      } catch { /* offline for a moment: the next tick tries again */ }
-      if (!stopped) timer = setTimeout(tick, document.hidden ? 30_000 : 15_000);
+    // Show an answer. Only the tab that asked the server announces it, so a new
+    // chat chimes once per browser, not once per open tab; the others just mark
+    // it as seen, so none of them announces it later either.
+    const apply = (d: WaitingResult, mayAnnounce: boolean) => {
+      const fresh = freshChats(d.chats, seen.current);
+      for (const c of d.chats) seen.current.add(`${c.id}@${c.lastInboundAt}`);
+      if (seen.current.size > 1000) seen.current = new Set([...seen.current].slice(-500));
+      if (mayAnnounce && primed.current && fresh.length) announce(fresh);
+      primed.current = true;
+      setCount(d.count);
+      setChats(d.chats);
     };
-    void tick();
-    // Coming back to the tab: catch up at once rather than at the next tick.
-    const onVisible = () => { if (!document.hidden) { clearTimeout(timer); void tick(); } };
+    const poller = startInboxPoller({
+      fetchWaiting: async () => {
+        const r = await fetch("/api/admin/inbox/waiting", { cache: "no-store" });
+        return r.ok ? ((await r.json()) as WaitingResult) : null;
+      },
+      apply,
+      hidden: () => document.hidden,
+      // Browsers without BroadcastChannel simply keep asking on their own, as before.
+      openChannel: () => (typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(SHARE_CHANNEL) : null),
+    });
+    const onVisible = () => poller.wake();
     document.addEventListener("visibilitychange", onVisible);
-    return () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { poller.stop(); document.removeEventListener("visibilitychange", onVisible); };
   }, [announce]);
 
   useEffect(() => { document.title = titleWithCount(document.title, count); }, [count]);

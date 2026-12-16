@@ -55,10 +55,15 @@ function ChatPanel() {
     finally { setLoading(false); }
   }, [phone, token]);
 
+  // Every 5 s while the panel can be seen. LeadSquared keeps lead pages open in
+  // background tabs for hours, and each one used to keep asking the server too;
+  // a hidden tab now waits, and catches up the moment it is shown again.
   useEffect(() => {
     load(true);
-    const t = setInterval(() => load(), 5000);
-    return () => clearInterval(t);
+    const t = setInterval(() => { if (!document.hidden) load(); }, 5000);
+    const wake = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", wake); };
   }, [load]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs.length, view]);

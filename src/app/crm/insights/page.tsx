@@ -52,7 +52,14 @@ function InsightsPanel() {
     } catch { setError("Failed to reach server"); }
     finally { setLoading(false); }
   }, [phone, token]);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  // Every 15 s while visible; a hidden LeadSquared tab waits and catches up when shown.
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 15000);
+    const wake = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", wake); };
+  }, [load]);
   useEffect(() => { if (token) fetch("/api/crm/lead", { headers: { "x-crm-token": token } }).then(r => r.json()).then(d => setStages(d.stages ?? [])).catch(() => {}); }, [token]);
 
   if (!phone || !token) return <div className="p-6 text-sm text-red-600">Missing <code>phone</code> or <code>token</code> in URL.</div>;

@@ -12,7 +12,7 @@
 // without access to the host's logs.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { stepClock, slowestSteps } from "../cronclock";
+import { stepClock, slowestSteps, slowTick, SLOW_STEPS } from "../cronclock";
 
 describe("step timings", () => {
   it("each lap is the time since the previous one", () => {
@@ -110,5 +110,49 @@ describe("wiring", () => {
   it("keeps the last run's step timings where they can be read without host logs", () => {
     expect(route).toMatch(/setPlatformSetting\("cron_last_run"/);
     expect(route).toMatch(/stepMs/);
+  });
+});
+
+// 16 Dec 2026: the job runs every minute, all day, for every business, and an
+// idle run still took ~5.5 s. Several of its steps limit themselves to once an
+// hour, once every few hours or once a day, so asking them every minute was
+// spent only on finding out "not yet". They are asked every fifth minute. Every
+// step that sends something, or that a person waits on, is still asked every
+// minute.
+describe("pacing", () => {
+  const route = readFileSync("src/app/api/cron/process-queue/route.ts", "utf8");
+  const at = (iso: string) => Date.parse(iso);
+
+  it("a slow tick is one minute in five, by the clock", () => {
+    expect(slowTick(at("2026-12-16T08:00:31Z"))).toBe(true);
+    expect(slowTick(at("2026-12-16T08:05:02Z"))).toBe(true);
+    expect(slowTick(at("2026-12-16T08:01:08Z"))).toBe(false);
+    expect(slowTick(at("2026-12-16T08:04:59Z"))).toBe(false);
+  });
+
+  it("only self-limiting steps wait for it", () => {
+    expect([...SLOW_STEPS].sort()).toEqual(["botResume", "dailyDigest", "escalationSweep", "health", "igTokens", "kbSync", "adsArchive"].sort());
+    const guard = (job: string) => {
+      const i = route.indexOf(`await ${job}(`);
+      expect(i, job).toBeGreaterThan(0);
+      return route.slice(route.lastIndexOf("if (Date.now() < deadlineAt", i), i);
+    };
+    for (const job of ["refreshDueUrlDocuments", "drainIgTokenRefresh", "drainAdsSnapshot", "drainHealthAlerts", "drainEscalationSweep", "drainBotResume", "drainDailyDigest"]) {
+      expect(guard(job), job).toMatch(/&& slow\)/);
+    }
+    for (const job of ["drainAutoSends", "drainRuleSends", "drainFlowReminders", "drainAdRules", "drainAbandonedCarts", "drainSheetRows", "drainAiFollowups", "drainCrmOwnerSync", "runStagePoll"]) {
+      expect(guard(job), job).not.toMatch(/slow/);
+    }
+  });
+
+  it("the tick decides once, and every business's pass gets the same answer", () => {
+    expect(route).toMatch(/const slow = slowTick\(startedAt\)/);
+    expect(route).toContain("runPass(deadlineAt, id, slow)");
+  });
+
+  it("once-a-tick housekeeping and billing wait for it too", () => {
+    expect(route).toMatch(/if \(slow\) \{[\s\S]{0,200}await pruneEphemeral\(\)/);
+    expect(route).toMatch(/if \(slow\) \{[\s\S]{0,1200}runStorageHousekeeping\(/);
+    expect(route).toMatch(/if \(slow\) try \{\s*const r = await advanceBilling\(\)/);
   });
 });

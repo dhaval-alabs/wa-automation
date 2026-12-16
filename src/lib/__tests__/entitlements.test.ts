@@ -120,7 +120,7 @@ describe("the gates are wired", () => {
     for (const [job, f] of [["drainSequences", "drips"], ["drainAiFollowups", "ai_followups"], ["drainRuleSends", "rules"], ["drainDailyDigest", "ai_assist"], ["drainAdsSnapshot", "ads"], ["drainAbandonedCarts", "catalog"], ["flushCrmSessions", "integrations"]]) {
       expect(cron, job).toMatch(new RegExp(`if \\(can\\("${f}"\\)\\) try \\{ \\w+ = await ${job}\\(`));
     }
-    expect(cron).toContain("runPass(deadlineAt, id)");
+    expect(cron).toContain("runPass(deadlineAt, id, slow)");
   });
   it("voice transcription and per-number AI follow the plan", () => {
     expect(read("src/app/api/webhooks/whatsapp/route.ts")).toContain('features.has("voice")');

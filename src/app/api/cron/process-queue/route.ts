@@ -2,7 +2,7 @@ export const maxDuration = 300;
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { entitlementsFor, type Feature } from "@/lib/entitlements";
 import { NextResponse, after } from "next/server";
-import { stepClock, slowestSteps } from "@/lib/cronclock";
+import { stepClock, slowestSteps, slowTick } from "@/lib/cronclock";
 import { cronOk } from "@/lib/apiauth";
 import { runStorageHousekeeping } from "@/lib/retention";
 import { getDueScheduledCampaigns, campaignsWithPending, conversationsAwaitingReply, reflagReply, pruneEphemeral } from "@/lib/store";
@@ -119,7 +119,9 @@ async function runCriticalLane(deadlineAt: number, can: (f: Feature) => boolean)
   };
 }
 
-async function runPass(deadlineAt: number, tenantId: string | null = null): Promise<Record<string, unknown>> {
+// `slow`: this tick is one of the slow lane's (cronclock.ts SLOW_STEPS) — the
+// self-limiting hourly/daily steps are only asked then.
+async function runPass(deadlineAt: number, tenantId: string | null = null, slow = true): Promise<Record<string, unknown>> {
     // Plan features (entitlements.ts): jobs for a feature this business's plan
     // does not include are skipped, so drips, follow-ups, rules and the rest
     // stop after a downgrade. Broadcasts, flows and replies are on every plan.
@@ -229,7 +231,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // Knowledge-base auto-sync: re-crawl a few URL docs that are due (re-embeds
     // only when the page changed) so the KB tracks the org's source pages.
     let kbSync = { checked: 0, updated: 0, unchanged: 0, failed: 0 };
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && slow) {
     try { kbSync = await refreshDueUrlDocuments({ olderThanHours: 6, max: 3 }); } catch (e) { console.error("[cron] kbsync", e); }
     }
 
@@ -239,7 +241,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // extends each one. Self-gated to once a day per channel; the per-minute
     // schedule is not what paces it.
     let igTokens = { checked: 0, refreshed: 0, failed: 0 };
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && slow) {
     try { igTokens = await drainIgTokenRefresh(); } catch (e) { console.error("[cron] igtokens", e); }
     }
 
@@ -274,7 +276,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // 28-day window (Meta restates attribution for weeks), and OFF until
     // switched on in the Ads tab.
     let adsArchive = { ran: false, stored: 0 } as Awaited<ReturnType<typeof drainAdsSnapshot>>;
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && slow) {
     if (can("ads")) try { adsArchive = await drainAdsSnapshot(); } catch (e) { console.error("[cron] adsarchive", e); }
     }
 
@@ -282,7 +284,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // Hourly health sweep — Meta token/webhook-subscription checks + CRM backlog;
     // WhatsApps NEW failures to the configured alert phone (state transitions only).
     let health = { checked: false, alerts: 0, failing: 0 };
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && slow) {
     try { health = await drainHealthAlerts(); } catch (e) { console.error("[cron] health", e); }
     }
 
@@ -291,7 +293,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // active with the bot re-enabled, so the Escalated queue reflects what
     // actually needs a human. Self-throttled to ~once every 30 days.
     let escalationSweep: { ran: boolean; reset: number; reason?: string } = { ran: false, reset: 0 };
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && slow) {
     try { escalationSweep = await drainEscalationSweep(); } catch (e) { console.error("[cron] escalationsweep", e); }
     }
 
@@ -299,7 +301,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // Bot back on in chats the team has gone quiet in (Settings → Automatic
     // messages; on by default, 12 hours). Answers only; starts nothing.
     let botResume: { resumed: number; reason?: string } = { resumed: 0 };
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && slow) {
     try { botResume = await drainBotResume(); } catch (e) { console.error("[cron] botresume", e); }
     }
 
@@ -307,7 +309,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null): Prom
     // Daily digest to this workspace's admins. Off until switched on; sends once
     // per business day after its hour (digest.ts).
     let dailyDigest: { sent: number; reason?: string } = { sent: 0 };
-    if (Date.now() < deadlineAt) {
+    if (Date.now() < deadlineAt && slow) {
     if (can("ai_assist")) try { dailyDigest = await drainDailyDigest(); } catch (e) { console.error("[cron] dailydigest", e); }
     }
     clock.lap("dailyDigest");
@@ -353,6 +355,7 @@ export async function POST(req: Request) {
 
 async function runTick(startedAt: number): Promise<Record<string, unknown>> {
   const DEADLINE = 45_000;
+  const slow = slowTick(startedAt);
   try {
     const tenants = await sendingTenants();
     const passes: Record<string, unknown>[] = [];
@@ -368,8 +371,8 @@ async function runTick(startedAt: number): Promise<Record<string, unknown>> {
 
       const id = tenants[i];
       const r = id
-        ? await withTenantIfEnabled(id, () => runPass(deadlineAt, id))
-        : await runPass(deadlineAt);
+        ? await withTenantIfEnabled(id, () => runPass(deadlineAt, id, slow))
+        : await runPass(deadlineAt, null, slow);
       passes.push(r);
       if (id) perTenant.push({ tenantId: id, ...r });
     }
@@ -378,6 +381,7 @@ async function runTick(startedAt: number): Promise<Record<string, unknown>> {
     // throttle are platform tables with no tenant column, so pruning them
     // inside a pass would either repeat the same work N times or, under a
     // confined client with no policy for them, silently prune nothing.
+    if (slow) {
     try { await pruneEphemeral(); } catch (e) { console.error("[cron] prune", e); }
 
     // Storage and database housekeeping, once a day and unscoped for the same
@@ -385,6 +389,7 @@ async function runTick(startedAt: number): Promise<Record<string, unknown>> {
     // rolled into daily totals, stale AI cache, OTP records, idle flow
     // sessions, unfinished browser uploads (retention.ts). Bounded by time.
     try { await runStorageHousekeeping({ deadlineAt: startedAt + 55_000 }); } catch (e) { console.error("[cron] housekeeping", e); }
+    }
 
     // Billing lifecycle, also once and unscoped: it reads the tenant REGISTER,
     // which is platform-level, and its whole job is to act on tenants the
@@ -395,8 +400,9 @@ async function runTick(startedAt: number): Promise<Record<string, unknown>> {
     // owner and then only ever displayed: a trial set to expire on the 14th
     // stayed `trialing` after the 14th, tenantMaySend() kept returning true,
     // and the tenant broadcast for free indefinitely.
+    // Trials and grace periods end by the day, so the slow lane is soon enough.
     let billing = { suspended: 0, overdue: 0 };
-    try {
+    if (slow) try {
       const r = await advanceBilling();
       billing = { suspended: r.applied.length, overdue: r.overdue.length };
       for (const f of r.failed) console.error("[cron] billing sweep could not update", f.tenantId, f.error);

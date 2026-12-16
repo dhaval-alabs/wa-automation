@@ -175,7 +175,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ siteKey:
 "  var typingEl=null;\n" +
 "  function showTyping(){ if(typingEl) return; var row=document.createElement('div'); row.className='twc-row b'; row.innerHTML='<div class=\"twc-bav\">' + avInner + '</div><div class=\"twc-typing\"><span></span><span></span><span></span></div>'; body.appendChild(row); body.scrollTop=body.scrollHeight; typingEl=row; }\n" +
 "  function hideTyping(){ if(typingEl){ typingEl.parentNode.removeChild(typingEl); typingEl=null; } }\n" +
-"  function poll(){ fetch(CFG.base+'/api/widget/poll?siteKey='+encodeURIComponent(CFG.siteKey)+'&visitorId='+encodeURIComponent(vid)+(since?'&since='+encodeURIComponent(since):''),{}).then(function(r){return r.json();}).then(function(d){ render(d.messages); if(d.status==='escalated' && !escalated){ escalated=true; sysBanner('Connecting you with our team — someone will reply here shortly.'); } }).catch(function(){}); }\n" +
+"  function poll(){ if(document.hidden) return; fetch(CFG.base+'/api/widget/poll?siteKey='+encodeURIComponent(CFG.siteKey)+'&visitorId='+encodeURIComponent(vid)+(since?'&since='+encodeURIComponent(since):''),{}).then(function(r){return r.json();}).then(function(d){ render(d.messages); if(d.status==='escalated' && !escalated){ escalated=true; sysBanner('Connecting you with our team — someone will reply here shortly.'); } }).catch(function(){}); }\n" +
+"  // An open chat checks for replies every 4 s, but not while the visitor's tab is hidden: it catches up the moment they come back.\n" +
+"  document.addEventListener('visibilitychange', function(){ if(timer && !document.hidden) poll(); });\n" +
 "  function send(t){ t=(t==null?(input.value||''):t).trim(); if(!t||busy) return; input.value=''; clearChips(); addUser(t); busy=true; sendBtn.disabled=true; showTyping(); fetch(CFG.base+'/api/widget/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({siteKey:CFG.siteKey,visitorId:vid,text:t,utm:utm||undefined})}).then(function(r){return r.json();}).then(function(d){ hideTyping(); busy=false; sendBtn.disabled=false; var msgs=(d&&d.messages)?d.messages:(d&&d.reply?[{body:d.reply,id:d.id,at:d.at}]:[]); render(msgs); if(d&&d.escalated && !escalated){ escalated=true; sysBanner('Connecting you with our team — someone will reply here shortly.'); } }).catch(function(){ hideTyping(); busy=false; sendBtn.disabled=false; addBot({body:'Sorry, something went wrong. Please try again.'}); }); }\n" +
 "  var MOB = window.matchMedia ? window.matchMedia('(max-width:768px)') : { matches:false };\n" +
 "  var prevOv=null, prevBodyOv=null;\n" +
@@ -209,7 +211,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ siteKey:
   return new NextResponse(js, {
     headers: {
       "Content-Type": "application/javascript; charset=utf-8",
-      "Cache-Control": "public, max-age=60",
+      // The script is the same for every visitor of a site, so the CDN answers
+      // it for the same minute browsers already keep it, instead of the server
+      // rebuilding it on every page view of the customer's website.
+      "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=600",
       "Access-Control-Allow-Origin": "*",
     },
   });
