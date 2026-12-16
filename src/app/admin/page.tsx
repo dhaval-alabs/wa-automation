@@ -418,7 +418,8 @@ export default function Admin() {
         </main>
       </div>
       <Drawer open={profileOpen} onClose={() => setProfileOpen(false)} width="md" title="Your profile" subtitle="Your photo, name and job title, as your team sees them.">
-        {myProfile && <ProfileForm profile={myProfile} onSaved={setMyProfile} />}
+        {myProfile ? <ProfileForm profile={myProfile} onSaved={setMyProfile} />
+          : <p className="text-sm text-ink-600">Your profile couldn&apos;t be loaded just now. Close this and try again in a minute.</p>}
       </Drawer>
     </div>
     </ConfirmProvider>

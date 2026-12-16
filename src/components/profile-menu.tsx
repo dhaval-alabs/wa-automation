@@ -7,6 +7,8 @@
 // alerts bell and your photo: click it for Your profile, Sign-in security and
 // Log out. Your profile is a side panel where you set your photo, name and job
 // title (api/admin/profile, which checks every photo and only edits your own row).
+// A picked photo opens the photo editor first (photo-cropper.tsx): zoom, move
+// and turn it, and only the edited square is uploaded.
 //
 // UserAvatar is the one way a person's face is drawn: here, in Settings > Team
 // and in Live Chat. The first letter of their name until they add a photo, and
@@ -17,7 +19,9 @@ import { ChevronDown, LogOut, ShieldCheck, UserRound, Camera, Loader2, Trash2 } 
 import { usePresence } from "@/lib/use-presence";
 import { uploadFile } from "@/lib/clientupload";
 import { postJson, apiErrorText } from "@/lib/apicall";
-import { PHOTO_MAX_BYTES, PHOTO_TYPES, NAME_MAX } from "@/lib/profile";
+import { PHOTO_TYPES, NAME_MAX } from "@/lib/profile";
+import { photoProblem } from "@/lib/photocrop";
+import { PhotoCropper } from "@/components/photo-cropper";
 
 export type MyProfile = { email: string; name: string; title: string; avatarUrl: string | null; editable: boolean; note?: string };
 
@@ -102,6 +106,7 @@ export function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved:
   const [title, setTitle] = useState(profile.title);
   const [busy, setBusy] = useState<null | "photo" | "save">(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cropFile, setCropFile] = useState<File | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const locked = !profile.editable || busy !== null;
 
@@ -110,16 +115,21 @@ export function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved:
     catch (e) { setMsg({ ok: false, text: apiErrorText(e) }); return null; }
   }
 
-  async function pickPhoto(f: File | undefined) {
+  // Picking only opens the editor; nothing is uploaded until "Use this photo".
+  function pickPhoto(f: File | undefined) {
     if (!f) return;
+    const problem = photoProblem(f);
+    if (problem) { setMsg({ ok: false, text: problem }); return; }
     setMsg(null);
-    if (!PHOTO_TYPES.includes(f.type)) { setMsg({ ok: false, text: "Choose a JPG, PNG or WebP photo." }); return; }
-    if (f.size > PHOTO_MAX_BYTES) { setMsg({ ok: false, text: "That photo is over 2 MB. Choose a smaller one." }); return; }
-    setBusy("photo");
-    const up = await uploadFile(f, "asset");
+    setCropFile(f);
+  }
+
+  async function savePhoto(edited: File) {
+    setMsg(null); setBusy("photo");
+    const up = await uploadFile(edited, "asset");
     if (!up.url) { setMsg({ ok: false, text: up.error ?? "Upload failed. Try again." }); setBusy(null); return; }
     const r = await send({ avatarUrl: up.url });
-    if (r) { onSaved({ ...profile, avatarUrl: r.avatarUrl ?? up.url }); setMsg({ ok: true, text: "Photo saved." }); }
+    if (r) { onSaved({ ...profile, avatarUrl: r.avatarUrl ?? up.url }); setCropFile(null); setMsg({ ok: true, text: "Photo saved." }); }
     setBusy(null);
   }
 
@@ -133,6 +143,11 @@ export function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved:
     setMsg(null); setBusy("save");
     if (await send({ name, title })) { onSaved({ ...profile, name: name.trim(), title: title.trim() }); setMsg({ ok: true, text: "Saved." }); }
     setBusy(null);
+  }
+
+  if (cropFile) {
+    return <PhotoCropper file={cropFile} busy={busy === "photo"} note={msg}
+      onCancel={() => { setCropFile(null); setMsg(null); }} onDone={savePhoto} />;
   }
 
   return (
@@ -154,7 +169,7 @@ export function ProfileForm({ profile, onSaved }: { profile: MyProfile; onSaved:
               </button>
             )}
           </div>
-          <p className="text-[11px] text-ink-400">JPG, PNG or WebP, up to 2 MB. Your team sees it next to your name.</p>
+          <p className="text-[11px] text-ink-400">JPG, PNG or WebP, up to 20 MB. After choosing it you can zoom, move and turn it. Your team sees it next to your name.</p>
           <input ref={file} type="file" accept={PHOTO_TYPES.join(",")} className="hidden" disabled={locked}
             onChange={e => { void pickPhoto(e.target.files?.[0]); e.target.value = ""; }} />
         </div>
