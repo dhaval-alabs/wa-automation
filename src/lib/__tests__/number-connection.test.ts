@@ -246,7 +246,7 @@ describe("the Numbers screen shows it", () => {
   const page = read("src/app/admin/page.tsx");
   it("loads the statuses and shows one on every number row and in the edit drawer", () => {
     expect(page).toContain(`fetch("/api/admin/channels/status")`);
-    expect(page).toMatch(/<NumberStatusLine[^>]*status=\{numStatus\[c\.id\]\}/);
+    expect(page).toMatch(/<NumberStatusBrief[^>]*status=\{numStatus\[c\.id\]\}/);
     expect(page).toMatch(/<NumberStatusLine[^>]*status=\{numStatus\[form\.id\]\}/);
   });
   it("says how many numbers are not connected, even inside a folded team group", () => {

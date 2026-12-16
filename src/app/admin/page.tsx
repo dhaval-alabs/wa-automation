@@ -60,6 +60,7 @@ import { useTabInUrl } from "@/lib/tab-url";
 import { uploadFile } from "@/lib/clientupload";
 import { plainError, plainFinding } from "@/lib/plainerror";
 import { WhatsAppIcon } from "@/components/brand-icons";
+import { NumberStatusBrief, NumberStatusLine, NumbersStatusSummary, numberDown, numberFixLabel, type NumberStatusView } from "@/components/number-status";
 import { chatIntentState, type ChatIntent } from "@/lib/chatintent";
 import { samePhone } from "@/lib/convsearch";
 import { templateListQuery } from "@/lib/templatelist";
@@ -13351,56 +13352,6 @@ async function fetchKbTags(): Promise<string[]> {
   } catch { return []; }
 }
 
-// Is each number actually connected? (lib/numberstatus.ts, 15 Dec 2026.) The
-// list used to say nothing, so a line that had dropped off Meta looked exactly
-// like one that worked, and System health was the only place it showed.
-type NumberStatusView = {
-  state: "connected" | "replies_only" | "cannot_send" | "not_connected" | "restricted" | "unknown";
-  label: string; detail: string; lastInboundAt?: string | null;
-};
-const NUMBER_STATUS_TONE: Record<NumberStatusView["state"], string> = {
-  connected: "bg-brand-50 text-brand-700",
-  replies_only: "bg-amber-50 text-amber-700",
-  cannot_send: "bg-amber-50 text-amber-700",
-  not_connected: "bg-red-50 text-red-700",
-  restricted: "bg-red-50 text-red-700",
-  unknown: "bg-canvas text-ink-600",
-};
-const numberDown = (s?: NumberStatusView) => s?.state === "not_connected" || s?.state === "restricted";
-
-function NumberStatusLine({ status, pending, full }: { status?: NumberStatusView; pending: boolean; full?: boolean }) {
-  if (!status) return pending ? <p className="text-[11px] text-ink-400 mt-1">Checking with Meta…</p> : null;
-  const last = status.lastInboundAt ? `last message ${agoShort(status.lastInboundAt)}` : status.lastInboundAt === null ? "no messages in the last day" : "";
-  const why = full || status.state !== "connected";
-  return (
-    <div className="mt-1 space-y-0.5">
-      <p className="text-[11px] flex items-center gap-2 flex-wrap">
-        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold ${NUMBER_STATUS_TONE[status.state]}`} title={status.detail}>
-          <span className="w-1.5 h-1.5 rounded-full bg-current" aria-hidden />{status.label}
-        </span>
-        {last && <span className="text-ink-400">{last}</span>}
-      </p>
-      {why && <p className={`text-[11px] ${numberDown(status) ? "text-red-700" : status.state === "connected" ? "text-ink-600" : status.state === "unknown" ? "text-ink-400" : "text-amber-700"}`}>{status.detail}</p>}
-    </div>
-  );
-}
-
-function NumbersStatusSummary({ statuses }: { statuses: (NumberStatusView | undefined)[] }) {
-  const known = statuses.filter((s): s is NumberStatusView => !!s);
-  if (!known.length) return null;
-  const count = (...st: NumberStatusView["state"][]) => known.filter(s => st.includes(s.state)).length;
-  const ok = count("connected"), down = count("not_connected", "restricted"), replies = count("replies_only"), cant = count("cannot_send"), unknown = count("unknown");
-  return (
-    <p className="text-xs flex items-center gap-x-3 gap-y-1 flex-wrap" aria-live="polite">
-      <span className="font-bold text-brand-700">● {ok} connected</span>
-      {down > 0 && <span className="font-bold text-red-700">● {down} not connected</span>}
-      {replies > 0 && <span className="font-bold text-amber-700">● {replies} replies only</span>}
-      {cant > 0 && <span className="font-bold text-amber-700">● {cant} can&apos;t send</span>}
-      {unknown > 0 && <span className="text-ink-400">{unknown} not checked</span>}
-    </p>
-  );
-}
-
 function ChannelsManager() {
   const ask = useConfirm();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
@@ -13441,6 +13392,11 @@ function ChannelsManager() {
   // dismissed: it names the WhatsApp account (ID) an admin may delete in Meta.
   const [metaNote, setMetaNote] = useState<string | null>(null);
   const [reconnectNote, setReconnectNote] = useState<string | null>(null);
+  // Edit on a number, and the card's Reconnect / How to fix button: both open the same drawer.
+  const openEdit = (c: ChannelRow) => {
+    setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", team: c.team ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault });
+    setMsg(null); setReconnectNote(null); setProfileFor(null);
+  };
 
   const load = useCallback(async () => {
     const d = await fetch("/api/admin/channels").then(r => r.json()).catch(() => ({ channels: [] }));
@@ -13660,11 +13616,19 @@ function ChannelsManager() {
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-ink-900 truncate">{c.name}{c.displayPhone && <span className="font-mono text-[12px] font-medium text-ink-600"> · {c.displayPhone}</span>} {c.isDefault && <span className="text-[10px] font-bold text-brand-700">· DEFAULT</span>}{c.mode === "manual" && <span className="text-[10px] font-bold text-amber-600"> · MANUAL</span>}{c.mode === "broadcast" && <span className="text-[10px] font-bold text-sky-700"> · BROADCAST ONLY</span>}{c.coex && <span className="text-[10px] font-bold text-sky-600" title="Coexistence — this number is also active on the WhatsApp Business phone app; replies sent from the app show up here and pause the bot"> · APP+API</span>}{!c.active && <span className="text-[10px] font-bold text-red-500"> · OFF</span>}</p>
                 <p className="text-[11px] text-ink-400 font-mono truncate">phone {c.phoneId} · waba {c.wabaId} · {c.agentId ? `AI: ${agents.find(a => a.id === c.agentId)?.name ?? "custom"}` : "AI: global default"}{c.crmSource ? ` · CRM: ${c.crmSource}` : ""}{ownerOf(c.id) ? ` · ${ownerOf(c.id)!.name}` : ""}</p>
-                <NumberStatusLine status={numStatus[c.id]} pending={numStatusPending} />
+                <NumberStatusBrief status={numStatus[c.id]} pending={numStatusPending} ago={agoShort} />
               </div>
+              {(() => {
+                // Something to fix: a button on the card that opens Edit, where the full explanation and the Reconnect button are.
+                const fix = numberFixLabel(numStatus[c.id]);
+                return fix ? (
+                  <button onClick={() => openEdit(c)}
+                    className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${numberDown(numStatus[c.id]) ? "border-red-200 text-red-700 hover:bg-red-50" : "border-amber-200 text-amber-700 hover:bg-amber-50"}`}>{fix}</button>
+                ) : null;
+              })()}
               <button onClick={() => { setProfileFor(profileFor?.id === c.id ? null : { id: c.id, name: c.name }); setForm(null); }}
                 className={`px-2.5 py-1 rounded-control border text-xs font-bold shrink-0 ${profileFor?.id === c.id ? "border-brand-700 text-brand-700 bg-brand-50" : "border-line text-ink-600 hover:bg-canvas"}`}>Profile</button>
-              <button onClick={() => { setForm({ id: c.id, name: c.name, phoneId: c.phoneId, wabaId: c.wabaId, token: "", appId: c.appId ?? "", agentId: c.agentId ?? "", kbTag: c.kbTag ?? "", crmSource: c.crmSource ?? "", team: c.team ?? "", mode: c.mode ?? "full", active: c.active, isDefault: c.isDefault }); setMsg(null); setReconnectNote(null); setProfileFor(null); }}
+              <button onClick={() => openEdit(c)}
                 className="px-2.5 py-1 rounded-control border border-line text-xs font-bold text-ink-600 hover:bg-canvas shrink-0">Edit</button>
               <button onClick={() => remove(c.id)} className="p-1.5 text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
             </div>
@@ -13683,7 +13647,7 @@ function ChannelsManager() {
 
       <Drawer open={!!form} onClose={() => { setForm(null); setReconnectNote(null); }} width="lg" title={form?.id ? "Edit WhatsApp number" : "Connect a WhatsApp number"}>
         {form && (<div className="space-y-3">
-          {form.id && <div className="rounded-control border border-line px-3 py-2"><NumberStatusLine status={numStatus[form.id]} pending={numStatusPending} full /></div>}
+          {form.id && <div className="rounded-control border border-line px-3 py-2"><NumberStatusLine status={numStatus[form.id]} pending={numStatusPending} ago={agoShort} /></div>}
           {form.id && numStatus[form.id]?.state === "not_connected" && (() => {
             const id = form.id;
             const coex = !!channels.find(c => c.id === id)?.coex;
