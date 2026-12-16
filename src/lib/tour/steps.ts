@@ -67,16 +67,10 @@ export const TOUR_STEPS: TourStep[] = [
     roles: ["admin"],
   },
   {
-    target: "topbar-broadcast",
-    title: "Start here when you are ready",
-    description: "The quickest route to a send. Nothing leaves until you confirm the audience on the next screen.",
-    side: "bottom", align: "end",
-  },
-  {
-    target: "topbar-tour",
+    target: "sidebar-tour",
     title: "This tour lives here",
-    description: "Run it again whenever you like — it changes nothing in your account.",
-    side: "bottom", align: "end",
+    description: "Run it again whenever you like from the bottom of the menu. It changes nothing in your account.",
+    side: "right", align: "end",
   },
 ];
 

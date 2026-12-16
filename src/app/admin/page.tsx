@@ -11,7 +11,7 @@ import dynamic from "next/dynamic";
 import { GENERAL_GUIDE } from "@/lib/kblibrary";
 
 type GuideArea = { slug: string; title: string; description: string; examples: string[] };
-import { Loader2, ChevronDown, CheckCircle2, Send, Users, History, Zap, Ban, LogOut, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug, Columns3} from "lucide-react";
+import { Loader2, ChevronDown, CheckCircle2, Send, Users, History, Zap, Ban, UploadCloud, Check, Trash2, Plus, Bot, MessageSquare, Facebook, Database, Sparkles, ShieldCheck, ArrowRight, Globe, FileText, BarChart3, LayoutTemplate, FlaskConical, Home, CircleCheck, Settings, Tag, UserCheck, RefreshCw, Image as ImageIcon, Video, Phone, Smartphone, Link2, Copy, X, GalleryHorizontalEnd, Star, Filter, Download, ChevronLeft, ChevronRight, ArrowLeft, MousePointerClick, Reply, AlertTriangle, ClipboardList, ExternalLink, Search, Megaphone, Heart, MessageCircle, Bookmark, MoreHorizontal, ThumbsUp, MapPin, Instagram, Workflow, ShoppingBag, TrendingUp, Mic, Paperclip, KanbanSquare, GripVertical, SmilePlus, KeyRound, Building2, Compass, Pencil, Plug, Columns3} from "lucide-react";
 import { fieldKeysOf, fieldValueText, readShownFields, saveShownFields, MAX_SHOWN_FIELDS } from "@/lib/contactcolumns";
 import { templatePlaceholders, paramCount, isNamedFormat, bodyVariableError } from "@/lib/template-params";
 import { getJson, postJson, apiErrorText, ApiError, newGeneration } from "@/lib/apicall";
@@ -60,6 +60,7 @@ import { useTabInUrl } from "@/lib/tab-url";
 import { uploadFile } from "@/lib/clientupload";
 import { plainError, plainFinding } from "@/lib/plainerror";
 import { WhatsAppIcon } from "@/components/brand-icons";
+import { ProfileMenu, ProfileForm, UserAvatar, type MyProfile } from "@/components/profile-menu";
 import { NumberStatusBrief, NumberStatusLine, NumbersStatusSummary, numberDown, numberFixLabel, type NumberStatusView } from "@/components/number-status";
 import { chatIntentState, type ChatIntent } from "@/lib/chatintent";
 import { samePhone } from "@/lib/convsearch";
@@ -258,6 +259,15 @@ export default function Admin() {
     router.push("/login");
   }
 
+  // Your photo, name and job title for the top bar's account menu (16 Dec
+  // 2026). Read fresh, not from the session, so a change shows at once.
+  const [myProfile, setMyProfile] = useState<MyProfile | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  useEffect(() => {
+    if (!me) return;
+    fetch("/api/admin/profile").then(r => (r.ok ? r.json() : null)).then(d => { if (d?.email) setMyProfile(d as MyProfile); }).catch(() => {});
+  }, [me]);
+
   // The sidebar's active pill glides to the section picked; the top bar's
   // edge shows once the page scrolls under it (lib/use-nav-motion.ts).
   const navList = useRef<HTMLDivElement>(null);
@@ -307,18 +317,9 @@ export default function Admin() {
           </div>
         </nav>
 
+        {/* You, your profile and Log out live in the top bar's account menu
+            (16 Dec 2026); the tour is the small row under API keys. */}
         <div className="p-3 border-t border-line space-y-1">
-          {me && (
-            <div className="flex items-center gap-2.5 px-3 py-1.5">
-              <div className="w-7 h-7 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center text-[11px] font-bold shrink-0">
-                {(me.name || me.email).slice(0, 1).toUpperCase()}
-              </div>
-              <div className="min-w-0">
-                <p className="text-[12px] font-semibold text-ink-900 truncate leading-tight">{me.name || me.email}</p>
-                <p className="text-[10px] text-ink-400 leading-tight">{ROLE_SHORT[me.role] ?? "Member"}{me.role === "lead" && me.team ? ` · ${TEAM_SHORT[me.team]}` : ""}</p>
-              </div>
-            </div>
-          )}
           {/* Mindbird's own configuration — the owner's, never a business's. */}
           {isOwner && (
             <a href="/admin/setup" className="w-full flex items-center gap-3 h-9 px-3 rounded-full text-[12px] font-medium text-ink-400 hover:bg-canvas hover:text-ink-700 transition-colors" title="Internal setup & diagnostics">
@@ -330,6 +331,13 @@ export default function Admin() {
               <KeyRound className="w-4 h-4" /> API keys
             </a>
           )}
+          {/* Replays the product tour. Small on purpose: it changes nothing, and
+              the top bar is for what people use all day. */}
+          <button onClick={startTour} data-tour="sidebar-tour"
+            data-help="Replays the short product tour. It changes nothing in your account."
+            className="w-full flex items-center gap-3 h-9 px-3 rounded-full text-[12px] font-medium text-ink-400 hover:bg-canvas hover:text-ink-700 transition-colors">
+            <Compass className="w-4 h-4" aria-hidden="true" /> Product tour
+          </button>
           {/* Only for the platform owner, never for an admin of a business on
               the platform — so nobody is shown a door that redirects them. */}
           {isOwner && (
@@ -337,9 +345,6 @@ export default function Admin() {
               <Building2 className="w-4 h-4" /> Mindbird owner
             </a>
           )}
-          <button onClick={logout} className="w-full flex items-center gap-3 h-10 px-3 rounded-full text-[13px] font-medium text-ink-600 hover:bg-red-50 hover:text-red-600 transition-colors">
-            <LogOut className="w-[18px] h-[18px]" /> Log out
-          </button>
         </div>
       </aside>
 
@@ -351,26 +356,19 @@ export default function Admin() {
           </p>
           <div className="flex items-center gap-2">
             <AlertsBell alerts={alerts} onOpen={chat => goTo("livechat", { openPhone: chat.phone })} />
-            {/* Replay. Labelled, never icon-only, and the label survives on a
-                phone — a tour nobody can find again is a tour that only ever
-                runs when it is least wanted. */}
-            <button
-              onClick={startTour}
-              data-tour="topbar-tour"
-              data-help="Replays the short product tour. It changes nothing in your account."
-              className="shrink-0 inline-flex items-center gap-1.5 px-3 h-9 rounded-control border border-line text-[13px] font-semibold text-ink-600 hover:bg-canvas hover:text-ink-900 transition-colors"
-            >
-              <Compass className="w-4 h-4" aria-hidden="true" />
-              <span>Take a tour</span>
-            </button>
-            <button
-              onClick={() => setTab("broadcast")}
-              data-tour="topbar-broadcast"
-              data-help="Send one message to many people at once. You confirm the audience before anything goes out."
-              className={btnPrimary}
-            >
-              <Send className="w-4 h-4" /> New broadcast
-            </button>
+            {/* The green broadcast shortcut is gone from here (16 Dec 2026): it
+                only opened the Broadcast screen, and there it sat above the form
+                and was taken for the button that sends. Broadcast is in the menu,
+                and the tour is a small row at the bottom of the menu. */}
+            {me && (
+              <ProfileMenu
+                profile={myProfile ?? { email: me.email, name: me.name || me.email, title: "", avatarUrl: null, editable: false }}
+                roleLabel={`${ROLE_SHORT[me.role] ?? "Member"}${me.role === "lead" && me.team ? ` · ${TEAM_SHORT[me.team]}` : ""}`}
+                onProfile={() => setProfileOpen(true)}
+                onSecurity={() => setTab("security")}
+                onLogout={logout}
+              />
+            )}
           </div>
         </header>
 
@@ -419,6 +417,9 @@ export default function Admin() {
           </>)}
         </main>
       </div>
+      <Drawer open={profileOpen} onClose={() => setProfileOpen(false)} width="md" title="Your profile" subtitle="Your photo, name and job title, as your team sees them.">
+        {myProfile && <ProfileForm profile={myProfile} onSaved={setMyProfile} />}
+      </Drawer>
     </div>
     </ConfirmProvider>
   );
@@ -3195,6 +3196,14 @@ function CrmChatPill({ status, lastError }: { status: ChatCrmStatus; lastError: 
 function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIntent | null; clearIntent: () => void }) {
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  // Each team member's photo by name, for the assigned person on every chat
+  // (chats store the assignee's name). Read once; a missing photo shows a letter.
+  const [teamPhotos, setTeamPhotos] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    fetch("/api/admin/team/members").then(r => (r.ok ? r.json() : null))
+      .then(d => setTeamPhotos(Object.fromEntries(((d?.members ?? []) as { name: string; avatarUrl?: string | null }[]).map(m => [m.name, m.avatarUrl ?? null]))))
+      .catch(() => {});
+  }, []);
   const [filter, setFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
   const [platform, setPlatform] = useState<"all" | "whatsapp" | "instagram" | "messenger" | "webchat">("all");
   // Narrow further to ONE number/account/Page of the selected platform — only
@@ -3563,7 +3572,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                       style={{ backgroundColor: `${stages[c.phone].color ?? "#64748b"}1a`, color: stages[c.phone].color ?? "#64748b" }}
                       title={`Sales stage: ${stages[c.phone].name}`}>{stages[c.phone].name}</span>
                   )}
-                  {c.assignedTo && <span className="text-[9px] font-bold text-brand-700 truncate">@{c.assignedTo}</span>}
+                  {c.assignedTo && <span className="inline-flex items-center gap-1 min-w-0 text-[9px] font-bold text-brand-700" title={`Assigned to ${c.assignedTo}`}><UserAvatar url={teamPhotos[c.assignedTo]} name={c.assignedTo} size={14} /><span className="truncate">{c.assignedTo}</span></span>}
                 </div>
               </div>
             </button>
@@ -3749,7 +3758,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
   const [quickReplies, setQuickReplies] = useState<{ id: string; shortcut: string; body: string }[]>([]);
   const [showQuick, setShowQuick] = useState(false);
   const [labelInput, setLabelInput] = useState("");
-  const [team, setTeam] = useState<{ name: string; email: string; title: string }[]>([]);
+  const [team, setTeam] = useState<{ name: string; email: string; title: string; avatarUrl?: string | null }[]>([]);
   const [aiPrompts, setAiPrompts] = useState<{ id: string; name: string; active: boolean }[]>([]);
   const [showAssist, setShowAssist] = useState(false);
   const [assisting, setAssisting] = useState(false);
@@ -4311,6 +4320,8 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
 
               <div>
                 <p className="text-[11px] font-medium text-ink-400 uppercase tracking-[0.06em] mb-1.5 flex items-center gap-1.5"><UserCheck className="w-3.5 h-3.5" /> Assigned to</p>
+                <div className="flex items-center gap-2">
+                {conv.assignedTo && <UserAvatar url={team.find(m => m.name === conv.assignedTo)?.avatarUrl} name={conv.assignedTo} size={26} />}
                 <select
                   disabled={busy}
                   className="w-full border border-line rounded-control px-2.5 py-1.5 text-xs focus:outline-none bg-white"
@@ -4326,6 +4337,7 @@ function ChatView({ id, onChanged, goTo, crm, crmError }: { id: string; onChange
                     <option key={m.email} value={m.name}>{m.name}{m.title ? ` — ${m.title}` : ""}</option>
                   ))}
                 </select>
+                </div>
                 {(() => { const m = team.find(x => x.name === conv.assignedTo); return m?.title ? <p className="text-[11px] text-ink-400 mt-1">{m.title}</p> : null; })()}
               </div>
 
@@ -13072,7 +13084,7 @@ function SignInSecurity({ isAdmin }: { isAdmin: boolean }) {
 }
 
 // ── Team members + activity log ──
-type TeamUserRow = { id: string; email: string; name: string; title: string; role: Role; active: boolean; lastLoginAt: string | null; team?: Team | null; channelId?: string | null };
+type TeamUserRow = { id: string; email: string; name: string; title: string; role: Role; active: boolean; lastLoginAt: string | null; team?: Team | null; channelId?: string | null; avatarUrl?: string | null };
 
 function TeamManager() {
   const ask = useConfirm();
@@ -13179,9 +13191,7 @@ function TeamManager() {
           {(q || memberFilter !== "all") && !matched.length && <p className="text-xs text-ink-400">Nobody matches.</p>}
           {shown.map(u => (
         <div key={u.id} className="flex items-center gap-3 border border-line rounded-control px-3 py-2.5">
-          <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${u.active ? "bg-brand-50 text-brand-700" : "bg-canvas text-ink-400"}`}>
-            {(u.name || u.email).slice(0, 1).toUpperCase()}
-          </div>
+          <UserAvatar url={u.avatarUrl} name={u.name || u.email} size={32} className={u.active ? "" : "opacity-50 grayscale"} />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink-900 truncate">
               {u.name || u.email} <span className={`text-[10px] font-bold ${u.role === "admin" ? "text-brand-700" : u.role === "lead" ? "text-blue-600" : "text-ink-400"}`}>· {ROLE_SHORT[u.role]?.toUpperCase() ?? "MEMBER"}</span>

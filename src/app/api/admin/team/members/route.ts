@@ -19,10 +19,10 @@ export const GET = scoped(async () => {
     // channelId so the numbers list can name the person who works each line.
     // Safe to expose to any signed-in user: it is internal directory
     // information, the same class as the name and title already here.
-    .map(u => ({ name: u.name || u.email, email: u.email, title: u.title, role: u.role, channelId: u.channelId }));
+    .map(u => ({ name: u.name || u.email, email: u.email, title: u.title, role: u.role, channelId: u.channelId, avatarUrl: u.avatarUrl ?? null }));
   const owner = process.env.ADMIN_USER;
   if (owner && me?.tenantId === ownerTenantId() && !members.some(m => m.email === owner)) {
-    members.unshift({ name: owner, email: owner, title: "Owner", role: "admin", channelId: null });
+    members.unshift({ name: owner, email: owner, title: "Owner", role: "admin", channelId: null, avatarUrl: null });
   }
   return NextResponse.json({ members });
 });

@@ -23,6 +23,7 @@ export interface TeamUser {
   team: Team | null;         // which team's numbers this member may work (0073)
   channelId: string | null;  // the number this member personally works (0075); null = shared lines / no line
   tenantId: string;          // which business this member belongs to (0083)
+  avatarUrl: string | null;  // profile photo (0137), set only through /api/admin/profile
 }
 
 function mapUser(r: Record<string, unknown>): TeamUser {
@@ -39,6 +40,7 @@ function mapUser(r: Record<string, unknown>): TeamUser {
     team: asTeam(r.team),
     channelId: (r.channel_id as string | null) ?? null,
     tenantId: asTenantId(r.tenant_id),
+    avatarUrl: (r.avatar_url as string | null | undefined) ?? null,
   };
 }
 
