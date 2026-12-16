@@ -95,6 +95,8 @@ const corsP = (h: (req: Request) => Promise<Response>) => async (req: Request) =
  * ("already sent today") stays an Error, because nothing was sent and red is
  * then the honest colour.
  */
+const OPTOUT_UNKNOWN = "Could not check whether this lead opted out, so nothing was sent. Press again in a minute.";
+
 const reply = (body: Record<string, unknown>, init?: ResponseInit) => {
   const message = String(body.message ?? body.reason ?? body.error ?? "Done.");
   const ok = body.sent === true || body.dryRun === true;
@@ -130,7 +132,10 @@ export const POST = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async
     }
     const contact = await getContactByPhoneLoose(to);
     const conv = await getConversationByPhone(to).catch(() => null);
-    const optedOut = await isOptedOut(to).catch(() => false);
+    // An unreadable opt-out list is not an empty one (audit WABA-005), and
+    // sendTemplateSingle does not check again: hold back.
+    const optedOut = await isOptedOut(to).catch(() => null);
+    if (optedOut === null) return reply({ sent: false, reason: OPTOUT_UNKNOWN });
 
     const decision = decideNudge({
       now: new Date(),
@@ -280,7 +285,8 @@ export const GET = corsP(probed(INBOUND_PROBES.rnrNudge, keyScoped("crm", async 
   try {
     const contact = await getContactByPhoneLoose(to);
     const conv = await getConversationByPhone(to).catch(() => null);
-    const optedOut = await isOptedOut(to).catch(() => false);
+    const optedOut = await isOptedOut(to).catch(() => null);
+    if (optedOut === null) return NextResponse.json({ phone: to, send: false, why: OPTOUT_UNKNOWN });
     const decision = decideNudge({
       now: new Date(),
       optedOut: optedOut || contact?.status === "optedout",

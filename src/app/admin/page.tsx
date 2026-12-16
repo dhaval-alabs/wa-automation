@@ -6843,6 +6843,10 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
   const [briefErr, setBriefErr] = useState<string | null>(null);
   const [crm, setCrm] = useState<{ configured: boolean; lead: CrmLead | null } | null>(null);
   const [notFound, setNotFound] = useState(false);
+  // Erasing a person is admin-only (the route refuses anyone else); hidden
+  // until /me says admin, like the other admin-only buttons.
+  const [canErase, setCanErase] = useState(false);
+  useEffect(() => { fetch("/api/admin/me").then(r => r.json()).then(d => setCanErase(d.user?.role === "admin")).catch(() => {}); }, []);
 
   const load = useCallback(() => {
     setNotFound(false);
@@ -6890,6 +6894,34 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
         body: JSON.stringify(active ? { phone, reason: "added by team" } : { phone }),
       });
       load(); onChanged();
+    } finally { setBusy(false); }
+  }
+
+  // A person's right to erasure (DPDP Act): everything this business holds on
+  // them, in one step. The number stays on the do-not-contact list so nobody
+  // messages them again by mistake.
+  async function erase() {
+    if (!p) return;
+    if (!(await ask({
+      title: "Erase everything about this person?",
+      message: "Their contact, every chat on this number, messages, files they sent, send history, notes and journeys are deleted for good. Copies already in tools you connected (like your CRM or a Google Sheet) and Meta's own copies are not touched. Their number stays on the do-not-contact list so nobody messages them again.",
+      facts: [{ label: "Person", value: p.contact.name || "Unnamed lead" }, { label: "Number", value: phone }],
+      confirmLabel: "Erase for good",
+      typeToConfirm: "ERASE",
+    }))) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/contacts/erase", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone, keepDoNotContact: true }),
+      }).catch(() => null);
+      const d = await res?.json().catch(() => null);
+      if (res?.ok && d?.erased) {
+        notify("Erased. Nothing about this person is left in this workspace.", "ok");
+        onChanged(); onClose();
+      } else {
+        notify(d?.error || "Could not erase this person. Try again.", "error");
+      }
     } finally { setBusy(false); }
   }
 
@@ -7171,6 +7203,17 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Right to erasure — admins only, last on the page on purpose. */}
+            {canErase && (
+              <div className="pt-3 border-t border-line space-y-1.5">
+                <p className={sectionTitle}>If they ask you to delete their data</p>
+                <p className="text-xs text-slate-500">Erase everything this workspace holds about them, in one step. This cannot be undone.</p>
+                <button disabled={busy} onClick={erase} className="px-3 py-2 rounded-control border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
+                  <Trash2 className="w-3.5 h-3.5" /> Erase all their data
+                </button>
               </div>
             )}
           </div>
@@ -7473,7 +7516,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
       let rows: ContactRow[] = selected.size ? contacts.filter(c => selected.has(c.id)) : [];
       if (!selected.size) {
         for (let off = 0; off < EXPORT_MAX; off += 500) {
-          const d = await getJson<{ contacts?: ContactRow[]; total?: number }>(`/api/admin/contacts?${listParams(off, 500)}`);
+          const d = await getJson<{ contacts?: ContactRow[]; total?: number }>(`/api/admin/contacts?${listParams(off, 500)}&export=1`);
           const page = d.contacts ?? [];
           rows = rows.concat(page);
           if (page.length < 500 || rows.length >= (d.total ?? 0)) break;

@@ -240,6 +240,22 @@ export async function allArchivedMessages(tenantId: string): Promise<{ rows: Rec
 }
 
 /** Delete every archive file of one business (tenant purge). The index rows go with the purge. */
+/**
+ * Delete some of one business's archive files — erasing one person
+ * (personerase.ts). Only keys inside that business's own folder are touched.
+ * Throws when the archive store is not configured or refuses, so the caller
+ * stops before deleting the index rows that are the only way back to them.
+ */
+export async function deleteConversationArchive(tenantId: string, keys: string[]): Promise<number> {
+  if (!/^[0-9a-f-]{36}$/i.test(tenantId)) throw new Error("not a business id");
+  const own = keys.filter(k => k.startsWith(`a/${tenantId}/`));
+  if (!own.length) return 0;
+  const t = r2Target("archive");
+  if (!t) throw new Error("the archive store is not configured, so its files could not be removed");
+  await deleteObjects(t, own);
+  return own.length;
+}
+
 export async function deleteTenantArchive(tenantId: string): Promise<number> {
   const t = r2Target("archive");
   if (!t || !/^[0-9a-f-]{36}$/i.test(tenantId)) return 0;

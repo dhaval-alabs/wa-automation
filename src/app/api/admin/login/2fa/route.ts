@@ -4,6 +4,7 @@ import { logActivity } from "@/lib/team";
 import { loginThrottle, recordLoginFailure, clearLoginFailures } from "@/lib/loginthrottle";
 import { verifySecondFactor } from "@/lib/twofactor";
 import { scoped } from "@/lib/routescope";
+import { logFailedSignIn, clientIp } from "@/lib/signinaudit";
 
 // Step two of login: a valid pending ticket plus a live authenticator code (or
 // one backup code) exchanges for the real session cookie.
@@ -33,6 +34,8 @@ export const POST = scoped(async (req: Request) => {
   const result = await verifySecondFactor(pending.email, body.code ?? "");
   if (result === "bad") {
     await recordLoginFailure(key);
+    // The password was right and the code was not: worth keeping a record of.
+    await logFailedSignIn(pending.email, "The 2FA code", clientIp(req));
     return NextResponse.json({ error: "That code is not right." }, { status: 401 });
   }
   await clearLoginFailures(key);

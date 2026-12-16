@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   contact: null as { phone: string; name: string; status: string; attributes: Record<string, string> } | null,
   conv: null as { id: string; lastInboundAt: string | null; assignedTo: string | null } | null,
   optedOut: false,
+  optoutUnreadable: false,
   sendResult: { id: "wamid.1" } as { id?: string; error?: string },
   sentTo: [] as { phone: string; template: string; params: string[] }[],
   attrWrites: [] as { phone: string; attrs: Record<string, string> }[],
@@ -41,7 +42,7 @@ vi.mock("@/lib/store", () => ({
   },
   getConversationByPhone: async () => h.conv,
   setContactAttributes: async (phone: string, attrs: Record<string, string>) => { h.attrWrites.push({ phone, attrs }); },
-  isOptedOut: async () => h.optedOut,
+  isOptedOut: async () => { if (h.optoutUnreadable) throw new Error("read failed"); return h.optedOut; },
   getOrCreateConversation: async () => h.conv ?? { id: "c1" },
   appendConvMessage: async () => ({ id: "m1", createdAt: "" }),
   touchOutbound: async () => undefined,
@@ -83,6 +84,7 @@ beforeEach(() => {
   h.contact = { phone: "918368872108", name: "Priyesh Mishra", status: "active", attributes: {} };
   h.conv = { id: "c1", lastInboundAt: null, assignedTo: null };
   h.optedOut = false;
+  h.optoutUnreadable = false;
   h.sendResult = { id: "wamid.1" };
   h.sentTo = []; h.attrWrites = []; h.upserted = []; h.unknownUntilUpserted = false; h.reads = 0;
 });
@@ -184,6 +186,16 @@ describe("a refusal explains itself to the counsellor who pressed", () => {
     const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
     expect(j.sent).toBe(false);
     expect(j.reason).toMatch(/opted out/);
+    expect(h.sentTo).toHaveLength(0);
+  });
+
+  // An unreadable opt-out list is not an empty one (audit WABA-005): reading
+  // it as "not opted out" would message someone who said STOP, and
+  // sendTemplateSingle does not check again.
+  it("holds back when the opt-out list cannot be read", async () => {
+    h.optoutUnreadable = true;
+    const j = await (await call({ phone: "918368872108", counsellor: "Neha" })).json();
+    expect(j.sent).toBe(false);
     expect(h.sentTo).toHaveLength(0);
   });
 

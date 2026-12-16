@@ -36,6 +36,9 @@ export const GET = scoped(async (req: Request) => {
         createdFrom: url.searchParams.get("createdFrom"),
         createdTo: url.searchParams.get("createdTo"),
       });
+      if (url.searchParams.get("export") === "1" && offset === 0) {
+        logActivity(await currentUser(), "contacts.export", `downloaded the people a campaign went to (${total ?? 0} matching)`);
+      }
       return NextResponse.json({ contacts: data, total });
     }
     const { data, total } = await listContacts({
@@ -48,6 +51,11 @@ export const GET = scoped(async (req: Request) => {
       seenFrom: url.searchParams.get("seenFrom"),
       seenTo: url.searchParams.get("seenTo"),
     });
+    // A download of the list (the screen pages through with export=1): one
+    // record per download, on its first page, for the audit trail.
+    if (url.searchParams.get("export") === "1" && offset === 0) {
+      logActivity(await currentUser(), "contacts.export", `downloaded the contact list (${total ?? 0} matching)`);
+    }
     return NextResponse.json({ contacts: data, total });
   } catch (err) {
     return NextResponse.json({ ...errorBody(err) }, { status: 500 });

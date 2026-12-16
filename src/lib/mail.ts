@@ -80,6 +80,13 @@ export function fromAddress(): string {
  * Same rule as `log`, then, for the same reason: reaching only the person who
  * configured it is not delivery.
  */
+/** An address for a log line: first letter and domain only ("p…@example.com"). */
+export function maskAddress(addr: string): string {
+  const a = String(addr ?? "").trim();
+  const at = a.lastIndexOf("@");
+  return at > 0 ? `${a[0]}…${a.slice(at)}` : "…";
+}
+
 export function sandboxSender(): boolean {
   return /@resend\.dev$/.test(fromAddress());
 }
@@ -239,8 +246,9 @@ export async function sendMail(mail: Mail): Promise<SendResult> {
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      // The recipient address is in the log line; the API key never is.
-      console.error(`[mail] send to ${to} failed (${res.status}): ${body.slice(0, 300)}`);
+      // Neither the recipient's address nor the API key is in the log line:
+      // the domain is enough to tell a provider problem from a bad address.
+      console.error(`[mail] send to ${maskAddress(to)} failed (${res.status}): ${body.slice(0, 300)}`);
       const error = `Provider returned ${res.status}`;
       await log({ transport: t, error });
       return { ok: false, transport: t, error };
@@ -252,7 +260,7 @@ export async function sendMail(mail: Mail): Promise<SendResult> {
     return { ok: true, transport: t };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
-    console.error(`[mail] send to ${to} threw: ${error}`);
+    console.error(`[mail] send to ${maskAddress(to)} threw: ${error}`);
     await log({ transport: t, error });
     return { ok: false, transport: t, error };
   }

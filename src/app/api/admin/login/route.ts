@@ -10,6 +10,7 @@ import { scoped } from "@/lib/routescope";
 import { businessUnavailableReason } from "@/lib/tenantcontext";
 import { isOwnerAddress } from "@/lib/owneremail";
 import { errorBody } from "@/lib/plainerror";
+import { logFailedSignIn, clientIp } from "@/lib/signinaudit";
 
 export const POST = scoped(async (req: Request) => {
   let body: { user?: string; password?: string };
@@ -39,6 +40,8 @@ export const POST = scoped(async (req: Request) => {
   }
   if (!user) {
     await recordLoginFailure(key);
+    // Kept in the account's business log; the throttle row is gone in a day.
+    await logFailedSignIn(login, "The password", clientIp(req));
     return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
   }
   await clearLoginFailures(key);
@@ -79,7 +82,7 @@ export const POST = scoped(async (req: Request) => {
   // how often it was actually used and whether it is still being used after
   // review ended. Health carries a standing warning for as long as it is set.
   if (status.available && isReviewExempt(user.email)) {
-    console.warn(`[auth] META REVIEW BYPASS — ${user.email} signed in WITHOUT a second factor (META_REVIEW_EMAIL is set). Remove it when review is finished.`);
+    console.warn(`[auth] META REVIEW BYPASS — the review account signed in WITHOUT a second factor (META_REVIEW_EMAIL is set). Remove it when review is finished.`);
     logActivity(user, "auth.login", "signed in via the Meta review bypass (no second factor)");
     const token = await createSession(user);
     const res = NextResponse.json({ success: true, user: { email: user.email, name: user.name, role: user.role } });

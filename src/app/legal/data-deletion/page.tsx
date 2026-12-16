@@ -22,7 +22,10 @@ export default function DataDeletion() {
       <H>If you messaged a business on WhatsApp, Instagram or Facebook</H>
       <p>
         Your messages belong to the business you were talking to — {op.product} stores them on
-        that business&apos;s behalf. Ask them directly, or write to us at{" "}
+        that business&apos;s behalf. Ask them directly: they can erase everything about you in one
+        step — your contact, every chat, the files you sent and the record of what was sent to you —
+        and keep only your number on their do-not-contact list so you are not messaged again. Or
+        write to us at{" "}
         {op.email ? <a className="text-brand-700 underline" href={`mailto:${op.email}`}>{op.email}</a> : "the address below"}{" "}
         with the phone number or account you used, and we will pass the request to them and confirm
         when it is done.

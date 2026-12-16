@@ -141,6 +141,28 @@ describe("DPDP Act requirements appear in the privacy policy", () => {
     expect(privacy).toMatch(/Data Processor|processor/);
   });
 
+  // 16 Dec 2026 audit: the list said "the only services" but missed four the
+  // code really sends data to, and claimed database-level separation that
+  // production does not switch on.
+  it("names every outside service the code sends personal data to", () => {
+    for (const name of ["Meta Platforms", "Vercel", "Supabase", "Cloudflare", "Backblaze", "Resend", "Google", "OpenAI"]) {
+      expect(privacy).toContain(`["${name}"`);
+    }
+  });
+
+  it("does not claim the database separates businesses", () => {
+    expect(privacy).not.toMatch(/separated at the database level/);
+  });
+
+  it("says a breach is reported so the Board and the people affected can be told (Rule 7)", () => {
+    const idx = privacy.indexOf("No system is perfectly secure");
+    expect(privacy.slice(idx, idx + 700)).toMatch(/Data Protection Board/);
+  });
+
+  it("offers the notice in another scheduled language (s.5(3))", () => {
+    expect(privacy).toMatch(/Eighth Schedule/);
+  });
+
   it("publishes a grievance response time", () => {
     expect(privacy).toMatch(/72 hours|30 days/);
   });

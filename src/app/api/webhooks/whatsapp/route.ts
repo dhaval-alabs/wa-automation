@@ -215,7 +215,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   if (m.type === "audio") {
     const audioId = (m.audio as Record<string, unknown> | undefined)?.id as string | undefined;
     const media = audioId ? await downloadMedia(audioId, channel) : null;
-    if (!media) console.warn(JSON.stringify({ tag: "voice_download_failed", from, audioId: !!audioId }));
+    if (!media) console.warn(JSON.stringify({ tag: "voice_download_failed", from: `…${from.slice(-4)}`, audioId: !!audioId }));
     // Voice-note transcription is a Scale feature (entitlements.ts). Without it
     // the existing fallback applies: the clip is kept on a counsellor line, and
     // a bot line asks the customer to type the question.
@@ -223,7 +223,7 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // channel row means the env number, which is the company's own line.
     const canVoice = (await entitlementsFor(channel?.tenantId ?? COMPANY_TENANT_ID)).features.has("voice");
     const transcript = media && canVoice ? await transcribeAudio(media) : null;
-    if (media && !transcript) console.warn(JSON.stringify({ tag: "voice_transcribe_failed", from, mime: media.mimeType }));
+    if (media && !transcript) console.warn(JSON.stringify({ tag: "voice_transcribe_failed", from: `…${from.slice(-4)}`, mime: media.mimeType }));
     if (media && transcript) {
       text = transcript;
       // Re-host the clip so the agent can replay it next to the transcript.

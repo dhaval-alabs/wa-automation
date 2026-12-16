@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { featureGate } from "@/lib/featuregate";
 import { scoped } from "@/lib/routescope";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdmin, currentUser } from "@/lib/auth";
+import { logActivity } from "@/lib/team";
 import { scopeFor } from "@/lib/campaignscope";
 import { collapseRecipients, loadLogRows, pageRecipients, recipientsCsv, withMeaning } from "@/lib/campaignrecipients";
 import { errorBody } from "@/lib/plainerror";
@@ -25,6 +26,7 @@ export const GET = scoped(async (req: Request, { params }: { params: Promise<{ i
       const { rows } = pageRecipients(all, { status: u.get("status"), q: u.get("q"), everyone: true });
       const name = (scope.info.name || "campaign").replace(/[^\w.-]+/g, "-").slice(0, 60);
       const now = Date.now();
+      logActivity(await currentUser(), "campaign.recipients.export", `downloaded ${rows.length} recipient${rows.length === 1 ? "" : "s"} of "${(scope.info.name || "a campaign").slice(0, 80)}"`);
       return new NextResponse(recipientsCsv(rows.map(r => withMeaning(r, now))), {
         headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${name}-recipients.csv"` },
       });
