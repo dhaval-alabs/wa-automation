@@ -14,7 +14,7 @@ import { isAiEnabled } from "@/lib/messaging-settings";
 import { downloadRemoteMedia, transcribeAudio } from "@/lib/voice";
 import { uploadAudio, uploadMedia } from "@/lib/mediastore";
 import { sendIgMessage, sendPrivateReply, sendIgButtons, replyToComment, getIgProfile, getFollowStatus, sendTypingOn, type IgCreds, type IgButton } from "@/lib/instagram";
-import { getSequenceByTrigger, enroll, matchKeywordSequence } from "@/lib/sequences";
+import { getSequenceByTrigger, enroll, matchKeywordSequence, enrolStoryReply } from "@/lib/sequences";
 import { handleFlowMessage } from "@/lib/flowengine";
 import { matchCommentRule, claimComment, bumpRuleMatch, getCommentRule, setFollowGate, getFollowGate, clearFollowGate, type IgCommentRule } from "@/lib/igcomments";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
@@ -193,15 +193,19 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   if (gate && CONFIRM_RE.test(text)) { await resolveFollowGate(channel, senderId, gate.ruleId); return; }
 
   // Story-reply automation: a reply to one of our stories carries reply_to.story.
-  // If a story_reply sequence is configured (optionally keyword-gated), enroll
-  // the sender and let the drip drive — no double AI reply.
+  // If a story_reply sequence is configured (optionally keyword-gated), enrol
+  // the sender and let the drip drive — no double AI reply. Every reply is a
+  // new action, so a completed story journey starts again (at most once a day;
+  // never one part-way through: sequences.ts enrolStoryReply). When they can't
+  // be enrolled the message is handled like any other below, never dropped.
   const repliedToStory = !!(msg?.reply_to as Record<string, unknown> | undefined)?.story;
   if (repliedToStory) {
     const seq = await getSequenceByTrigger("story_reply");
-    if (seq && (!seq.triggerValue || text.toLowerCase().includes(seq.triggerValue.toLowerCase()))) {
-      await enroll(seq.id, { phone: senderId, platform: "instagram", conversationId: conv.id });
-      return;
-    }
+    const gated = !!seq && (!seq.triggerValue || text.toLowerCase().includes(seq.triggerValue.toLowerCase()));
+    const res = seq && gated ? await enrolStoryReply(seq.id, { phone: senderId, conversationId: conv.id }).catch(() => ({ enrolled: false, reason: "enrolment failed", decision: null })) : null;
+    // Why a story reply did or didn't enrol, for the logs. No message text.
+    console.log(JSON.stringify({ tag: "ig_story_reply", hasSeq: !!seq, seqId: seq?.id ?? null, gated, enrolled: res?.enrolled ?? false, decision: res?.decision ?? null, reason: res?.reason ?? null }));
+    if (res?.enrolled) return;
   }
 
   if (!conv.botEnabled) return;

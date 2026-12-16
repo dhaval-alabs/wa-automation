@@ -423,6 +423,61 @@ export async function enroll(
   return { enrolled: true };
 }
 
+// ── Story replies start their journey again (16 Dec 2026) ──────────────────
+//
+// enroll() never restarts a journey somebody finished, which is right for a
+// stage-driven nurture and wrong for a story reply: every reply to a story is
+// a new thing the person did. Unfixed, a "story reply" journey ran once per
+// person ever, and everyone who replied to a later story got nothing, silently
+// (found on the personal SaaS: 7 enrolments in four months).
+//
+// So a story reply restarts a COMPLETED story journey, at most once a day (a
+// story lives 24 hours: two replies to the same story, or a flurry of replies,
+// don't send it twice). One part-way through is left exactly where it is. A
+// stopped one stays stopped: nothing records whether a person stopped it.
+// Every other guard in enroll() still applies (one journey at a time, lanes,
+// steps).
+
+export const STORY_RESTART_AFTER_MS = 24 * 60 * 60_000;
+
+export type StoryReplyDecision = "enrol" | "restart" | "part_way" | "too_soon" | "stopped";
+
+/** Pure: what a new story reply does with the person's earlier run of this journey. */
+export function storyReplyDecision(
+  prior: { status?: string | null; updated_at?: string | null } | null,
+  now: number = Date.now(),
+): StoryReplyDecision {
+  if (!prior) return "enrol";
+  if (prior.status === "active") return "part_way";
+  if (prior.status !== "completed") return "stopped";
+  const last = prior.updated_at ? Date.parse(prior.updated_at) : NaN;
+  if (Number.isFinite(last) && now - last < STORY_RESTART_AFTER_MS) return "too_soon";
+  return "restart";
+}
+
+const STORY_REFUSAL: Record<Exclude<StoryReplyDecision, "enrol" | "restart">, string> = {
+  part_way: "they are already part-way through this journey",
+  too_soon: "they went through this journey in the last day",
+  stopped: "this journey was stopped for them",
+};
+
+/** Enrol someone who replied to one of our stories, restarting a completed run when the rule above allows. */
+export async function enrolStoryReply(
+  sequenceId: string,
+  p: { phone: string; conversationId?: string | null },
+  now: number = Date.now(),
+): Promise<EnrolResult & { decision: StoryReplyDecision }> {
+  const phone = (p.phone ?? "").trim();
+  const { data, error } = await db().from("wa_sequence_enrollments")
+    .select("status, updated_at").eq("sequence_id", sequenceId).eq("phone", phone).limit(1);
+  if (error) return { enrolled: false, reason: "couldn't read their earlier run of this journey", decision: "part_way" };
+  const prior = ((data ?? []) as { status?: string; updated_at?: string }[])[0] ?? null;
+  const decision = storyReplyDecision(prior, now);
+  if (decision !== "enrol" && decision !== "restart") return { enrolled: false, reason: STORY_REFUSAL[decision], decision };
+  const res = await enroll(sequenceId, { phone, platform: "instagram", conversationId: p.conversationId ?? null, restart: decision === "restart" });
+  return { ...res, decision };
+}
+
 /**
  * Stop every MARKETING journey this contact is part-way through.
  *
