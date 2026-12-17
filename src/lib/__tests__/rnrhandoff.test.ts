@@ -212,7 +212,7 @@ describe("the inbound webhook calls it, in the right order", () => {
   });
 
   it("runs AFTER the opt-out gate, so STOP is still handled as STOP", () => {
-    const optout = SRC.indexOf("OPTOUT_RE.test(text)");
+    const optout = SRC.indexOf("isOptOutWord(text)");
     const handoff = SRC.indexOf("handleLeadResponse(from, text, { channel })");
     expect(optout).toBeGreaterThan(-1);
     expect(handoff).toBeGreaterThan(optout);

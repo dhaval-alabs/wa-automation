@@ -43,11 +43,14 @@ import { foreignCountry } from "@/lib/country";
 import { mutate, notify, failureInfo } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
 import { AiAudienceCard } from "@/components/ai-audience-card";
+import { BusinessLocaleCard } from "@/components/business-locale-card";
 import { keyWarnings } from "@/lib/keyage";
 import { Drawer, Modal } from "@/components/overlay";
 import { csvToRecipients, csvColumns, type FileColumns } from "@/lib/csvrecipients";
 import { campaignOptionLabel } from "@/lib/campaignlabel";
-import { istToIso, fmtIst, hh } from "@/lib/istime";
+import { hh } from "@/lib/istime";
+import { localToIso, fmtIn, tzLabel, uaeMarketingHoursNote } from "@/lib/businesslocale";
+import { useBusinessLocale } from "@/lib/usebusinesslocale";
 import { ruleLine, type StoredRule } from "@/lib/rulesimple";
 import { campaignTitle } from "@/lib/campaigntitle";
 import { templateCategoryWords, templateStatusWords, languageWords, templateMatches } from "@/lib/templatewords";
@@ -1746,6 +1749,9 @@ type AudienceBatch = {
 
 function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdmin?: boolean }) {
   const ask = useConfirm();
+  const bizLocale = useBusinessLocale();
+  const bizTz = bizLocale.timeZone;
+  const tzName = tzLabel(bizTz);
   // Needed only to name the sending number in the confirmation. Picking the
   // wrong number is the single most expensive broadcast mistake on this
   // account — templates are WABA-scoped, four of the numbers are payment
@@ -1792,13 +1798,21 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   const [channelId, setChannelId] = useState<string | null>(null);
   const [replyFlowId, setReplyFlowId] = useState("");
   // When to send (broadcastpacing.ts): start later, spread over days, and skip
-  // people who have since done what the broadcast asks. Times are IST.
+  // people who have since done what the broadcast asks. Times are in the
+  // business's own time zone (Settings → Team → Time zone and country).
   const [startLater, setStartLater] = useState(false);
-  const [startAt, setStartAt] = useState("");          // datetime-local, read as IST
+  const [startAt, setStartAt] = useState("");          // datetime-local, read in the business's time zone
   const [paceOn, setPaceOn] = useState(false);
   const [perDay, setPerDay] = useState("2000");
   const [winStart, setWinStart] = useState("10");
   const [winEnd, setWinEnd] = useState("20");
+  // A UAE business starts from 9 AM–6 PM UAE time, the safe window for marketing
+  // there (businesslocale.ts); only while the defaults are untouched.
+  useEffect(() => {
+    if (bizLocale.countryCode !== "971") return;
+    setWinStart(v => (v === "10" ? "9" : v));
+    setWinEnd(v => (v === "20" ? "18" : v));
+  }, [bizLocale.countryCode]);
   const [skipOn, setSkipOn] = useState(false);
   const [skipKey, setSkipKey] = useState("");
   const [skipValue, setSkipValue] = useState("");
@@ -1943,7 +1957,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     if (seriesPick === "__new" && !seriesKey) { setError("Name the new History entry (letters or digits), or keep it as its own entry."); return; }
     const timing = timingProblem();
     if (timing) { setError(timing); return; }
-    const startIso = startLater ? istToIso(startAt) : null;
+    const startIso = startLater ? localToIso(startAt, bizTz) : null;
     const fromFile = audMode === "recipients" && hasFileTokens(varsArr) ? fileFilled() : null;
     if (fromFile && !fromFile.kept.length) { setError(`Nobody in your list has a value for every blank from the file (${fromFile.leftOutText}). Fill those cells, or pick other columns.`); return; }
     const typed = fromFile ? fromFile.kept.length : audMode === "recipients" ? parseRecipients().length : count;
@@ -1960,8 +1974,8 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
       { label: "Template", value: `${templateName.trim() || "—"} · ${languageCode.trim() || "en_US"}` },
       { label: "From", value: from },
       ...(seriesKey ? [{ label: "History", value: `added to the "${seriesKey}" entry` }] : []),
-      ...(startIso ? [{ label: "Starts", value: `${fmtIst(startIso)} IST` }] : []),
-      ...(paceOn ? [{ label: "Pace", value: `at most ${Number(perDay).toLocaleString()} a day, ${hh(winStart)}–${hh(winEnd)} IST` }] : []),
+      ...(startIso ? [{ label: "Starts", value: `${fmtIn(startIso, bizTz)} ${tzName}` }] : []),
+      ...(paceOn ? [{ label: "Pace", value: `at most ${Number(perDay).toLocaleString()} a day, ${hh(winStart)}–${hh(winEnd)} ${tzName}` }] : []),
       ...(skipOn ? [{ label: "Skips", value: `anyone whose ${skipKey.trim()} is "${skipValue.trim()}" when their turn comes` }] : []),
       // People whose own row has an empty cell for a blank from the file.
       ...(fromFile?.leftOutCount ? [{ label: "Left out", value: `${fromFile.leftOutText}: they won't get it` }] : []),
@@ -1973,10 +1987,17 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
     } else if (noConsent && noConsent > 0) {
       facts.push({ label: "No opt-in", value: `${noConsent.toLocaleString()} will be skipped by a promotional message` });
     }
+    // A UAE business's promotional message outside 9 AM–6 PM UAE time: said
+    // here, not blocked (businesslocale.ts uaeMarketingHoursNote).
+    const hoursNote = uaeMarketingHoursNote({
+      locale: bizLocale, marketing: (selected?.category ?? "MARKETING").toUpperCase() === "MARKETING", startIso,
+      window: paceOn ? { start: Number(winStart), end: Number(winEnd) } : null,
+    });
+    if (hoursNote) facts.push({ label: "Hours", value: hoursNote });
     const ok = await ask({
       title: startIso ? "Schedule this broadcast?" : paceOn ? "Start this broadcast?" : "Send this broadcast now?",
       message: startIso
-        ? `Nothing goes out until ${fmtIst(startIso)} IST. You can stop it from History before then, or while it runs. Each message is charged by Meta and counts towards this number's quality rating.`
+        ? `Nothing goes out until ${fmtIn(startIso, bizTz)} ${tzName}. You can stop it from History before then, or while it runs. Each message is charged by Meta and counts towards this number's quality rating.`
         : paceOn
           ? "It starts now and goes out a little each day. You can stop it from History while it runs. Each message is charged by Meta and counts towards this number's quality rating."
           : "Messages start going out immediately and cannot be recalled. Each one is charged by Meta and counts towards this number's quality rating.",
@@ -2037,7 +2058,7 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
   function timingProblem(): string | null {
     if (startLater) {
       if (audMode === "recipients") return "A start time needs an audience (all, a tag, a field or batches), not a typed list.";
-      const iso = istToIso(startAt);
+      const iso = localToIso(startAt, bizTz);
       if (!iso) return "Pick the date and time to start.";
       if (Date.parse(iso) <= Date.now() + 60_000) return "The start time has to be in the future.";
     }
@@ -2589,12 +2610,12 @@ function BroadcastNow({ goTo, isAdmin = false }: { goTo: (t: Tab) => void; isAdm
         <p className="text-sm font-extrabold text-brand-dark">3 · When to send</p>
         <div className="flex gap-2 flex-wrap">
           <button type="button" onClick={() => setStartLater(false)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${!startLater ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>Send now</button>
-          <button type="button" onClick={() => setStartLater(true)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${startLater ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>At a set time (IST)</button>
+          <button type="button" onClick={() => setStartLater(true)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${startLater ? "border-brand-dark bg-brand-700 text-white" : "border-line text-slate-600"}`}>At a set time ({tzName})</button>
         </div>
         {startLater && (
           <div className="pl-6 space-y-1">
-            <input type="datetime-local" className={inp} value={startAt} onChange={e => setStartAt(e.target.value)} aria-label="Start date and time (IST)" />
-            {istToIso(startAt) && <p className="text-[11px] text-slate-500">Starts {fmtIst(istToIso(startAt)!)} IST.</p>}
+            <input type="datetime-local" className={inp} value={startAt} onChange={e => setStartAt(e.target.value)} aria-label={`Start date and time (${tzName})`} />
+            {localToIso(startAt, bizTz) && <p className="text-[11px] text-slate-500">Starts {fmtIn(localToIso(startAt, bizTz)!, bizTz)} {tzName}.</p>}
             {audMode === "recipients" && <p className="text-[11px] text-amber-700">A typed list sends right away. Pick an audience to start later.</p>}
           </div>
         )}
@@ -6942,6 +6963,32 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
     } finally { setBusy(false); }
   }
 
+  // A person asked what data the business holds about them (DPDP s.11, Gulf
+  // access rights): one JSON file with everything Erase would remove, plus
+  // notes and the do-not-contact entry (personexport.ts). Admins only.
+  async function downloadData() {
+    if (!p) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/contacts/export", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone }),
+      }).catch(() => null);
+      if (!res?.ok) {
+        const d = await res?.json().catch(() => null);
+        notify(d?.error || "Could not prepare their data. Try again.", "error");
+        return;
+      }
+      const blob = await res.blob();
+      const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "person-data.json";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = name; a.click();
+      URL.revokeObjectURL(url);
+      notify("Downloaded. Check it before sending it to them.", "ok");
+    } finally { setBusy(false); }
+  }
+
   const c = p?.contact;
   const adAttrs = c ? Object.entries(c.attributes).filter(([k]) => k.startsWith("ad_")) : [];
   const leadAttrs = c ? Object.entries(c.attributes).filter(([k]) => !k.startsWith("ad_")) : [];
@@ -7225,12 +7272,21 @@ function ContactProfile({ phone, onClose, onChanged, goTo }: { phone: string; on
 
             {/* Right to erasure — admins only, last on the page on purpose. */}
             {canErase && (
-              <div className="pt-3 border-t border-line space-y-1.5">
-                <p className={sectionTitle}>If they ask you to delete their data</p>
-                <p className="text-xs text-slate-500">Erase everything this workspace holds about them, in one step. This cannot be undone.</p>
-                <button disabled={busy} onClick={erase} className="px-3 py-2 rounded-control border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
-                  <Trash2 className="w-3.5 h-3.5" /> Erase all their data
-                </button>
+              <div className="pt-3 border-t border-line space-y-3">
+                <div className="space-y-1.5">
+                  <p className={sectionTitle}>If they ask what data you hold</p>
+                  <p className="text-xs text-slate-500">One file with everything this workspace holds about them: details, chats, consent, sends and notes. Read it before you send it on.</p>
+                  <button disabled={busy} onClick={downloadData} className="px-3 py-2 rounded-control border border-line text-ink-900 hover:bg-canvas text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
+                    <Download className="w-3.5 h-3.5" /> Download their data
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  <p className={sectionTitle}>If they ask you to delete their data</p>
+                  <p className="text-xs text-slate-500">Erase everything this workspace holds about them, in one step. This cannot be undone.</p>
+                  <button disabled={busy} onClick={erase} className="px-3 py-2 rounded-control border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
+                    <Trash2 className="w-3.5 h-3.5" /> Erase all their data
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -7282,6 +7338,10 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
   // Exports usually carry bare national numbers; WhatsApp needs the country
   // code. Editable and visible rather than a silent assumption.
   const [defaultCc, setDefaultCc] = useState("91");
+  // Numbers without a country code get the business's own (Settings → Team →
+  // Time zone and country); it can still be changed for one file below.
+  const { countryCode: bizCc } = useBusinessLocale();
+  useEffect(() => { setDefaultCc(bizCc); }, [bizCc]);
   const [skipBlocked, setSkipBlocked] = useState(true);
   // Import: let the file's values replace details already saved (off by default).
   const [updateDetails, setUpdateDetails] = useState(false);
@@ -8461,7 +8521,7 @@ function ContactsTab({ goTo }: { goTo: (t: Tab) => void }) {
                         <span>Country code for numbers without one</span>
                         <input value={defaultCc} onChange={e => setDefaultCc(e.target.value.replace(/\D/g, "").slice(0, 4))}
                           className="w-16 px-2 py-1 rounded-lg border border-line text-[12px]" />
-                        <span className="text-slate-400">a bare 10-digit number can&apos;t be messaged without it</span>
+                        <span className="text-slate-400">a local number can&apos;t be messaged without it (050 123 4567 with 971 becomes +971 50 123 4567)</span>
                       </div>
                     </div>
                   );
@@ -9069,6 +9129,8 @@ function CampaignRecipients({ campaignId }: { campaignId: string }) {
 
 function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
   const ask = useConfirm();
+  const { timeZone: bizTz } = useBusinessLocale();
+  const tzName = tzLabel(bizTz);
   const [campaigns, setCampaigns] = useState<BatchRow[]>([]);
   const [listPage, setListPage] = useState<PageInfo>({ page: 1, pageSize: 20, total: 0 });
   const [hasDeliveryStats, setHasDeliveryStats] = useState(true);
@@ -9108,7 +9170,7 @@ function CampaignsTab({ goTo, isAdmin }: { goTo: GoTo; isAdmin: boolean }) {
       message: c.status === "scheduled"
         ? "It will not start. Nothing has been sent yet."
         : "Everyone still waiting is taken out of the queue and will not get it. Messages already sent stay sent.",
-      facts: [{ label: "Template", value: c.templateName }, ...(c.scheduledFor ? [{ label: "Was due", value: `${fmtIst(c.scheduledFor)} IST` }] : [])],
+      facts: [{ label: "Template", value: c.templateName }, ...(c.scheduledFor ? [{ label: "Was due", value: `${fmtIn(c.scheduledFor, bizTz)} ${tzName}` }] : [])],
       tone: "danger",
       confirmLabel: c.status === "scheduled" ? "Cancel broadcast" : "Stop broadcast",
     });
@@ -9513,6 +9575,8 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
   selected?: Map<string, BatchRow>; onSelect?: (rows: BatchRow[], on: boolean) => void; footer?: React.ReactNode;
   onStop?: (c: BatchRow) => void;
 }) {
+  const { timeZone: bizTz } = useBusinessLocale();
+  const tzName = tzLabel(bizTz);
   const deletable = (c: BatchRow) => c.runs === undefined && !UNDELETABLE_STATUSES.includes(c.status);
   const pick = onSelect ? rows.filter(deletable) : [];
   const allPicked = pick.length > 0 && pick.every(c => selected?.has(c.id));
@@ -9567,7 +9631,7 @@ function BatchTable({ rows, onOpen, empty, selected, onSelect, footer, onStop }:
                   {c.progress && (
                     <SendProgressBar p={c.progress} compact />
                   )}
-                  {c.scheduledFor && <p className="text-[11px] text-brand-700 font-semibold">Starts {fmtIst(c.scheduledFor)} IST</p>}
+                  {c.scheduledFor && <p className="text-[11px] text-brand-700 font-semibold">Starts {fmtIn(c.scheduledFor, bizTz)} {tzName}</p>}
                   {c.note && <p className="text-[11px] text-slate-500">{c.note}</p>}
                   {c.retried !== undefined && <p className="text-[11px] text-slate-500">{c.retried.toLocaleString()} that didn&apos;t get it were sent again · counted here</p>}
                   {onStop && !isSeries && (c.status === "scheduled" || c.status === "sending") && (
@@ -9607,6 +9671,7 @@ const NEW_RULE: UiRule = {
 
 function ApiBroadcasting() {
   const ask = useConfirm();
+  const bizZone = useBusinessLocale().timeZone;
   const [rules, setRules] = useState<UiRule[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<UiRule | null>(null);
@@ -9717,7 +9782,7 @@ function ApiBroadcasting() {
                 When <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[11px] text-slate-500" title="The event your website or CRM sends">{r.eventKey}</span> happens,
                 {" "}send <span className="font-semibold" title={r.templateName}>{friendlyTemplateName(r.templateName)}</span>
               </p>
-              <p className="text-[11px] text-slate-400 truncate">{ruleLine(r).join(" · ")}</p>
+              <p className="text-[11px] text-slate-400 truncate">{ruleLine(r, tzLabel(bizZone)).join(" · ")}</p>
             </div>
             <button onClick={() => openEdit(r)} className="px-3 py-1.5 rounded-lg border border-line text-xs font-bold text-slate-500 hover:bg-slate-50 shrink-0">Edit</button>
             <button onClick={() => removeRule(r.id!)} className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"><Trash2 className="w-4 h-4" /></button>
@@ -12598,6 +12663,7 @@ function EscalationSweepCard({ isAdmin }: { isAdmin: boolean }) {
 type DigestStatus = { enabled: boolean; hour: number; recipients: string[]; lastDay: string | null; mailProblem: string | null };
 
 function DailyDigestCard({ isAdmin }: { isAdmin: boolean }) {
+  const tzName = tzLabel(useBusinessLocale().timeZone);
   const [s, setS] = useState<DigestStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -12647,7 +12713,7 @@ function DailyDigestCard({ isAdmin }: { isAdmin: boolean }) {
               <span className="block font-bold text-slate-400 uppercase mb-1">Send at</span>
               <select disabled={!isAdmin || busy} value={s.hour} onChange={e => post({ hour: Number(e.target.value) })}
                 className="border border-line rounded-control px-2 py-1 text-xs">
-                {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{`${h % 12 || 12}:00 ${h < 12 ? "AM" : "PM"}`} IST</option>)}
+                {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{`${h % 12 || 12}:00 ${h < 12 ? "AM" : "PM"}`} {tzName}</option>)}
               </select>
             </label>
             {isAdmin && (
@@ -19010,6 +19076,7 @@ function SettingsSectionBar({ section, onPick, isAdmin, failing }: { section: Se
 }
 
 function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
+  const tzName = tzLabel(useBusinessLocale().timeZone);
   const ask = useConfirm();
   const [welcome, setWelcome] = useState<WelcomeS | null>(null);
   const [away, setAway] = useState<AwayS | null>(null);
@@ -19151,6 +19218,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
       {section === "numbers" && isAdmin && <PersonalChatCard />}
       {section === "numbers" && isAdmin && <OtpServiceCard />}
       {section === "health" && isAdmin && <SystemHealthCard />}
+      {section === "team" && isAdmin && <BusinessLocaleCard isAdmin={isAdmin} />}
       {section === "team" && isAdmin && <TeamManager />}
 
       {section === "keys" && isAdmin && <AiKeysPanel />}
@@ -19315,7 +19383,7 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
               <input type="number" min={0} max={23} className={`${inp} w-20`} value={away.startHour} onChange={e => setAway({ ...away, startHour: parseInt(e.target.value) || 0 })} />
               <span>to</span>
               <input type="number" min={0} max={24} className={`${inp} w-20`} value={away.endHour} onChange={e => setAway({ ...away, endHour: parseInt(e.target.value) || 0 })} />
-              <span className="text-xs text-slate-400">(IST, 24h format)</span>
+              <span className="text-xs text-slate-400">({tzName}, 24h format)</span>
             </div>
           </>
         ) : <Loader2 className="w-4 h-4 animate-spin text-slate-300" />}

@@ -45,7 +45,7 @@ describe("the Broadcast screen", () => {
     expect(tab).toContain("BROADCAST_PARTS.find(p => p.key === sub)");
   });
   it("lists rules in words, with the developer details folded away", () => {
-    expect(api).toContain("ruleLine(r)");
+    expect(api).toContain("ruleLine(r, tzLabel(bizZone))");   // in the business's own time zone
     expect(api).not.toContain("max 1/");
     expect(api).toContain("For your developer");
     expect(api).toContain("{devOpen && (");

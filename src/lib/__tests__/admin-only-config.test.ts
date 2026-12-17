@@ -27,6 +27,11 @@ const ADMIN_ONLY: [route: string, methods: string[]][] = [
   // Who the AI answers, the hand-off task switch, and the number check (which
   // reads the CRM): all admin-only, reads included.
   ["ai-audience", ["GET", "POST"]],
+  // A person's data: downloading it is as sensitive as erasing it.
+  ["contacts/export", ["POST"]],
+  ["contacts/erase", ["POST"]],
+  // The business's time zone moves every send window and drip.
+  ["locale", ["POST"]],
 ];
 
 function handler(src: string, method: string): string {

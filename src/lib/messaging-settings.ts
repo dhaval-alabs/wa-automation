@@ -1,6 +1,7 @@
 // Welcome + away message settings — shared by the settings API and the webhook.
 
 import { getSetting, setSetting } from "./store";
+import { hourIn } from "./businessclock";
 
 // ── AI auto-replies master switch ─────────────────────────────────────────────
 // ONE global toggle that silences the AI assistant everywhere — WhatsApp,
@@ -79,7 +80,7 @@ export const WELCOME_DEFAULT: WelcomeSetting = {
 
 export const AWAY_DEFAULT: AwaySetting = {
   enabled: false,
-  text: "Thanks for your message! Our team is available 10:00–19:00 IST. Our AI assistant can still help you right away — just ask your question.",
+  text: "Thanks for your message! Our team is available 10:00–19:00. Our AI assistant can still help you right away — just ask your question.",
   startHour: 10,
   endHour: 19,
   tzOffsetMinutes: 330,
@@ -93,9 +94,12 @@ export async function getAwaySetting(): Promise<AwaySetting> {
   return { ...AWAY_DEFAULT, ...(await getSetting<Partial<AwaySetting>>("away", {})) };
 }
 
+// Working hours are in the business's own time zone (businesslocale.ts), so a
+// Dubai business's 10–19 is Dubai's. tzOffsetMinutes is kept in the stored
+// setting for older readers but no longer decides: it was always 330 (IST),
+// which is also what the business clock gives a business that chose nothing.
 export function isOutsideWorkingHours(s: AwaySetting, now = new Date()): boolean {
-  const local = new Date(now.getTime() + s.tzOffsetMinutes * 60000);
-  const hour = local.getUTCHours();
+  const hour = hourIn(now);
   return s.startHour < s.endHour
     ? hour < s.startHour || hour >= s.endHour
     : hour < s.startHour && hour >= s.endHour;   // overnight window (e.g. 22-6)

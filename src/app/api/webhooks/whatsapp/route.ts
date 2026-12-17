@@ -36,11 +36,10 @@ import { resolveFlowIdForAd } from "@/lib/adflow";
 import { revertDroppedNudge } from "@/lib/rnrdelivery";
 import { utmAttributes, deriveOrigin } from "@/lib/attribution";
 import { courseFromLabel } from "@/lib/leadtokens";
-import { grantConsentFromReply, OPTIN_REPLY_RE } from "@/lib/audience";
+import { grantConsentFromReply } from "@/lib/audience";
+import { isOptOutWord, isRestartWord, isOptInReply, optReply } from "@/lib/optwords";
 import { emitOutbound, conversationEvent } from "@/lib/integrations/outbound";
 
-const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
-const OPTIN_RE = /^\s*(start|unstop|subscribe|opt[\s-]?in)\s*$/i;
 const last10 = (p: string) => (p || "").replace(/\D/g, "").slice(-10);
 
 // GET — Meta webhook verification handshake.
@@ -257,10 +256,11 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // `text` needs no second read of the node here.
   }
 
-  // Opt-out keyword — suppress, confirm, and stop. Never invoke the bot.
-  if (OPTOUT_RE.test(text)) {
+  // Opt-out keyword (English, Arabic or Hindi; optwords.ts) — suppress,
+  // confirm in their language, and stop. Never invoke the bot.
+  if (isOptOutWord(text)) {
     await addOptout(from, "inbound STOP");
-    await sendText(from, "You've been unsubscribed and won't receive further messages. Reply START to opt back in.", channel);
+    await sendText(from, optReply("stopped", text), channel);
     return;
   }
   // An "Opt-In" tap (or the words typed) is consent for marketing, recorded
@@ -271,10 +271,10 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     tapped: m.type === "button" || m.type === "interactive",
   });
   // Opt back in — the STOP confirmation promises "Reply START to opt back in".
-  if (OPTIN_RE.test(text) && (await optoutSet()).has(last10(from))) {
+  if (isRestartWord(text) && (await optoutSet()).has(last10(from))) {
     await removeOptout(from);
-    if (OPTIN_REPLY_RE.test(text)) await optInReply();
-    await sendText(from, "Welcome back! You're subscribed again and will receive our updates. Reply STOP anytime to opt out.", channel);
+    if (isOptInReply(text)) await optInReply();
+    await sendText(from, optReply("restarted", text), channel);
     return;
   }
   // Already opted out — ignore inbound entirely.
@@ -289,13 +289,13 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
   // because "Opt-In" is not a question. A counselor line records it but, as
   // always, sends nothing automatically.
   let optedIn = false;
-  if (OPTIN_REPLY_RE.test(text)) {
+  if (isOptInReply(text)) {
     await landCapturedLead(from, from, "whatsapp");   // consent sits on the contact, so make sure there is one
     optedIn = await optInReply();
     // The confirmation answers the person's own Opt-In, so a broadcast-only
     // line sends it too; a counsellor's personal line stays fully hands-off.
     if (optedIn && channel?.mode !== "manual") {
-      await sendText(from, "Thank you! You're subscribed and will receive our updates on WhatsApp. Reply STOP anytime to opt out.", channel);
+      await sendText(from, optReply("optedIn", text), channel);
     }
   }
 

@@ -20,8 +20,9 @@ import { handleFlowMessage } from "@/lib/flowengine";
 import { matchCommentRule, claimComment, bumpRuleMatch, getCommentRule, setFollowGate, getFollowGate, clearFollowGate, type IgCommentRule } from "@/lib/igcomments";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { emitOutbound, conversationEvent } from "@/lib/integrations/outbound";
+import { isOptOutWord } from "@/lib/optwords";
+import { discloseBeforeFirstAnswer } from "@/lib/aidisclosure";
 
-const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 // A user replying to a follow-gate prompt to confirm they followed.
 const CONFIRM_RE = /\b(follow(ed)?|done|finished|ok(ay)?|got\s?it|✅)\b/i;
 // Max AI auto-replies per conversation before handing off to a human.
@@ -156,7 +157,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   const mid = String(msg?.mid ?? "");
   if (mid && !(await claimWebhookEvent(`ig:${mid}`))) return;
 
-  if (OPTOUT_RE.test(text)) { await addOptout(senderId, "ig stop"); return; }
+  if (isOptOutWord(text)) { await addOptout(senderId, "ig stop"); return; }   // English, Arabic or Hindi (optwords.ts)
   if ((await optoutSet()).has(senderId.slice(-10))) return;
 
   let conv = await getOrCreateConversation(senderId, "", channel.id, "instagram");
@@ -265,6 +266,9 @@ async function aiRespond(channel: Channel, conv: Conversation, userText: string,
   const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, plan.agentId, plan.kbTag, askPhone, "instagram");
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
+  // First answer in this DM: one line saying it's an AI (aidisclosure.ts).
+  // Not on public comment replies: a second public comment would be noise.
+  if (!commentId) await discloseBeforeFirstAnswer(conv, userText, async line => ({ ok: await deliver(line) }));
   if (!(await deliver(r.reply))) return;
   const replyBody = r.reply;
   // Tag comment replies so Live Chat shows them as comment replies, not DMs.

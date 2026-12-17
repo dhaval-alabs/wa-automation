@@ -92,8 +92,8 @@ describe("the WhatsApp webhook", () => {
   };
 
   it("records the opt-in after the opt-out gates, so a STOP is still a STOP", () => {
-    expect(at("if (OPTOUT_RE.test(text))")).toBeLessThan(at("if (OPTIN_REPLY_RE.test(text)) {"));
-    expect(at("if ((await optoutSet()).has(last10(from))) return;")).toBeLessThan(at("if (OPTIN_REPLY_RE.test(text)) {"));
+    expect(at("if (isOptOutWord(text))")).toBeLessThan(at("if (isOptInReply(text)) {"));
+    expect(at("if ((await optoutSet()).has(last10(from))) return;")).toBeLessThan(at("if (isOptInReply(text)) {"));
   });
 
   it("thanks them on every line except a counsellor's personal one (a broadcast-only line answers their own Opt-In)", () => {

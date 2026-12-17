@@ -11,24 +11,27 @@ import { validateAiAudience, crmFieldsUsed, describeRule, AI_AUDIENCE_SETTING, t
 import { getAiAudience, checkNumber } from "@/lib/aiaudienceplan";
 import { getAiHandoff, setAiHandoff } from "@/lib/aihandoff";
 import { crmLookupsReady } from "@/lib/crmlookup";
+import { getAiDisclosure, setAiDisclosure, validateAiDisclosure, DISCLOSURE_LINES } from "@/lib/aidisclosure";
 
 export const dynamic = "force-dynamic";
 
-// Who the AI answers (lib/aiaudience.ts) and whether AI hand-offs create a CRM
-// task (lib/aihandoff.ts). Admins only, reading included: the rules name CRM
-// fields and people, and the number check reads a person's CRM record.
+// Who the AI answers (lib/aiaudience.ts), whether AI hand-offs create a CRM
+// task (lib/aihandoff.ts), and the line that says it's an AI (lib/aidisclosure.ts).
+// Admins only, reading included: the rules name CRM fields and people, and the
+// number check reads a person's CRM record.
 //
-// GET  → { audience, handoff, aiOn, agents, crm: { connected, ready, fields } }
-// POST { audience?, handoff? }      → save (validated; agents must be this business's)
+// GET  → { audience, handoff, disclosure, aiOn, agents, crm: { connected, ready, fields } }
+// POST { audience?, handoff?, disclosure? } → save (validated; agents must be this business's)
 // POST { check: phone, audience? }  → what the AI would do for that number (draft or saved rules, as if on)
 
 async function context() {
-  const [audience, handoff, aiOn, agents, connected, ready] = await Promise.all([
-    getAiAudience(), getAiHandoff(), isAiEnabled(), listAgents(), lsqConfigured(), crmLookupsReady(),
+  const [audience, handoff, disclosure, aiOn, agents, connected, ready] = await Promise.all([
+    getAiAudience(), getAiHandoff(), getAiDisclosure(), isAiEnabled(), listAgents(), lsqConfigured(), crmLookupsReady(),
   ]);
   const fields = connected ? await lsqLeadFields() : null;
   return {
     audience, handoff, aiOn,
+    disclosure: { ...disclosure, defaults: DISCLOSURE_LINES },
     agents: agents.map(a => ({ id: a.id, name: a.name, active: a.active })),
     crm: { connected, ready, fields: fields ?? [] },
   };
@@ -59,7 +62,7 @@ async function refuse(a: AiAudience): Promise<string | null> {
 
 export const POST = scoped(async (req: Request) => {
   if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
-  let body: { audience?: unknown; handoff?: unknown; check?: unknown };
+  let body: { audience?: unknown; handoff?: unknown; disclosure?: unknown; check?: unknown };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
 
   try {
@@ -91,6 +94,12 @@ export const POST = scoped(async (req: Request) => {
     if (body.handoff !== undefined) {
       const h = await setAiHandoff(body.handoff);
       logActivity(user, "settings.ai_handoff_task", h.enabled ? "on" : "off");
+    }
+    if (body.disclosure !== undefined) {
+      const v = validateAiDisclosure(body.disclosure);
+      if (!v.ok) return NextResponse.json({ error: v.error }, { status: 400 });
+      await setAiDisclosure(v.value);
+      logActivity(user, "settings.ai_disclosure", `${v.value.enabled ? "on" : "off"}${v.value.text ? ` · "${v.value.text.slice(0, 120)}"` : " · default wording"}`);
     }
     return NextResponse.json(await context());
   } catch (err) {

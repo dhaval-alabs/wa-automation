@@ -8,6 +8,7 @@ import { generateReply, deferredToTeam } from "@/lib/llm";
 import { isAiEnabled } from "@/lib/messaging-settings";
 import { aiReplyPlan, noteAudienceSkip } from "@/lib/aiaudienceplan";
 import { noteAiReply } from "@/lib/store";
+import { discloseBeforeFirstAnswer } from "@/lib/aidisclosure";
 import { handleFlowMessage, type WebchatOut } from "@/lib/flowengine";
 import { pushChatActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { corsHeaders, originAllowed, webchatConvId, validVisitorId } from "@/lib/webchat";
@@ -212,6 +213,9 @@ export async function POST(req: Request) {
     const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, plan.agentId, plan.kbTag, false, "webchat");
     if (!r.reply || r.escalate) return closeOut();
 
+    // First answer in this chat: one line saying it's an AI (aidisclosure.ts),
+    // shown in the widget just above the answer.
+    const disclosed = await discloseBeforeFirstAnswer(conv, text, async () => ({ ok: true }));
     const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot", channelId: channel.id });
     await touchOutbound(conv.id, r.reply);
     await noteAiReply(conv.id);
@@ -219,6 +223,8 @@ export async function POST(req: Request) {
     crmLines.push({ body: r.reply, direction: "outbound", via: "bot" });   // AI reply → LeadSquared, after the lines above
     // Return the saved message's id + timestamp so the widget seeds its dedup state
     // and the next poll won't re-render this same reply (the double-bubble bug).
-    return NextResponse.json({ ok: true, reply: r.reply, messages: [{ id: saved?.id, at: saved?.createdAt, body: r.reply, from: "bot" }], id: saved?.id, at: saved?.createdAt }, { headers: cors });
+    const answer = { id: saved?.id, at: saved?.createdAt, body: r.reply, from: "bot" };
+    const messages = disclosed ? [{ id: disclosed.id ?? undefined, at: disclosed.at ?? undefined, body: disclosed.body, from: "bot" }, answer] : [answer];
+    return NextResponse.json({ ok: true, reply: r.reply, messages, id: saved?.id, at: saved?.createdAt }, { headers: cors });
   });
 }

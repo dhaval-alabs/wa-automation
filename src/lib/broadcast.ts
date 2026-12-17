@@ -10,6 +10,8 @@ import { trialRecipientsLeft } from "./featuregate";
 import { currentTenantId, callerTenantId } from "./tenantstore";
 import { pacingOf, skipWhenOf } from "./broadcastpacing";
 import { hasFileTokens } from "./detailtokens";
+import { BUSINESS_TZ } from "./businessclock";
+import { tzLabel } from "./businesslocale";
 
 export type BroadcastMode = "campaign" | "audience" | "recipients";
 
@@ -194,8 +196,10 @@ export async function runBroadcast(input: BroadcastInput, opts: { recipientsLeft
       totalRecipients: recipients.length, scheduledFor: when.toISOString(),
       channelId: input.channelId ?? null, replyFlowId: input.replyFlowId ?? null, series,
     });
-    const ist = when.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
-    return { success: true, campaignId: campaign.id, status: "scheduled", totalRecipients: recipients.length, message: `Scheduled ${recipients.length.toLocaleString("en-IN")} for ${ist} IST.` };
+    // In the business's own time zone (businesslocale.ts): India unless it chose another.
+    const tz = BUSINESS_TZ();
+    const local = when.toLocaleString("en-IN", { timeZone: tz, dateStyle: "medium", timeStyle: "short" });
+    return { success: true, campaignId: campaign.id, status: "scheduled", totalRecipients: recipients.length, message: `Scheduled ${recipients.length.toLocaleString("en-IN")} for ${local} ${tzLabel(tz)}.` };
   }
 
   const campaign = await createCampaign({

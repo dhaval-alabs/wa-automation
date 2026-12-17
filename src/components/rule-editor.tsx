@@ -16,6 +16,8 @@ import {
   type StoredRule, type RuleForm, type SlotPick, type UiCond, type Timing, type Unit, type Repeat,
 } from "@/lib/rulesimple";
 import type { ChoiceEvent } from "@/lib/rulechoices";
+import { tzLabel } from "@/lib/businesslocale";
+import { useBusinessLocale } from "@/lib/usebusinesslocale";
 
 const inp = "border border-line rounded-control px-3 py-2 text-sm bg-white text-ink-900 placeholder:text-ink-400";
 const label = "text-[11px] font-bold text-slate-400 uppercase mb-1";
@@ -72,6 +74,7 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
   onSave: (rule: StoredRule) => Promise<string | null>;
   onCancel: () => void;
 }) {
+  const bizZone = useBusinessLocale().timeZone;   // windows run in the business's own time zone
   const [form, setForm] = useState<RuleForm>(() => ruleToForm(rule, null));
   const [tpl, setTpl] = useState<TemplateLite | undefined>(undefined);
   const [nameTouched, setNameTouched] = useState(!isNew);
@@ -104,7 +107,7 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
   const header = headerOf(tpl);
   const showImage = header === "IMAGE" || form.image.mode !== "none";
   const suggestedName = form.eventKey && form.templateName ? `${eventLabel(form.eventKey)} → ${form.templateName}` : "";
-  const summary = describeRule(form, { event: eventLabel, field: fieldLabel, channel: channelName(form.channelId) });
+  const summary = describeRule(form, { event: eventLabel, field: fieldLabel, channel: channelName(form.channelId), zone: tzLabel(bizZone) });
   const occasion = form.timing.mode === "before_field" || form.timing.mode === "after_field" ? form.timing.field
     : form.image.mode === "creative" ? form.image.field : "";
 
@@ -384,7 +387,7 @@ export function RuleEditor({ rule, isNew, choices, channelSelect, imageUpload, c
                 <select className={inp} value={w.end} aria-label="Until" onChange={e => patch({ window: { ...w, end: Number(e.target.value) } })}>
                   {Array.from({ length: 24 }, (_, h) => h + 1).map(h => <option key={h} value={h}>{hourLabel(h)}</option>)}
                 </select>
-                IST
+                {tzLabel(bizZone)}
               </>);
             })()}
           </div>

@@ -5,6 +5,8 @@
 // something to leave unverified.
 
 // ── CSV upload + auto column mapping ──
+import { withCountryCode } from "./businesslocale";
+
 export type ImportRow = {
   phone: string; name?: string; email?: string; tags?: string[];
   attributes?: Record<string, string>;
@@ -56,16 +58,10 @@ const CSV_COL: Record<string, string[]> = {
 // country code — storing the bare 10 digits produces a number Meta cannot route,
 // so every send to it fails. Normalise on the way in, and show the result in the
 // preview so the operator can see what will actually be stored.
+// The country decides what "national" means: 10 digits in India, 9 in the UAE
+// (050 123 4567 → 971 50 123 4567). businesslocale.ts holds the rule.
 export function normalisePhone(raw: string, defaultCc = "91"): string {
-  let d = (raw || "").replace(/\D/g, "");
-  if (!d) return "";
-  const cc = defaultCc.replace(/\D/g, "") || "91";
-  // 0XXXXXXXXXX — a domestic trunk prefix, never part of the international number.
-  if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
-  if (d.length === 13 && d.startsWith("0" + cc)) d = d.slice(1);
-  // Exactly a national number → prepend the country code.
-  if (d.length === 10) d = cc + d;
-  return d;
+  return withCountryCode(raw, defaultCc);
 }
 const looksLikePhone = (s: string) => /^\+?\d[\d\s()-]{7,}$/.test(s.trim());
 

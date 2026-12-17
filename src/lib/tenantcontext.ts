@@ -38,6 +38,7 @@ import { verifyTenantDb } from "./tenantpreflight";
 import { tenantStore as als, callerStore, callerTenantId, currentTenantClient, currentTenantId, runUnscoped, scopeTenantId } from "./tenantstore";
 import { setTenantIdResolver } from "./tenantfilter";
 import { setAiBusinessResolver } from "./ai-tenant";
+import { primeBusinessLocale } from "./businesstz";
 
 // Re-exported so the many existing importers of this module keep working. The
 // store itself lives in tenantstore.ts, which imports nothing but async_hooks —
@@ -182,8 +183,11 @@ export function runAsCompany<T>(fn: () => Promise<T>): Promise<T> {
  * secret: with the switch off this is a plain function call, so a bug in the
  * enforcement path cannot drop a customer's message until somebody turns it on.
  */
-export async function withTenantIfEnabled<T>(tenantId: string | null | undefined, fn: () => Promise<T>): Promise<T> {
-  if (!tenantId) return fn();
+export async function withTenantIfEnabled<T>(tenantId: string | null | undefined, work: () => Promise<T>): Promise<T> {
+  if (!tenantId) return work();
+  // The business's own time zone for everything inside (businesstz.ts). Read
+  // inside the context, so it is this business's setting; never throws.
+  const fn = async () => { await primeBusinessLocale(); return work(); };
   if (!enforcementEnabled()) {
     // The database is untouched with the switch off, but WHO the work is for
     // is still recorded for another business, exactly as scoped() does for a

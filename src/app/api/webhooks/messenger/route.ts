@@ -17,8 +17,9 @@ import { matchCommentRule, claimComment, bumpRuleMatch } from "@/lib/fbcomments"
 import { handleFlowMessage } from "@/lib/flowengine";
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { emitOutbound, conversationEvent, phoneDigits } from "@/lib/integrations/outbound";
+import { isOptOutWord } from "@/lib/optwords";
+import { discloseBeforeFirstAnswer } from "@/lib/aidisclosure";
 
-const OPTOUT_RE = /^\s*(stop|unsubscribe|cancel|opt[\s-]?out)\s*$/i;
 const AI_REPLY_CAP = 6;   // safety cap before escalating a runaway thread to a human
 const CLOSING_MSG = "Thanks for reaching out! 🙌 Our team will connect with you shortly.";
 
@@ -125,7 +126,7 @@ async function handleMessage(channel: Channel, ev: Record<string, unknown>) {
   if (mid && !(await claimWebhookEvent(`fb:${mid}`))) return;
 
   // Opt-out (STOP) honored like WhatsApp/Instagram.
-  if (OPTOUT_RE.test(text)) { await addOptout(senderId, "messenger stop"); return; }
+  if (isOptOutWord(text)) { await addOptout(senderId, "messenger stop"); return; }   // English, Arabic or Hindi (optwords.ts)
   if ((await optoutSet()).has(senderId.slice(-10))) return;
 
   let conv = await getOrCreateConversation(senderId, "", channel.id, "messenger");
@@ -213,7 +214,7 @@ async function syncFbToLsq(channel: Channel, conv: Conversation, body: string, d
 // uncapped. A comment-triggered reply (commentId set) posts PUBLICLY under the
 // comment and is capped — after AI_REPLY_CAP replies (or when the model
 // escalates) it sends a hand-off message and escalates to Live Chat for a human.
-async function aiRespond(channel: Channel, conv: Conversation, _userText: string, commentId?: string) {
+async function aiRespond(channel: Channel, conv: Conversation, userText: string, commentId?: string) {
   // Global AI switch (Settings → AI auto-replies) — a human turned the AI off.
   if (!(await isAiEnabled())) return;
   // Who the AI answers (aiaudience.ts). Unsure who this is → the AI stays out.
@@ -242,6 +243,9 @@ async function aiRespond(channel: Channel, conv: Conversation, _userText: string
   const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, plan.agentId, plan.kbTag, false, "messenger");
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
+  // First answer in this DM: one line saying it's an AI (aidisclosure.ts).
+  // Not on public comment replies: a second public comment would be noise.
+  if (!commentId) await discloseBeforeFirstAnswer(conv, userText, async line => ({ ok: await deliver(line) }));
   if (!(await deliver(r.reply))) return;
   // Tag comment replies so Live Chat shows them as comment replies, not DMs.
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body: commentId ? `[comment] ${r.reply}` : r.reply, source: "bot", channelId: channel.id });

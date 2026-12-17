@@ -15,7 +15,8 @@
 
 import { db } from "./supabase";
 import { ownRows } from "./tenantfilter";
-import { addDaysIn, atHourIn, hourIn, startOfDayIn } from "./businessclock";
+import { addDaysIn, atHourIn, hourIn, startOfDayIn, BUSINESS_TZ } from "./businessclock";
+import { tzLabel } from "./businesslocale";
 
 export interface Pacing { perDay: number; windowStartHour: number; windowEndHour: number }
 export interface SkipWhen { key: string; value: string; label: string }
@@ -45,8 +46,9 @@ const fmtHour = (h: number) => `${String(h % 24).padStart(2, "0")}:00`;
 export function pacingRoom(p: Pacing, sentToday: number, now: Date): { room: number; reason: string | null } {
   const hour = hourIn(now);
   const hours = `${fmtHour(p.windowStartHour)}–${fmtHour(p.windowEndHour)}`;
-  if (hour < p.windowStartHour) return { room: 0, reason: `Sends between ${hours} IST only — resumes at ${fmtHour(p.windowStartHour)} today.` };
-  if (hour >= p.windowEndHour) return { room: 0, reason: `Sends between ${hours} IST only — resumes at ${fmtHour(p.windowStartHour)} tomorrow.` };
+  const zone = tzLabel(BUSINESS_TZ());   // the business's own time zone (businesslocale.ts)
+  if (hour < p.windowStartHour) return { room: 0, reason: `Sends between ${hours} ${zone} only — resumes at ${fmtHour(p.windowStartHour)} today.` };
+  if (hour >= p.windowEndHour) return { room: 0, reason: `Sends between ${hours} ${zone} only — resumes at ${fmtHour(p.windowStartHour)} tomorrow.` };
   const room = Math.max(0, p.perDay - sentToday);
   if (room === 0) return { room: 0, reason: `Today's ${p.perDay.toLocaleString("en-IN")} sent — resumes at ${fmtHour(p.windowStartHour)} tomorrow.` };
   return { room, reason: null };

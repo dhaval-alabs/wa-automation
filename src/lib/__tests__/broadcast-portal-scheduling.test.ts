@@ -73,7 +73,9 @@ describe("the portal", () => {
     expect(page).toContain("pacing: { perDay: Number(perDay), windowStartHour: Number(winStart), windowEndHour: Number(winEnd) }");
     expect(page).toContain('skipWhen: { key: skipKey.trim(), value: skipValue.trim()');
     expect(page).toContain('confirmLabel: startIso ? "Schedule broadcast" : paceOn ? "Start broadcast" : "Send broadcast"');
-    expect(page).toContain('import { istToIso, fmtIst, hh } from "@/lib/istime";');
+    // Typed times are read in the business's own time zone (India unless it chose another).
+    expect(page).toContain('import { localToIso, fmtIn, tzLabel, uaeMarketingHoursNote } from "@/lib/businesslocale";');
+    expect(page).toContain("const startIso = startLater ? localToIso(startAt, bizTz) : null;");
   });
   it("History offers Stop on a scheduled or sending broadcast, behind a confirmation", () => {
     expect(page).toContain('(c.status === "scheduled" || c.status === "sending") && (');

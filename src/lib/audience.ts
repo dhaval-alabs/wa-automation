@@ -412,9 +412,10 @@ export async function grantConsent(p: ConsentInput): Promise<void> {
 }
 
 /**
- * What a contact sends to say "yes, message me": the "Opt-In" quick reply on a
- * template, or the same words typed. The whole message, never a substring —
- * "how do I opt in?" is a question, not consent.
+ * What a contact sends to say "yes, message me" in English: the "Opt-In" quick
+ * reply on a template, or the same words typed. The whole message, never a
+ * substring — "how do I opt in?" is a question, not consent. The webhooks use
+ * optwords.ts isOptInReply, which accepts this plus Arabic and Hindi.
  */
 export const OPTIN_REPLY_RE = /^\s*(opt[\s-]?in|subscribe)\s*$/i;
 

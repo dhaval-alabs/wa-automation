@@ -57,7 +57,7 @@ export default function Privacy() {
         ["Backblaze", "A backup copy of those stored files."],
         ["Resend", "Emails to the staff who sign in: sign-up, sign-in codes and password resets. Customers are never emailed through it."],
         ["Google", "Message and comment text is sent to the Gemini API to generate replies and to index a business's own documents. Only where a business connects its Google Ads account: a lead's stage, with their phone number or email hashed so it cannot be read, so the business can measure its ads."],
-        ["OpenAI", "Only where a business chooses OpenAI for its assistant or for voice replies, using its own key: the message text needed to write the reply."],
+        ["OpenAI", "Only where a business chooses OpenAI for its assistant, using its own key: the message text needed to write the reply."],
         ["Tools a business connects", "Only where a business connects them under Integrations: its own LeadSquared, Pipedrive or Freshsales account, Slack workspace, Google Sheet or Google Calendar. A lead's name, number and message, or a booking's name and number, are copied to that business's own account there, under that tool's own terms."],
       ]} />
       <p>

@@ -33,8 +33,18 @@
 // BUSINESS_TZ can still override it — a second office is a config change, not
 // a deploy — but the default is the answer, not a fallback.
 
-/** The timezone the business runs on. Overridable, but rarely should be. */
-export const BUSINESS_TZ = (): string => (process.env.BUSINESS_TZ ?? "").trim() || "Asia/Kolkata";
+// Each business can choose its own time zone (businesslocale.ts): a Dubai
+// business's "10 AM" is Dubai's. businesstz.ts registers how to read the
+// current business's choice; with none (no business in context, nothing
+// chosen, or code running in the browser) it is the deployment's default.
+let tzResolver: (() => string | null) | null = null;
+export function setBusinessTzResolver(fn: () => string | null): void { tzResolver = fn; }
+
+/** The timezone the current business runs on: its own choice, else the deployment's (India). */
+export const BUSINESS_TZ = (): string => {
+  try { const t = tzResolver?.(); if (t) return t; } catch { /* fall through to the default */ }
+  return (process.env.BUSINESS_TZ ?? "").trim() || "Asia/Kolkata";
+};
 
 /** Wall-clock fields, as a human in that timezone would read them. */
 export interface Wall {

@@ -26,6 +26,7 @@
 import { getConversation, getConvHistory, appendConvMessage, touchOutbound, escalateConversation, claimReply, reflagReply, optoutSet, logSendFailure, type Conversation } from "./store";
 import { getChannel, type Channel } from "./channels";
 import { generateReply, deferredToTeam } from "./llm";
+import { discloseBeforeFirstAnswer } from "./aidisclosure";
 import { isAiEnabled } from "./messaging-settings";
 import { aiReplyPlan, noteAudienceSkip, planDetail } from "./aiaudienceplan";
 import { noteAiReply } from "./store";
@@ -110,6 +111,9 @@ export async function answerUnanswered(conversationId: string, now = Date.now())
       await escalateConversation(conv.id);
       return { outcome: "escalated", detail: "model handed it to a person" };
     }
+    // First answer in this chat: one line saying it's an AI (aidisclosure.ts).
+    const lastUser = [...history].reverse().find(h => h.role === "user")?.body ?? "";
+    await discloseBeforeFirstAnswer(conv, lastUser, async line => ({ ok: await sendOnly(platform, channel, conv, line) }));
     if (!(await deliver(platform, channel, conv, r.reply))) {
       await reflagReply(conv.id);
       return { outcome: "failed", detail: "not delivered" };
@@ -126,19 +130,25 @@ export async function answerUnanswered(conversationId: string, now = Date.now())
 }
 
 /**
- * Send `text` the channel's way and record it. A failed send is recorded as
- * a visible note (which also marks the message as attempted).
+ * Send `text` the channel's way, without recording it. Website chat has
+ * nothing to send: the widget shows what is saved. A failed send is recorded
+ * as a visible note (which also marks the message as attempted).
  */
-async function deliver(platform: Platform, channel: Channel, conv: Conversation, text: string): Promise<boolean> {
-  if (platform !== "webchat") {
-    const r = platform === "instagram"
-      ? await sendIgMessage({ igUserId: channel.igUserId ?? "", token: channel.token }, conv.phone, text, { lastInboundAt: conv.lastInboundAt })
-      : await sendFbMessage({ pageId: channel.pageId ?? "", token: channel.token }, conv.phone, text, { lastInboundAt: conv.lastInboundAt });
-    if (!r.ok) {
-      await logSendFailure(conv.id, channel.id, r.error || "unknown error");
-      return false;
-    }
+async function sendOnly(platform: Platform, channel: Channel, conv: Conversation, text: string): Promise<boolean> {
+  if (platform === "webchat") return true;
+  const r = platform === "instagram"
+    ? await sendIgMessage({ igUserId: channel.igUserId ?? "", token: channel.token }, conv.phone, text, { lastInboundAt: conv.lastInboundAt })
+    : await sendFbMessage({ pageId: channel.pageId ?? "", token: channel.token }, conv.phone, text, { lastInboundAt: conv.lastInboundAt });
+  if (!r.ok) {
+    await logSendFailure(conv.id, channel.id, r.error || "unknown error");
+    return false;
   }
+  return true;
+}
+
+/** Send `text` the channel's way and record it. */
+async function deliver(platform: Platform, channel: Channel, conv: Conversation, text: string): Promise<boolean> {
+  if (!(await sendOnly(platform, channel, conv, text))) return false;
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body: text, source: "bot", channelId: channel.id });
   await touchOutbound(conv.id, text);
   await noteAiReply(conv.id);

@@ -23,6 +23,7 @@ interface CrmField { name: string; label: string; options: string[] }
 interface Ctx {
   audience: AiAudience;
   handoff: { enabled: boolean };
+  disclosure: { enabled: boolean; text: string | null; defaults: Record<"en" | "ar" | "hi", string> };
   aiOn: boolean;
   agents: { id: string; name: string; active: boolean }[];
   crm: { connected: boolean; ready: boolean; fields: CrmField[] };
@@ -78,6 +79,7 @@ export function AiAudienceCard({ isAdmin }: { isAdmin: boolean }) {
   const [kbTags, setKbTags] = useState<string[]>([]);
   const [editing, setEditing] = useState<{ index: number | null; rule: AiAudienceRule } | null>(null);
   const [checking, setChecking] = useState(false);
+  const [wording, setWording] = useState<string | null>(null);   // the AI-line editor, when open
 
   const load = useCallback(() => {
     getJson<Ctx>("/api/admin/ai-audience").then(d => { setCtx(d); setLoadError(null); }).catch(e => setLoadError(apiErrorText(e)));
@@ -94,7 +96,7 @@ export function AiAudienceCard({ isAdmin }: { isAdmin: boolean }) {
   const crmLabels = useMemo(() => Object.fromEntries((ctx?.crm.fields ?? []).map(f => [f.name, f.name === "ProspectStage" ? "CRM stage" : `CRM ${f.label}`])), [ctx]);
   const agentName = useCallback((id: string | null) => (id ? ctx?.agents.find(a => a.id === id)?.name ?? "an agent that no longer exists" : null), [ctx]);
 
-  async function save(patch: { audience?: AiAudience; handoff?: { enabled: boolean } }): Promise<boolean> {
+  async function save(patch: { audience?: AiAudience; handoff?: { enabled: boolean }; disclosure?: { enabled: boolean; text: string | null } }): Promise<boolean> {
     setBusy(true); setMsg(null);
     try {
       const d = await postJson<Ctx>("/api/admin/ai-audience", patch);
@@ -239,7 +241,51 @@ export function AiAudienceCard({ isAdmin }: { isAdmin: boolean }) {
         </button>
       </div>
 
+      <div className="border-t border-line pt-3 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs font-bold text-ink-900">Say it&apos;s an AI in the first reply</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Before the AI&apos;s first answer in a chat, people get one short line telling them they&apos;re talking to an AI and can ask for a person.
+            Once per chat. Expected by AI and consumer laws in many countries, so it&apos;s on unless you turn it off.
+          </p>
+          <p className="text-[11px] text-ink-900 mt-1 break-words">&ldquo;{ctx.disclosure.text ?? ctx.disclosure.defaults.en}&rdquo;
+            {!ctx.disclosure.text && <span className="text-slate-400"> (in Arabic or Hindi when the customer writes in it)</span>}
+            {" "}<button onClick={() => setWording(ctx.disclosure.text ?? "")} disabled={busy} className="font-bold text-brand-700 hover:underline">Change wording</button>
+          </p>
+        </div>
+        <button onClick={async () => {
+          if (ctx.disclosure.enabled) {
+            const ok = await ask({
+              title: "Stop saying it's an AI?", tone: "caution", confirmLabel: "Turn off",
+              message: "People will no longer be told up front that they're talking to an AI. They'll only find out if they ask. Many countries' AI and consumer rules expect this line, so keep it on unless you tell people another way.",
+            });
+            if (!ok) return;
+          }
+          await save({ disclosure: { enabled: !ctx.disclosure.enabled, text: ctx.disclosure.text } });
+        }} disabled={busy}
+          className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 disabled:opacity-60 ${ctx.disclosure.enabled ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-500"}`}>
+          {ctx.disclosure.enabled ? "ON" : "OFF"}
+        </button>
+      </div>
+
       {msg && <p className="text-xs text-red-600">{msg}</p>}
+
+      <Modal open={wording !== null} onClose={() => setWording(null)} size="sm" title="The line that says it's an AI"
+        subtitle="Sent once, before the AI's first answer in a chat. It has to say it's an AI. Leave it empty to use ours, in the customer's language.">
+        {wording !== null && (
+          <div className="space-y-3">
+            <textarea className={`${inp} w-full`} rows={3} maxLength={200} value={wording} placeholder={ctx.disclosure.defaults.en}
+              onChange={e => setWording(e.target.value)} />
+            <p className="text-[11px] text-slate-500">{200 - wording.length} characters left. Your own wording is sent as written, whatever language the customer uses.</p>
+            {msg && <p className="text-xs text-red-600">{msg}</p>}
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setWording(null)} className="px-4 py-2 rounded-control border border-line text-sm font-bold text-ink-900">Cancel</button>
+              <button disabled={busy} onClick={async () => { if (await save({ disclosure: { enabled: ctx.disclosure.enabled, text: wording.trim() || null } })) setWording(null); }}
+                className="px-4 py-2 rounded-control bg-ink-900 text-white text-sm font-bold disabled:opacity-60">{busy ? "Saving…" : "Save"}</button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Drawer open={!!editing} onClose={() => setEditing(null)} title={editing?.index === null ? "Add a rule" : `Edit rule ${(editing?.index ?? 0) + 1}`}
         subtitle="Who this rule is for, and what the AI does for them.">

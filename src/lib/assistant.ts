@@ -29,6 +29,7 @@ export type RespondOutcome = "sent" | "escalated" | "skipped" | "failed";
 // person), so normal questions that merely contain "support"/"agent" don't trip
 // it. Used to route straight to a human before any FAQ/cache/AI answer.
 import { HUMAN_REQUEST_RE } from "./humanrequest";
+import { discloseBeforeFirstAnswer } from "./aidisclosure";
 
 // ── Smart send: answers that reference a link get a tappable URL button ──────
 const URL_RE = /https?:\/\/[^\s)\]>"']+/;
@@ -179,11 +180,19 @@ export async function respondToConversation(conversationId: string, opts: { plan
       }
     } catch (e) { console.error("[assistant] auto-route:", e); }
 
+    // Before the AI's FIRST answer here: one line saying it's an AI
+    // (aidisclosure.ts). Its own message, so cached answers never carry it.
+    const discloseFirst = () => discloseBeforeFirstAnswer(conv, lastUserMsg ?? "", async line => {
+      const r = await sendText(conv.phone, line, channel);
+      return { ok: !!r.id && !r.error, id: r.id ?? null };
+    });
+
     // ── Knowledge Router: memory → FAQ → semantic cache. RAG only on miss. ──
     if (lastUserMsg && !lastHasMedia) {
       const routed = await routeMessage({ conversationId, phone: conv.phone, message: lastUserMsg, lookup: question, agentId, queryEmbedding, contactName: conv.name, primaryKbTag: kbTag, platform: conv.platform, tenantId });
       queryEmbedding = routed.queryEmbedding ?? queryEmbedding;
       if (routed.answer) {
+        await discloseFirst();
         const sent = await sendSmart(conv.phone, routed.answer, channel);
         if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
         await appendConvMessage({ conversationId, role: "assistant", body: routed.answer, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null });
@@ -213,6 +222,7 @@ export async function respondToConversation(conversationId: string, opts: { plan
       return { outcome: "escalated", detail: result.reason };
     }
 
+    await discloseFirst();
     const sent = await sendSmart(conv.phone, result.reply, channel);
     if (sent.error) { await reflagReply(conversationId); return { outcome: "failed", detail: sent.error }; }
     // Persist the reply WITH its grounding telemetry (coverage band + what the

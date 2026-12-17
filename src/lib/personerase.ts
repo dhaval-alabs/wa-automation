@@ -178,17 +178,20 @@ async function selectIn<T>(db: Db, table: string, cols: string, column: string, 
   return out;
 }
 
+/** Delete one stored file everywhere it lives (its store, the old Supabase copy, backups). Throws on failure. */
+export async function removeStoredFile(row: { backend: BackendName; path: string }): Promise<void> {
+  const backend = backendFor(row.backend);
+  if (!backend) throw new Error(`file storage "${row.backend}" is not configured`);
+  await backend.remove([row.path]);
+  // A file moved to R2 keeps its Supabase copy until every old link is re-pointed.
+  if (row.backend === "r2") await supabaseBackend.remove([row.path]);
+  await removeBackupCopies([row.path]);
+}
+
 function defaultDeps(tenantId: string): EraseDeps {
   return {
     db: scopeToBusiness(serviceDb(), tenantId),
-    async removeFile(row) {
-      const backend = backendFor(row.backend);
-      if (!backend) throw new Error(`file storage "${row.backend}" is not configured`);
-      await backend.remove([row.path]);
-      // A file moved to R2 keeps its Supabase copy until every old link is re-pointed.
-      if (row.backend === "r2") await supabaseBackend.remove([row.path]);
-      await removeBackupCopies([row.path]);
-    },
+    removeFile: removeStoredFile,
     readArchive: (conversationId) => archivedMessages(conversationId, 1_000_000, { tenantId }),
     deleteArchive: (keys) => deleteConversationArchive(tenantId, keys),
     pathOf: (url) => bucketPathOf(url) ?? r2PathOf(url),
