@@ -24,6 +24,9 @@ const ADMIN_ONLY: [route: string, methods: string[]][] = [
   ["quick-replies", ["POST", "DELETE"]],
   ["batches", ["POST"]],
   ["optouts", ["DELETE"]],
+  // Who the AI answers, the hand-off task switch, and the number check (which
+  // reads the CRM): all admin-only, reads included.
+  ["ai-audience", ["GET", "POST"]],
 ];
 
 function handler(src: string, method: string): string {

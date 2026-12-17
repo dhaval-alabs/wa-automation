@@ -42,6 +42,8 @@ import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
 import { foreignCountry } from "@/lib/country";
 import { mutate, notify, failureInfo } from "@/components/notice";
 import IntegrationsTab from "@/components/integrations-tab";
+import { AiAudienceCard } from "@/components/ai-audience-card";
+import { keyWarnings } from "@/lib/keyage";
 import { Drawer, Modal } from "@/components/overlay";
 import { csvToRecipients, csvColumns, type FileColumns } from "@/lib/csvrecipients";
 import { campaignOptionLabel } from "@/lib/campaignlabel";
@@ -2718,7 +2720,7 @@ type CrmHealth = {
   pending: number; dead: number; held: number;
   lastOkAt: string | null; lastError: string; detail: string;
 };
-type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; channelId?: string | null; platform?: "whatsapp" | "instagram" | "messenger" | "webchat"; avatarUrl?: string | null; isComment?: boolean; leadPhone?: string | null; country?: string | null };
+type Conversation = { id: string; phone: string; name?: string | null; status: "active" | "paused" | "escalated"; botEnabled: boolean; lastMessage?: string | null; lastInboundAt?: string | null; lastOutboundAt?: string | null; needsReply?: boolean; labels?: string[]; assignedTo?: string | null; agentId?: string | null; channelId?: string | null; platform?: "whatsapp" | "instagram" | "messenger" | "webchat"; avatarUrl?: string | null; isComment?: boolean; leadPhone?: string | null; country?: string | null; lastAiReplyAt?: string | null };
 
 // Avatar that shows the profile image when available, falling back to the
 // initial if there's no image or it fails to load (IG image URLs can expire).
@@ -3205,7 +3207,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
       .then(d => setTeamPhotos(Object.fromEntries(((d?.members ?? []) as { name: string; avatarUrl?: string | null }[]).map(m => [m.name, m.avatarUrl ?? null]))))
       .catch(() => {});
   }, []);
-  const [filter, setFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off">("all");
+  const [filter, setFilter] = useState<"all" | "needs_reply" | "escalated" | "bot_off" | "ai_replied">("all");
   const [platform, setPlatform] = useState<"all" | "whatsapp" | "instagram" | "messenger" | "webchat">("all");
   // Narrow further to ONE number/account/Page of the selected platform — only
   // shown when that platform has 2+ connected channels.
@@ -3347,7 +3349,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
     // still in flight from the previous number can't flash the wrong chats.
     .filter(c => !channelFilter || c.channelId === channelFilter)
     .filter(c => !stageFilter || (stageFilter === "__none" ? !stages[c.phone] : stages[c.phone]?.name === stageFilter))
-    .filter(c => filter === "all" ? true : filter === "needs_reply" ? !!c.needsReply : filter === "escalated" ? c.status === "escalated" : !c.botEnabled)
+    .filter(c => filter === "all" ? true : filter === "needs_reply" ? !!c.needsReply : filter === "escalated" ? c.status === "escalated" : filter === "ai_replied" ? !!c.lastAiReplyAt : !c.botEnabled)
     .filter(c => !q || (c.name ?? "").toLowerCase().includes(q) || c.phone.includes(q)
       || (qDigits.length >= 4 && `${c.phone} ${c.leadPhone ?? ""}`.replace(/\D/g, "").includes(qDigits)));
   const platformChannels = platform === "all" ? [] : channelList.filter(c => (c.kind ?? "whatsapp") === platform);
@@ -3421,7 +3423,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
               : purpose === "all" && filter === "needs_reply" ? "needs_reply"
               : purpose === "all" && filter === "all" ? "all" : null;
             const moreCount = (channelFilter ? 1 : 0) + (purpose === "broadcast" || purpose === "website" ? 1 : 0)
-              + (filter === "escalated" || filter === "bot_off" ? 1 : 0) + (stageFilter ? 1 : 0) + (campaignFilter ? 1 : 0);
+              + (filter === "escalated" || filter === "bot_off" || filter === "ai_replied" ? 1 : 0) + (stageFilter ? 1 : 0) + (campaignFilter ? 1 : 0);
             const pickQuick = (k: "all" | "needs_reply" | "counsellors") => {
               setPurpose(k === "counsellors" ? "counsellors" : "all");
               setFilter(k === "needs_reply" ? "needs_reply" : "all");
@@ -3463,7 +3465,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                   <Filter className="w-3.5 h-3.5" /> More filters{moreCount ? ` (${moreCount})` : ""}
                 </button>
                 {moreCount > 0 && (
-                  <button type="button" onClick={() => { setChannelFilter(null); setStageFilter(""); setCampaignFilter(""); setRepliedOnly(false); if (purpose === "broadcast" || purpose === "website") setPurpose("all"); if (filter === "escalated" || filter === "bot_off") setFilter("all"); }}
+                  <button type="button" onClick={() => { setChannelFilter(null); setStageFilter(""); setCampaignFilter(""); setRepliedOnly(false); if (purpose === "broadcast" || purpose === "website") setPurpose("all"); if (filter === "escalated" || filter === "bot_off" || filter === "ai_replied") setFilter("all"); }}
                     className="text-[11px] font-semibold text-ink-400 hover:text-ink-700">Clear</button>
                 )}
               </div>
@@ -3511,6 +3513,7 @@ function LiveChatTab({ goTo, intent, clearIntent }: { goTo: GoTo; intent: ChatIn
                       <option value="needs_reply">Needs a reply</option>
                       <option value="escalated">Escalated</option>
                       <option value="bot_off">A person is handling it (bot off)</option>
+                      <option value="ai_replied">The AI replied</option>
                     </select>
                   </label>
                   {stageNames.length > 0 && (
@@ -8750,7 +8753,7 @@ function fmtDuration(ms: number | null | undefined): string {
 // page, and download as CSV.
 type RecipientRowUi = { phone: string; name: string; status: "read" | "delivered" | "sent" | "failed" | "skipped"; word: string; meaning: string; sentAt: string | null; deliveredAt: string | null; readAt: string | null; reason: string | null; fix: string | null; error: string | null };
 type ResultLineUi = { event: string; label: string; people: number; bySource: { source: string; people: number }[] };
-type ResultEventUi = { event: string; label: string };
+type ResultEventUi = { event: string; label: string; crm?: boolean; note?: string };
 type CampaignResultsUi = { reached: number; windowDays: number; from: "broadcast" | "template" | "none"; template: string; results: ResultLineUi[] };
 
 // What a broadcast led to, after delivery: of the people it reached, how many
@@ -8779,10 +8782,14 @@ function CampaignResultsCard({ campaignId, results, clicked, clickTracking, isAd
     try {
       const d = await fetch(`/api/admin/campaign-results?campaign=${encodeURIComponent(campaignId)}`).then(r => r.json());
       if (d.error) { setErr(d.error); return; }
-      const chosen: ResultEventUi[] = d.choice?.events ?? [];
       const seen: ResultEventUi[] = d.events ?? [];
+      // A chosen CRM stage keeps its note ("counting since …") from the list.
+      const chosen: ResultEventUi[] = (d.choice?.events ?? []).map((c: ResultEventUi) => {
+        const o = seen.find(e => e.event === c.event);
+        return o ? { ...c, crm: o.crm, note: o.note } : c;
+      });
       setTemplateEvents(d.templateEvents ?? null);
-      setPicked(chosen);
+      setPicked(chosen.map(({ event, label }) => ({ event, label })));
       setOptions([...chosen, ...seen.filter(e => !chosen.some(c => c.event === e.event))]);
     } catch { setErr("Could not load your events."); }
   }
@@ -8800,7 +8807,7 @@ function CampaignResultsCard({ campaignId, results, clicked, clickTracking, isAd
     finally { setSaving(false); }
   }
   const toggle = (o: ResultEventUi) =>
-    setPicked(p => p.some(x => x.event === o.event) ? p.filter(x => x.event !== o.event) : p.length >= 6 ? p : [...p, o]);
+    setPicked(p => p.some(x => x.event === o.event) ? p.filter(x => x.event !== o.event) : p.length >= 6 ? p : [...p, { event: o.event, label: o.label }]);
   const rename = (event: string, label: string) => setPicked(p => p.map(x => x.event === event ? { ...x, label } : x));
 
   const whereSet = results.from === "broadcast" ? "Set for this broadcast only." : results.from === "template" ? `Set for the template ${results.template}.` : "";
@@ -8881,18 +8888,29 @@ function CampaignResultsCard({ campaignId, results, clicked, clickTracking, isAd
           {options.length === 0 ? (
             <p className="text-sm text-slate-500">No events have reached Mindbird yet. They appear here once your other systems send one, such as a sign-up or a payment.</p>
           ) : (
-            <div className="space-y-2">
-              {options.map(o => {
-                const on = picked.find(x => x.event === o.event);
-                return (
-                  <div key={o.event} className="flex items-center gap-2">
-                    <input type="checkbox" checked={!!on} onChange={() => toggle(o)} className="accent-brand-700" aria-label={o.event} />
-                    <span className="w-40 shrink-0 text-xs font-mono text-slate-500 truncate">{o.event}</span>
-                    <input value={on?.label ?? o.label} disabled={!on} maxLength={40} onChange={e => rename(o.event, e.target.value)}
-                      className="flex-1 min-w-0 px-2 py-1 rounded-control border border-line text-sm disabled:bg-slate-50 disabled:text-slate-400" />
-                  </div>
-                );
-              })}
+            <div className="space-y-4">
+              {([["Events from your systems", options.filter(o => !o.crm)], ["Moved to a CRM stage", options.filter(o => o.crm)]] as const).map(([title, list]) => list.length > 0 && (
+                <div key={title} className="space-y-2">
+                  <p className="text-xs font-bold text-slate-400 uppercase">{title}</p>
+                  {list.map(o => {
+                    const on = picked.find(x => x.event === o.event);
+                    return (
+                      <div key={o.event}>
+                        <div className="flex items-center gap-2">
+                          <input type="checkbox" checked={!!on} onChange={() => toggle(o)} className="accent-brand-700" aria-label={o.event} />
+                          <span className="w-40 shrink-0 text-xs font-mono text-slate-500 truncate" title={o.event}>{o.crm ? o.event.replace(/^crm_stage:/, "") : o.event}</span>
+                          <input value={on?.label ?? o.label} disabled={!on} maxLength={40} onChange={e => rename(o.event, e.target.value)}
+                            className="flex-1 min-w-0 px-2 py-1 rounded-control border border-line text-sm disabled:bg-slate-50 disabled:text-slate-400" />
+                        </div>
+                        {o.crm && on && o.note && <p className="ml-6 mt-0.5 text-[11px] text-slate-500">{o.note}</p>}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+              {options.some(o => o.crm) && (
+                <p className="text-[11px] text-slate-500">A person counts the first time they move to the stage after it was picked. People already on it are never counted.</p>
+              )}
             </div>
           )}
         </div>
@@ -14607,6 +14625,15 @@ function OtpServiceCard() {
   const [otpKey, setOtpKey] = useState<string | null>(null);
   const [keyErr, setKeyErr] = useState("");
   const channels = useChannelList().filter(c => (c.kind ?? "whatsapp") === "whatsapp");
+  // Live OTP keys that are old or unused (keyage.ts). Read-only reminder: keys
+  // never stop on their own. Admin-only route; anyone else simply sees nothing.
+  const [otpKeyWarnings, setOtpKeyWarnings] = useState<{ name: string; text: string }[]>([]);
+  useEffect(() => {
+    fetch("/api/admin/apikeys").then(r => (r.ok ? r.json() : null)).then(d => {
+      const keys = (d?.keys ?? []) as { name: string; scopes: string[]; createdAt: string; lastUsedAt: string | null; revokedAt: string | null }[];
+      setOtpKeyWarnings(keys.filter(k => k.scopes.includes("otp")).flatMap(k => keyWarnings(k).map(w => ({ name: k.name || "OTP key", text: w.text }))));
+    }).catch(() => {});
+  }, [otpKey]);
 
   async function createOtpKey() {
     setBusy("key"); setKeyErr("");
@@ -14730,6 +14757,9 @@ function OtpServiceCard() {
           </div>
         )}
         {keyErr && <p className="text-[11px] text-red-500">{keyErr}</p>}
+        {otpKeyWarnings.map((w, i) => (
+          <p key={i} className="text-[11px] font-semibold text-amber-700">{w.name}: {w.text} Manage keys in Settings → API keys.</p>
+        ))}
       </div>
 
       {/* Website snippet — uses the business's own OTP key. */}
@@ -19155,6 +19185,8 @@ function SettingsTab({ goTo }: { goTo: (t: Tab) => void }) {
         </div>
         {aiOn === false && <p className="text-[11px] text-amber-600">The AI is silent on all channels — your team replies from Live Chat. Per-conversation “Turn bot off” still works independently.</p>}
       </section>
+
+      <AiAudienceCard isAdmin={isAdmin} />
 
       <BotResumeCard isAdmin={isAdmin} />
 

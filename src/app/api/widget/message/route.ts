@@ -1,12 +1,13 @@
 export const maxDuration = 180;   // runs an LLM reply (match the WhatsApp webhook so a slow turn isn't killed)
-import { aiChannel } from "@/lib/entitlements";
 import { db } from "@/lib/supabase";
 import { NextResponse, after } from "next/server";
-import { getChannelBySiteKey, effectiveAgentId, effectiveKbTag } from "@/lib/channels";
+import { getChannelBySiteKey } from "@/lib/channels";
 import { getOrCreateConversation, webchatConversationFor, getConversation, appendConvMessage, touchInbound, touchOutbound, getConvHistory, escalateConversation, getContactByPhone, setConversationLeadPhone, setContactAttributes, landCapturedLead } from "@/lib/store";
 import { mirrorChatToCrm, type CrmLine } from "@/lib/webchatcrm";
 import { generateReply, deferredToTeam } from "@/lib/llm";
 import { isAiEnabled } from "@/lib/messaging-settings";
+import { aiReplyPlan, noteAudienceSkip } from "@/lib/aiaudienceplan";
+import { noteAiReply } from "@/lib/store";
 import { handleFlowMessage, type WebchatOut } from "@/lib/flowengine";
 import { pushChatActivity, phoneFromAttributes, extractPhone } from "@/lib/leadsquared";
 import { corsHeaders, originAllowed, webchatConvId, validVisitorId } from "@/lib/webchat";
@@ -190,6 +191,14 @@ export async function POST(req: Request) {
     if (!(await isAiEnabled())) {
       return conv.status === "escalated" ? NextResponse.json({ ok: true }, { headers: cors }) : closeOut();
     }
+    // Who the AI answers (aiaudience.ts). A visitor the rules leave to the team
+    // is handed over once, exactly as with the AI off — never dead air. Unsure
+    // who this is (the check itself failed) → treated the same way.
+    const plan = await aiReplyPlan(conv, channel).catch(() => null);
+    if (!plan?.answer) {
+      if (plan) await noteAudienceSkip(conv.id);
+      return conv.status === "escalated" ? NextResponse.json({ ok: true }, { headers: cors }) : closeOut();
+    }
     // No reply cap on web-chat DMs: like the IG/Messenger DM paths (which only cap
     // public comment loops), a website chat is a real support/sales thread that
     // legitimately runs many turns — capping it muted the bot to a canned line
@@ -200,11 +209,12 @@ export async function POST(req: Request) {
     // Same resolution chain as WhatsApp: conversation pin / flow-stamped KB tag
     // first, then this widget's own persona + allocated KB, then global (this
     // route used to hardcode a null KB scope and skip the conversation pin).
-    const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, await aiChannel(channel)), effectiveKbTag(conv, await aiChannel(channel)), false, "webchat");
+    const r = await generateReply(history.map(h => ({ role: h.role, body: h.body, mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, plan.agentId, plan.kbTag, false, "webchat");
     if (!r.reply || r.escalate) return closeOut();
 
     const saved = await appendConvMessage({ conversationId: conv.id, role: "assistant", body: r.reply, source: "bot", channelId: channel.id });
     await touchOutbound(conv.id, r.reply);
+    await noteAiReply(conv.id);
     if (deferredToTeam(r)) await escalateConversation(conv.id);   // the reply said the team would confirm — tell them
     crmLines.push({ body: r.reply, direction: "outbound", via: "bot" });   // AI reply → LeadSquared, after the lines above
     // Return the saved message's id + timestamp so the widget seeds its dedup state

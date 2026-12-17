@@ -44,7 +44,7 @@ export function isBroadcastReply(conv: { phone: string; lastInboundAt: string | 
 
 /** The Broadcast replies view: newest activity first, at most `limit`. */
 export async function broadcastReplyConversations(opts: {
-  channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | null; limit?: number;
+  channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | "ai_replied" | null; limit?: number;
 }): Promise<Conversation[]> {
   const since = new Date(Date.now() - BROADCAST_REPLY_DAYS * 86_400_000).toISOString();
   let firstSent = firstSentCache.get();

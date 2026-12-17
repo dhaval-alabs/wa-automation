@@ -107,7 +107,7 @@ export async function lastInboundByPhone(): Promise<Map<string, string>> {
 }
 
 export async function conversationsForCampaign(ref: string, opts: {
-  channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | null; limit?: number;
+  channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | "ai_replied" | null; limit?: number;
   /** Only people who wrote to us after the campaign reached them. */
   repliedOnly?: boolean;
 }): Promise<Conversation[]> {
@@ -128,6 +128,12 @@ export async function conversationsForCampaign(ref: string, opts: {
   if (!ids.length) return [];
   const { data, error } = await ownRows(db().from("wa_conversations").select("*")).in("id", ids);
   if (error) throw error;
+  // "The AI replied" is read from the full rows: the lite list above names its
+  // columns, and last_ai_reply_at (0138) may not exist yet.
+  if (opts.only === "ai_replied") {
+    const keep = new Set(((data ?? []) as Record<string, unknown>[]).filter(r => r.last_ai_reply_at).map(r => r.id as string));
+    ids.splice(0, ids.length, ...ids.filter(id => keep.has(id)));
+  }
   return (data ?? []).map(r => mapConversation(r as Record<string, unknown>))
     .sort((a, b) => conversationActivityAt(b) - conversationActivityAt(a));
 }

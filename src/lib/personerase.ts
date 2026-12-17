@@ -91,6 +91,8 @@ export const ERASE_STEPS: readonly EraseStep[] = [
   { table: "wa_session_refs", column: "matched_wa_id", key: "phone" },
   { table: "wa_ig_follow_gates", column: "igsid", key: "phone" },
   { table: "wa_contact_events", column: "phone10", key: "last10" },
+  { table: "wa_crm_lookups", column: "phone10", key: "last10" },
+  { table: "wa_crm_stage_seen", column: "phone10", key: "last10" },
   // Keyed by the contact row.
   { table: "wa_batch_members", column: "contact_id", key: "contact" },
   { table: "wa_consent_log", column: "contact_id", key: "contact" },

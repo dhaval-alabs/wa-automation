@@ -35,7 +35,7 @@ export const GET = scoped(async (req: Request) => {
     // direction. Ranking on inbound alone pushed every chat we had replied to
     // but not heard back from below the 150-row page.
     const onlyRaw = url.searchParams.get("only");
-    const only = onlyRaw === "needs_reply" || onlyRaw === "escalated" || onlyRaw === "bot_off" ? onlyRaw : null;
+    const only = onlyRaw === "needs_reply" || onlyRaw === "escalated" || onlyRaw === "bot_off" || onlyRaw === "ai_replied" ? onlyRaw : null;
     // A view by purpose (counsellors' chats, broadcast replies, website chat)
     // is applied AFTER the person's own scope, so it can only narrow it.
     const purposeRaw = url.searchParams.get("purpose");

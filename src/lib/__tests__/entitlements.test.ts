@@ -125,7 +125,13 @@ describe("the gates are wired", () => {
   it("voice transcription and per-number AI follow the plan", () => {
     expect(read("src/app/api/webhooks/whatsapp/route.ts")).toContain('features.has("voice")');
     for (const f of ["instagram", "messenger"]) expect(read(`src/app/api/webhooks/${f}/route.ts`)).toContain('features.has("voice")');
-    for (const p of ["src/lib/assistant.ts", "src/lib/replybackstop.ts", "src/app/api/widget/message/route.ts"]) expect(read(p)).toContain("await aiChannel(");
+    // Per-number agent/KB is gated in ONE place, the AI reply plan every
+    // pipeline asks (aiaudienceplan.ts), so no pipeline can skip the gate.
+    expect(read("src/lib/aiaudienceplan.ts")).toContain("await aiChannel(");
+    for (const p of ["src/lib/assistant.ts", "src/lib/replybackstop.ts", "src/app/api/widget/message/route.ts", "src/app/api/webhooks/instagram/route.ts", "src/app/api/webhooks/messenger/route.ts"]) {
+      expect(read(p)).toContain("aiReplyPlan(");
+      expect(read(p)).not.toMatch(/effectiveAgentId\(conv/);
+    }
   });
   it("a trial's 200-recipient cap applies in the portal and through the API", () => {
     expect(read("src/app/api/admin/broadcast/route.ts")).toContain("recipientsLeft: await trialRecipientsLeft(callerTenantId())");

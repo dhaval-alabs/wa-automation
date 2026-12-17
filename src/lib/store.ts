@@ -1,4 +1,5 @@
 import { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
+import { audienceDecided } from "./aiaudience";
 import { campaignTitle } from "./campaigntitle";
 export { audienceBatchIds, MAX_AUDIENCE_BATCHES } from "./batchids";
 import { db, serviceDb } from "./supabase";
@@ -1259,6 +1260,8 @@ export interface Conversation {
   agentId: string | null;
   primaryKbTag: string | null;  // scope AI knowledge to a flow's tagged docs (masterclass etc.)
   aiReplyCount: number;         // AI auto-replies sent so far (capped before human handoff)
+  aiSkipAt: string | null;      // when the AI audience rules last left this chat to the team (0138)
+  lastAiReplyAt: string | null; // when the AI last replied here, any channel (0138) — Live Chat's "The AI replied"
   platform: ConvPlatform;   // which channel this chat arrived on
   avatarUrl: string | null;     // profile image (Instagram); null for WhatsApp
   isComment: boolean;           // originated from an IG comment (AI reply flow), not a DM
@@ -1307,6 +1310,8 @@ export function mapConversation(r: Record<string, unknown>): Conversation {
     agentId: (r.agent_id as string | null) ?? null,
     primaryKbTag: (r.primary_kb_tag as string | null) ?? null,
     aiReplyCount: (r.ai_reply_count as number) ?? 0,
+    aiSkipAt: (r.ai_audience_skip_at as string | null) ?? null,
+    lastAiReplyAt: (r.last_ai_reply_at as string | null) ?? null,
     platform: (r.platform as ConvPlatform) ?? "whatsapp",
     avatarUrl: (r.avatar_url as string | null) ?? null,
     isComment: (r.is_comment as boolean) ?? false,
@@ -1725,7 +1730,7 @@ export function conversationActivityAt(c: Pick<Conversation, "lastInboundAt" | "
 }
 
 export async function listConversations(
-  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null; order?: "inbound" | "activity"; only?: "needs_reply" | "escalated" | "bot_off" | null; search?: string | null } = {},
+  opts: { status?: ConvStatus | null; limit?: number; channelIds?: string[] | null; order?: "inbound" | "activity"; only?: "needs_reply" | "escalated" | "bot_off" | "ai_replied" | null; search?: string | null } = {},
 ): Promise<Conversation[]> {
   // channelIds is the team/number scope (0073). Three distinct meanings, and
   // conflating them leaks or hides chats:
@@ -1753,6 +1758,7 @@ export async function listConversations(
     if (opts.only === "needs_reply") q = q.eq("needs_reply", true);
     else if (opts.only === "escalated") q = q.eq("status", "escalated");
     else if (opts.only === "bot_off") q = q.eq("bot_enabled", false);
+    else if (opts.only === "ai_replied") q = q.not("last_ai_reply_at", "is", null);   // 0138
     // The search box, over EVERY chat in scope (convsearch.ts). It used to
     // filter the 150 loaded rows in the browser, which on 9 Dec reached back
     // only 7 hours, so an older chat could not be found at all.
@@ -1797,7 +1803,7 @@ export async function listConversations(
  * the database can't (broadcastreplies.ts). Confined to this business (ownRows).
  */
 export async function listConversationsInboundSince(opts: {
-  since: string; channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | null; cap?: number;
+  since: string; channelIds: string[] | null; status?: ConvStatus | null; only?: "needs_reply" | "escalated" | "bot_off" | "ai_replied" | null; cap?: number;
 }): Promise<Conversation[]> {
   if (opts.channelIds && opts.channelIds.length === 0) return [];
   const rows = await pageAll<Record<string, unknown>>(() => {
@@ -1807,6 +1813,7 @@ export async function listConversationsInboundSince(opts: {
     if (opts.only === "needs_reply") q = q.eq("needs_reply", true);
     else if (opts.only === "escalated") q = q.eq("status", "escalated");
     else if (opts.only === "bot_off") q = q.eq("bot_enabled", false);
+    else if (opts.only === "ai_replied") q = q.not("last_ai_reply_at", "is", null);   // 0138
     return q.order("last_inbound_at", { ascending: false }).order("id") as never;
   }, { cap: opts.cap ?? 5000, label: "conversations_inbound_since" });
   return rows.map(mapConversation);
@@ -2213,7 +2220,22 @@ export async function conversationsAwaitingReply(
   const rows = (data ?? []).map(r => mapConversation(r as Record<string, unknown>));
   // Unanswered = no outbound yet, or the customer messaged after our last reply.
   // (ISO timestamps compare correctly as strings.)
-  return rows.filter(c => !c.lastOutboundAt || (c.lastInboundAt ?? "") > c.lastOutboundAt).slice(0, limit);
+  return rows
+    .filter(c => !c.lastOutboundAt || (c.lastInboundAt ?? "") > c.lastOutboundAt)
+    // Already left to the team by the AI audience rules for this very message
+    // (aiaudienceplan.ts): not the AI's to answer, so it must not take a slot.
+    .filter(c => !audienceDecided(c))
+    .slice(0, limit);
+}
+
+/** Record that the AI replied in this chat (any channel). Never throws (0138 may not be applied yet). */
+export async function noteAiReply(conversationId: string): Promise<void> {
+  await db().from("wa_conversations").update({ last_ai_reply_at: new Date().toISOString() }).eq("id", conversationId).then(() => {}, () => {});
+}
+
+/** Record that the AI audience rules left this chat to the team. Never throws (0138 may not be applied yet). */
+export async function markAudienceSkip(conversationId: string): Promise<void> {
+  await db().from("wa_conversations").update({ ai_audience_skip_at: new Date().toISOString() }).eq("id", conversationId).then(() => {}, () => {});
 }
 
 // ── Knowledge base (RAG) ──────────────────────────────────────────────────────

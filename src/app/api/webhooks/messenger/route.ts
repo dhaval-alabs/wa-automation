@@ -1,14 +1,15 @@
 export const maxDuration = 180;   // inline transcription + LLM reply — match WhatsApp so a slow turn isn't killed
 import { entitlementsFor } from "@/lib/entitlements";
-import { aiChannel } from "@/lib/entitlements";
 import { NextResponse, after } from "next/server";
 import { constEq, verifyMetaSignature } from "@/lib/apiauth";
-import { getChannelByPageId, effectiveAgentId, effectiveKbTag, type Channel } from "@/lib/channels";
+import { getChannelByPageId, type Channel } from "@/lib/channels";
 import { getOrCreateConversation, appendConvMessage, touchInbound, touchOutbound, getConvHistory, addOptout, optoutSet, escalateConversation, setConversationAvatar, setConversationComment, incAiReplies, claimWebhookEvent, getContactByPhone, setConversationLeadPhone, landCapturedLead, upsertContacts, logSendFailure, type Conversation } from "@/lib/store";
 import { pushChatActivity, phoneFromAttributes, extractPhone, createOrUpdateLead } from "@/lib/leadsquared";
 import { fetchLeadgen } from "@/lib/ads";
 import { generateReply, deferredToTeam } from "@/lib/llm";
 import { isAiEnabled } from "@/lib/messaging-settings";
+import { aiReplyPlan, noteAudienceSkip } from "@/lib/aiaudienceplan";
+import { noteAiReply } from "@/lib/store";
 import { downloadRemoteMedia, transcribeAudio } from "@/lib/voice";
 import { uploadAudio, uploadMedia } from "@/lib/mediastore";
 import { sendFbMessage, getFbProfile, sendTypingOn, sendFbPrivateReply, replyToFbComment, type FbCreds, type FbButton } from "@/lib/messenger";
@@ -215,6 +216,10 @@ async function syncFbToLsq(channel: Channel, conv: Conversation, body: string, d
 async function aiRespond(channel: Channel, conv: Conversation, _userText: string, commentId?: string) {
   // Global AI switch (Settings → AI auto-replies) — a human turned the AI off.
   if (!(await isAiEnabled())) return;
+  // Who the AI answers (aiaudience.ts). Unsure who this is → the AI stays out.
+  const plan = await aiReplyPlan(conv, channel).catch(() => null);
+  if (!plan) return;
+  if (!plan.answer) { await noteAudienceSkip(conv.id); return; }
   const creds = credsOf(channel);
   const now = new Date().toISOString();
   const deliver = async (msg: string): Promise<boolean> => {
@@ -225,7 +230,7 @@ async function aiRespond(channel: Channel, conv: Conversation, _userText: string
     }
     return r.ok;
   };
-  const closeOut = async () => { await deliver(CLOSING_MSG); await escalateConversation(conv.id); };
+  const closeOut = async () => { if (await deliver(CLOSING_MSG)) await noteAiReply(conv.id); await escalateConversation(conv.id); };
 
   // The cap applies to comment-triggered AI only; direct DMs stay uncapped.
   if (commentId && conv.aiReplyCount >= AI_REPLY_CAP) { await closeOut(); return; }
@@ -234,13 +239,14 @@ async function aiRespond(channel: Channel, conv: Conversation, _userText: string
   const history = await getConvHistory(conv.id, 20);
   // Conversation pin / flow-stamped KB tag → this Page's persona + allocated KB
   // → global (used to hardcode a null KB scope and skip the conversation pin).
-  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, effectiveAgentId(conv, await aiChannel(channel)), effectiveKbTag(conv, await aiChannel(channel)), false, "messenger");
+  const r = await generateReply(history.map(h => ({ role: h.role, body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })), conv.phone, plan.agentId, plan.kbTag, false, "messenger");
   if (!r.reply || r.escalate) { await closeOut(); return; }
 
   if (!(await deliver(r.reply))) return;
   // Tag comment replies so Live Chat shows them as comment replies, not DMs.
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body: commentId ? `[comment] ${r.reply}` : r.reply, source: "bot", channelId: channel.id });
   await touchOutbound(conv.id, r.reply);
+  await noteAiReply(conv.id);
   if (deferredToTeam(r)) await escalateConversation(conv.id);   // the reply said the team would confirm — tell them
   const aiReply = r.reply;   // capture (closure loses the non-null narrowing)
   if (!commentId) after(() => syncFbToLsq(channel, conv, aiReply, "outbound", "bot"));   // DM AI replies → LeadSquared

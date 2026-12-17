@@ -14,6 +14,7 @@ import { drainSequences, drainInactiveLeads } from "@/lib/sequences";
 import { drainAiFollowups } from "@/lib/followups";
 import { drainCrmSync, crmSyncStats, flushCrmSessions } from "@/lib/leadsquared";
 import { runStagePoll } from "@/lib/stagepoll";
+import { runCrmStageResults } from "@/lib/crmstageresults";
 import { drainCrmOwnerSync } from "@/lib/handover";
 import { drainAdsSnapshot } from "@/lib/adsarchive";
 import { drainHealthAlerts } from "@/lib/health";
@@ -270,6 +271,16 @@ async function runPass(deadlineAt: number, tenantId: string | null = null, slow 
     }
 
     clock.lap("stagePoll");
+    // CRM stage results — count people who MOVE to a stage a broadcast counts
+    // as a result (crmstageresults.ts). Learns who is already on each stage
+    // first and counts nobody while it does. Reads only; sends nothing. Every
+    // 5th tick: arrivals are timed by the CRM's own change time, not the pass.
+    let crmStageResults = { ran: false } as Awaited<ReturnType<typeof runCrmStageResults>>;
+    if (Date.now() < deadlineAt && slow) {
+    if (can("integrations")) try { crmStageResults = await runCrmStageResults(); } catch (e) { console.error("[cron] crmstageresults", e); }
+    }
+
+    clock.lap("crmStageResults");
     // Ad archive — copy Meta's daily ad insights into our own table, so the
     // history survives Meta's 37-month cliff, auto-archiving, and a campaign
     // deleted in Ads Manager. Self-throttled to every 6 hours over a trailing
@@ -319,7 +330,7 @@ async function runPass(deadlineAt: number, tenantId: string | null = null, slow 
     inactiveNudges: lane?.inactiveNudges ?? 0, sequences: lane?.sequences ?? 0, aiFollowups, aiReplies, kbSync, igTokens,
     crmSync: lane?.crmSync ?? { replayed: 0, deferred: 0, dead: 0, pending: 0, deadTotal: 0 },
     crmSessions: lane?.crmSessions ?? { flushed: 0, deferred: 0 },
-    crmOwners, stagePoll, adsArchive, health, escalationSweep, botResume, dailyDigest,
+    crmOwners, stagePoll, crmStageResults, adsArchive, health, escalationSweep, botResume, dailyDigest,
     stepMs: { main: clock.steps, lane: lane?.stepMs ?? {} },
   };
 }

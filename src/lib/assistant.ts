@@ -1,8 +1,9 @@
-import { aiChannel } from "./entitlements";
 import {
   getConversation, getConvHistory, appendConvMessage, touchOutbound, setConversationStatus,
-  claimReply, reflagReply, optoutSet, dailySentCount,
+  claimReply, reflagReply, optoutSet, dailySentCount, noteAiReply,
 } from "./store";
+import { aiReplyPlan, noteAudienceSkip, planDetail, type AiReplyPlan } from "./aiaudienceplan";
+import { onAiHandoff } from "./aihandoff";
 import { generateReply, standaloneQuestion, deferredToTeam } from "./llm";
 import { isAiEnabled } from "./messaging-settings";
 import { sendText, sendCtaUrl } from "./whatsapp";
@@ -13,7 +14,7 @@ import { auditReply } from "./guard/audit";
 import { isAutoRouteEnabled, pickAgentForQuery } from "./aihub";
 import { embedQuery } from "./kb";
 import { setConversationAgent } from "./store";
-import { getChannel, effectiveAgentId, effectiveKbTag, type Channel } from "./channels";
+import { getChannel, type Channel } from "./channels";
 import { getDailyCap } from "./quota";
 import { hasActiveDripEnrollment } from "./sequences";
 import { visionInlineMime } from "./voice";
@@ -58,7 +59,9 @@ async function sendSmart(phone: string, text: string, channel?: ChannelCreds): P
 
 // Produces and sends one AI reply for a conversation. Safe to call from both the
 // fire-and-forget worker and the cron sweep — claimReply ensures only one wins.
-export async function respondToConversation(conversationId: string): Promise<{ outcome: RespondOutcome; detail?: string }> {
+// `opts.plan`: the AI-audience decision when the caller already made it (the
+// WhatsApp webhook decides before showing "typing…"); otherwise made here.
+export async function respondToConversation(conversationId: string, opts: { plan?: AiReplyPlan } = {}): Promise<{ outcome: RespondOutcome; detail?: string }> {
   const conv = await getConversation(conversationId);
   if (!conv) return { outcome: "skipped", detail: "no conversation" };
 
@@ -97,15 +100,23 @@ export async function respondToConversation(conversationId: string): Promise<{ o
   // A sequence is driving this contact → let the drip own the thread, no AI reply.
   if (inSequence) return { outcome: "skipped", detail: "in active sequence" };
 
+  // Reply from the number this conversation lives on (env creds when unset).
+  const channel: Channel | undefined = conv.channelId ? (await getChannel(conv.channelId)) ?? undefined : undefined;
+  // Who the AI answers (aiaudience.ts): with no rules this is the chat's usual
+  // agent and knowledge topic; with rules, a person they leave to the team is
+  // not answered, and remembered so the backstop does not ask again.
+  const plan = opts.plan ?? await aiReplyPlan(conv, channel);
+  if (!plan.answer) {
+    await noteAudienceSkip(conversationId);
+    return { outcome: "skipped", detail: planDetail(plan) };
+  }
+
   // Claim — only one runner proceeds.
   if (!(await claimReply(conversationId))) return { outcome: "skipped", detail: "already claimed" };
 
   try {
     const history = await getConvHistory(conversationId, 20);
 
-    // Reply from the number this conversation lives on (env creds when unset),
-    // and prefer that number's default AI persona when the chat has no pin.
-    const channel: Channel | undefined = conv.channelId ? (await getChannel(conv.channelId)) ?? undefined : undefined;
     const lastUser = [...history].reverse().find(m => m.role === "user");
     const lastUserMsg = lastUser?.body ?? "";
     // When the newest message is a file the AI can SEE (image / PDF / video),
@@ -125,7 +136,9 @@ export async function respondToConversation(conversationId: string): Promise<{ o
         await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null });
         await touchOutbound(conversationId, handoff);
         void pushWaActivity({ phone: conv.phone, direction: "outbound", body: handoff, via: "bot" });
+        await noteAiReply(conversationId);
       }
+      await onAiHandoff(conv, plan, { reason: "asked", question: lastUserMsg });
       return { outcome: "escalated", detail: "human requested" };
     }
 
@@ -141,15 +154,19 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     // FAQ/cache replies also speak in the right persona and the conversation
     // switches the moment the topic changes. One embedding call, reused by the
     // semantic-cache layer below.
-    let agentId = effectiveAgentId(conv, await aiChannel(channel));
-    // KB scope for this reply: flow-stamped conversation tag → the channel's
-    // allocated KB → global. Threaded through the router (cache suppression),
-    // RAG retrieval, and the cache write below so a channel-scoped answer can
-    // never leak into (or out of) the global semantic cache.
-    const kbTag = effectiveKbTag(conv, await aiChannel(channel));
+    // The plan carries the agent: an AI audience rule's choice, else the chat's
+    // pin → the number's default → the active agent (aiaudienceplan.ts).
+    let agentId = plan.agentId;
+    // KB scope for this reply: a rule's topic, else flow-stamped conversation
+    // tag → the channel's allocated KB → global. Threaded through the router
+    // (cache suppression), RAG retrieval, and the cache write below so a
+    // channel-scoped answer can never leak into (or out of) the global cache.
+    const kbTag = plan.kbTag;
     let queryEmbedding: number[] | null = null;
     try {
-      if (lastUserMsg && await isAutoRouteEnabled()) {
+      // A rule that chose the agent wins: topic routing must not switch a
+      // customer the business sent to one agent over to another.
+      if (lastUserMsg && !plan.lockAgent && await isAutoRouteEnabled()) {
         queryEmbedding = await embedQuery(question).catch(() => null);
         if (queryEmbedding) {
           const pick = await pickAgentForQuery(queryEmbedding, agentId);
@@ -172,6 +189,7 @@ export async function respondToConversation(conversationId: string): Promise<{ o
         await appendConvMessage({ conversationId, role: "assistant", body: routed.answer, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null });
         await touchOutbound(conversationId, routed.answer);
         void pushWaActivity({ phone: conv.phone, direction: "outbound", body: routed.answer, via: "bot" });
+        await noteAiReply(conversationId);
         return { outcome: "sent", detail: `router:${routed.source}` };
       }
     }
@@ -189,7 +207,9 @@ export async function respondToConversation(conversationId: string): Promise<{ o
         await appendConvMessage({ conversationId, role: "assistant", body: handoff, metaId: sent.id, source: "bot", channelId: conv.channelId ?? null });
         await touchOutbound(conversationId, handoff);
         void pushWaActivity({ phone: conv.phone, direction: "outbound", body: handoff, via: "bot" });
+        await noteAiReply(conversationId);
       }
+      await onAiHandoff(conv, plan, { reason: "ai", question: lastUserMsg });
       return { outcome: "escalated", detail: result.reason };
     }
 
@@ -205,10 +225,14 @@ export async function respondToConversation(conversationId: string): Promise<{ o
     });
     await touchOutbound(conversationId, result.reply);
     void pushWaActivity({ phone: conv.phone, direction: "outbound", body: result.reply, via: "bot" });
+    await noteAiReply(conversationId);
     // The reply told the customer the team would confirm something it could not
     // verify — so tell the team. Escalation only flags the chat; the bot keeps
     // answering.
-    if (deferredToTeam(result)) await setConversationStatus(conversationId, "escalated");
+    if (deferredToTeam(result)) {
+      await setConversationStatus(conversationId, "escalated");
+      await onAiHandoff(conv, plan, { reason: "ai", question: lastUserMsg });
+    }
     // Async semantic grounding audit — the reply is ALREADY sent, so this is off
     // the customer's hot path (adds zero reply latency; it only delays this
     // fire-and-forget worker, which already runs after the response). Catches

@@ -22,6 +22,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, KeyRound, Copy, Check, Loader2, ShieldAlert, Trash2 } from "lucide-react";
 import { ConfirmProvider, useConfirm } from "@/components/confirm-dialog";
+import { keyWarnings, keyAgeDays, KEY_REPLACE_DAYS, KEY_IDLE_DAYS } from "@/lib/keyage";
 
 interface ScopeDef { key: string; label: string; detail: string }
 interface ApiKeyRecord {
@@ -106,6 +107,7 @@ function Keys() {
 
   const live = keys.filter(k => !k.revokedAt);
   const dead = keys.filter(k => k.revokedAt);
+  const needsCare = live.filter(k => keyWarnings(k).length > 0).length;
 
   return (
     <div className="min-h-screen bg-canvas">
@@ -126,6 +128,16 @@ function Keys() {
         {error && (
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 flex gap-2">
             <ShieldAlert className="w-4 h-4 shrink-0 mt-px" /><span>{error}</span>
+          </div>
+        )}
+
+        {needsCare > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 flex gap-2">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-px" />
+            <span>
+              {needsCare} key{needsCare === 1 ? " needs" : "s need"} attention. Replace keys older than {KEY_REPLACE_DAYS} days,
+              and revoke keys nothing has used for {KEY_IDLE_DAYS} days. Keys never stop working on their own.
+            </span>
           </div>
         )}
 
@@ -220,8 +232,12 @@ function Keys() {
                       <p className="font-mono text-[11px] text-slate-400">{k.prefix}…</p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
                         {k.scopes.join(" · ") || "no permissions"} — created {when(k.createdAt)}
+                        {!k.revokedAt && keyAgeDays(k) !== null && ` (${keyAgeDays(k)} days ago)`}
                         {k.createdBy && ` by ${k.createdBy}`}, last used {when(k.lastUsedAt)}
                       </p>
+                      {keyWarnings(k).map(w => (
+                        <p key={w.kind} className="text-[11px] font-semibold text-amber-700 mt-0.5">{w.kind === "replace" ? "Due for replacement: " : "Unused: "}{w.text}</p>
+                      ))}
                     </div>
                     {!k.revokedAt && (
                       <button

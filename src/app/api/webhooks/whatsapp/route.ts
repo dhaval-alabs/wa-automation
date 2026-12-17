@@ -25,6 +25,7 @@ import { getChannelByPhoneNumberId, noAutomation, type Channel } from "@/lib/cha
 import { withTenantIfEnabled } from "@/lib/tenantcontext";
 import { COMPANY_TENANT_ID } from "@/lib/tenant";
 import { respondToConversation } from "@/lib/assistant";
+import { aiReplyPlan, noteAudienceSkip, type AiReplyPlan } from "@/lib/aiaudienceplan";
 import { recordRefProbe } from "@/lib/refprobe";
 import { lsqAttributes, pushWaActivity, syncLeadProfile, syncLeadProfileOnce, extractPhone, waLeadAttribution, mergeAttribution, ATTRIBUTION_AT_ATTR, PPC_WA_LABEL } from "@/lib/leadsquared";
 import { getWelcomeSetting, getAwaySetting, isOutsideWorkingHours, isAiEnabled } from "@/lib/messaging-settings";
@@ -744,8 +745,14 @@ async function handleInboundScoped(value: Record<string, unknown>, m: Record<str
     // isAiEnabled: the global AI switch — checked here too (not just inside
     // respondToConversation) so we never flash "typing…" with the AI off.
     if (!flowHandled && !sequenceTriggered && !handledByDrip && process.env.LLM_BOT_ENABLED !== "false" && (await isAiEnabled())) {
+      // Who the AI answers (aiaudience.ts) is decided BEFORE "typing…", so a
+      // person the business's rules leave to the team never sees the AI start.
+      let plan: AiReplyPlan | undefined;
+      try { plan = await aiReplyPlan(conv, channel); }
+      catch (e) { console.error("[webhook] ai audience", conv.id, e); return; }   // unsure who this is → the AI stays out
+      if (!plan.answer) { await noteAudienceSkip(conv.id); return; }
       await sendTypingIndicator(id, channel);   // "typing…" while the AI composes
-      try { await respondToConversation(conv.id); }
+      try { await respondToConversation(conv.id, { plan }); }
       catch (e) { console.error("[webhook] respond", conv.id, e); }
     }
   });

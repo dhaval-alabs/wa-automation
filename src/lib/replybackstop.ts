@@ -23,11 +23,12 @@
 //    knowledge base, delivered the channel's own way. Website chat has nothing
 //    to send — the reply is added to the chat and the widget's poll shows it.
 
-import { aiChannel } from "./entitlements";
 import { getConversation, getConvHistory, appendConvMessage, touchOutbound, escalateConversation, claimReply, reflagReply, optoutSet, logSendFailure, type Conversation } from "./store";
-import { getChannel, effectiveAgentId, effectiveKbTag, type Channel } from "./channels";
+import { getChannel, type Channel } from "./channels";
 import { generateReply, deferredToTeam } from "./llm";
 import { isAiEnabled } from "./messaging-settings";
+import { aiReplyPlan, noteAudienceSkip, planDetail } from "./aiaudienceplan";
+import { noteAiReply } from "./store";
 import { hasActiveDripEnrollment } from "./sequences";
 import { inFlow } from "./flowengine";
 import { sendIgMessage } from "./instagram";
@@ -88,6 +89,10 @@ export async function answerUnanswered(conversationId: string, now = Date.now())
   if (await inFlow(conv.id)) return { outcome: "skipped", detail: "a chatbot flow is mid-conversation" };
   const channel = conv.channelId ? await getChannel(conv.channelId) : null;
   if (!channel) return { outcome: "skipped", detail: "channel not found" };
+  // Who the AI answers (aiaudience.ts) — the same decision the webhooks make.
+  const plan = await aiReplyPlan(conv, channel).catch(() => null);
+  if (!plan) return { outcome: "skipped", detail: "couldn't check who the AI answers" };
+  if (!plan.answer) { await noteAudienceSkip(conv.id); return { outcome: "skipped", detail: planDetail(plan) }; }
 
   // Only one runner answers — and, having claimed it, this one must leave the
   // chat flagged for a person if it does not answer.
@@ -97,7 +102,7 @@ export async function answerUnanswered(conversationId: string, now = Date.now())
   try {
     const r = await generateReply(
       history.map(h => ({ role: h.role as "user" | "assistant", body: h.body.replace(/^\[comment\] /, ""), mediaUrl: h.mediaUrl, mediaType: h.mediaType })),
-      conv.phone, effectiveAgentId(conv, await aiChannel(channel)), effectiveKbTag(conv, await aiChannel(channel)),
+      conv.phone, plan.agentId, plan.kbTag,
       platform === "instagram" && !conv.leadPhone, platform,
     );
     if (!r.reply || r.escalate) {
@@ -136,5 +141,6 @@ async function deliver(platform: Platform, channel: Channel, conv: Conversation,
   }
   await appendConvMessage({ conversationId: conv.id, role: "assistant", body: text, source: "bot", channelId: channel.id });
   await touchOutbound(conv.id, text);
+  await noteAiReply(conv.id);
   return true;
 }

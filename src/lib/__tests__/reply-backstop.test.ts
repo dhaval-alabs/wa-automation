@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   reply: { reply: "The MBA fee is ₹2.4L." } as { reply?: string; escalate?: boolean; groundingActions?: { cls: string; original: string; disposition: string }[] },
   throwFromAi: false,
   sendOk: true,
+  audienceAnswers: true,
   log: [] as string[],
 }));
 
@@ -30,6 +31,14 @@ vi.mock("../store", () => ({
   escalateConversation: async () => { h.log.push("escalate"); },
   logSendFailure: async (_c: string, _ch: string, why: string) => { h.log.push(`failure:${why}`); },
   optoutSet: async () => new Set(h.optedOut ? [String(h.conv?.phone).slice(-10)] : []),
+  noteAiReply: async () => { h.log.push("noteAiReply"); },
+}));
+// Who the AI answers (aiaudience.ts has its own suite): here only that the
+// backstop asks, obeys a "no", and remembers it.
+vi.mock("../aiaudienceplan", () => ({
+  aiReplyPlan: async () => ({ answer: h.audienceAnswers, agentId: null, kbTag: null, lockAgent: false, handoffTo: null, ruleIndex: h.audienceAnswers ? null : 0, rulesOn: !h.audienceAnswers, crm: null, contact: null }),
+  noteAudienceSkip: async () => { h.log.push("audienceSkip"); },
+  planDetail: () => "AI audience rule 1",
 }));
 vi.mock("../channels", () => ({
   getChannel: async () => ({ id: "ch1", igUserId: "ig-acct", pageId: "page-1", token: "tok" }),
@@ -64,7 +73,7 @@ const asked = [{ role: "assistant", body: "Hi!" }, { role: "user", body: "What a
 beforeEach(() => {
   h.conv = { id: "c1", phone: "17841400000000001", channelId: "ch1", leadPhone: null, ...base };
   h.history = asked; h.claimed = true; h.aiOn = true; h.optedOut = false; h.inSequence = false; h.inFlow = false;
-  h.reply = { reply: "The MBA fee is ₹2.4L." }; h.throwFromAi = false; h.sendOk = true; h.log = [];
+  h.reply = { reply: "The MBA fee is ₹2.4L." }; h.throwFromAi = false; h.sendOk = true; h.audienceAnswers = true; h.log = [];
 });
 
 describe("which chats the safety net may answer", () => {
@@ -100,7 +109,7 @@ describe("answering", () => {
     expect(h.log).toEqual([
       "claim", "ai:askPhone=true:instagram",
       "ig:ig-acct->17841400000000001:The MBA fee is ₹2.4L.",
-      "append:The MBA fee is ₹2.4L.", "touchOutbound",
+      "append:The MBA fee is ₹2.4L.", "touchOutbound", "noteAiReply",
     ]);
   });
 
@@ -158,5 +167,17 @@ describe("answering", () => {
     h.claimed = false;
     expect(await answerUnanswered("c1", NOW)).toMatchObject({ outcome: "skipped", detail: "already claimed" });
     expect(h.log.some(l => l.startsWith("ai:"))).toBe(false);
+  });
+
+  it("a person the business's AI audience rules leave to the team is not answered, and that is remembered", async () => {
+    h.audienceAnswers = false;
+    expect(await answerUnanswered("c1", NOW)).toMatchObject({ outcome: "skipped", detail: "AI audience rule 1" });
+    expect(h.log).toContain("audienceSkip");
+    expect(h.log.some(l => l.startsWith("ai:") || l === "claim")).toBe(false);
+  });
+
+  it("a sent AI reply is marked as the AI's, for Live Chat's 'The AI replied' filter", async () => {
+    await answerUnanswered("c1", NOW);
+    expect(h.log).toContain("noteAiReply");
   });
 });

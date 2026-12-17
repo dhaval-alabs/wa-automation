@@ -971,6 +971,73 @@ async function retrieveLead(phone: string): Promise<Record<string, unknown> | nu
   return (await retrieveLeads(phone))[0] ?? null;
 }
 
+export interface CrmFieldInfo { name: string; label: string; options: string[] }
+
+/**
+ * The CRM's lead fields, for the AI audience rule editor's dropdowns: field
+ * names, display names, and the choices of dropdown fields (a stage list, a
+ * score list). Schema only — never a lead's values. Null when the CRM could not
+ * be read; the editor then still lets an admin type a field name.
+ */
+export async function lsqLeadFields(): Promise<CrmFieldInfo[] | null> {
+  if (!await lsqConfigured()) return null;
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    const res = await lsqFetch(`${host}/v2/LeadManagement.svc/LeadsMetaData.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) return null;
+    const out: CrmFieldInfo[] = [];
+    for (const f of rows as Record<string, unknown>[]) {
+      const name = String(f.SchemaName ?? "").trim();
+      if (!/^[A-Za-z][A-Za-z0-9_]{0,99}$/.test(name)) continue;
+      const options = Array.isArray(f.Options)
+        ? [...new Set((f.Options as Record<string, unknown>[]).map(o => String(o.Text ?? o.Value ?? "").trim()).filter(o => o && o.length <= 200))].slice(0, 300)
+        : [];
+      out.push({ name, label: String(f.DisplayName ?? name).trim() || name, options });
+    }
+    return out.sort((a, b) => (a.name === "ProspectStage" ? -1 : b.name === "ProspectStage" ? 1 : a.label.localeCompare(b.label)));
+  } catch (err) {
+    console.error("[leadsquared] field list failed:", errorMessage(err));
+    return null;
+  }
+}
+
+/** Always kept from a CRM record: what a hand-off task and the "check a number" tool need. */
+export const CRM_CORE_FIELDS = ["ProspectID", "ProspectStage", "OwnerIdEmailAddress"] as const;
+
+/**
+ * One CRM record cut down to the fields asked for (plus CRM_CORE_FIELDS). Empty
+ * and "null"-looking values are left out, so a field that is absent reads the
+ * same as one LeadSquared returned blank.
+ */
+export function pickLeadFields(lead: Record<string, unknown>, fields: readonly string[]): Record<string, string> {
+  const flat = flattenLead(lead);
+  const out: Record<string, string> = {};
+  for (const f of new Set([...CRM_CORE_FIELDS, ...fields])) {
+    const v = String(flat[f] ?? "").trim();
+    if (v && !/^(null|undefined)$/i.test(v)) out[f] = v.slice(0, 256);
+  }
+  return out;
+}
+
+/**
+ * EVERY CRM record for a phone — not just the first, because one number often
+ * has two leads (77 such duplicates were counted on 8 Dec) and a rule must be
+ * able to match either. `reached: false` means LeadSquared could not be asked
+ * or refused every form of the number: that is "unknown", never "no record".
+ */
+export async function crmLeadsByPhone(phone: string, fields: readonly string[]): Promise<{ reached: boolean; leads: Record<string, string>[] }> {
+  if (!await lsqConfigured()) return { reached: false, leads: [] };
+  try {
+    const rows = await retrieveLeads(phone);
+    return { reached: true, leads: rows.filter(r => r && r.ProspectID).map(r => pickLeadFields(r, fields)) };
+  } catch (err) {
+    console.error("[leadsquared] CRM lookup failed:", errorMessage(err));
+    return { reached: false, leads: [] };
+  }
+}
+
 /** LeadSquared stamps CreatedOn as "YYYY-MM-DD HH:mm:ss.SSS", in UTC. */
 /**
  * Parse a LeadSquared timestamp ("YYYY-MM-DD HH:mm:ss.SSS") as UTC.
@@ -1307,6 +1374,47 @@ export async function leadsOnStageSince(
     return { changed, scanned, truncated };
   } catch (err) {
     return { changed, scanned, truncated, error: errorMessage(err) };
+  }
+}
+
+/**
+ * One page of everyone on a stage, as the last ten digits of their numbers
+ * (main and alternate both — a person counts as "already on the stage" by
+ * either). Oldest record first, so leads added while a business is paging
+ * through land after the pages already read rather than shifting them.
+ *
+ * Used to learn who is ALREADY on a stage before counting arrivals
+ * (crmstageresults.ts). Reads only; no names, emails or other fields.
+ */
+export async function leadPhonesOnStage(stage: string, page: number, pageSize = 1000): Promise<{ phones: string[]; rows: number; error?: string }> {
+  if (!await lsqConfigured()) return { phones: [], rows: 0, error: "LeadSquared isn't configured." };
+  if (!stage.trim() || page < 1) return { phones: [], rows: 0, error: "No stage to read." };
+  try {
+    const { accessKey, secretKey, host } = await cfg();
+    const res = await lsqFetch(`${host}/v2/LeadManagement.svc/Leads.Get?accessKey=${encodeURIComponent(accessKey)}&secretKey=${encodeURIComponent(secretKey)}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        Parameter: { LookupName: "ProspectStage", LookupValue: stage.trim() },
+        Columns: { Include_CSV: "Phone,Mobile" },
+        Paging: { PageIndex: page, PageSize: pageSize },
+        Sorting: { ColumnName: "CreatedOn", Direction: "0" },
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return { phones: [], rows: 0, error: `LeadSquared search failed (HTTP ${res.status}).` };
+    const data = await res.json().catch(() => null);
+    const rows = (Array.isArray(data) ? data : (data?.Leads ?? [])) as Record<string, unknown>[];
+    const phones = new Set<string>();
+    for (const row of rows) {
+      const lead = flattenLead(row);
+      for (const p of [lead.Phone, lead.Mobile]) {
+        const d = String(p ?? "").replace(/\D/g, "");
+        if (d.length >= 10) phones.add(d.slice(-10));
+      }
+    }
+    return { phones: [...phones], rows: rows.length };
+  } catch (err) {
+    return { phones: [], rows: 0, error: errorMessage(err) };
   }
 }
 
