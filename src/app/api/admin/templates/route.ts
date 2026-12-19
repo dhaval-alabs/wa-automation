@@ -5,7 +5,8 @@ import { viewNumber } from "@/lib/numberview";
 import { numberState } from "@/lib/numberstate";
 import { adoptTemplates } from "@/lib/templateguard";
 import { setTemplateMeta, getTrackedUrls, siteUrl, trackingOrigin, type TrackedUrl } from "@/lib/links";
-import { currentUser, requireRoleAdmin } from "@/lib/auth";
+import { currentUser } from "@/lib/auth";
+import { templateManager, templateNumberRefusal, NOT_A_MANAGER } from "@/lib/templateaccess";
 import { logActivity } from "@/lib/team";
 import { scoped } from "@/lib/routescope";
 import { errorBody, plainError } from "@/lib/plainerror";
@@ -46,13 +47,14 @@ export const GET = scoped(async (req: Request) => {
 // tap has to come back here to find whose WhatsApp to open.
 export const POST = scoped(async (req: Request) => {
   // A template written here can be approved by Meta and then sent, unattended,
-  // to any number a broadcast targets — this is not a "member" action. The
-  // portal's own tab model (portal-tabs.ts) already hides Templates from every
-  // non-admin; this is that same rule enforced where a request actually lands.
-  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  // to any number a broadcast targets. Admins on any number; the template teams
+  // (teams.ts, the ops team) only on their own team's numbers (templateaccess.ts).
+  const manager = await templateManager();
+  if (!manager) return NextResponse.json({ error: NOT_A_MANAGER }, { status: 403 });
   let body: CreateTemplateInput & { clickTracking?: boolean; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim() || !body.bodyText?.trim()) return NextResponse.json({ error: "name and bodyText are required" }, { status: 400 });
+  { const no = await templateNumberRefusal(manager, body.channelId); if (no) return NextResponse.json({ error: no }, { status: 403 }); }
 
   const channel = await credsFor(body.channelId);
   const name = body.name.trim().toLowerCase();
@@ -144,9 +146,11 @@ const isTrackedLink = (b: TemplateButton) => b.type === "URL" && /\/r\/\{\{1\}\}
 // the request: its name, language and status come from Meta, so an edit can't
 // rename anything or reach a template on another account.
 export const PATCH = scoped(async (req: Request) => {
-  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  const manager = await templateManager();
+  if (!manager) return NextResponse.json({ error: NOT_A_MANAGER }, { status: 403 });
   let body: Omit<CreateTemplateInput, "name" | "language" | "category"> & { id?: string; channelId?: string | null; category?: string };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
+  { const no = await templateNumberRefusal(manager, body.channelId); if (no) return NextResponse.json({ error: no }, { status: 403 }); }
   if (!body.id || !/^\d+$/.test(body.id)) return NextResponse.json({ error: "id required" }, { status: 400 });
   if (!body.bodyText?.trim()) return NextResponse.json({ error: "bodyText is required" }, { status: 400 });
 
@@ -191,10 +195,12 @@ export const PATCH = scoped(async (req: Request) => {
 
 // DELETE — remove a template by name. Body: { name, channelId? }
 export const DELETE = scoped(async (req: Request) => {
-  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  const manager = await templateManager();
+  if (!manager) return NextResponse.json({ error: NOT_A_MANAGER }, { status: 403 });
   let body: { name?: string; channelId?: string | null };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }); }
   if (!body.name?.trim()) return NextResponse.json({ error: "name required" }, { status: 400 });
+  { const no = await templateNumberRefusal(manager, body.channelId); if (no) return NextResponse.json({ error: no }, { status: 403 }); }
   const r = await deleteTemplate(body.name.trim(), await credsFor(body.channelId));
   if (!r.success) return NextResponse.json({ ...errorBody(r.error) }, { status: 502 });
   logActivity(await currentUser(), "template.delete", body.name.trim());

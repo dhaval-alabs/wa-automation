@@ -82,6 +82,31 @@ export function canWatchTeam(
   return user?.role === "lead" && user.team === team;
 }
 
+// ── Templates (19 Dec 2026) ─────────────────────────────────────────────────
+//
+// Admins create, edit, copy and delete templates on every number. The teams
+// listed here do the same on THEIR OWN team's numbers — never another team's,
+// and never the main number, whose templates feed broadcasts and automations
+// for everyone, so one deletion could break another team's sends. Everyone
+// else who can open the Templates screen reads it.
+export const TEMPLATE_TEAMS: readonly Team[] = ["ops"];
+
+/** May this person create or change templates at all (on some number)? */
+export function canManageTemplates(user: { role?: string | null; team?: Team | null } | null | undefined): boolean {
+  if (isSuperAdmin(user)) return true;
+  return !!user?.team && TEMPLATE_TEAMS.includes(user.team);
+}
+
+/** May this person create or change templates on this number? null = the main/default number. */
+export function canManageTemplatesOn(
+  user: { role?: string | null; team?: Team | null } | null | undefined,
+  channel: { team?: Team | null } | null | undefined,
+): boolean {
+  if (isSuperAdmin(user)) return true;
+  if (!canManageTemplates(user)) return false;
+  return !!channel?.team && channel.team === user?.team;
+}
+
 export function isTeam(v: unknown): v is Team {
   return typeof v === "string" && (TEAMS as readonly string[]).includes(v);
 }

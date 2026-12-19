@@ -44,11 +44,11 @@ export const BASE_MEMBER_TABS: Tab[] = [
 // when sales picks it up.
 //
 // Ops services already-converted customers and needs none of the social
-// screens. It does get Templates (asked for 19 Dec 2026): ops sends updates to
-// enrolled customers from approved templates, and needs to see what each one
-// says before using it. READ-ONLY for anyone but an admin — the screen hides
-// create, edit, copy and delete, and the API refuses them (requireRoleAdmin),
-// because a template, once approved, can be sent unattended to a whole list.
+// screens. It does get Templates (asked for 19 Dec 2026): ops creates, edits
+// and deletes templates on ITS OWN team's numbers, and reads the rest — never
+// changes another team's or the main number's, whose templates feed broadcasts
+// and automations for everyone (teams.ts canManageTemplatesOn; the API enforces
+// it in templateaccess.ts).
 //
 // api and unassigned members sit on the base set — that is the absence of a
 // stated requirement, not a considered decision about what they need.

@@ -33,7 +33,7 @@ import { RANGES, DEFAULT_RANGE, type RangeKey } from "@/lib/analytics-range";
 import { channelLabel, channelShort, type Platform } from "@/lib/channel-label";
 import { DELIVERY_LEGEND, deliveryMeaning, deliveryWord } from "@/lib/deliverystatus";
 import { explainSendFailure } from "@/lib/sendfailure";
-import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, type Team, type Role } from "@/lib/teams";
+import { TEAMS, TEAM_LABELS, TEAM_SHORT, ROLES, ROLE_LABELS, ROLE_SHORT, nextTeam, canManageTemplates, canManageTemplatesOn, type Team, type Role } from "@/lib/teams";
 import { canOpenTab, tabsFor, type Tab } from "@/lib/portal-tabs";
 import { jobsFor, screenFor, type Job, type JobKey } from "@/lib/portal-jobs";
 import { needsYou, setupSteps, greeting, type NeedsInput, type SetupInput } from "@/lib/homeitems";
@@ -408,7 +408,7 @@ export default function Admin() {
           {tab === "growth" && <GrowthTab />}
           {tab === "handlehub" && <HandleHubTab />}
           {tab === "aihub" && <AiHubTab goTo={goTo} />}
-          {tab === "templates" && <TemplatesTab isAdmin={isAdmin} />}
+          {tab === "templates" && <TemplatesTab me={me} />}
           {tab === "forms" && <FormsTab goTo={goTo} />}
           {tab === "analytics" && <AnalyticsTab isAdmin={isAdmin} />}
           {tab === "team" && <TeamProgressTab me={me} goTo={goTo} />}
@@ -5325,11 +5325,12 @@ function TplPreview({ mode, headerType, headerText, headerExample, headerPreview
   );
 }
 
-// Admins create and change templates. Anyone else who can open this screen
-// (the ops team, portal-tabs.ts) reads it: browse, search, preview. The API
-// refuses their writes anyway (requireRoleAdmin); the buttons are hidden so
-// nobody is offered something that will only say no.
-function TemplatesTab({ isAdmin = false }: { isAdmin?: boolean }) {
+// Admins create and change templates on every number; the ops team does the
+// same on its own team's numbers (teams.ts canManageTemplatesOn, 19 Dec 2026).
+// On any other number the screen is read-only for them: browse, search,
+// preview. The API enforces the same rule (templateaccess.ts); the buttons are
+// hidden so nobody is offered something that will only say no.
+function TemplatesTab({ me = null }: { me?: { role?: string; team?: Team | null } | null }) {
   const ask = useConfirm();
   const [templates, setTemplates] = useState<WaTemplateRow[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -5362,6 +5363,19 @@ function TemplatesTab({ isAdmin = false }: { isAdmin?: boolean }) {
   const [statusTab, setStatusTab] = useState<"ALL" | "PENDING" | "APPROVED" | "ACTION">("ALL");
   const [favs, setFavs] = useState<string[]>([]);
   const [channelId, setChannelId] = useState<string | null>(null);   // which number's WABA
+  // Who may change templates on the number being shown (teams.ts): admins on
+  // any; the ops team on its own team's numbers; everyone else reads. The API
+  // enforces the same rule (templateaccess.ts).
+  const canManage = canManageTemplates(me);
+  const canWrite = canManageTemplatesOn(me, channelRows0.find(c => c.id === channelId) ?? null);
+  // A team that manages its own templates opens on its own number, not the main one.
+  const [teamPicked, setTeamPicked] = useState(false);
+  useEffect(() => {
+    if (teamPicked || !canManage || me?.role === "admin" || !me?.team) return;
+    const mine = channelRows0.find(c => (c.kind ?? "whatsapp") === "whatsapp" && c.active && c.team === me.team);
+    if (!mine) return;
+    setChannelId(mine.id); setTeamPicked(true);
+  }, [teamPicked, canManage, me, channelRows0]);
   // The template being edited in place; null while building a new one.
   const [editing, setEditing] = useState<WaTemplateRow | null>(null);
   // What the last submit did, said on the page once the panel has closed.
@@ -5579,15 +5593,17 @@ function TemplatesTab({ isAdmin = false }: { isAdmin?: boolean }) {
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Check for updates
           </button>
-          {isAdmin && (
+          {canWrite && (
             <button onClick={openNewBuilder} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
               <Plus className="w-4 h-4" /> New template
             </button>
           )}
         </div>
       </div>
-      {!isAdmin && (
-        <p className="text-xs text-slate-500">You can look at every template here and send them from Live Chat or Broadcast. Only an admin can create or change one.</p>
+      {!canWrite && (
+        <p className="text-xs text-slate-500">{canManage
+          ? "You can create, change and delete templates on your team's numbers. Pick one of them above: templates on this number are managed by an admin."
+          : "You can look at every template here and send them from Live Chat or Broadcast. Only an admin can create or change one."}</p>
       )}
 
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
@@ -5805,10 +5821,10 @@ function TemplatesTab({ isAdmin = false }: { isAdmin?: boolean }) {
               <button onClick={() => toggleFav(t.name)} title={favs.includes(t.name) ? "Unpin from the top" : "Pin to the top"} aria-label={favs.includes(t.name) ? "Unpin from the top" : "Pin to the top"} className={`p-1.5 rounded-lg hover:bg-slate-100 ${favs.includes(t.name) ? "text-amber-400" : "text-slate-300 hover:text-slate-500"}`}>
                 <Star className="w-4 h-4" fill={favs.includes(t.name) ? "currentColor" : "none"} />
               </button>
-              {isAdmin && t.id && EDITABLE_TPL_STATUSES.includes(t.status) && (
+              {canWrite && t.id && EDITABLE_TPL_STATUSES.includes(t.status) && (
                 <button onClick={() => copyTemplate(t, true)} title="Edit this template" aria-label="Edit this template" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Pencil className="w-4 h-4" /></button>
               )}
-              {isAdmin && (<>
+              {canWrite && (<>
               <button onClick={() => { setMoving(t); setMoveTo(null); }} title="Copy to another number" aria-label="Copy to another number" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><ArrowRight className="w-4 h-4" /></button>
               <button onClick={() => copyTemplate(t)} title="Make a copy to change" aria-label="Make a copy to change" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
               <button onClick={() => remove(t.name)} title="Delete" aria-label="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
@@ -5818,7 +5834,7 @@ function TemplatesTab({ isAdmin = false }: { isAdmin?: boolean }) {
           ))}
           {visibleTemplates.length === 0 && (
             <p className="px-4 py-8 text-center text-slate-400 text-sm">
-              {templates.length === 0 ? (isAdmin ? "No templates yet. Press New template to write your first one." : "No templates on this number yet. An admin can create them.") : "Nothing matches. Try another tab or search."}
+              {templates.length === 0 ? (canWrite ? "No templates yet. Press New template to write your first one." : "No templates on this number yet.") : "Nothing matches. Try another tab or search."}
             </p>
           )}
         </div>
@@ -5838,8 +5854,8 @@ function TemplatesTab({ isAdmin = false }: { isAdmin?: boolean }) {
 
       {viewing && (
         <TemplateViewer t={viewing} type={tplType(viewing)} onClose={() => setViewing(null)}
-          onEdit={isAdmin && EDITABLE_TPL_STATUSES.includes(viewing.status) && viewing.id ? () => { copyTemplate(viewing, true); setViewing(null); } : undefined}
-          onCopy={isAdmin ? () => { copyTemplate(viewing); setViewing(null); } : undefined} />
+          onEdit={canWrite && EDITABLE_TPL_STATUSES.includes(viewing.status) && viewing.id ? () => { copyTemplate(viewing, true); setViewing(null); } : undefined}
+          onCopy={canWrite ? () => { copyTemplate(viewing); setViewing(null); } : undefined} />
       )}
     </div>
   );

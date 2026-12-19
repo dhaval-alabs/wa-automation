@@ -2,7 +2,7 @@ export const maxDuration = 60;
 import { NextResponse } from "next/server";
 import { uploadSampleMedia } from "@/lib/whatsapp";
 import { getChannel } from "@/lib/channels";
-import { requireRoleAdmin } from "@/lib/auth";
+import { templateManager, templateNumberRefusal, NOT_A_MANAGER } from "@/lib/templateaccess";
 import { scoped } from "@/lib/routescope";
 import { errorBody } from "@/lib/plainerror";
 
@@ -24,7 +24,10 @@ const ALLOWED = new Set([
 // flow a header_handle, so it must not be reachable by anyone who couldn't
 // reach templates itself — this had NO check at all until this fix.
 export const POST = scoped(async (req: Request) => {
-  if (!(await requireRoleAdmin())) return NextResponse.json({ error: "Admins only" }, { status: 403 });
+  // Same people as /api/admin/templates (templateaccess.ts): admins, and the
+  // ops team on its own numbers.
+  const manager = await templateManager();
+  if (!manager) return NextResponse.json({ error: NOT_A_MANAGER }, { status: 403 });
   try {
     const form = await req.formData();
     const file = form.get("file");
@@ -36,6 +39,7 @@ export const POST = scoped(async (req: Request) => {
     // business's number is "not found" (getChannel is scoped), never a silent
     // fall back to some other account's token.
     const channelId = (form.get("channelId") as string) || null;
+    { const no = await templateNumberRefusal(manager, channelId); if (no) return NextResponse.json({ error: no }, { status: 403 }); }
     const channel = channelId ? (await getChannel(channelId)) ?? undefined : undefined;
     if (channelId && !channel) return NextResponse.json({ error: "That number is not connected to this workspace." }, { status: 404 });
     const r = await uploadSampleMedia({ bytes: await f.arrayBuffer(), mime: f.type }, channel);
