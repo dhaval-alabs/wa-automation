@@ -45,10 +45,9 @@ export const BASE_MEMBER_TABS: Tab[] = [
 //
 // Ops services already-converted customers and needs none of the social
 // screens. It does get Templates (asked for 19 Dec 2026): ops creates, edits
-// and deletes templates on ITS OWN team's numbers, and reads the rest — never
-// changes another team's or the main number's, whose templates feed broadcasts
-// and automations for everyone (teams.ts canManageTemplatesOn; the API enforces
-// it in templateaccess.ts).
+// and deletes templates on its own team's numbers and the shared ones (api /
+// no team), and reads the rest — never changes another team's (teams.ts
+// canManageTemplatesOn; the API enforces it in templateaccess.ts).
 //
 // api and unassigned members sit on the base set — that is the absence of a
 // stated requirement, not a considered decision about what they need.

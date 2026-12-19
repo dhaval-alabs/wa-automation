@@ -5326,7 +5326,8 @@ function TplPreview({ mode, headerType, headerText, headerExample, headerPreview
 }
 
 // Admins create and change templates on every number; the ops team does the
-// same on its own team's numbers (teams.ts canManageTemplatesOn, 19 Dec 2026).
+// same on its own team's numbers and the shared ones (teams.ts
+// canManageTemplatesOn, 19 Dec 2026).
 // On any other number the screen is read-only for them: browse, search,
 // preview. The API enforces the same rule (templateaccess.ts); the buttons are
 // hidden so nobody is offered something that will only say no.
@@ -5602,7 +5603,7 @@ function TemplatesTab({ me = null }: { me?: { role?: string; team?: Team | null 
       </div>
       {!canWrite && (
         <p className="text-xs text-slate-500">{canManage
-          ? "You can create, change and delete templates on your team's numbers. Pick one of them above: templates on this number are managed by an admin."
+          ? "You can create, change and delete templates on your team's numbers and the shared ones. This number belongs to another team, so you can only view its templates."
           : "You can look at every template here and send them from Live Chat or Broadcast. Only an admin can create or change one."}</p>
       )}
 

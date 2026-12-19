@@ -85,11 +85,14 @@ export function canWatchTeam(
 // ── Templates (19 Dec 2026) ─────────────────────────────────────────────────
 //
 // Admins create, edit, copy and delete templates on every number. The teams
-// listed here do the same on THEIR OWN team's numbers — never another team's,
-// and never the main number, whose templates feed broadcasts and automations
-// for everyone, so one deletion could break another team's sends. Everyone
-// else who can open the Templates screen reads it.
+// listed here do the same on their own team's numbers AND on the shared ones:
+// "api" numbers (the broadcast / automation lines, e.g. the primary number,
+// which every team sends from — "api is for everyone", the user, 19 Dec) and
+// numbers with no team. Never on ANOTHER team's numbers (ops cannot change
+// sales' templates). Everyone else who can open the Templates screen reads it.
 export const TEMPLATE_TEAMS: readonly Team[] = ["ops"];
+/** Numbers every team shares: their templates may be managed by any template team. */
+export const SHARED_TEMPLATE_TEAMS: readonly (Team | null)[] = ["api", null];
 
 /** May this person create or change templates at all (on some number)? */
 export function canManageTemplates(user: { role?: string | null; team?: Team | null } | null | undefined): boolean {
@@ -97,14 +100,18 @@ export function canManageTemplates(user: { role?: string | null; team?: Team | n
   return !!user?.team && TEMPLATE_TEAMS.includes(user.team);
 }
 
-/** May this person create or change templates on this number? null = the main/default number. */
+/**
+ * May this person create or change templates on this number? `channel` null =
+ * no number picked (the deployment's own line): admins only.
+ */
 export function canManageTemplatesOn(
   user: { role?: string | null; team?: Team | null } | null | undefined,
   channel: { team?: Team | null } | null | undefined,
 ): boolean {
   if (isSuperAdmin(user)) return true;
-  if (!canManageTemplates(user)) return false;
-  return !!channel?.team && channel.team === user?.team;
+  if (!canManageTemplates(user) || !channel) return false;
+  const team = channel.team ?? null;
+  return SHARED_TEMPLATE_TEAMS.includes(team) || team === user?.team;
 }
 
 export function isTeam(v: unknown): v is Team {

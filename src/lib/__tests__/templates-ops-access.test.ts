@@ -1,6 +1,7 @@
-// The ops team manages templates on its own numbers (19 Dec 2026): create,
-// edit, copy, delete. Admins on every number. Nobody else changes templates,
-// and ops never changes another team's or the main number's.
+// The ops team manages templates (19 Dec 2026): create, edit, copy, delete —
+// on its own numbers and the shared ones (api / no team, e.g. the primary).
+// Admins on every number. Nobody else changes templates, and ops never changes
+// another team's (sales').
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ const ops = { role: "member", team: "ops" as const };
 const opsLead = { role: "lead", team: "ops" as const };
 const sales = { role: "member", team: "sales" as const };
 
-beforeEach(() => { h.user = null; h.channels = { opsNo: { team: "ops" }, salesNo: { team: "sales" }, plain: { team: null } }; });
+beforeEach(() => { h.user = null; h.channels = { opsNo: { team: "ops" }, salesNo: { team: "sales" }, apiNo: { team: "api" }, plain: { team: null } }; });
 
 describe("the rule", () => {
   it("admins manage templates everywhere, including the main number", () => {
@@ -28,13 +29,15 @@ describe("the rule", () => {
     expect(canManageTemplatesOn(admin, null)).toBe(true);
     expect(canManageTemplatesOn(admin, { team: "sales" })).toBe(true);
   });
-  it("ops members and leads manage templates on ops numbers only", () => {
+  it("ops members and leads manage templates on ops numbers and the shared ones, never sales'", () => {
     for (const u of [ops, opsLead]) {
       expect(canManageTemplates(u)).toBe(true);
       expect(canManageTemplatesOn(u, { team: "ops" })).toBe(true);
+      expect(canManageTemplatesOn(u, { team: "api" })).toBe(true);   // e.g. Organic · primary
+      expect(canManageTemplatesOn(u, { team: null })).toBe(true);    // unassigned = everyone's
       expect(canManageTemplatesOn(u, { team: "sales" })).toBe(false);
-      expect(canManageTemplatesOn(u, { team: null })).toBe(false);
-      expect(canManageTemplatesOn(u, null)).toBe(false);          // the main number
+      expect(canManageTemplatesOn(u, { team: "marketing" })).toBe(false);
+      expect(canManageTemplatesOn(u, null)).toBe(false);             // no number picked
     }
   });
   it("no other team, and no unassigned member, manages templates", () => {
@@ -57,9 +60,10 @@ describe("enforced on the server", () => {
   });
   it("the number's team is looked up here, never taken from the request", async () => {
     expect(await templateNumberRefusal(ops as never, "opsNo")).toBeNull();
+    expect(await templateNumberRefusal(ops as never, "apiNo")).toBeNull();
+    expect(await templateNumberRefusal(ops as never, "plain")).toBeNull();
     expect(await templateNumberRefusal(ops as never, "salesNo")).toMatch(/another team/);
-    expect(await templateNumberRefusal(ops as never, "plain")).toMatch(/another team/);
-    expect(await templateNumberRefusal(ops as never, null)).toMatch(/main number/);
+    expect(await templateNumberRefusal(ops as never, null)).toMatch(/Pick the number/);
     expect(await templateNumberRefusal(ops as never, "unknown")).toMatch(/not connected/);
     expect(await templateNumberRefusal(admin as never, null)).toBeNull();
   });
