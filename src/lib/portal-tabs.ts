@@ -43,13 +43,19 @@ export const BASE_MEMBER_TABS: Tab[] = [
 // than handed over, because a lead can still be mid-conversation on Instagram
 // when sales picks it up.
 //
-// Ops services already-converted customers and needs none of it. api and
-// unassigned members sit on the base set — that is the absence of a stated
-// requirement, not a considered decision about what they need.
+// Ops services already-converted customers and needs none of the social
+// screens. It does get Templates (asked for 19 Dec 2026): ops sends updates to
+// enrolled customers from approved templates, and needs to see what each one
+// says before using it. READ-ONLY for anyone but an admin — the screen hides
+// create, edit, copy and delete, and the API refuses them (requireRoleAdmin),
+// because a template, once approved, can be sent unattended to a whole list.
+//
+// api and unassigned members sit on the base set — that is the absence of a
+// stated requirement, not a considered decision about what they need.
 export const TEAM_TABS: Record<Team, readonly Tab[]> = {
   marketing: [...BASE_MEMBER_TABS, "instagram", "facebook"],
   sales: [...BASE_MEMBER_TABS, "ads", "instagram", "facebook", "webchat"],
-  ops: BASE_MEMBER_TABS,
+  ops: [...BASE_MEMBER_TABS, "templates"],
   api: BASE_MEMBER_TABS,
 };
 

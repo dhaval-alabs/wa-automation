@@ -408,7 +408,7 @@ export default function Admin() {
           {tab === "growth" && <GrowthTab />}
           {tab === "handlehub" && <HandleHubTab />}
           {tab === "aihub" && <AiHubTab goTo={goTo} />}
-          {tab === "templates" && <TemplatesTab />}
+          {tab === "templates" && <TemplatesTab isAdmin={isAdmin} />}
           {tab === "forms" && <FormsTab goTo={goTo} />}
           {tab === "analytics" && <AnalyticsTab isAdmin={isAdmin} />}
           {tab === "team" && <TeamProgressTab me={me} goTo={goTo} />}
@@ -5325,7 +5325,11 @@ function TplPreview({ mode, headerType, headerText, headerExample, headerPreview
   );
 }
 
-function TemplatesTab() {
+// Admins create and change templates. Anyone else who can open this screen
+// (the ops team, portal-tabs.ts) reads it: browse, search, preview. The API
+// refuses their writes anyway (requireRoleAdmin); the buttons are hidden so
+// nobody is offered something that will only say no.
+function TemplatesTab({ isAdmin = false }: { isAdmin?: boolean }) {
   const ask = useConfirm();
   const [templates, setTemplates] = useState<WaTemplateRow[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -5575,11 +5579,16 @@ function TemplatesTab() {
           <button onClick={load} disabled={refreshing} className="px-4 py-2 rounded-lg border border-brand-dark text-brand-dark text-sm font-bold flex items-center gap-2 disabled:opacity-60 hover:bg-brand-600/5">
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Check for updates
           </button>
-          <button onClick={openNewBuilder} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
-            <Plus className="w-4 h-4" /> New template
-          </button>
+          {isAdmin && (
+            <button onClick={openNewBuilder} className="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-bold flex items-center gap-2">
+              <Plus className="w-4 h-4" /> New template
+            </button>
+          )}
         </div>
       </div>
+      {!isAdmin && (
+        <p className="text-xs text-slate-500">You can look at every template here and send them from Live Chat or Broadcast. Only an admin can create or change one.</p>
+      )}
 
       {notice && <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">{notice}</div>}
       {flash && (
@@ -5796,18 +5805,20 @@ function TemplatesTab() {
               <button onClick={() => toggleFav(t.name)} title={favs.includes(t.name) ? "Unpin from the top" : "Pin to the top"} aria-label={favs.includes(t.name) ? "Unpin from the top" : "Pin to the top"} className={`p-1.5 rounded-lg hover:bg-slate-100 ${favs.includes(t.name) ? "text-amber-400" : "text-slate-300 hover:text-slate-500"}`}>
                 <Star className="w-4 h-4" fill={favs.includes(t.name) ? "currentColor" : "none"} />
               </button>
-              {t.id && EDITABLE_TPL_STATUSES.includes(t.status) && (
+              {isAdmin && t.id && EDITABLE_TPL_STATUSES.includes(t.status) && (
                 <button onClick={() => copyTemplate(t, true)} title="Edit this template" aria-label="Edit this template" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Pencil className="w-4 h-4" /></button>
               )}
+              {isAdmin && (<>
               <button onClick={() => { setMoving(t); setMoveTo(null); }} title="Copy to another number" aria-label="Copy to another number" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><ArrowRight className="w-4 h-4" /></button>
               <button onClick={() => copyTemplate(t)} title="Make a copy to change" aria-label="Make a copy to change" className="p-1.5 text-slate-400 hover:text-brand-dark hover:bg-slate-100 rounded-lg"><Copy className="w-4 h-4" /></button>
               <button onClick={() => remove(t.name)} title="Delete" aria-label="Delete" className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+              </>)}
               </div>
             </div>
           ))}
           {visibleTemplates.length === 0 && (
             <p className="px-4 py-8 text-center text-slate-400 text-sm">
-              {templates.length === 0 ? "No templates yet. Press New template to write your first one." : "Nothing matches. Try another tab or search."}
+              {templates.length === 0 ? (isAdmin ? "No templates yet. Press New template to write your first one." : "No templates on this number yet. An admin can create them.") : "Nothing matches. Try another tab or search."}
             </p>
           )}
         </div>
@@ -5827,8 +5838,8 @@ function TemplatesTab() {
 
       {viewing && (
         <TemplateViewer t={viewing} type={tplType(viewing)} onClose={() => setViewing(null)}
-          onEdit={EDITABLE_TPL_STATUSES.includes(viewing.status) && viewing.id ? () => { copyTemplate(viewing, true); setViewing(null); } : undefined}
-          onCopy={() => { copyTemplate(viewing); setViewing(null); }} />
+          onEdit={isAdmin && EDITABLE_TPL_STATUSES.includes(viewing.status) && viewing.id ? () => { copyTemplate(viewing, true); setViewing(null); } : undefined}
+          onCopy={isAdmin ? () => { copyTemplate(viewing); setViewing(null); } : undefined} />
       )}
     </div>
   );
@@ -5838,7 +5849,7 @@ function TemplatesTab() {
 // the list row has no room for — variables with their samples, where each
 // button goes, why Meta rejected it.
 function TemplateViewer({ t, type, onClose, onEdit, onCopy }: {
-  t: WaTemplateRow; type: string; onClose: () => void; onEdit?: () => void; onCopy: () => void;
+  t: WaTemplateRow; type: string; onClose: () => void; onEdit?: () => void; onCopy?: () => void;   // both absent for read-only viewers
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -5932,7 +5943,7 @@ function TemplateViewer({ t, type, onClose, onEdit, onCopy }: {
             {onEdit && (
               <button onClick={onEdit} className="px-3 py-2 rounded-lg bg-brand-700 text-white text-xs font-bold flex items-center gap-1.5"><Pencil className="w-3.5 h-3.5" /> Edit</button>
             )}
-            <button onClick={onCopy} className="px-3 py-2 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas flex items-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Make a copy</button>
+            {onCopy && <button onClick={onCopy} className="px-3 py-2 rounded-lg border border-line text-xs font-bold text-ink-600 hover:bg-canvas flex items-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Make a copy</button>}
             {t.id && <span className="ml-auto text-[10px] text-slate-400 font-mono">ID {t.id}</span>}
           </div>
         </div>

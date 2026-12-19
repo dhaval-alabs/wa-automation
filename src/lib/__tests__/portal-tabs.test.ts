@@ -62,16 +62,25 @@ describe("sales", () => {
 });
 
 describe("ops", () => {
-  it("gets the base seven only — no channel configuration", () => {
-    expect([...tabsForMember("ops" as never)].sort()).toEqual([...BASE_MEMBER_TABS].sort());
+  it("gets the base set plus Templates (read-only) — no channel screens", () => {
+    expect([...tabsForMember("ops" as never)].sort()).toEqual([...BASE_MEMBER_TABS, "templates"].sort());
     for (const t of CHANNELS) expect(canOpenTab(member("ops"), t)).toBe(false);
+  });
+  it("an ops lead gets Templates too; no other team does", () => {
+    expect(canOpenTab(lead("ops"), "templates")).toBe(true);
+    for (const team of ["marketing", "sales", "api", null]) {
+      expect(canOpenTab(member(team), "templates"), `member/${team}`).toBe(false);
+    }
   });
 });
 
 describe("no member reaches the admin surface", () => {
-  it("Features are closed to every team", () => {
+  it("Features are closed to every team (ops may read Templates, nothing else)", () => {
     for (const team of ["marketing", "sales", "ops", "api", null]) {
-      for (const t of FEATURES) expect(canOpenTab(member(team), t)).toBe(false);
+      for (const t of FEATURES) {
+        if (team === "ops" && t === "templates") continue;
+        expect(canOpenTab(member(team), t), `${team}/${t}`).toBe(false);
+      }
     }
   });
 
